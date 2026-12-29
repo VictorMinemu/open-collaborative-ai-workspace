@@ -3,7 +3,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { OnboardingStage, StageWaiting } from "./onboarding-stage";
+import { takeTourHandover, useTourHandover } from "@/lib/tour-handover";
+import { completionFor, OnboardingStage, StageLive, StageWaiting, startCompletion } from "./onboarding-stage";
+import { STAGE_COPY } from "./stage-copy";
 
 /**
  * Phase 35-06 (D-01, D-02, D-05; UI-SPEC § 1.1, § 1.2, § 1.4, § 1.5, § 1.7): the onboarding stage, rendered to static
@@ -46,6 +48,7 @@ const h = vi.hoisted(() => ({
   routines: [] as Array<Record<string, unknown>>,
   lists: [] as Array<Record<string, unknown>>,
   pendingAction: null as string | null,
+  me: { data: { user: { id: "", name: "Sam" } } } as { data: { user: { id: string; name: string }; tour?: unknown } },
 }));
 
 vi.mock("@/lib/onboarding-queries", () => ({
@@ -160,7 +163,7 @@ vi.mock("@/components/markdown/markdown", () => ({
   Markdown: ({ text, className }: { text: string; className?: string }) =>
     createElement("div", { "data-markdown": "", className }, text),
 }));
-vi.mock("@/lib/queries", () => ({ useMe: () => ({ data: { user: { id: ME, name: "Sam" } } }) }));
+vi.mock("@/lib/queries", () => ({ useMe: () => h.me }));
 vi.mock("@/lib/agent-queries", () => ({ markAgentChatRead: vi.fn() }));
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: h.push, replace: h.replace }),
@@ -233,6 +236,8 @@ beforeEach(() => {
   h.lists.length = 0;
   h.pendingAction = null;
   h.live = [];
+  h.me = { data: { user: { id: ME, name: "Sam" } } };
+  useTourHandover.setState({ pending: null });
   h.push.mockReset();
   h.replace.mockReset();
   vi.stubGlobal("navigator", { language: "en-US", onLine: true });
@@ -653,5 +658,190 @@ describe("OnboardingStage, the drawer, Skip and the announcement (35-07 task 2)"
     expect(region).toContain('aria-live="polite"');
     expect(region).toContain('class="sr-only"');
     expect(textAfter(html, region)).toBe("Nova: Thanks. Which tools do you use?");
+  });
+});
+
+// ------------------------------------------------------------------------------------------------ 35-10
+
+/** The stage's live part while the completion plays (§ 2.3): `StageLive` with the completion the stage observed. */
+function renderCompleting(tourNext: boolean, lang: "en" | "es" = "en") {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return renderToStaticMarkup(
+    <QueryClientProvider client={qc}>
+      <StageLive
+        agent={agent()}
+        conversationId={DM}
+        chatHref={`/agent/${BOT}/c/${DM}`}
+        frame={{
+          agentName: "Nova",
+          copy: STAGE_COPY[lang],
+          offline: false,
+          onExit: vi.fn(),
+          highest: { current: 0.4 },
+          done: true,
+        }}
+        lang={lang}
+        online
+        isDesktop
+        skip={{ busy: false, onSkip: vi.fn() }}
+        completion={{ tourNext, focusHeading: false, leaving: false }}
+      />
+    </QueryClientProvider>,
+  );
+}
+
+describe("OnboardingStage, the completion moment (35-10 task 1)", () => {
+  it("settle: the step and the composer leave, the completion block shows with its heading, body and status", () => {
+    h.messages.data = {
+      messages: [msg({ body: "Here is your profile." }), cardMsg("profile", "Your profile")],
+      lastSeq: 2,
+    };
+    const html = renderCompleting(true);
+    const root = tagOf(html, "onboarding-stage");
+    expect(root).toContain('data-phase="settle"');
+    expect(root).toContain('data-state="completing"');
+    expect(root).not.toContain("data-leaving");
+    expect(html).not.toContain('data-testid="stage-step"');
+    expect(html).not.toContain('data-testid="stage-lead"');
+    expect(html).not.toContain('data-testid="stage-card"');
+    expect(html).not.toContain('data-testid="composer-stub"');
+    const block = tagOf(html, "stage-completion");
+    expect(block).toContain("ocw-stage-in");
+    expect(html.slice(html.indexOf(block))).toContain("ocw-fog-orb");
+    expect(html).toMatch(/<h3[^>]*tabindex="-1"[^>]*>Nova knows you now<\/h3>/);
+    expect(html).toContain("Taking you to the chat for a quick look around.");
+    expect(html).toMatch(/role="status"[^>]*>Profile saved\. Opening the chat\.</);
+    // Progress is full: the bar reads "Interview finished".
+    expect(html).toContain('aria-valuetext="Interview finished"');
+  });
+
+  it("with a stored tour the body only says it opens the chat", () => {
+    h.messages.data = { messages: [msg({ body: "Here is your profile." })], lastSeq: 1 };
+    const html = renderCompleting(false);
+    expect(html).toContain("Taking you to the chat.");
+    expect(html).not.toContain("quick look around");
+  });
+
+  it("in Spanish", () => {
+    vi.stubGlobal("navigator", { language: "es-ES", onLine: true });
+    h.messages.data = { messages: [msg({ body: "Tu perfil." })], lastSeq: 1 };
+    const html = renderCompleting(true, "es");
+    expect(html).toContain("Nova ya te conoce");
+    expect(html).toContain("Te llevo al chat y te enseño dónde está cada cosa.");
+    expect(html).toContain("Perfil guardado. Abriendo el chat.");
+  });
+
+  it("a done row the stage did not see change is still the guard's (no completion on a first read)", () => {
+    h.row = { ...running(), data: { status: "done", conversationId: DM, offered: false } };
+    const html = render();
+    expect(html).not.toContain('data-testid="stage-completion"');
+    expect(tagOf(html, "onboarding-stage")).toContain('data-phase="drift"');
+  });
+});
+
+describe("OnboardingStage, the completion's timeline and hand-over (35-10 task 2)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const play = (offerTour: boolean, reduced = false) => {
+    const onLeave = vi.fn();
+    const onReplace = vi.fn();
+    const cancel = startCompletion({ viewer: ME, conversationId: DM, offerTour, reduced, onLeave, onReplace });
+    return { onLeave, onReplace, cancel };
+  };
+
+  it("running → done with no stored tour: the finish, one hand-over for (viewer, conversation), the replace at 900 ms", () => {
+    const plan = completionFor({ before: "running", after: "done", skipPending: false, tour: null });
+    expect(plan).toEqual({ offerTour: true });
+    const { onLeave, onReplace } = play(plan?.offerTour ?? false);
+    vi.advanceTimersByTime(299);
+    expect(onLeave).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(onLeave).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(599);
+    expect(onReplace).not.toHaveBeenCalled();
+    expect(useTourHandover.getState().pending).toBeNull();
+    vi.advanceTimersByTime(1);
+    expect(onReplace).toHaveBeenCalledTimes(1);
+    expect(useTourHandover.getState().pending).toEqual({ viewer: ME, conversationId: DM });
+    expect(takeTourHandover({ viewer: ME, conversationId: DM })).toBe(true);
+    expect(takeTourHandover({ viewer: ME, conversationId: DM })).toBe(false);
+  });
+
+  it("with a stored tour: the same finish, no hand-over", () => {
+    const plan = completionFor({
+      before: "running",
+      after: "done",
+      skipPending: false,
+      tour: { state: "done", at: "2026-12-01T10:00:00.000Z" },
+    });
+    expect(plan).toEqual({ offerTour: false });
+    const { onReplace } = play(plan?.offerTour ?? true);
+    vi.advanceTimersByTime(900);
+    expect(onReplace).toHaveBeenCalledTimes(1);
+    expect(useTourHandover.getState().pending).toBeNull();
+  });
+
+  it("an unknown tour state (an older server) offers no tour", () => {
+    expect(completionFor({ before: "running", after: "done", skipPending: false, tour: undefined })).toEqual({
+      offerTour: false,
+    });
+  });
+
+  it("running → skipped (a system end) plays no completion and leaves no hand-over", () => {
+    expect(completionFor({ before: "running", after: "skipped", skipPending: false, tour: null })).toBeNull();
+    expect(completionFor({ before: undefined, after: "done", skipPending: false, tour: null })).toBeNull();
+    expect(completionFor({ before: "done", after: "done", skipPending: false, tour: null })).toBeNull();
+    expect(useTourHandover.getState().pending).toBeNull();
+  });
+
+  it("under reduced motion: no data-leaving, and the replace still at 900 ms", () => {
+    const { onLeave, onReplace } = play(true, true);
+    vi.advanceTimersByTime(900);
+    expect(onLeave).not.toHaveBeenCalled();
+    expect(onReplace).toHaveBeenCalledTimes(1);
+  });
+
+  it("an unmount cancels the timeline: no fade, no hand-over, no replace", () => {
+    const { onLeave, onReplace, cancel } = play(true);
+    vi.advanceTimersByTime(100);
+    cancel();
+    vi.advanceTimersByTime(2_000);
+    expect(onLeave).not.toHaveBeenCalled();
+    expect(onReplace).not.toHaveBeenCalled();
+    expect(useTourHandover.getState().pending).toBeNull();
+  });
+
+  it("the leaving frame: data-leaving on the root", () => {
+    vi.useRealTimers();
+    h.messages.data = { messages: [msg({ body: "Here is your profile." })], lastSeq: 1 };
+    const qc = new QueryClient();
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={qc}>
+        <StageLive
+          agent={agent()}
+          conversationId={DM}
+          chatHref={`/agent/${BOT}/c/${DM}`}
+          frame={{
+            agentName: "Nova",
+            copy: STAGE_COPY.en,
+            offline: false,
+            onExit: vi.fn(),
+            highest: { current: 0 },
+            done: true,
+          }}
+          lang="en"
+          online
+          isDesktop
+          skip={{ busy: false, onSkip: vi.fn() }}
+          completion={{ tourNext: false, focusHeading: true, leaving: true }}
+        />
+      </QueryClientProvider>,
+    );
+    expect(tagOf(html, "onboarding-stage")).toContain("data-leaving");
   });
 });
