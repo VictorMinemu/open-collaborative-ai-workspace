@@ -32,6 +32,7 @@ import { connectionProviderFor, markNeedsKey } from "../providers/registry";
 import { ConnectionProviderError } from "../providers/types";
 import { addressOfHosted } from "./address";
 import { advancedLimit } from "./key-routes";
+import { mayConnectProviderServer } from "./servers";
 
 const Flow = z.strictObject({
   organizationId: Id,
@@ -65,7 +66,8 @@ async function eligible(tx: Tx, core: Core, perms: PermissionService, p: Start, 
     !isProviderHostedMode(server.authMode) ||
     !server.providerToolkit ||
     server.url !== core.env.composioBaseUrl ||
-    !(await mcpServerUsable(tx, p.serverId, p.userId))
+    !(await mcpServerUsable(tx, p.serverId, p.userId)) ||
+    !(await mayConnectProviderServer(tx, perms, server, p.userId))
   )
     throw refused();
   const [key] = await tx

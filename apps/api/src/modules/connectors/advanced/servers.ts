@@ -5,7 +5,7 @@ import {
   isProviderHostedMode,
   toolkitName,
 } from "@ocw/contracts";
-import { mcpServers, type Tx, tenantOf } from "@ocw/db";
+import { connectorAccounts, mcpServers, type Tx, tenantOf } from "@ocw/db";
 import { and, eq, sql } from "drizzle-orm";
 import type { Core } from "../../../core";
 import { conflict } from "../../../lib/errors";
@@ -26,6 +26,39 @@ export async function mayUseUnreviewed(tx: Tx, perms: PermissionService, userId:
   return (
     (await memberRegistryInstallsOn(tx)) ||
     (await perms.decide(tx, { kind: "user", userId }, "mcp.manage", orgResource())).allowed
+  );
+}
+
+/** Whether the person already has an account there, one that needs a new sign-in included. */
+async function holdsAccount(tx: Tx, serverId: string, userId: string): Promise<boolean> {
+  const [own] = await tx
+    .select({ id: connectorAccounts.id })
+    .from(connectorAccounts)
+    .where(
+      and(
+        eq(connectorAccounts.serverId, serverId),
+        eq(connectorAccounts.custody, "member"),
+        eq(connectorAccounts.ownerUserId, userId),
+      ),
+    )
+    .limit(1);
+  return own !== undefined;
+}
+
+/**
+ * Whether the person may sign in to this service of the provider now. Every way to a sign-in asks it: the chat, the card,
+ * Settings and the return from the provider's page.
+ */
+export async function mayConnectProviderServer(
+  tx: Tx,
+  perms: PermissionService,
+  server: { id: string; authMode: ConnectorAuthMode; installOrigin: string },
+  userId: string,
+): Promise<boolean> {
+  return (
+    !isUnreviewedProviderServer(server) ||
+    (await holdsAccount(tx, server.id, userId)) ||
+    (await mayUseUnreviewed(tx, perms, userId))
   );
 }
 

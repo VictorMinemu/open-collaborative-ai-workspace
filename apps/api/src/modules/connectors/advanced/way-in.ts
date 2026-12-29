@@ -1,11 +1,5 @@
 import { composioToolkitFor } from "@ocw/contracts";
-import {
-  connectorAccounts,
-  mcpServers,
-  type Tx,
-  tenantOf,
-  advancedConnectionWaiters as waiters,
-} from "@ocw/db";
+import { mcpServers, type Tx, tenantOf, advancedConnectionWaiters as waiters } from "@ocw/db";
 import { and, eq, gt, sql } from "drizzle-orm";
 import type { Core } from "../../../core";
 import { mcpServerUsable } from "../../mcp";
@@ -16,7 +10,7 @@ import { proposalDepsOf } from "../proposals";
 import { providerState } from "../providers/registry";
 import type { ProviderToolkit } from "../providers/types";
 import { ensureAdvancedRequest } from "./requests";
-import { ensureProviderServer, isUnreviewedProviderServer, mayUseUnreviewed } from "./servers";
+import { ensureProviderServer, mayConnectProviderServer, mayUseUnreviewed } from "./servers";
 
 export async function advancedWayIn(
   core: Core,
@@ -64,30 +58,9 @@ export async function advancedWayIn(
   const [server] = await tx.select().from(mcpServers).where(eq(mcpServers.id, serverId));
   if (!server?.orgEnabled || !(await mcpServerUsable(tx, serverId, userId)))
     return { kind: "refused" } as const;
-  if (
-    isUnreviewedProviderServer(server) &&
-    !(await holdsAccount(tx, serverId, userId)) &&
-    !(await mayUseUnreviewed(tx, perms, userId))
-  )
-    return { kind: "refused" } as const;
+  if (!(await mayConnectProviderServer(tx, perms, server, userId))) return { kind: "refused" } as const;
   const kind = state === "on" ? "ready" : (await isAdmin()) ? "turn_on" : "waiting_admin";
   return { kind, toolkit, server } as const;
-}
-
-/** Whether the person already has an account there, one that needs a new sign-in included. */
-async function holdsAccount(tx: Tx, serverId: string, userId: string): Promise<boolean> {
-  const [own] = await tx
-    .select({ id: connectorAccounts.id })
-    .from(connectorAccounts)
-    .where(
-      and(
-        eq(connectorAccounts.serverId, serverId),
-        eq(connectorAccounts.custody, "member"),
-        eq(connectorAccounts.ownerUserId, userId),
-      ),
-    )
-    .limit(1);
-  return own !== undefined;
 }
 
 export async function attachAdvancedWaiter(

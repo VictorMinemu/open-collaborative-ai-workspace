@@ -37,6 +37,15 @@ const servers = async (toolkit: string) =>
 const origin = async (toolkit: string) =>
   (await s.su.query("select install_origin from app.mcp_servers where provider_toolkit=$1", [toolkit]))
     .rows[0]?.install_origin;
+const signInPath = async (toolkit: string) =>
+  `/api/v1/connectors/${(await s.su.query("select id from app.mcp_servers where provider_toolkit=$1", [toolkit])).rows[0].id}/advanced/sign-in`;
+const accounts = async (toolkit: string) =>
+  (
+    await s.su.query(
+      "select a.id from app.connector_accounts a join app.mcp_servers m on m.id=a.server_id where m.provider_toolkit=$1",
+      [toolkit],
+    )
+  ).rows.length;
 const membersAdd = (on: boolean) =>
   s.su.query(
     "insert into app.bot_policies (organization_id, member_registry_installs) values ($1,$2) on conflict (organization_id) do update set member_registry_installs=$2",
@@ -130,6 +139,7 @@ it("treats a service a member brought in as unreviewed for whoever has not conne
   const ev = await turn();
   await s.su.query("update app.agent_turns set tainted=true where event_id=$1", [ev.eventId]);
   expect(await ask("zoho books", ev)).not.toHaveProperty("card");
+  const started = await ok(f.ana.request("POST", await signInPath("zoho_books"), {}));
   await membersAdd(false);
   try {
     expect(await ask("zoho books")).not.toHaveProperty("card");
@@ -139,6 +149,12 @@ it("treats a service a member brought in as unreviewed for whoever has not conne
       query: "zoho books",
     });
     expect(found.body?.result.catalog).toEqual([]);
+    // The same from Settings, and for a sign-in that was under way when the switch went off.
+    const direct = await f.ana.request("POST", await signInPath("zoho_books"), {});
+    expect(direct).toMatchObject({ status: 409, body: { error: { code: "not_allowed" } } });
+    await completeHostedSignIn(s, started.authorizeUrl, f.ana);
+    expect(await accounts("zoho_books")).toBe(0);
+    await ok(f.ana.request("POST", await signInPath("googleads"), {}));
     // Connected before the switch went off: still theirs.
     expect(await ask("google ads")).toMatchObject({ outcome: "already_connected" });
   } finally {
