@@ -56,7 +56,6 @@ it("turns 'tell me about important mail' into one watch, never a draft line (ADR
     expect(text).toContain("call ocw_automation_propose now with watch");
     expect(text).toContain("which connected service holds it");
     expect(text).toContain("watch.alertsPerDay");
-    expect(text).toContain("ocw_reminder_list");
     expect(text).not.toContain(draft);
     // Without the tool the written draft is still the only way.
     expect(workGuidance(ask)).toContain(draft);

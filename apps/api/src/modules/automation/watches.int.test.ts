@@ -272,7 +272,7 @@ it("tells each thing once, in one message with its reasons, as text that does no
   expect(message).not.toContain("](https");
   const notices = await alerts(a.ev);
   expect(notices).toHaveLength(1);
-  expect(notices[0]?.body).toContain("Order A1: Late since Monday");
+  expect(notices[0]?.body).toBe("2 new alerts.");
   expect(notices[0]?.source_ref_id).toBe(a.run.id);
   // One report per run.
   expect(await ok(report(a.ev, { items: [item("A3")] }))).toMatchObject({
@@ -294,6 +294,7 @@ it("tells each thing once, in one message with its reasons, as text that does no
   const kept = JSON.stringify([
     await query("select * from app.automation_watch_items where automation_id=$1", [id]),
     await query("select metadata from app.audit_events where metadata->>'automationId'=$1", [id]),
+    notices,
   ]);
   for (const word of ["Order", "Late", "evil"]) expect(kept).not.toContain(word);
 });
@@ -379,6 +380,10 @@ it("says once that a service is lost, keeps the rest working, and says it again 
   const c = await fire(id);
   await ok(report(c.ev, lost));
   expect(await said(c.ev)).toHaveLength(2);
+  // Named another way it is told once more, and then neither name is.
+  for (const service of ["Google Mail", "Gmail", "google mail"])
+    await ok(report((await fire(id)).ev, { unavailable: [{ service, fix: "Connect it again." }] }));
+  expect(await said(c.ev)).toHaveLength(3);
 
   // The agent did not say so: the platform does, once.
   const other = await watchOf(watching);
@@ -391,6 +396,116 @@ it("says once that a service is lost, keeps the rest working, and says it again 
     expect((await runRow(run.id))?.status).toBe("answered");
     expect(await failures()).toHaveLength(1);
   }
+});
+
+it("after a repair it looks from before the service was lost", async () => {
+  const id = await watchOf(watching);
+  const lost = { unavailable: [{ service: "Gmail", fix: "Connect it again." }] };
+  // Friday it worked, over the weekend it did not.
+  const ages = [72, 71, 48, 2];
+  const runs: string[] = [];
+  for (const [i, hours] of ages.entries()) {
+    const { run, ev } = await fire(id);
+    await f.s.su.query(
+      "update app.automation_runs set created_at=now()-make_interval(hours=>$2) where id=$1",
+      [run.id, hours],
+    );
+    runs.push(run.id);
+    await ok(report(ev, i === 0 ? {} : lost));
+  }
+  const at = async (id: string | undefined) =>
+    new Date((await query("select created_at from app.automation_runs where id=$1", [id]))[0]?.created_at);
+  const back = await fire(id);
+  expect(new Date(back.ev.automationRun.watch.since)).toEqual(await at(runs[0]));
+  await ok(report(back.ev));
+  expect(new Date((await fire(id)).ev.automationRun.watch.since)).toEqual(await at(back.run.id));
+});
+
+it("an expired account posts no card on a check, and a tool that must ask first is not offered", async () => {
+  const id = await watchOf(watching);
+  const { ev } = await fire(id);
+  const cards = async () =>
+    (await query("select 1 from app.messages where conversation_id=$1", [ev.conversation.id])).length;
+  const before = await cards();
+  const account = (status: string) =>
+    f.s.su.query(
+      "update app.connector_accounts set status=$2 where id in (select a.id from app.connector_accounts a join app.mcp_servers s on s.id=a.server_id where s.safe_name=$1)",
+      [notes, status],
+    );
+  await account("needs_reconnect");
+  const call = await f.cell("/connectors/call", {
+    agentId: f.novaId,
+    eventId: ev.eventId,
+    connector: notes,
+    tool: "whoami",
+    arguments: {},
+  });
+  await account("connected");
+  expect(call.status).toBe(409);
+  expect(await cards()).toBe(before);
+  await ok(report(ev));
+
+  const [rule] = await query(
+    `insert into app.tool_approval_policies (organization_id, tool_pattern, mode, approver_kind)
+     values ($1, $2, 'always', 'requester') returning id`,
+    [f.s.orgA, `${notes}__whoami`],
+  );
+  const { ev: asks } = await fire(id);
+  await f.s.su.query("delete from app.tool_approval_policies where id=$1", [rule?.id]);
+  expect(asks.turn.tools).toContain("ocw_watch_report");
+  expect(asks.turn.tools).not.toContain(`${notes}__whoami`);
+});
+
+it("goes on tomorrow when the agent has no turns left today, and never plans more checks than turns", async () => {
+  const id = await watchOf(watching);
+  const { ev } = await fire(id);
+  await ok(report(ev));
+  await f.s.su.query(
+    `insert into app.agent_usage_daily (organization_id, agent_id, day, turns)
+     values ($1, $2, (now() at time zone 'utc')::date, 1000)
+     on conflict (organization_id, agent_id, day) do update set turns=1000`,
+    [f.s.orgA, f.novaId],
+  );
+  for (let i = 0; i < 4; i++) {
+    await f.s.su.query("update app.automations set next_run_at=now()-interval '30 seconds' where id=$1", [
+      id,
+    ]);
+    await tickOnce(core());
+    await core().jobs.drain("automation.fire");
+  }
+  const runs = await query(
+    "select status, reason from app.automation_runs where automation_id=$1 and status<>'answered'",
+    [id],
+  );
+  expect(runs).toEqual(Array(4).fill({ status: "skipped", reason: "agent_daily_limit" }));
+  expect(await automation(id)).toMatchObject({ status: "active", consecutive_failures: 0 });
+  expect(
+    await query("select kind from app.notices where link_ref_id=$1 and kind like 'automation.%'", [id]),
+  ).toEqual([{ kind: "automation.budget_hit" }]);
+  expect(await cardOf(ev)).toMatchObject({ status: "info", status_label: "Watching" });
+
+  await fails(
+    create(watching, { trigger: { kind: "schedule", schedule: { cron: "*/15 * * * *", timeZone: "UTC" } } }),
+    400,
+    "watch_too_often",
+  );
+});
+
+it("a message sent while it looks waits for its own turn", async () => {
+  const id = await watchOf(watching);
+  const { ev } = await fire(id);
+  const chat = `/api/v1/conversations/${ev.conversation.id}`;
+  const { id: messageId } = await ok(
+    f.ana.request("POST", `${chat}/messages`, { body: "¿qué miras?" }) as Promise<Res>,
+  );
+  expect(await f.ana.request("POST", `${chat}/bot-queue/${messageId}/steer`, {})).toMatchObject({
+    status: 409,
+    body: { code: "not_running" },
+  });
+  const [row] = await query("select state, into_event_id from app.bot_chat_queue where message_id=$1", [
+    messageId,
+  ]);
+  expect(row).toEqual({ state: "queued", into_event_id: null });
 });
 
 it("a check that never reports fails like any run, told once a day, until a check works again", async () => {

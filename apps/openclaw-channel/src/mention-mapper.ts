@@ -63,7 +63,7 @@ import {
   WORK_SESSION_UPLOAD_TOOL,
   withTurnScopedTools,
 } from "./turn-scoped-tools.js";
-import { briefGuidance, workGuidance } from "./work-guidance.js";
+import { briefGuidance, WATCH_CHAT_GUIDANCE, workGuidance } from "./work-guidance.js";
 import {
   WORK_SESSION_STATUS_LABELS,
   WORK_ZONE_MODE_LABELS,
@@ -1476,7 +1476,12 @@ export function mapMention(
               promptTools.includes("ocw_connector_call") && connectorTools.length > 0,
               promptTools,
             )
-          : null,
+          : privateChat &&
+              turn.tainted &&
+              author.kind === "user" &&
+              promptTools.includes("ocw_automation_manage")
+            ? WATCH_CHAT_GUIDANCE
+            : null,
     ]
       .filter(Boolean)
       .join("\n\n"),
@@ -1752,7 +1757,7 @@ export function watchInstruction(w: AutomationRunWatch, person: string): string 
       ? ["No alerts are left today, so what you report waits."]
       : []),
     "Write in the language of the order. The key is the item's own id at its source, so it is never told twice.",
-    "If a service the order needs is missing or a read fails, put it in unavailable with how to fix it, and go on with the others.",
+    "If a service the order needs is missing or a read fails, put it in unavailable under the exact name ocw_connector_list or the order gives it, say how to fix it (connect it again in Settings, Connections), and go on with the others.",
     `Then call ocw_watch_report once, with an empty list when nothing matters, and end your turn. Nothing else you write reaches ${person}.`,
   ].join(" ");
 }

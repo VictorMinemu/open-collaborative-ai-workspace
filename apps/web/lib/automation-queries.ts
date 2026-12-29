@@ -810,6 +810,8 @@ export function automationErrorText(
       return "This kind of automation repeats in your own agent's chat. Pick your agent and a repeating schedule.";
     case "watch_never_runs":
       return "Its quiet hours cover every check. Change them or the schedule.";
+    case "watch_too_often":
+      return `Your agent has ${detail(err, "max") ?? "fewer"} turns a day and every check uses one. Pick a longer interval or fewer hours.`;
     case "once_too_soon":
       return `Pick a time at least ${ONCE_MIN_LEAD_MINUTES} minutes from now.`;
     case "once_too_far":

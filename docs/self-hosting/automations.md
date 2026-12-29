@@ -35,6 +35,7 @@ They change it by talking or in the agent's Scheduled page: alerts a day, daily 
 - Each check uses one of the agent's daily turns (30 by default), also when it finds nothing.
 - It only uses tools that their service marks as read-only.
 - An account that is missing or expired is said once, with how to fix it.
+- Checks a day cannot exceed the daily turns of the agent. With no turns left it goes on the next day.
 
 ## Webhook URLs
 

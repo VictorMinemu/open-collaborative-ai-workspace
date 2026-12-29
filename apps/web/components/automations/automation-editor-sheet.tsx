@@ -819,6 +819,8 @@ export function AutomationEditorSheet({
   // A new automation picks the first usable bot (personal bots first, as the API lists them). A proposal (`?draft=`)
   // always keeps its own bot, and the functional update never replaces a bot already set in the same render.
   const bots = options.data?.bots ?? [];
+  // ADR-0157: only a personal agent keeps a watch.
+  const offered = values.watch ? bots.filter((b) => b.personal) : bots;
   useEffect(() => {
     if (mode !== "new" || draftId || values.agentId || bots.length === 0) return;
     const pick = (v: Values) => {
@@ -1242,7 +1244,7 @@ export function AutomationEditorSheet({
         setErrors({ escalation: automationErrorText(err, errorCtx()) });
         return;
       }
-      if (isApiError(err, 400) && err.code === "watch_never_runs") {
+      if (isApiError(err, 400) && (err.code === "watch_never_runs" || err.code === "watch_too_often")) {
         setErrors({ watch: automationErrorText(err, errorCtx()) });
         return;
       }
@@ -1506,7 +1508,7 @@ export function AutomationEditorSheet({
                     </FormField>
                     <FormField id={id_("bot")} label="Bot" error={errors.agent}>
                       <Select
-                        items={bots.map((b) => ({ value: b.id, label: botLabel(b) }))}
+                        items={offered.map((b) => ({ value: b.id, label: botLabel(b) }))}
                         value={bots.some((b) => b.id === values.agentId) ? values.agentId : null}
                         onValueChange={(v) => v && pickBot(String(v))}
                         // A fixed agent (the Scheduled page) and a reminder's own agent are shown read-only (D-16, D-20).
@@ -1521,7 +1523,7 @@ export function AutomationEditorSheet({
                           className={TOUCH}
                         />
                         <SelectContent>
-                          {bots.map((b) => (
+                          {offered.map((b) => (
                             <SelectItem
                               key={b.id}
                               value={b.id}

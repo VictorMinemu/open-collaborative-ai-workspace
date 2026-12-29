@@ -2206,7 +2206,12 @@ export async function turnPolicy(
   // ADR-0157: a watch reads what strangers write (mail, tickets) with nobody there, so its turn cannot act: whatever a
   // message says, there is no tool to answer it, send, save or open anything. It speaks only through its report.
   if (p.watchRun) {
-    const kept = computed.tools.filter((name) => WATCH_TOOLS.has(name) || computed.readTools.has(name));
+    // A tool that must ask first has nobody to ask: it is left out, and the watch says it cannot read that service.
+    const kept = computed.tools.filter(
+      (name) =>
+        (WATCH_TOOLS.has(name) || computed.readTools.has(name)) &&
+        (computed.toolFlags[name]?.approval ?? "never") === "never",
+    );
     if (!kept.some((name) => computed.connectorTools.has(name)))
       for (const name of [BUILTIN_TOOLS.connectorList, BUILTIN_TOOLS.connectorCall]) {
         const at = kept.indexOf(name);

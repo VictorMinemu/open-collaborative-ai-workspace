@@ -51,6 +51,7 @@ import {
 import { and, asc, count, desc, eq, gte, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { HttpError } from "../../lib/errors";
+import { findAgent } from "../agent";
 import type { ApprovalService } from "../approval";
 import { currentTurnTools, effectiveDailyLimit, loadPolicy, readCapabilities } from "../bot-capabilities";
 import type { ConversationAccess } from "../chat";
@@ -159,6 +160,8 @@ export interface AutomationService {
   targetOptions(tx: Tx, actor: AutomationActor, agentId: string): Promise<AutomationTargetOptions>;
   preview(tx: Tx, input: SchedulePreviewRequest): Promise<SchedulePreviewResponse>;
   caps(tx: Tx): Promise<AutomationCaps>;
+  /** ADR-0157: the most runs a day a watch of this agent may plan: never more than the turns the agent has. */
+  watchRunsCap(tx: Tx, agentId: string, caps: AutomationCaps): Promise<number>;
   toDto(tx: Tx, row: AutomationRow, viewer: AutomationActor): Promise<Automation>;
   /** `toDto` for many rows in one batched read, in their order (07.24-18: the Scheduled page). */
   toDtos(tx: Tx, rows: readonly AutomationRow[], viewer: AutomationActor): Promise<Automation[]>;
@@ -211,6 +214,9 @@ const notAllowed = () => new HttpError(403, "not_allowed", "You can't create aut
 const notFound = () => new HttpError(404, "not_found", NOT_FOUND);
 const runsPerDayError = (max: number) =>
   new HttpError(400, "bad_request", `Use a whole number from 1 to ${max}`, { max });
+/** ADR-0157: more checks a day than the agent has turns. */
+const watchTooOften = (max: number) =>
+  new HttpError(400, "watch_too_often", `This agent can check at most ${max} times a day`, { max });
 const versionConflict = () =>
   new HttpError(409, "version", "This automation changed while you were editing. Reload it.");
 /** 07.23 (D-15): "A new chat each run" asked for off a personal agent's DM target (or `same` off any DM target). */
@@ -784,12 +790,26 @@ export function createAutomationService(
     };
   }
 
+  async function watchRunsCap(tx: Tx, agentId: string, caps: AutomationCaps): Promise<number> {
+    const agent = await findAgent(tx, agentId);
+    if (!agent) return caps.maxRunsPerDayCap;
+    const turns = effectiveDailyLimit(agent.scope, readCapabilities(agent), await loadPolicy(tx));
+    return Math.min(caps.maxRunsPerDayCap, turns);
+  }
+
   /** ADR-0157: a watch's next run and run limit, or the refusal of its settings. */
-  function watchColumns(s: AutomationSchedule | null, watch: AutomationWatch, caps: AutomationCaps) {
-    const plan = watchPlan(s, watch, caps.maxRunsPerDayCap);
+  async function watchColumns(
+    tx: Tx,
+    agentId: string,
+    s: AutomationSchedule | null,
+    watch: AutomationWatch,
+    caps: AutomationCaps,
+  ) {
+    const cap = await watchRunsCap(tx, agentId, caps);
+    const plan = watchPlan(s, watch, cap);
     if (plan === "watch_not_allowed") throw watchNotAllowed();
     if (plan === "watch_never_runs") throw watchNeverRuns();
-    if (plan === "runs_per_day") throw runsPerDayError(caps.maxRunsPerDayCap);
+    if (plan === "runs_per_day") throw watchTooOften(cap);
     return { nextRunAt: plan.next.toISOString(), maxRunsPerDay: plan.maxRunsPerDay };
   }
 
@@ -987,6 +1007,7 @@ export function createAutomationService(
     },
 
     caps: loadCaps,
+    watchRunsCap,
     announce,
     announceRun,
     ownCount,
@@ -1143,7 +1164,9 @@ export function createAutomationService(
         throw watchNotAllowed();
       if (watch && input.preapprovedTools?.length) throw watchNotAllowed();
       const watched =
-        watch && trigger.kind === "schedule" ? watchColumns(trigger.schedule, watch, caps) : null;
+        watch && trigger.kind === "schedule"
+          ? await watchColumns(tx, input.agentId, trigger.schedule, watch, caps)
+          : null;
       const model = await decideModel(tx, {
         agentId: input.agentId,
         model: input.model ?? null,
@@ -1414,7 +1437,9 @@ export function createAutomationService(
         throw watchNotAllowed();
       const watched =
         watch && (input.watch || trigger)
-          ? watchColumns(
+          ? await watchColumns(
+              tx,
+              agentId,
               trigger?.kind === "schedule" ? trigger.schedule : storedSchedule(before),
               watch,
               caps,

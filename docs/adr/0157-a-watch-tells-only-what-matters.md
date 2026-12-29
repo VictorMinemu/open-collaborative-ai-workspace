@@ -22,12 +22,14 @@ every morning, and whether projects and orders are on time. The parts existed an
 **A watch is an ordinary automation with `watch` settings**, not a second scheduler. It is a repeating schedule of a
 person's own agent, run as that person, with `alertsPerDay` (0 to 20, default 5), an optional `summaryAt` and optional
 `quiet` hours, all in the schedule's zone. OpenClaw's cron and heartbeat stay off. It uses the bot's own model and its
-daily limit. The run limit follows the schedule.
+daily limit. The run limit follows the schedule, and a watch that plans more checks a day than its agent has turns is
+refused. When the turns of the day run out the watch skips its checks, says so once and goes on the next day.
 
 **The model reports and the API decides.** A check ends with one `ocw_watch_report`: items with their id at the source, a
 title, why it matters and whether it is urgent, plus the services it could not read. The API drops what was already told
 (a keyed hash per item, 180 days), sends one message per check at most, and keeps for the summary what is minor, over the
-cap or in quiet hours. Without a summary, minor items are not told. An empty report ends the run in silence and is a
+cap or in quiet hours. Without a summary the agent is asked to report only what is worth an interruption, and all it
+reports is told: nothing else would ever carry it. An empty report ends the run in silence and is a
 success. A run without a report is a failure, never "nothing new": three pause the watch and its owner is told, at most
 once a day.
 
@@ -35,10 +37,11 @@ once a day.
 own model session and without the chat's history, so what one mail said never reaches the next check.
 
 **It only reads.** The turn is offered read tools of the owner's connected services and the report, nothing else. A tool
-without a read-only declaration is not offered, and the watch says which service it could not read. Any other post from
-that turn is refused by the API and dropped by the plugin.
+without a read-only declaration, or that a rule says must ask first, is not offered: nobody is there to be asked. Any other post from
+that turn is refused by the API and dropped by the plugin, and a message written while it looks waits for its own turn.
 
-**A missing or expired account is said once**, with how to fix it, until it works again. The other accounts go on.
+**A missing or expired account is said once**, with how to fix it, until a check where everything worked. The other accounts go on.
+Checks post no connect card. The first check after the repair looks from before the account was lost, up to seven days.
 
 **What it tells is outside content.** Its chat is marked as such from its first message, so a turn there never proposes
 new work. Two changes stay possible in that chat because they carry no text: pausing the watch, and its alerts, summary
@@ -55,6 +58,6 @@ words: a request in their own chat, on a turn that has read nothing from outside
 - What is told is as good as the model's judgement and the person's instructions. "Not interested in these" rewrites them.
 - An item told under one id is told again if its source changes the id.
 - A held item keeps its text in `automation_watch_items`, readable by its owner only, until it is told. Audit and notices
-  carry ids and counts.
+  carry ids and counts: "2 new alerts." and a link to the chat.
 - It speaks inside OCW, with the notices people already have. It does not send mail or messages elsewhere.
 - No new notice or card kind.

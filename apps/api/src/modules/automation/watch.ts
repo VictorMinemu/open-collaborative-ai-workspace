@@ -9,7 +9,7 @@ import {
   WATCH_LIMITS,
 } from "@ocw/contracts";
 import { agents, automationRuns, automations, automationWatchItems, messages, type Tx } from "@ocw/db";
-import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lt } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lt, min } from "drizzle-orm";
 import type { Core } from "../../core";
 import type { PlatformCardInput } from "../../lib/chat-agent-bridge";
 import { markRunAnswered } from "../agent-channel";
@@ -35,7 +35,6 @@ const DAY_MS = 86_400_000;
 const SINCE_MAX_MS = 7 * DAY_MS;
 /** Answered runs read back to find the last one of a kind: more than two days of the most frequent watch. */
 const RUNS_BACK = 600;
-const NOTICE_BODY_MAX = 500;
 /** The episode of an account that failed without the agent naming its service. */
 const UNNAMED_SERVICE = "\u0000connection";
 
@@ -132,9 +131,33 @@ export async function watchFacts(
   const last = answered.find(
     (r) => !summary || isSummaryRun(schedule, watch, instant(r.scheduledFor)),
   )?.createdAt;
-  const since = last
-    ? Math.max(new Date(last).getTime(), now.getTime() - SINCE_MAX_MS)
-    : now.getTime() - DAY_MS;
+  // While an account was down nobody read it: the first check after the repair goes back to before it failed.
+  const [down] = await tx
+    .select({ at: min(automationWatchItems.createdAt) })
+    .from(automationWatchItems)
+    .where(and(eq(automationWatchItems.automationId, a.id), eq(automationWatchItems.kind, "service")));
+  const [worked] = down?.at
+    ? await tx
+        .select({ createdAt: automationRuns.createdAt })
+        .from(automationRuns)
+        .where(
+          and(
+            eq(automationRuns.automationId, a.id),
+            eq(automationRuns.status, "answered"),
+            lt(automationRuns.createdAt, down.at),
+          ),
+        )
+        .orderBy(desc(automationRuns.createdAt))
+        .limit(1)
+    : [];
+  const day = now.getTime() - DAY_MS;
+  const looked = last ? new Date(last).getTime() : day;
+  const beforeDown = !down?.at
+    ? looked
+    : worked
+      ? new Date(worked.createdAt).getTime()
+      : new Date(down.at).getTime() - DAY_MS;
+  const since = Math.max(Math.min(looked, beforeDown), now.getTime() - SINCE_MAX_MS);
   return {
     kind: summary ? "summary" : "check",
     since: new Date(since).toISOString(),
@@ -184,16 +207,15 @@ export function watchMessage(summary: string | null, lines: readonly Line[]): st
   return [summary ? inert(summary) : "", list].filter((s) => s !== "").join("\n\n");
 }
 
-/** The notice: the same words, as much as fits on whole lines. */
-export function watchNotice(summary: string | null, lines: readonly Line[]): string {
-  const all = [...(summary ? [summary] : []), ...lines.map((l) => `${l.title}: ${l.reason}`)];
-  let out = "";
-  for (const line of all) {
-    const next = out ? `${out}\n${line}` : line;
-    if (next.length > NOTICE_BODY_MAX) break;
-    out = next;
-  }
-  return out || `${(all[0] ?? "").slice(0, NOTICE_BODY_MAX - 1)}…`;
+/** The notice: counts only. What the mail said stays in the private chat it opens. */
+export function watchNotice(n: { summary: boolean; items: number; services: number }): string {
+  const count = (k: number, one: string, many: string) => (k === 0 ? "" : k === 1 ? one : `${k} ${many}`);
+  return [
+    n.summary ? "Your summary is ready." : count(n.items, "1 new alert.", "new alerts."),
+    count(n.services, "1 service needs you to connect it again.", "services need you to connect them again."),
+  ]
+    .filter((x) => x !== "")
+    .join(" ");
 }
 
 export function createAutomationWatches(core: Core): AutomationWatches {
@@ -316,7 +338,7 @@ export function createAutomationWatches(core: Core): AutomationWatches {
           agentId: a.agentId,
           sourceRef: { type: "automation_run", id: run.id },
           title: composeNoticeTitle("agent.notice", { agent: agent?.name ?? "Your agent" }),
-          body: watchNotice(overview, said),
+          body: watchNotice({ summary, items: lines.length, services: services.length }),
           link: { kind: "conversation", conversationId: turn.conversationId },
           dedupeKey: `watch:${run.id}`,
         });
@@ -362,36 +384,39 @@ export function createAutomationWatches(core: Core): AutomationWatches {
       });
       return out;
 
-      /** The services to tell about: each once from when it stops working until it works again. */
+      /**
+       * The services to tell about: each once, from when it stops working until a check where everything worked. Closing
+       * them together keeps a service the agent names in two ways from being told on every check.
+       */
       async function episode(): Promise<Line[]> {
         if (!a || !run) return [];
         const blocked = BackgroundFailureCause.safeParse(run.reason).success;
         const named = new Map(report.unavailable.map((u) => [hash(u.service.toLowerCase()), u]));
-        const unnamed = hash(UNNAMED_SERVICE);
-        const open = await tx
-          .select({ id: automationWatchItems.id, keyHash: automationWatchItems.keyHash })
-          .from(automationWatchItems)
-          .where(mine("service"));
-        const openKeys = new Set(open.map((r) => r.keyHash));
-        const silent = blocked && named.size === 0;
-        const keep = (key: string) => named.has(key) || (silent && openKeys.has(key));
-        const over = open.filter((r) => !keep(r.keyHash)).map((r) => r.id);
-        if (over.length > 0)
-          await tx.delete(automationWatchItems).where(inArray(automationWatchItems.id, over));
+        if (named.size === 0 && !blocked) {
+          await tx.delete(automationWatchItems).where(mine("service"));
+          return [];
+        }
+        const open = new Set(
+          (
+            await tx
+              .select({ keyHash: automationWatchItems.keyHash })
+              .from(automationWatchItems)
+              .where(mine("service"))
+          ).map((r) => r.keyHash),
+        );
+        // `createdAt` is this run's: the first check after the repair looks from the one before it (`watchFacts`).
+        const lose = (key: string) => ({ ...row("service", key), ...toldNow, createdAt: run.createdAt });
         // An account failed and the agent did not say which: the platform's own notice opens the way to repair it.
-        if (silent && open.length === 0) {
-          await tx.insert(automationWatchItems).values({ ...row("service", unnamed), ...toldNow });
+        if (named.size === 0 && open.size === 0) {
+          await tx.insert(automationWatchItems).values(lose(hash(UNNAMED_SERVICE)));
           await writeAutomationNotice(tx, core, a, {
             kind: "automation.run_failed",
             dedupeKey: `automation:${a.id}:service:${localDate(now, a.timeZone ?? "UTC")}`,
             runId: run.id,
           });
         }
-        const lost = [...named].filter(([key]) => !openKeys.has(key));
-        if (lost.length > 0)
-          await tx
-            .insert(automationWatchItems)
-            .values(lost.map(([key]) => ({ ...row("service", key), ...toldNow })));
+        const lost = [...named].filter(([key]) => !open.has(key));
+        if (lost.length > 0) await tx.insert(automationWatchItems).values(lost.map(([key]) => lose(key)));
         return lost.map(([, u]) => ({ title: u.service, reason: u.fix }));
       }
     },

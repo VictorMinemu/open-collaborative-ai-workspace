@@ -171,6 +171,8 @@ export const proposalSentences = {
     `${person} isn't allowed to create automations. Tell them an admin can change that.`,
   unavailable: (person: string, bot: string) =>
     `${person} can't use ${bot} for automations. Tell them to pick another bot in Bots › Automations.`,
+  watchTooOften: (max: number) =>
+    `You have ${max} turns a day at most and every check uses one. Propose it less often, or in fewer hours.`,
   runsPerDay: (person: string, max: number) =>
     `This workspace allows at most ${max} runs a day. Ask ${person} whether ${max} or fewer is enough.`,
 } as const;
@@ -894,11 +896,11 @@ async function proposeAutomation(
   }
   // ADR-0157: how often a watch runs follows from its schedule and settings, never from a limit the model names.
   const watch = input.watch ?? null;
-  const plan = watch ? watchPlan(reminder ? null : schedule, watch, caps.maxRunsPerDayCap) : null;
+  const checksCap = watch ? await service.watchRunsCap(tx, turn.agentId, caps) : caps.maxRunsPerDayCap;
+  const plan = watch ? watchPlan(reminder ? null : schedule, watch, checksCap) : null;
   if (plan === "watch_not_allowed") return refuse(plan, proposalSentences.watchNotAllowed(person));
   if (plan === "watch_never_runs") return refuse(plan, proposalSentences.watchNeverRuns(person));
-  if (plan === "runs_per_day")
-    return refuse(plan, proposalSentences.runsPerDay(person, caps.maxRunsPerDayCap));
+  if (plan === "runs_per_day") return refuse(plan, proposalSentences.watchTooOften(checksCap));
   // 07.24 (D-22): a one-off is one run of its own automation.
   const maxRunsPerDay =
     timing.scheduleKind === "once"

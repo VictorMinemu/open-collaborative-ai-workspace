@@ -403,7 +403,11 @@ export function registerManagement(deps: Deps): ManageAutomation {
       if (row.watch && (input.watch || s)) {
         const watch = input.watch ? applyWatchChange(row.watch, input.watch) : row.watch;
         if (!watch) return invalid("watch_never_runs");
-        const plan = watchPlan(s ?? storedSchedule(row), watch, caps.maxRunsPerDayCap);
+        const plan = watchPlan(
+          s ?? storedSchedule(row),
+          watch,
+          await deps.service.watchRunsCap(tx, row.agentId, caps),
+        );
         if (typeof plan === "string") return invalid(plan);
       }
     }

@@ -429,7 +429,7 @@ async function settleRun(
       dedupeKey: failedKey(a, run.id, now),
       runId: run.id,
     });
-  } else if (result.reason === "runs_per_day") {
+  } else if (result.reason === "runs_per_day" || (a.watch && result.reason === "agent_daily_limit")) {
     await writeAutomationNotice(tx, core, a, {
       kind: "automation.budget_hit",
       dedupeKey: `automation:${a.id}:budget:${localDate(now, a.timeZone ?? "UTC")}`,
@@ -652,6 +652,9 @@ export function agentTurnAction(core: Core, deps: AutomationSeamDeps): ActionKin
           escalation: await escalationFor(tx, { core, perms: deps.perms }, a),
         },
       );
+      // ADR-0157: a watch out of turns for today goes on tomorrow. It is not broken, so it neither fails nor pauses.
+      if (!out.delivered && watch && out.reason === "agent_daily_limit")
+        return { status: "skipped", reason: out.reason };
       if (!out.delivered)
         return { status: "failed", reason: out.reason, anchorMessageId: anchor.anchorMessageId };
       return { status: "delivered", anchorMessageId: anchor.anchorMessageId };
