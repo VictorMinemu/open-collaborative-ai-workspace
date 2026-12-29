@@ -53,7 +53,7 @@ to bound.
 - A yes or a no in the chat counts only when one request can be meant: its card was there before the person wrote, and
   since then the same sender had no other one open, sent or answered nothing and took nothing back. A bare "yes, do it"
   answers whatever was said last, so nobody else, their own agent included, may have written in that chat after the
-  card; "tell Nacho yes" says whom it is for. Otherwise the person uses the card, and an answer waits there for Send.
+  card; "tell Nacho yes" says by name whom it is for, "tell them yes" does not. Otherwise the person uses the card, and an answer waits there for Send.
 - One plain sentence is letters, figures and the marks a figure needs, on one line. Anything else may separate two
   things, so it becomes a draft.
 - The organization's bot policy has a maximum, `personMessages`: `always`, `ask`, `notify` or `off`. The effective
