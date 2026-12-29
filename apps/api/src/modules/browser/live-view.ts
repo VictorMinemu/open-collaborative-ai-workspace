@@ -8,6 +8,7 @@ import {
   decodeFrameHeader,
   FRAME_HEADER_BYTES,
   FRAME_TYPES,
+  INSTALLED_WORKSPACE_ORIGIN,
   LiveClientFrame,
   type LiveInputFrame,
   type LiveServerFrame,
@@ -31,16 +32,21 @@ import {
   announce,
   auditEnded,
   clearExpired,
+  connectionLost,
+  detach,
   keep,
   LEASE_CHANNEL,
+  LEASE_RENEW_MS,
   type LeaseEndReason,
   leaseLive,
   markInput,
   parseAnnouncement,
+  RESUME_GRACE_MS,
   release,
-  TAKEOVER_MS,
-  TAKEOVER_WARN_MS,
+  resume,
   take,
+  VIEW_IDLE_MS,
+  VIEW_WARN_MS,
 } from "./takeover";
 
 /**
@@ -69,14 +75,27 @@ import {
  * the context row (the bot's close, a crash, holds, activity, a loaded session) and the per-socket session recheck each
  * re-decide; a viewer that lost access gets `no_permission` (or `ended`) and no frame after.
  *
+ * Staying connected (ADR-0153): while the holder's socket is connected, control ends only after an hour without input,
+ * warned five minutes before; a holder whose connection dropped keeps the lease for the grace (the page private, the bot
+ * waiting) and comes back to it with the lease's own key, on this instance or another one. A holder who leaves on
+ * purpose, or does not come back, ends it as ADR-0029 says. A socket that stopped answering pings is a dropped one.
+ *
  * Nothing here is persisted or logged except ids and error names: frames, input frames and typed text never reach a
  * log line, a span, the audit, a stream event or Redis (P-10; Semgrep `ocw.live-input-logging`).
  */
 
 const SMALL = { width: BROWSER_LIMITS.frameWidth, height: BROWSER_LIMITS.frameHeight };
 const EXPANDED = { width: BROWSER_LIMITS.expandedWidth, height: BROWSER_LIMITS.expandedHeight };
-/** The controller's lease is written again after this much input, so the bot's view of it stays fresh. */
+/** The holder's screen learns their new idle deadline at most this often while they send input. */
 const KEEP_EVERY_MS = 30_000;
+/** Pings (one per heartbeat) a socket may leave unanswered before it counts as dropped. */
+const MISSED_PINGS_MAX = 3;
+/** The row outlives the grace by this much, so this instance ends the lease and the shared sweep is only the backstop. */
+const GRACE_MARGIN_MS = 5_000;
+/** Frames on their way to one viewer that confirms them (ADR-0153). */
+const FRAMES_IN_FLIGHT = 2;
+/** A frame that needs longer than this on the link (a frame's turn at `controlFps`) travels alone. */
+const SLOW_FRAME_MS = 1000 / BROWSER_LIMITS.controlFps;
 /** Input events queued per page at most (a stalled sandboxd drops the newest instead of growing). */
 const INPUT_QUEUE_MAX = 256;
 const INPUT_BATCH_MAX = 64;
@@ -90,6 +109,26 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
  */
 const entersSomething = (e: LiveInputFrame) =>
   !(e.type === "wheel" || (e.type === "mouse" && e.event === "move"));
+
+const WHEEL_MAX = 10_000;
+
+/**
+ * Queues one input event (ADR-0153). A pointer position that nobody consumed yet is replaced by the newer one, and a
+ * scroll at the same place adds up, so a slow page never works through a trail of old moves before a click.
+ */
+export function coalesceInput(queue: LiveInputFrame[], event: LiveInputFrame): void {
+  const last = queue.at(-1);
+  if (last?.type === "mouse" && last.event === "move" && event.type === "mouse" && event.event === "move") {
+    queue[queue.length - 1] = event;
+    return;
+  }
+  if (last?.type === "wheel" && event.type === "wheel" && last.x === event.x && last.y === event.y) {
+    const bound = (v: number) => Math.max(-WHEEL_MAX, Math.min(WHEEL_MAX, v));
+    queue[queue.length - 1] = { ...event, dx: bound(last.dx + event.dx), dy: bound(last.dy + event.dy) };
+    return;
+  }
+  queue.push(event);
+}
 
 /** Close codes of the live-view socket (4xxx: application). */
 export const LIVE_CLOSE = { ended: 1000, noPermission: 4403, sessionExpired: 4401 } as const;
@@ -117,9 +156,14 @@ export interface LiveViewDeps {
   sweepMs?: number;
   /**
    * 07.8-22: every viewer gets its current state again this often (default 10 s; `heartbeat()` is also callable), so a
-   * client tells a dead socket (no message for 20 s) from a quiet page (a static page sends no frame).
+   * client tells a dead socket (no message for 20 s) from a quiet page (a static page sends no frame). ADR-0153: and a
+   * ping, so this side tells a dead client from a quiet one.
    */
   heartbeatMs?: number;
+  /** ADR-0153: how long a holder whose connection dropped may come back (default `RESUME_GRACE_MS`). */
+  graceMs?: number;
+  /** ADR-0153: this API is shutting down, so the sockets it closes are dropped connections. */
+  stopping?(): boolean;
 }
 
 /**
@@ -130,10 +174,20 @@ export interface LiveViewDeps {
  * Proof pipeline 55 (F-5, U-2): the privacy gate (`allowed`) is asked again at the moment a frame is handed to the
  * socket, not only when it was offered: a frame that waited behind a slow write while the page turned private is
  * dropped, never written.
+ *
+ * ADR-0153: a viewer that confirms frames (`ack`) has at most two on their way. A socket's write completes when the
+ * operating system took it, long before a slow link delivered it, so without this the person controls a page they see
+ * seconds late. When the link itself is what a frame waits for, only one travels: the next one is then the newest.
  */
 export class FrameSlot<Frame extends object = Uint8Array> {
   private pending: Frame | null = null;
   private writing = false;
+  private acking = false;
+  private unconfirmed = 0;
+  private limit = FRAMES_IN_FLIGHT;
+  private readonly writtenAt: number[] = [];
+  private lastAck = 0;
+  private roundTrip = Number.POSITIVE_INFINITY;
   sent = 0;
   dropped = 0;
   maxBuffered = 0;
@@ -145,7 +199,12 @@ export class FrameSlot<Frame extends object = Uint8Array> {
       allowed?(): boolean;
       write(frame: Frame, done: (sent?: boolean) => void): void;
     },
+    private readonly now: () => number = () => performance.now(),
   ) {}
+  /** The viewer answered a ping after `ms`: the shortest answer is the link's own delay, with no frame in the way. */
+  answered(ms: number): void {
+    this.roundTrip = Math.min(this.roundTrip, ms);
+  }
   offer(frame: Frame): void {
     if (this.pending) this.dropped++;
     this.pending = frame;
@@ -155,8 +214,27 @@ export class FrameSlot<Frame extends object = Uint8Array> {
     if (this.pending) this.dropped++;
     this.pending = null;
   }
+  /** The viewer got one frame. The first one turns the limit on; a client that never confirms keeps the plain slot. */
+  ack(): void {
+    this.acking = true;
+    this.unconfirmed = Math.max(0, this.unconfirmed - 1);
+    this.measure();
+    this.pump();
+  }
+  /** How long the confirmed frame needed on the link: since it was written, or since the link was done with the last. */
+  private measure(): void {
+    const written = this.writtenAt.shift();
+    if (written === undefined) return;
+    const now = this.now();
+    const queued = this.lastAck > written;
+    const took = now - (queued ? this.lastAck : written) - (queued ? 0 : this.roundTrip);
+    this.lastAck = now;
+    // Nothing known of the link's delay yet: a frame that travelled alone says nothing.
+    if (Number.isFinite(took)) this.limit = took > SLOW_FRAME_MS ? 1 : FRAMES_IN_FLIGHT;
+  }
   private pump(): void {
     if (this.writing || !this.pending || !this.sink.open()) return;
+    if (this.acking && this.unconfirmed >= this.limit) return;
     if (this.sink.allowed && !this.sink.allowed()) {
       this.clear();
       return;
@@ -164,11 +242,17 @@ export class FrameSlot<Frame extends object = Uint8Array> {
     const frame = this.pending;
     this.pending = null;
     this.writing = true;
+    this.unconfirmed++;
+    if (this.acking) this.writtenAt.push(this.now());
     this.maxBuffered = Math.max(this.maxBuffered, this.sink.bufferedAmount);
     this.sink.write(frame, (sent = true) => {
       this.writing = false;
       if (sent) this.sent++;
-      else this.dropped++;
+      else {
+        this.dropped++;
+        this.unconfirmed = Math.max(0, this.unconfirmed - 1);
+        if (this.acking) this.writtenAt.pop();
+      }
       this.pump();
     });
   }
@@ -207,6 +291,9 @@ interface Viewer {
   deciding: boolean;
   again: boolean;
   recheck: NodeJS.Timeout | null;
+  /** Pings sent since the last answer, and when the last one went out. */
+  missedPings: number;
+  pingedAt: number;
 }
 
 interface ContextView {
@@ -221,10 +308,21 @@ interface ContextView {
 }
 
 interface LocalLease {
+  /** The row's `lease_id`: the holder's key to come back with, and what every write of this lease names. */
+  id: string;
+  /** The holder's client asked for the key: a dropped connection leaves the lease waiting for them. */
+  resumable: boolean;
+  /** The holder's connection dropped: ends the lease when nobody came back. */
+  grace: NodeJS.Timeout | null;
   privateId: string | null;
   generation: string | null;
   viewer: Viewer;
+  /** When control ends without input (while a private operation runs: that operation's own deadline). */
   expiresAtMs: number;
+  /** The row's expiry was last written then. */
+  renewedAtMs: number;
+  /** A read of the row numbered at most this one started before the lease was set here, so it may not show it. */
+  readsBefore: number;
   lastKeepMs: number;
   warned: boolean;
   /**
@@ -247,6 +345,8 @@ interface Watched {
   poll: NodeJS.Timeout;
   refreshing: boolean;
   refreshAgain: boolean;
+  /** Reads of the row started so far. */
+  reads: number;
   lease: LocalLease | null;
   applied: string | null;
   inputs: LiveInputFrame[];
@@ -270,7 +370,7 @@ export interface PrivateTab {
 }
 export interface LiveViewHub {
   privateTab(auth: AuthContext, ctxId: string, leaseId: string): PrivateTab | null;
-  /** Ends idle leases (10 minutes without input) and warns their controller at 9 minutes. */
+  /** Ends idle leases (an hour without input), warns their controller five minutes before, renews the others. */
   sweep(nowMs?: number): Promise<void>;
   /** Sends every open viewer its current state frame again (the client's liveness signal). */
   heartbeat(): void;
@@ -286,6 +386,7 @@ export function registerLiveView(app: App, deps: LiveViewDeps): LiveViewHub {
   const log = core.log;
   const pollMs = deps.pollMs ?? 1_000;
   const recheckMs = deps.sessionRecheckMs ?? SESSION_RECHECK_MS;
+  const graceMs = deps.graceMs ?? RESUME_GRACE_MS;
   const watched = new Map<string, Watched>();
   const phraseOf = (step: StoredStep) => {
     const parsed = ActivityStep.safeParse(step);
@@ -302,6 +403,7 @@ export function registerLiveView(app: App, deps: LiveViewDeps): LiveViewHub {
         for (const w of watched.values()) {
           for (const v of w.viewers) {
             if (e.sessionIds?.includes(v.auth.sessionId) || (e.userId && e.userId === v.auth.userId)) {
+              v.closed = true;
               v.socket.close(LIVE_CLOSE.sessionExpired, "session revoked");
             }
           }
@@ -467,7 +569,13 @@ export function registerLiveView(app: App, deps: LiveViewDeps): LiveViewHub {
     void (async () => {
       try {
         const before = w.view;
+        const n = ++w.reads;
         const { view, ended } = await readView(w);
+        if (!ended && w.lease && n <= w.lease.readsBefore) {
+          // Started before the lease was taken here, so it may not show it: read again.
+          w.refreshAgain = true;
+          return;
+        }
         w.view = view;
         // A loaded session changes who may watch (U-2): every viewer is decided again, and one whose answer predates
         // the row's session fact (its decision raced this read) too. Until each new answer lands, `stateOf` holds that
@@ -502,11 +610,17 @@ export function registerLiveView(app: App, deps: LiveViewDeps): LiveViewHub {
       .catch(() => {});
   }
 
-  /** The local lease must match the row: another holder (or none) in the row drops it here. */
+  /** The local lease must match the row: another lease (or none) in the row drops it here. */
   function reconcileLease(w: Watched) {
     const row = w.view?.row;
     if (!w.lease) return;
-    if (!row || row.closedAt !== null || row.controllerUserId !== w.lease.viewer.auth.userId) w.lease = null;
+    if (
+      !row ||
+      row.closedAt !== null ||
+      row.controllerUserId !== w.lease.viewer.auth.userId ||
+      row.leaseId !== w.lease.id
+    )
+      w.lease = null;
   }
 
   // ---------------------------------------------------------------- deciding one viewer (the resolver)
@@ -677,6 +791,7 @@ export function registerLiveView(app: App, deps: LiveViewDeps): LiveViewHub {
           state: "private",
           privateReason: "takeover",
           controller: row.controllerUserId === v.auth.userId ? "other_device" : "other",
+          ...(waitsFor(v) ? { resumable: true as const } : {}),
           ...(view.controllerName ? { memberName: view.controllerName.slice(0, 200) } : {}),
         },
         frames: false,
@@ -705,6 +820,12 @@ export function registerLiveView(app: App, deps: LiveViewDeps): LiveViewHub {
       frames: true,
       close: null,
     };
+  }
+
+  /** ADR-0153: the lease whose holder's connection dropped, when `v` is that same person. */
+  function waitsFor(v: Viewer): LocalLease | null {
+    const l = v.watched.lease;
+    return l?.grace && !l.ending && !l.generation && l.viewer.auth.userId === v.auth.userId ? l : null;
   }
 
   function sendJson(v: Viewer, frame: LiveServerFrame): void {
@@ -940,10 +1061,96 @@ export function registerLiveView(app: App, deps: LiveViewDeps): LiveViewHub {
     await takeoverIn(w, false).catch(() => {});
   }
 
-  async function onTake(v: Viewer, privateVersion?: 1): Promise<void> {
+  const leaseFrame = (l: LocalLease): LiveServerFrame => ({
+    type: "lease",
+    expiresAt: new Date(l.expiresAtMs).toISOString(),
+  });
+  /** The answer to a take: also the holder's private id and key, which no other frame repeats. */
+  const takenFrame = (l: LocalLease): LiveServerFrame => ({
+    ...(leaseFrame(l) as Extract<LiveServerFrame, { type: "lease" }>),
+    ...(l.privateId ? { privateId: l.privateId } : {}),
+    ...(l.resumable ? { resume: l.id } : {}),
+  });
+
+  function newLease(v: Viewer, id: string, o: { privateVersion?: 1; resumable: boolean; input: boolean }) {
+    const now = Date.now();
+    const lease: LocalLease = {
+      id,
+      resumable: o.resumable,
+      grace: null,
+      privateId: o.privateVersion === 1 ? randomUUID() : null,
+      generation: null,
+      viewer: v,
+      expiresAtMs: now + VIEW_IDLE_MS,
+      renewedAtMs: now,
+      readsBefore: v.watched.reads,
+      lastKeepMs: now,
+      warned: false,
+      ending: false,
+      inputMarked: o.input,
+    };
+    return lease;
+  }
+
+  /**
+   * ADR-0153: the holder is back after a dropped connection. The row decides (the same person, the same lease, still
+   * live), so it works on any instance and after a restart. The page never stopped being theirs: nothing is taken, the
+   * bot was not resumed, and what they typed is still in it.
+   */
+  async function onResume(
+    v: Viewer,
+    id: string,
+    o: { privateVersion?: 1; resumable: boolean },
+  ): Promise<void> {
+    const w = v.watched;
+    const { auth } = v;
+    const refuse = () => {
+      sendJson(v, { type: "refused", op: "take", reason: "expired" });
+      refresh(w);
+    };
+    const mine = () => (w.lease?.id === id && !w.lease.ending && !w.lease.generation ? w.lease : null);
+    if (w.lease?.id === id && !mine()) return refuse();
+    const back = await core.db.withTenant(
+      { organizationId: auth.organizationId, userId: auth.userId, sessionId: auth.sessionId },
+      (tx) => resume(tx, { contextId: w.contextId, userId: auth.userId, leaseId: id }),
+    );
+    if ("refused" in back || v.closed) return refuse();
+    const local = mine();
+    if (local) {
+      const before = local.viewer;
+      if (local.grace) clearTimeout(local.grace);
+      local.grace = null;
+      local.viewer = v;
+      local.resumable = o.resumable;
+      local.renewedAtMs = Date.now();
+      local.privateId = o.privateVersion === 1 ? randomUUID() : null;
+      v.mode = before.mode;
+      v.phone = before.phone;
+      // The old socket may not know yet that it is dead.
+      if (before !== v && !before.closed) {
+        before.slot.clear();
+        before.socket.terminate();
+      }
+    } else {
+      w.lease = newLease(v, id, { ...o, input: back.input });
+      try {
+        // The page kept its takeover; this only finds out whether it is still there.
+        await takeoverIn(w, true);
+      } catch (err) {
+        if (err instanceof SandboxdRefusedError && err.code === "no_context") w.lost = "crashed";
+      }
+    }
+    const lease = w.lease;
+    if (lease?.viewer !== v || lease.ending || v.closed) return;
+    sendJson(v, takenFrame(lease));
+    await announce(core.bus, w.orgId, w.contextId);
+    refresh(w);
+  }
+
+  async function onTake(v: Viewer, asked: { privateVersion?: 1; resume?: string | null }): Promise<void> {
     const w = v.watched;
     if (w.lease?.viewer === v && !w.lease.ending) {
-      sendJson(v, { type: "lease", expiresAt: new Date(w.lease.expiresAtMs).toISOString() });
+      sendJson(v, takenFrame(w.lease));
       return;
     }
     const d = await decide(v);
@@ -953,6 +1160,13 @@ export function registerLiveView(app: App, deps: LiveViewDeps): LiveViewHub {
       pushState(v);
       return;
     }
+    // Back with the key, or the same person without it while the page still waits for them (a reloaded page, a phone).
+    const id = asked.resume ?? waitsFor(v)?.id;
+    if (id)
+      return onResume(v, id, {
+        privateVersion: asked.privateVersion,
+        resumable: asked.resume !== undefined,
+      });
     const { auth } = v;
     const taken = await core.db.withTenant(
       { organizationId: auth.organizationId, userId: auth.userId, sessionId: auth.sessionId },
@@ -963,17 +1177,11 @@ export function registerLiveView(app: App, deps: LiveViewDeps): LiveViewHub {
       refresh(w);
       return;
     }
-    const now = Date.now();
-    w.lease = {
-      privateId: privateVersion === 1 ? randomUUID() : null,
-      generation: null,
-      viewer: v,
-      expiresAtMs: Date.parse(taken.lease.expiresAt),
-      lastKeepMs: now,
-      warned: false,
-      ending: false,
-      inputMarked: false,
-    };
+    w.lease = newLease(v, taken.lease.leaseId, {
+      privateVersion: asked.privateVersion,
+      resumable: asked.resume !== undefined,
+      input: false,
+    });
     try {
       await takeoverIn(w, true);
     } catch (err) {
@@ -999,11 +1207,7 @@ export function registerLiveView(app: App, deps: LiveViewDeps): LiveViewHub {
       log.warn({ contextId: w.contextId, error: name(err) }, "sign-in baseline failed"),
     );
     if (w.lease?.viewer !== v || w.lease.ending || v.closed) return;
-    sendJson(v, {
-      type: "lease",
-      expiresAt: taken.lease.expiresAt,
-      ...(w.lease.privateId ? { privateId: w.lease.privateId } : {}),
-    });
+    sendJson(v, takenFrame(w.lease));
     await announce(core.bus, w.orgId, w.contextId);
     refresh(w);
   }
@@ -1022,6 +1226,7 @@ export function registerLiveView(app: App, deps: LiveViewDeps): LiveViewHub {
     const lease = w.lease;
     if (!lease || lease.ending) return;
     lease.ending = true;
+    if (lease.grace) clearTimeout(lease.grace);
     w.inputs = [];
     const { auth } = lease.viewer;
     const tenant = { organizationId: auth.organizationId, userId: auth.userId };
@@ -1030,7 +1235,12 @@ export function registerLiveView(app: App, deps: LiveViewDeps): LiveViewHub {
     // that ends it (`release`); `closed` is that page, closed in sandboxd once it committed.
     let closed: BrowserContextRecord | null = null;
     const end = async (tx: Tx) => {
-      const ended = await release(tx, core, { contextId: w.contextId, userId: auth.userId, reason });
+      const ended = await release(tx, core, {
+        contextId: w.contextId,
+        userId: auth.userId,
+        leaseId: lease.id,
+        reason,
+      });
       closed = ended?.closed ?? null;
       return ended;
     };
@@ -1048,6 +1258,7 @@ export function registerLiveView(app: App, deps: LiveViewDeps): LiveViewHub {
       if (closed) await afterEnded(w, closed);
       await announce(core.bus, w.orgId, w.contextId);
       refresh(w);
+      await dropIfUnused(w);
       return;
     }
     await takeoverOff(w);
@@ -1076,26 +1287,76 @@ export function registerLiveView(app: App, deps: LiveViewDeps): LiveViewHub {
     if (closed) await afterEnded(w, closed);
     await announce(core.bus, w.orgId, w.contextId);
     refresh(w);
+    await dropIfUnused(w);
   }
 
-  async function onKeep(v: Viewer, nowMs = Date.now()): Promise<void> {
-    const w = v.watched;
-    const lease = w.lease;
+  /**
+   * ADR-0153: the holder's connection dropped. Their lease waits for them: the page stays private and the bot paused,
+   * no longer than the grace, whatever happens to this instance (the row says so too).
+   */
+  async function onLost(w: Watched, lease: LocalLease): Promise<void> {
+    const { auth } = lease.viewer;
+    lease.grace = setTimeout(() => void onGraceOver(w, lease), graceMs);
+    lease.grace.unref();
+    for (const viewer of w.viewers) pushState(viewer);
+    await core.db
+      .withTenant({ organizationId: auth.organizationId, userId: auth.userId }, (tx) =>
+        detach(tx, {
+          contextId: w.contextId,
+          userId: auth.userId,
+          leaseId: lease.id,
+          forMs: graceMs + GRACE_MARGIN_MS,
+        }),
+      )
+      .catch((err: unknown) =>
+        log.warn({ contextId: w.contextId, error: name(err) }, "live view lease grace not recorded"),
+      );
+  }
+
+  /** Nobody came back in time: the lease ends as abandoned, unless the holder came back through another instance. */
+  async function onGraceOver(w: Watched, lease: LocalLease): Promise<void> {
+    lease.grace = null;
+    if (w.lease === lease && !lease.ending) {
+      const { auth } = lease.viewer;
+      const elsewhere = await core.db
+        .withTenant({ organizationId: auth.organizationId, userId: null }, async (tx) => {
+          const row = await contextById(tx, w.contextId);
+          // Written well ahead again: the holder is on another instance now, which renews it.
+          return row?.leaseId === lease.id && Date.parse(String(row.leaseExpiresAt)) > Date.now() + 60_000;
+        })
+        .catch(() => false);
+      if (w.lease === lease && !lease.ending && lease.grace === null && lease.viewer.closed) {
+        if (elsewhere) w.lease = null;
+        else await endLease(w, "closed");
+      }
+    }
+    await dropIfUnused(w);
+  }
+
+  /** The holder is active: control ends an hour from now. */
+  async function onKeep(v: Viewer): Promise<void> {
+    const lease = v.watched.lease;
     if (!lease || lease.viewer !== v || lease.ending || lease.generation) return;
-    const { auth } = v;
+    active(lease);
+    await renew(v.watched, lease);
+  }
+
+  function active(lease: LocalLease, now = Date.now()): void {
+    lease.expiresAtMs = now + VIEW_IDLE_MS;
+    lease.lastKeepMs = now;
+    lease.warned = false;
+    sendJson(lease.viewer, leaseFrame(lease));
+  }
+
+  /** Writes the row's expiry 10 minutes ahead again; a row that is no longer this lease's is read again. */
+  async function renew(w: Watched, lease: LocalLease): Promise<void> {
+    const { auth } = lease.viewer;
+    lease.renewedAtMs = Date.now();
     const kept = await core.db.withTenant(
       { organizationId: auth.organizationId, userId: auth.userId },
-      (tx) => keep(tx, { contextId: w.contextId, userId: auth.userId, nowMs }),
+      (tx) => keep(tx, { contextId: w.contextId, userId: auth.userId, leaseId: lease.id }),
     );
-    if (!kept) {
-      w.lease = null;
-      refresh(w);
-      return;
-    }
-    lease.expiresAtMs = Date.parse(kept.expiresAt);
-    lease.lastKeepMs = nowMs;
-    lease.warned = false;
-    sendJson(v, { type: "lease", expiresAt: kept.expiresAt });
+    if (!kept) refresh(w);
   }
 
   /** Input from the controller's socket only: queued and forwarded in order; anyone else's is ignored. */
@@ -1105,12 +1366,10 @@ export function registerLiveView(app: App, deps: LiveViewDeps): LiveViewHub {
     if (!lease || lease.viewer !== v || lease.ending || lease.generation || !w.view || !leaseLive(w.view.row))
       return;
     if (w.inputs.length >= INPUT_QUEUE_MAX) return;
-    w.inputs.push(event);
+    coalesceInput(w.inputs, event);
     const now = Date.now();
-    if (now - lease.lastKeepMs >= KEEP_EVERY_MS) {
-      lease.lastKeepMs = now;
-      void onKeep(v, now).catch(() => {});
-    }
+    lease.expiresAtMs = now + VIEW_IDLE_MS;
+    if (lease.warned || now - lease.lastKeepMs >= KEEP_EVERY_MS) active(lease, now);
     void flushInputs(w);
   }
 
@@ -1128,7 +1387,7 @@ export function registerLiveView(app: App, deps: LiveViewDeps): LiveViewHub {
           const { auth } = lease.viewer;
           const marked = await core.db
             .withTenant({ organizationId: auth.organizationId, userId: auth.userId }, (tx) =>
-              markInput(tx, { contextId: w.contextId, userId: auth.userId }),
+              markInput(tx, { contextId: w.contextId, userId: auth.userId, leaseId: lease.id }),
             )
             .catch(() => false);
           if (!marked || w.lease !== lease || lease.ending) {
@@ -1161,24 +1420,41 @@ export function registerLiveView(app: App, deps: LiveViewDeps): LiveViewHub {
   async function sweep(nowMs = Date.now()): Promise<void> {
     for (const w of watched.values()) {
       const lease = w.lease;
-      if (!lease || lease.ending) continue;
+      // A lease waiting for its holder has its own timer.
+      if (!lease || lease.ending || lease.grace) continue;
       if (nowMs >= lease.expiresAtMs) {
         await endLease(w, "idle");
-      } else if (!lease.warned && nowMs >= lease.expiresAtMs - (TAKEOVER_MS - TAKEOVER_WARN_MS)) {
-        lease.warned = true;
-        sendJson(lease.viewer, { type: "lease", expiresAt: new Date(lease.expiresAtMs).toISOString() });
+        continue;
       }
+      // A private operation writes its own deadline.
+      if (lease.generation) continue;
+      if (!lease.warned && nowMs >= lease.expiresAtMs - (VIEW_IDLE_MS - VIEW_WARN_MS)) {
+        lease.warned = true;
+        sendJson(lease.viewer, leaseFrame(lease));
+      }
+      if (nowMs - lease.renewedAtMs >= LEASE_RENEW_MS) await renew(w, lease).catch(() => {});
     }
   }
   const sweeper = setInterval(() => void sweep().catch(() => {}), deps.sweepMs ?? 15_000);
   sweeper.unref();
 
-  /** The liveness signal: the last state each viewer was sent, again (no new decision, nothing else). */
+  function pingViewer(v: Viewer): void {
+    v.missedPings++;
+    v.pingedAt = performance.now();
+    v.socket.ping();
+  }
+
+  /** The liveness signal: the last state each viewer was sent, again (no new decision, nothing else), and a ping. */
   function heartbeat(): void {
     for (const w of watched.values()) {
       for (const v of w.viewers) {
-        if (v.closed || !v.last.state || v.socket.readyState !== v.socket.OPEN) continue;
-        v.socket.send(v.last.state);
+        if (v.closed || v.socket.readyState !== v.socket.OPEN) continue;
+        if (v.missedPings >= MISSED_PINGS_MAX) {
+          v.socket.terminate();
+          continue;
+        }
+        pingViewer(v);
+        if (v.last.state) v.socket.send(v.last.state);
       }
     }
   }
@@ -1202,6 +1478,7 @@ export function registerLiveView(app: App, deps: LiveViewDeps): LiveViewHub {
         poll: setInterval(() => refresh(created), pollMs),
         refreshing: false,
         refreshAgain: false,
+        reads: 0,
         lease: null,
         applied: null,
         inputs: [],
@@ -1216,22 +1493,34 @@ export function registerLiveView(app: App, deps: LiveViewDeps): LiveViewHub {
     return w;
   }
 
-  async function leave(v: Viewer): Promise<void> {
+  async function leave(v: Viewer, code: number): Promise<void> {
+    // The server closed it (no access, session over): that is no dropped connection.
+    const refused = v.closed;
     v.closed = true;
     if (v.recheck) clearInterval(v.recheck);
     const w = v.watched;
     w.viewers.delete(v);
-    if (w.lease?.viewer === v) await endLease(w, "closed");
-    if (w.viewers.size === 0) {
-      clearInterval(w.poll);
-      if (w.retry) clearTimeout(w.retry);
-      w.upstream?.abort();
-      w.upstream = null;
-      watched.delete(`${w.orgId}:${w.contextId}`);
-      await unwatchCell(w.orgId);
-    } else {
-      syncUpstream(w);
+    const lease = w.lease;
+    if (lease?.viewer === v && !lease.ending) {
+      const lost = !refused && (connectionLost(code) || deps.stopping?.() === true);
+      // A private operation cannot be picked up again: it ends with its connection.
+      if (lost && lease.resumable && !lease.generation) await onLost(w, lease);
+      else await endLease(w, "closed");
     }
+    syncUpstream(w);
+    await dropIfUnused(w);
+  }
+
+  /** Forgets a page nobody watches, once no lease waits for its holder. */
+  async function dropIfUnused(w: Watched): Promise<void> {
+    if (w.viewers.size > 0 || w.lease) return;
+    clearInterval(w.poll);
+    if (w.retry) clearTimeout(w.retry);
+    w.upstream?.abort();
+    w.upstream = null;
+    const key = `${w.orgId}:${w.contextId}`;
+    if (watched.get(key) === w) watched.delete(key);
+    await unwatchCell(w.orgId);
   }
 
   async function onMessage(v: Viewer, raw: unknown, isBinary: boolean): Promise<void> {
@@ -1248,7 +1537,10 @@ export function registerLiveView(app: App, deps: LiveViewDeps): LiveViewHub {
     if (v.watched.lease?.generation && frame.type !== "release") return;
     switch (frame.type) {
       case "take":
-        return onTake(v, frame.privateVersion);
+        return onTake(v, frame);
+      case "ack":
+        v.slot.ack();
+        return;
       case "release":
         if (v.watched.lease?.viewer === v) await endLease(v.watched, "released");
         return;
@@ -1298,6 +1590,7 @@ export function registerLiveView(app: App, deps: LiveViewDeps): LiveViewHub {
     },
     (socket: WebSocket, req: FastifyRequest<{ Params: { contextId: string } }>) => {
       const auth = req.auth as AuthContext;
+      const installed = req.headers.origin === INSTALLED_WORKSPACE_ORIGIN;
       markDecided(req);
       const w = watchedFor(auth.organizationId, req.params.contextId.toLowerCase());
       const v: Viewer = {
@@ -1324,6 +1617,8 @@ export function registerLiveView(app: App, deps: LiveViewDeps): LiveViewHub {
         deciding: false,
         again: false,
         recheck: null,
+        missedPings: 0,
+        pingedAt: 0,
       };
       w.viewers.add(v);
       // Attached synchronously so early frames are not lost; handled once the first decision is known.
@@ -1335,10 +1630,17 @@ export function registerLiveView(app: App, deps: LiveViewDeps): LiveViewHub {
             log.warn({ contextId: w.contextId, error: name(err) }, "live view message failed"),
           );
       });
-      socket.on("close", () => void leave(v));
+      socket.on("pong", () => {
+        // With an older ping still out, this answer may be that one's.
+        if (v.missedPings === 1) v.slot.answered(performance.now() - v.pingedAt);
+        v.missedPings = 0;
+      });
+      // The link's delay is known before the first frame (ADR-0153).
+      pingViewer(v);
+      socket.on("close", (code) => void leave(v, code));
       v.recheck = setInterval(async () => {
         const still = await Promise.all([
-          core.identity.isSessionActive(auth.sessionId),
+          core.identity.isSessionActive(auth.sessionId, installed ? auth : undefined),
           core.identity.isMemberActive(auth.organizationId, auth.userId),
         ]).then(
           ([session, member]) => session && member,
@@ -1346,6 +1648,7 @@ export function registerLiveView(app: App, deps: LiveViewDeps): LiveViewHub {
         );
         if (!still) {
           if (w.lease?.viewer === v) await endLease(w, "access_lost");
+          v.closed = true;
           socket.close(LIVE_CLOSE.sessionExpired, "session expired");
           return;
         }
@@ -1440,6 +1743,7 @@ export function registerLiveView(app: App, deps: LiveViewDeps): LiveViewHub {
       for (const w of watched.values()) {
         clearInterval(w.poll);
         if (w.retry) clearTimeout(w.retry);
+        if (w.lease?.grace) clearTimeout(w.lease.grace);
         w.upstream?.abort();
         for (const v of w.viewers) if (v.recheck) clearInterval(v.recheck);
       }

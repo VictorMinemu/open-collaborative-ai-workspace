@@ -1,6 +1,7 @@
-import { BROWSER_LIMITS } from "@ocw/contracts";
+import { randomUUID } from "node:crypto";
+import { BROWSER_LIMITS, LIVE_LOST_CLOSE } from "@ocw/contracts";
 import { browserContexts, type Tx } from "@ocw/db";
-import { and, eq, isNotNull, isNull, lte, or } from "drizzle-orm";
+import { and, eq, gt, isNotNull, isNull, lte, or } from "drizzle-orm";
 import type { Core } from "../../core";
 import type { RedisBus } from "../../lib/redis";
 import { type BrowserContextRecord, closeAbandoned } from "./contexts";
@@ -13,7 +14,10 @@ import { type BrowserContextRecord, closeAbandoned } from "./contexts";
  *
  * - `take` is one conditional UPDATE: it wins only when nobody holds a live lease, so two people (or two devices of one
  *   person, on two instances) never both control a page;
- * - `keep` pushes the expiry to 10 minutes after the latest input; `release` ends it for the holder only;
+ * - ADR-0153: a lease has an id (`lease_id`), and every write of a live view names it, so a view that still believes in
+ *   an earlier lease changes nothing. `keep` writes the expiry 10 minutes ahead again while the holder's socket is
+ *   connected (the live view decides when control was idle for too long); `detach` shortens it to the grace after a
+ *   dropped connection, and `resume` brings the same holder back to the same lease; `release` ends it;
  * - every change is audited with ids and the host only (`browser.takeover_started`, `browser.takeover_ended`), never
  *   what the person typed, and announced on the Redis channel `LEASE_CHANNEL` with the organization and context ids,
  *   so the other instances' live views re-read the row and re-decide their viewers at once;
@@ -24,7 +28,20 @@ import { type BrowserContextRecord, closeAbandoned } from "./contexts";
  */
 
 export const TAKEOVER_MS = BROWSER_LIMITS.takeoverMinutes * 60_000;
-export const TAKEOVER_WARN_MS = BROWSER_LIMITS.takeoverWarnMinutes * 60_000;
+/** ADR-0153: with the view open, control ends after this without input, warned from `VIEW_WARN_MS` on. */
+export const VIEW_IDLE_MS = BROWSER_LIMITS.openViewIdleMinutes * 60_000;
+export const VIEW_WARN_MS = BROWSER_LIMITS.openViewWarnMinutes * 60_000;
+/** ADR-0153: how long a holder whose connection dropped may come back to the lease. */
+export const RESUME_GRACE_MS = BROWSER_LIMITS.resumeGraceSeconds * 1000;
+/** ADR-0153: the holder's live view writes the row's expiry again this often. */
+export const LEASE_RENEW_MS = 30_000;
+
+/**
+ * ADR-0153: true when a socket's close code says the connection was lost (no closing handshake, or a client that gave a
+ * silent connection up). Everything else (the person closed the view, reloaded or left the page; the server refused)
+ * ends the lease at once.
+ */
+export const connectionLost = (code: number): boolean => code === 1006 || code === LIVE_LOST_CLOSE;
 
 /** Redis channel of lease and context changes: `{"o":<organizationId>,"c":<contextId>}`, ids only. */
 export const LEASE_CHANNEL = "ocw:browser:lease";
@@ -54,11 +71,22 @@ export interface LeaseEnded {
 
 export interface Lease {
   contextId: string;
+  leaseId: string;
   host: string;
   expiresAt: string;
 }
 
 const iso = (ms: number) => new Date(ms).toISOString();
+
+/** The lease `p` names while its holder still has it (any lease of theirs when `leaseId` is absent). */
+const held = (p: { contextId: string; userId: string; leaseId?: string }) =>
+  and(
+    eq(browserContexts.id, p.contextId),
+    isNull(browserContexts.closedAt),
+    isNull(browserContexts.privateGeneration),
+    eq(browserContexts.controllerUserId, p.userId),
+    p.leaseId === undefined ? undefined : eq(browserContexts.leaseId, p.leaseId),
+  );
 
 /**
  * Takes the lease of an open page for `userId`: wins only when no live lease exists (none, or an expired one). Returns
@@ -71,9 +99,10 @@ export async function take(
   p: { contextId: string; userId: string; nowMs?: number },
 ): Promise<{ lease: Lease } | { refused: TakeRefusal }> {
   const now = p.nowMs ?? Date.now();
+  const leaseId = randomUUID();
   const [row] = await tx
     .update(browserContexts)
-    .set({ controllerUserId: p.userId, leaseExpiresAt: iso(now + TAKEOVER_MS), leaseInput: false })
+    .set({ controllerUserId: p.userId, leaseExpiresAt: iso(now + TAKEOVER_MS), leaseInput: false, leaseId })
     .where(
       and(
         eq(browserContexts.id, p.contextId),
@@ -107,26 +136,59 @@ export async function take(
     resourceId: row.id,
     metadata: { contextId: row.id, host: row.host },
   });
-  return { lease: { contextId: row.id, host: row.host, expiresAt: iso(Date.parse(String(row.expiresAt))) } };
+  return {
+    lease: { contextId: row.id, leaseId, host: row.host, expiresAt: iso(Date.parse(String(row.expiresAt))) },
+  };
 }
 
-/** Pushes the holder's lease to 10 minutes after `nowMs` (input or `keep`); false when they no longer hold it. */
+/**
+ * ADR-0153: the holder comes back to the lease they hold (their connection dropped, or its API instance restarted): the
+ * same person, the same lease, still live. Nothing is taken: a lease that ended meanwhile, or that someone else holds,
+ * is refused. `input` says whether they already sent input in it (what abandoning it would close).
+ */
+export async function resume(
+  tx: Tx,
+  p: { contextId: string; userId: string; leaseId: string; nowMs?: number },
+): Promise<{ lease: Lease; input: boolean } | { refused: TakeRefusal }> {
+  const now = p.nowMs ?? Date.now();
+  const [row] = await tx
+    .update(browserContexts)
+    .set({ leaseExpiresAt: iso(now + TAKEOVER_MS) })
+    .where(and(held(p), gt(browserContexts.leaseExpiresAt, iso(now))))
+    .returning({ id: browserContexts.id, host: browserContexts.host, input: browserContexts.leaseInput });
+  if (!row) return { refused: "expired" };
+  return {
+    lease: { contextId: row.id, leaseId: p.leaseId, host: row.host, expiresAt: iso(now + TAKEOVER_MS) },
+    input: row.input,
+  };
+}
+
+/**
+ * ADR-0153: the holder's connection dropped: the lease stays theirs (the page private, the bot waiting) for `forMs` and
+ * no longer, whatever happens to this instance. False when they no longer hold it.
+ */
+export async function detach(
+  tx: Tx,
+  p: { contextId: string; userId: string; leaseId: string; forMs: number; nowMs?: number },
+): Promise<boolean> {
+  const rows = await tx
+    .update(browserContexts)
+    .set({ leaseExpiresAt: iso((p.nowMs ?? Date.now()) + p.forMs) })
+    .where(held(p))
+    .returning({ id: browserContexts.id });
+  return rows.length > 0;
+}
+
+/** Pushes the holder's lease to 10 minutes after `nowMs`; null when they no longer hold it. */
 export async function keep(
   tx: Tx,
-  p: { contextId: string; userId: string; nowMs?: number },
+  p: { contextId: string; userId: string; leaseId?: string; nowMs?: number },
 ): Promise<{ expiresAt: string } | null> {
   const now = p.nowMs ?? Date.now();
   const [row] = await tx
     .update(browserContexts)
     .set({ leaseExpiresAt: iso(now + TAKEOVER_MS) })
-    .where(
-      and(
-        eq(browserContexts.id, p.contextId),
-        isNull(browserContexts.closedAt),
-        isNull(browserContexts.privateGeneration),
-        eq(browserContexts.controllerUserId, p.userId),
-      ),
-    )
+    .where(held(p))
     .returning({ expiresAt: browserContexts.leaseExpiresAt });
   return row ? { expiresAt: iso(Date.parse(String(row.expiresAt))) } : null;
 }
@@ -136,18 +198,14 @@ export async function keep(
  * the page, so an abandoned lease closes the page whichever instance or sweep ends it. False when they no longer hold
  * the lease (the input must then not be sent).
  */
-export async function markInput(tx: Tx, p: { contextId: string; userId: string }): Promise<boolean> {
+export async function markInput(
+  tx: Tx,
+  p: { contextId: string; userId: string; leaseId?: string },
+): Promise<boolean> {
   const rows = await tx
     .update(browserContexts)
     .set({ leaseInput: true })
-    .where(
-      and(
-        eq(browserContexts.id, p.contextId),
-        isNull(browserContexts.closedAt),
-        isNull(browserContexts.privateGeneration),
-        eq(browserContexts.controllerUserId, p.userId),
-      ),
-    )
+    .where(held(p))
     .returning({ id: browserContexts.id });
   return rows.length > 0;
 }
@@ -157,6 +215,7 @@ async function leaseFacts(tx: Tx, contextId: string) {
   const [row] = await tx
     .select({
       controller: browserContexts.controllerUserId,
+      leaseId: browserContexts.leaseId,
       input: browserContexts.leaseInput,
       sessionId: browserContexts.sessionId,
       closedAt: browserContexts.closedAt,
@@ -188,13 +247,14 @@ async function closeIfAbandoned(
 export async function release(
   tx: Tx,
   core: Pick<Core, "audit" | "realtime">,
-  p: { contextId: string; userId: string; reason: LeaseEndReason },
+  p: { contextId: string; userId: string; leaseId?: string; reason: LeaseEndReason },
 ): Promise<LeaseEnded | null> {
   const facts = await leaseFacts(tx, p.contextId);
   if (!facts || facts.controller !== p.userId) return null;
+  if (p.leaseId !== undefined && facts.leaseId !== p.leaseId) return null;
   const [row] = await tx
     .update(browserContexts)
-    .set({ controllerUserId: null, leaseExpiresAt: null, leaseInput: false })
+    .set({ controllerUserId: null, leaseExpiresAt: null, leaseInput: false, leaseId: null })
     .where(and(eq(browserContexts.id, p.contextId), eq(browserContexts.controllerUserId, p.userId)))
     .returning({
       id: browserContexts.id,
@@ -221,7 +281,7 @@ export async function clearExpired(
   const before = await leaseFacts(tx, p.contextId);
   const [row] = await tx
     .update(browserContexts)
-    .set({ controllerUserId: null, leaseExpiresAt: null, leaseInput: false })
+    .set({ controllerUserId: null, leaseExpiresAt: null, leaseInput: false, leaseId: null })
     .where(
       and(
         eq(browserContexts.id, p.contextId),
