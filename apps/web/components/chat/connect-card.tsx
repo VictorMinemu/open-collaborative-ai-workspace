@@ -16,7 +16,12 @@ import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { useCancelAdvancedWaiter } from "@/lib/advanced-queries";
-import { type ConnectHost, useConnectPendingRefresh, useConnectSignIn } from "@/lib/connect-queries";
+import {
+  type ConnectHost,
+  useConnectPendingRefresh,
+  useConnectReopen,
+  useConnectSignIn,
+} from "@/lib/connect-queries";
 import { cn } from "@/lib/utils";
 import { AdvancedConnectionsCard } from "./advanced-connections-card";
 import { ApiConnectorPreview } from "./api-connector-preview";
@@ -231,6 +236,13 @@ function SignInBody({
   const busy = shown === "pending" || signIn.isPending || signIn.isSuccess;
   // 07.41 review ME-02: an abandoned sign-in turns into Try again once the server says so.
   useConnectPendingRefresh(host, shown === "pending", signIn.reset);
+  // In the installed app this page stays while the browser signs in (ADR-0169): the server's pending state takes over
+  // from the tap, so a later refusal offers Try again, and a closed browser page can be opened again.
+  const reopen = useConnectReopen(host, view.requestId);
+  const { reset } = signIn;
+  useEffect(() => {
+    if (shown === "pending") reset();
+  }, [shown, reset]);
   const local = localErrorOf(signIn.error);
   const serverError = shown === "failed" ? (view.error ?? null) : null;
   const failed = shown === "failed" && !busy;
@@ -293,6 +305,18 @@ function SignInBody({
                 ? copyNodes(language, "try_again")
                 : copyNodes(language, "sign_in_cta", { service: buttonService })}
           </span>
+        </Button>
+      ) : null}
+      {busy && reopen ? (
+        <Button
+          type="button"
+          variant="link"
+          size="sm"
+          data-testid="connect-open-again"
+          onClick={reopen}
+          className="justify-self-start px-0 max-lg:h-11"
+        >
+          {copyNodes(language, "open_again")}
         </Button>
       ) : null}
       {/* Which account and for whom, on one line where they fit. */}
