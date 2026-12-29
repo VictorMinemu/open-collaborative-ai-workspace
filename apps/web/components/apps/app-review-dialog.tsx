@@ -1,6 +1,6 @@
 "use client";
 
-import type { AppDetail, Automation } from "@ocw/contracts";
+import { type AppDetail, AUTOMATION_LIMITS, type Automation } from "@ocw/contracts";
 import Link from "next/link";
 import { useState } from "react";
 import { toast } from "sonner";
@@ -95,6 +95,8 @@ export function ReviewAppDialog({ detail, close }: { detail: AppDetail; close: (
             schedule: { kind: "cron", cron: `${minute} ${hour} * * *`, timeZone: browserTimeZone() },
           },
           target: { kind: "dm" },
+          // More than the night's: the owner may also run it by hand.
+          maxRunsPerDay: AUTOMATION_LIMITS.maxRunsPerDayDefault,
           appReview: { appId: app.id, collection, projectId: project.id, ...review },
         },
       });
