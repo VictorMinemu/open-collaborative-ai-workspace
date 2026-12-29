@@ -454,12 +454,13 @@ export function StageLive({
     if (lastSeq > 0 && document.visibilityState === "visible") markReadNow(lastSeq);
   }, [lastSeq, markReadNow]);
 
-  // A first turn that posts only a card is a step, not the empty state.
+  // A first turn that posts only a card is a step, not the empty state; so is the owner's first message before a reply.
   const state = stageState({
     loading: messages.isPending,
     error: messages.isError,
     completing: completion !== null,
-    waiting: view.waiting && view.cards.length === 0 && pending.length === 0,
+    // The owner's stored, unanswered message shows as the echo, never "is getting ready" (35-18).
+    waiting: view.waiting && view.cards.length === 0 && pending.length === 0 && view.echo === null,
     typing,
   });
   // The echo: the latest message still sending (or failed) here, else the persisted one nothing has answered yet.

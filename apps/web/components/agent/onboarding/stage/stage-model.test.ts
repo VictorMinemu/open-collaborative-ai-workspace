@@ -457,3 +457,75 @@ describe("repeatsLead (35-18: a question shows once)", () => {
     expect(repeatsLead("¿?", "!")).toBe(false);
   });
 });
+
+describe("a /perfil re-run restarts the stage's count (35-18, the onboarding debugger)", () => {
+  it("progress counts only from the newest start: the last anchor or the owner's last /perfil", () => {
+    const old = [anchor(), agentText("What do you do?"), owner("Accounts."), agentCard("profile")];
+    // Re-run: no new anchor, the owner's command starts the count again; the old profile card no longer counts.
+    expect(
+      stageProgress({
+        status: "running",
+        messages: ordered([...old, owner("/perfil")]),
+        ownerAnswers: 0,
+        agentId: AGENT,
+        meId: ME,
+      }),
+    ).toBe(0);
+    expect(
+      stageProgress({
+        status: "running",
+        messages: ordered([...old, owner("  /Profile \n")]),
+        ownerAnswers: 0,
+        agentId: AGENT,
+        meId: ME,
+      }),
+    ).toBe(0);
+    // A connect card after the re-run sets its floor again.
+    expect(
+      stageProgress({
+        status: "running",
+        messages: ordered([...old, owner("/perfil"), agentCard("connect")]),
+        ownerAnswers: 0,
+        agentId: AGENT,
+        meId: ME,
+      }),
+    ).toBe(0.25);
+    // A later anchor is the newer start; a /perfil before it does not move it back.
+    expect(
+      stageProgress({
+        status: "running",
+        messages: ordered([owner("/perfil"), agentCard("profile"), anchor(), agentCard("whatsapp")]),
+        ownerAnswers: 0,
+        agentId: AGENT,
+        meId: ME,
+      }),
+    ).toBe(0.6);
+    // Only the exact command: "/perfil now" is an ordinary answer.
+    expect(
+      stageProgress({
+        status: "running",
+        messages: ordered([...old, owner("/perfil now")]),
+        ownerAnswers: 0,
+        agentId: AGENT,
+        meId: ME,
+      }),
+    ).toBe(0.9);
+  });
+
+  it("the view's answers and step start after the re-run too", () => {
+    const view = viewOf([
+      anchor(),
+      agentText("What do you do?"),
+      owner("Accounts."),
+      agentCard("profile"),
+      owner("/perfil"),
+      agentText("Let's update your profile. What changed?"),
+      owner("New team."),
+      agentText("Which team?"),
+    ]);
+    expect(view.ownerAnswers).toBe(1);
+    expect(view.progress).toBeCloseTo(0.25 * 0.2, 10);
+    expect(view.lead?.body).toBe("Which team?");
+    expect(view.cards).toHaveLength(0);
+  });
+});

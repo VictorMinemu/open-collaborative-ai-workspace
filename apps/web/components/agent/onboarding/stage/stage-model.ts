@@ -1,4 +1,9 @@
-import { type Message, ONBOARDING_ANCHOR_TEXT, type OnboardingStatus } from "@ocw/contracts";
+import {
+  isProfileCommand,
+  type Message,
+  ONBOARDING_ANCHOR_TEXT,
+  type OnboardingStatus,
+} from "@ocw/contracts";
 import { agentChatPath, agentPath } from "../../model";
 
 /**
@@ -76,6 +81,27 @@ function anchorIndex(messages: readonly StageMessage[]): number {
   return -1;
 }
 
+/**
+ * Where the current interview starts: the newest of the latest anchor card and the owner's latest `/perfil` (a re-run
+ * posts no new anchor, D-20), or -1. Nothing before it counts: not its answers, its cards or its progress.
+ */
+function startIndex(messages: readonly StageMessage[], meId?: string): number {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (!m) continue;
+    if (isAnchor(m)) return i;
+    if (
+      m.authorKind === "user" &&
+      (meId === undefined || m.authorId === meId) &&
+      live(m) &&
+      !m.card &&
+      isProfileCommand(m.body)
+    )
+      return i;
+  }
+  return -1;
+}
+
 const bySeq = <M extends StageMessage>(messages: readonly M[]) => [...messages].sort((a, b) => a.seq - b.seq);
 
 export function stageView<M extends StageMessage>(
@@ -83,7 +109,7 @@ export function stageView<M extends StageMessage>(
   { meId, agentId, status }: StageContext,
 ): StageView<M> {
   const all = bySeq(messages);
-  const from = anchorIndex(all) + 1;
+  const from = startIndex(all, meId) + 1;
   const window = all.slice(from);
 
   let lastOwner = -1;
@@ -128,7 +154,7 @@ export function stageView<M extends StageMessage>(
     history,
     waiting: !window.some((m) => isAgentText(m, agentId)),
     ownerAnswers,
-    progress: stageProgress({ status, messages: all, ownerAnswers, agentId }),
+    progress: stageProgress({ status, messages: all, ownerAnswers, agentId, meId }),
   };
 }
 
@@ -143,8 +169,9 @@ const STEPS = [0, ...FLOORS.map((f) => f.at), 1];
 const MAX_SHARE = 0.98;
 
 /**
- * One number in [0, 1] from structured facts only: the highest floor whose card was posted since the latest anchor (by
- * the platform or this agent: `agentId`, else the anchor's author), then `floor + (next − floor) ×
+ * One number in [0, 1] from structured facts only: the highest floor whose card was posted since the interview's start
+ * (the latest anchor, or the owner's later `/perfil`: a re-run counts from zero, not from the last interview's profile
+ * card), by the platform or this agent (`agentId`, else the anchor's author), then `floor + (next − floor) ×
  * (1 − 0.8^answers)`. It is 1 only when the row is `done`.
  */
 export function stageProgress({
@@ -152,16 +179,19 @@ export function stageProgress({
   messages,
   ownerAnswers,
   agentId,
+  meId,
 }: {
   status: OnboardingStatus | null | undefined;
   messages: readonly StageMessage[];
   ownerAnswers: number;
   agentId?: string;
+  /** The owner, whose `/perfil` restarts the count (any user when absent: a personal chat has only its owner). */
+  meId?: string;
 }): number {
   if (status === "done") return 1;
   const all = bySeq(messages);
   const at = anchorIndex(all);
-  const window = all.slice(at + 1);
+  const window = all.slice(startIndex(all, meId) + 1);
   // The interview's agent: the caller's, else the anchor's author (the platform posts it under the agent's id).
   const agent = agentId ?? (at >= 0 ? all[at]?.authorId : null) ?? null;
   const kinds = new Set(

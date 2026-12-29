@@ -1007,3 +1007,19 @@ describe("OnboardingStage, a question that repeats the lead shows once (35-18 ta
     expect(tagOf(render(), "stage-card")).toContain("data-repeats-lead");
   });
 });
+
+describe("OnboardingStage, the owner's first message before any reply (35-18, the onboarding debugger)", () => {
+  it("shows the echo of the stored, unanswered message, not 'is getting ready'", () => {
+    h.messages.data = {
+      messages: [
+        anchorMsg(),
+        msg({ authorKind: "user", authorId: ME, body: "Hi, I run the accounts team." }),
+      ],
+      lastSeq: 2,
+    };
+    const html = render();
+    expect(tagOf(html, "stage-panel")).toContain('data-state="step"');
+    expect(html).not.toContain('data-testid="stage-waiting"');
+    expect(textAfter(html, tagOf(html, "stage-echo"))).toContain("You · Hi, I run the accounts team.");
+  });
+});
