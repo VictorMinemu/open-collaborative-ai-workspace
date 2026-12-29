@@ -77,8 +77,6 @@ async function quietInbox(api: APIRequestContext): Promise<void> {
   expect((await api.post("/api/v1/notifications/read", { data: { all: true } })).ok()).toBe(true);
 }
 
-const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
 /**
  * 07.26 (D-01, D-44): a new personal agent starts its onboarding interview by itself. This spec is not about the
  * interview, so the owner skips it right after creating the agent (`POST /agents/:id/onboarding { action: "skip" }`):
@@ -206,7 +204,7 @@ test("pinned to the right at 1440: follows to Chat, resizes, is remembered, give
     await expect(dock).toHaveCount(0);
     await expand.click();
 
-    // ---- Open in a window: the bare window, no app shell, titled "{emoji} {title} — {Agent}"
+    // ---- Open in a window: the bare window, no app shell, titled "{title} — {Agent}"
     const [popup] = await Promise.all([
       page.waitForEvent("popup"),
       page.getByTestId("dock-open-window").click(),
@@ -217,7 +215,7 @@ test("pinned to the right at 1440: follows to Chat, resizes, is remembered, give
     await expect(win).toBeVisible();
     await expect(win).toHaveAccessibleName("First chat");
     await expect(popup.getByRole("heading", { level: 1 })).toHaveText("First chat");
-    await expect(popup).toHaveTitle(new RegExp(` First chat — ${agent.name}$`));
+    await expect(popup).toHaveTitle(`First chat — ${agent.name}`);
     await expect(popup.getByTestId("app-shell")).toHaveCount(0);
     await expect(popup.getByTestId("nav-agent")).toHaveCount(0);
     await expect(popup.getByTestId("agent-pin-right")).toHaveCount(0);
@@ -457,8 +455,15 @@ test("review at 1440: the working dock beside a channel, the keyboard resize, th
     const news = "Any news on the launch?";
     await postAs(sam, agent.dmId, news);
     await expect(strip.getByTestId("dock-unread")).toBeVisible({ timeout: 20_000 });
+    // The first message named the chat (ADR-0113), so the pinned chat goes by that name from here on.
+    const named = async () => {
+      const chat = await sam.get(`/api/v1/agent-chats/${agent.dmId}`);
+      return ((await chat.json()) as { title: string }).title;
+    };
+    await expect.poll(named, { timeout: 15_000 }).not.toBe("First chat");
+    const title = await named();
     await expect(page.getByTestId("dock-expand")).toHaveAccessibleName(
-      "Show pinned chat: First chat (new messages)",
+      `Show pinned chat: ${title} (new messages)`,
     );
     await expect.poll(() => notesWith(page, `On it: ${news}`), { timeout: 15_000 }).toBe(1);
     await checkScreen(page, '[data-testid="dock-collapsed"]');
@@ -498,7 +503,7 @@ test("review at 1440: the working dock beside a channel, the keyboard resize, th
     await expect(page).toHaveTitle(/^\(1\) /, { timeout: 10_000 });
     await expect.poll(() => notesWith(page, "can you check the launch notes"), { timeout: 15_000 }).toBe(1);
     expect(await osNotifications(popup)).toEqual({ notes: [], prompts: 0 });
-    await expect(popup).toHaveTitle(new RegExp(`^\\S+ First chat — ${escapeRegExp(agent.name)}$`));
+    await expect(popup).toHaveTitle(`${title} — ${agent.name}`);
     // Touch targets: the window's header and composer. The messages' hover toolbar is a pointer-only surface (hidden
     // where there is no hover; a touch screen gets the long-press sheet) that predates this phase.
     await checkScreen(popup, '[data-testid="agent-window"]', [
