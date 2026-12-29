@@ -38,6 +38,7 @@ in front of an answer counts only right after the approved press on Reply on a p
 and mentions, hashtags and links must match exactly, in the message and on the page.
 
 A third one gave 2 on the page's comparison, also fixed: it is now in order, and nothing invisible or added passes.
+A fourth one gave 3, also fixed: unseen spaces, an emoji mark after a letter, and a figure in a box that went missing.
 
 ## Evidence
 
