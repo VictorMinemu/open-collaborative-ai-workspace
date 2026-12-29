@@ -1132,8 +1132,7 @@ export function createAiChatService(deps: AiChatDeps) {
             const counts = unread.get(r.conv.id);
             return counts ? { ...summary, unreadCount: counts.unreadCount } : summary;
           }),
-          nextCursor:
-            rows.length > limit && last ? encodeListCursor({ t: last.at, i: last.conv.id }) : null,
+          nextCursor: rows.length > limit && last ? encodeListCursor({ t: last.at, i: last.conv.id }) : null,
         };
       });
     },

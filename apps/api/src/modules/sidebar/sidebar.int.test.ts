@@ -96,10 +96,9 @@ beforeAll(async () => {
   [alex, alexId] = await joinAs("alex@example.test", "Alex Kim");
   open = await channel("launch", "public");
   secret = await channel("takeover-plans", "private");
-  await ok(
-    admin.request("POST", `/api/v1/channels/${secret}/members`, { kind: "user", id: samId }),
-  );
-  samAlexDm = (await ok(sam.request("POST", "/api/v1/dms", { participants: [{ kind: "user", id: alexId }] }))).id;
+  await ok(admin.request("POST", `/api/v1/channels/${secret}/members`, { kind: "user", id: samId }));
+  samAlexDm = (await ok(sam.request("POST", "/api/v1/dms", { participants: [{ kind: "user", id: alexId }] })))
+    .id;
   const personal = await ok(sam.request("POST", "/api/v1/agents/personal", {}));
   samBot = personal.agent.id;
   samBotDm = personal.dmId;
@@ -255,9 +254,7 @@ describe("groups of chats", () => {
     const hidden = await place(sam, secret, g);
     const missing = await place(sam, randomUUID(), g);
     expect([hidden.status, hidden.body]).toEqual([404, missing.body]);
-    await ok(
-      admin.request("POST", `/api/v1/channels/${secret}/members`, { kind: "user", id: samId }),
-    );
+    await ok(admin.request("POST", `/api/v1/channels/${secret}/members`, { kind: "user", id: samId }));
     expect(await chatsIn(sam, g)).toEqual([secret, open]);
   });
 
