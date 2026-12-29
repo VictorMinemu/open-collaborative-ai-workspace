@@ -33,16 +33,20 @@ to bound.
 - `person_trust` holds one level per owner and person: `always` (work on it when it arrives), `ask` (default: show a
   card) or `notify` (only tell me). Nobody can store trust for somebody else or for themselves (RLS and a CHECK).
 - It is set in three places: the card, Settings, or by chat. By chat, lowering the level is immediate. Raising it to
-  `always` needs one sentence of the owner's own message of that turn that names the person as the one who asks and
-  gives a standing permission ("whatever Nacho asks me, go ahead"). An answer ("tell Nacho it's fine"), a question, a
-  limit or a condition is not one, and the card and Settings remain. Any other change needs a message that speaks of
-  asking. A quoted, pasted, forwarded or tool-provided text never counts, and neither does what the model claims. A
-  first name that is part of another member's name names nobody.
-- A chat that holds a colleague's words is tainted, and its owner still answers there. In such a chat the API takes
-  only what the owner typed in that turn: who hears from them, what is sent (at most a few joining words are the
-  agent's), a yes, a no and a trust change. An answer also has to keep every word of theirs that carries meaning, with
-  the same yes or no, or it waits on the card. A text the agent wrote itself, or an answer they did not say to send,
-  goes to the card and waits for Send.
+  `always` needs a message of the owner that is, as a whole, one standing permission for that person ("whatever Nacho
+  asks me, go ahead"). The API reads the whole message against a short closed list. One word outside it, a quote, a
+  question, a limit or a condition, and nothing is stored: the card and Settings remain. What the model claims never
+  counts. A first name that is part of another member's name names nobody.
+- The same closed lists decide what chat words may do about a request: a plain yes starts the work, a plain no declines
+  it, and an answer leaves by itself only when it is letter by letter what the owner said after "tell them that". In
+  every other case the card waits for a tap. We tried looser rules first; two security reviews turned a "no" into a
+  "yes" and a reply into a standing permission. These lists are never widened into "contains".
+- A chat that holds a colleague's words is tainted, and its owner still answers there. In such a chat a new message to a
+  colleague may only carry the owner's words of that turn, turned to its reader: the same words in the same order, with
+  the same figures. Otherwise the agent offers a draft that the owner sends.
+- Words are for a person only when that person is named right after the verb ("tell Nacho that…"), or in the standing
+  chat about them. "Tell Marta that… Nacho…" is never for Nacho. A display name made only of words for anybody ("Her",
+  "Mi jefe") names nobody.
 - The organization's bot policy has a maximum, `personMessages`: `always`, `ask`, `notify` or `off`. The effective
   level is the stricter of the two and is read again when the run starts.
 
@@ -58,7 +62,8 @@ The run is a turn of the recipient's agent, decided as the recipient, with trigg
   search and reading, the recipient's connected services, and the tool that answers this one request. It sees the
   names of those services, never the owner's account labels or keys.
 - Every connected-service call that writes asks the recipient with the existing exact-action approval card, one card
-  per call. `always` never answers that card. This covers writing to third parties, deleting and paying.
+  per call. `always` never answers that card, and a note the owner writes when they refuse does not reach the run.
+  This covers writing to third parties, deleting and paying.
 - Always out, whatever the trust: memory and profile, HR, the keychain and stored HTTP requests, passwords, the
   browser and its sign-ins, the sandbox, Files and attachments, Work Zone, schedules, connections, other agents, and
   messages to other people. A request can therefore never start another request: the depth is one.
