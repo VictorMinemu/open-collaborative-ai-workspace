@@ -1,0 +1,347 @@
+import { randomUUID } from "node:crypto";
+import { CHAT_CONSENT_HEADER } from "@ocw/contracts";
+import pg from "pg";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import {
+  finishFixtureTurns,
+  startTestStack,
+  TEST_SETUP_TOKEN,
+  TestClient,
+  type TestStack,
+} from "../../testing";
+import { eventually, type FakeDevice } from "../../testing-device";
+import { useTestWeb } from "../../testing-web";
+import { deviceBarrier } from "../../testing-work-session-core";
+import {
+  CLAUDE_CATALOG,
+  CODEX_CATALOG,
+  connectWithProject,
+  invite,
+  pairDevice,
+  startSession,
+} from "../../testing-workzone";
+
+/**
+ * ADR-0150 through the real routes: "launch the session", "yes, go ahead" and a yes typed under a waiting card, for the
+ * proposals the API applies itself. Real PostgreSQL + Redis and a fake device.
+ */
+vi.setConfig({ testTimeout: 40_000 });
+
+const CELL_TOKEN = "ocw-test-cell-token-chat-consent-0123456789";
+// biome-ignore lint/suspicious/noExplicitAny: loose JSON access keeps the assertions readable
+type Json = Record<string, any>;
+
+let stack: TestStack;
+let su: pg.Client;
+let victor: TestClient;
+let sam: TestClient;
+let samId: string;
+let orgId: string;
+let botId: string;
+let dmId: string;
+let device: FakeDevice;
+let deviceId: string;
+let projectId: string;
+const web = useTestWeb();
+
+async function ok(res: Promise<{ status: number; body: Record<string, unknown> | null }>) {
+  const r = await res;
+  if (r.status !== 200) throw new Error(`expected 200, got ${r.status}: ${JSON.stringify(r.body)}`);
+  return r.body as Json;
+}
+const rows = async (q: string, args: unknown[] = []) => (await su.query(q, args)).rows as Json[];
+
+/** One call of the agent, with the permission claim its plugin would add. */
+async function cell(t: Json, path: string, body: Json, claim: string | null = "current;once") {
+  const res = await fetch(`${stack.baseUrl}/agent-channel/v1${path}`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${CELL_TOKEN}`,
+      "content-type": "application/json",
+      ...(claim ? { [CHAT_CONSENT_HEADER]: `${t.eventId};${claim}` } : {}),
+    },
+    body: JSON.stringify({ eventId: t.eventId, agentId: botId, ...body }),
+  });
+  const json = (await res.json()) as Json;
+  if (res.status !== 200) throw new Error(`cell ${res.status}: ${JSON.stringify(json)}`);
+  return { ...json, consent: res.headers.get(CHAT_CONSENT_HEADER) } as Json;
+}
+
+/** Sam writes to their agent and its turn is delivered. */
+async function says(text: string, state: { tainted?: boolean } = {}) {
+  await finishFixtureTurns(stack, su, dmId);
+  await su.query("delete from app.agent_usage_daily");
+  const msg = await ok(sam.request("POST", `/api/v1/conversations/${dmId}/messages`, { body: text }));
+  const eventId = await eventually(
+    async () =>
+      (
+        await rows(
+          "select payload from app.stream_events where type = 'agent.mention.v1' and payload->'message'->>'id' = $1",
+          [msg.id],
+        )
+      )[0]?.payload.eventId as string | undefined,
+  );
+  await su.query("update app.agent_turns set tainted = $2 where event_id = $1", [
+    eventId,
+    state.tainted ?? false,
+  ]);
+  return { eventId, messageId: msg.id as string };
+}
+
+const request = async (id: string) =>
+  (
+    await rows(
+      `select r.*, c.status as card, c.decision from app.approval_requests r
+         left join app.message_cards c on c.message_id = r.card_message_id where r.id = $1`,
+      [id],
+    )
+  )[0] as Json;
+const waiting = async () =>
+  (
+    await rows("select id from app.approval_requests where status = 'pending' and organization_id = $1", [
+      orgId,
+    ])
+  ).length;
+const followUps = async () =>
+  (await rows("select 1 from app.stream_events where type = 'agent.card_action.v1'")).length;
+const title = async (id: string) =>
+  (await ok(sam.request("GET", `/api/v1/work-sessions/${id}`))).session.title as string;
+const rename = (id: string, name: string) => ({ action: "rename", workSessionId: id, title: name });
+const session = () => startSession(sam, device, projectId, { title: "Billing work" });
+const clearWaiting = () =>
+  su.query("update app.approval_requests set expires_at = now() where status = 'pending'");
+
+beforeAll(async () => {
+  stack = await startTestStack({
+    env: { ...web.env(), OCW_CELL_TOKEN: CELL_TOKEN, OCW_MODEL_PROVIDER: "mock" },
+  });
+  su = new pg.Client({ connectionString: stack.db.superuserUrl });
+  await su.connect();
+  victor = new TestClient(stack.baseUrl);
+  const setup = await ok(
+    victor.request("POST", "/api/v1/setup", {
+      token: TEST_SETUP_TOKEN,
+      name: "Víctor Ruiz",
+      email: "victor@example.test",
+      password: "correct-horse-battery",
+      orgName: "Autofy Labs",
+    }),
+  );
+  orgId = setup.organization.id;
+  ({ client: sam, userId: samId } = await invite(stack, victor, "sam@example.test", "Sam Lee", "developer"));
+  const personal = await ok(sam.request("POST", "/api/v1/agents/personal", {}));
+  botId = personal.agent.id;
+  dmId = personal.dmId;
+  const paired = await pairDevice(stack, sam, "MacBook Pro");
+  deviceId = paired.deviceId;
+  ({ device, projectId } = await connectWithProject(
+    stack,
+    sam,
+    paired.token,
+    { localId: "lp_billing", name: "billing-api" },
+    { steer: 1, controlTargets: 1, personalSetup: 1 },
+  ));
+  device.capabilities([CLAUDE_CATALOG, CODEX_CATALOG], false);
+  await deviceBarrier(device);
+}, 180_000);
+
+afterAll(async () => {
+  await device?.close().catch(() => {});
+  await su?.end();
+  await stack?.stop();
+});
+
+describe("the message already allowed it", () => {
+  it("«lanza la sesión» starts it as the person, with a receipt and nothing waiting", async () => {
+    const t = await says("lanza la sesión para arreglar el total de facturas");
+    const before = await followUps();
+    const out = await cell(t, "/work-zone/proposals", {
+      projectId,
+      deviceId,
+      prompt: "Fix the invoice total",
+    });
+    expect(out.consent).toMatch(/^applied;\/work-zone\//u);
+    const id = out.consent.split("/").at(-1);
+    expect((await ok(sam.request("GET", `/api/v1/work-sessions/${id}`))).session).toMatchObject({
+      id,
+      createdBy: samId,
+    });
+    expect(await request(out.approvalId)).toMatchObject({
+      status: "applied",
+      card: "succeeded",
+      decision: "approved",
+      decided_by: samId,
+      consent_message_id: t.messageId,
+      consent_scope: "once",
+    });
+    expect(await waiting()).toBe(0);
+    expect(await followUps()).toBe(before);
+    expect(await rows("select id from app.notices where user_id = $1", [samId])).toEqual([]);
+
+    // A retry of the same call is the same action: nothing starts twice.
+    const again = await cell(t, "/work-zone/proposals", {
+      projectId,
+      deviceId,
+      prompt: "Fix the invoice total",
+    });
+    expect(again.consent ?? "").not.toMatch(/^applied/u);
+    expect(await rows("select id from app.work_sessions where organization_id = $1", [orgId])).toHaveLength(
+      1,
+    );
+    await clearWaiting();
+  });
+
+  it("changes a session, and closes the identical card that was waiting", async () => {
+    const id = await session();
+    const asked = await cell(
+      await says("¿le cambiarías el nombre?"),
+      "/work-zone/control",
+      rename(id, "A"),
+      null,
+    );
+    expect(asked).toMatchObject({ status: "proposed", consent: null });
+    expect(await title(id)).toBe("Billing work");
+    const done = await cell(await says("sí, me gusta más así"), "/work-zone/control", rename(id, "A"));
+    expect(done.consent).toMatch(/^applied;/u);
+    expect(await title(id)).toBe("A");
+    expect(await waiting()).toBe(0);
+    expect((await request(asked.approvalId)).card).not.toBe("open");
+  });
+
+  it("creates the schedule, the skill and the profile the person asked for", async () => {
+    const t = await says("recuérdame cada lunes a las nueve que revise las facturas y hazlo tú");
+    const schedule = await cell(t, "/reminders", {
+      kind: "agent_run",
+      name: "Facturas",
+      prompt: "Revisa las facturas pendientes y resume los cambios.",
+      when: { kind: "cron", cron: "0 9 * * 1", timeZone: "Europe/Madrid" },
+    });
+    expect(schedule.consent).toMatch(/^applied;/u);
+    expect(await rows("select run_as_user_id from app.automations")).toEqual([{ run_as_user_id: samId }]);
+    const skill = await cell(await says("guárdate esto como skill"), "/skills/draft", {
+      agentId: undefined,
+      name: "invoice-checks",
+      description: "Use when reviewing invoices for the person, to follow their order of checks.",
+      body: "# Facturas\n\nCheck the total, then the tax, then the date.\n",
+    });
+    expect(skill).toMatchObject({ ok: true });
+    expect(skill.consent).toMatch(/^applied;/u);
+    const profile = await cell(await says("sí, ese perfil está bien"), "/profile/propose", {
+      agentId: undefined,
+      sections: { howToTalkToYou: "Short answers." },
+    });
+    expect(profile.consent).toMatch(/^applied;/u);
+    expect(await waiting()).toBe(0);
+  });
+});
+
+describe("a written answer to a waiting card", () => {
+  const answer = (t: Json, body: Json) => cell(t, "/approvals/answer", body, null);
+
+  it("approves it, declines it, and asks which when several wait", async () => {
+    const id = await session();
+    const first = await cell(await says("mira la sesión"), "/work-zone/control", rename(id, "B"), null);
+    const yes = await says("venga, dale");
+    expect(await answer(yes, { outcome: "approved" })).toMatchObject({
+      ok: true,
+      approvalId: first.approvalId,
+      status: "applied",
+    });
+    expect(await title(id)).toBe("B");
+    expect(await request(first.approvalId)).toMatchObject({
+      status: "applied",
+      card: "succeeded",
+      consent_scope: "answer",
+      consent_message_id: yes.messageId,
+    });
+    expect(await answer(yes, { outcome: "approved" })).toMatchObject({ code: "none_waiting" });
+
+    const second = await cell(await says("otra idea"), "/work-zone/control", rename(id, "C"), null);
+    const third = await cell(await says("y otra"), "/work-zone/control", rename(id, "D"), null);
+    const no = await says("la primera no");
+    const choose = await answer(no, { outcome: "denied" });
+    expect(choose).toMatchObject({ ok: false, code: "choose" });
+    expect(choose.waiting).toHaveLength(2);
+    expect(await answer(no, { outcome: "denied", approvalId: second.approvalId })).toMatchObject({
+      status: "denied",
+    });
+    expect(await request(second.approvalId)).toMatchObject({ status: "denied", card: "cancelled" });
+    expect((await request(third.approvalId)).status).toBe("pending");
+    expect(await title(id)).toBe("B");
+    await clearWaiting();
+  });
+
+  it("not a card posted after the message, somebody else's, or after outside content", async () => {
+    const id = await session();
+    const t = await says("propón un nombre");
+    const own = await cell(t, "/work-zone/control", rename(id, "E"), null);
+    expect(await answer(t, { outcome: "approved" })).toMatchObject({ code: "none_waiting" });
+    const tainted = await says("sí", { tainted: true });
+    expect(await answer(tainted, { outcome: "approved" })).toMatchObject({ code: "tainted" });
+
+    const theirs = await ok(victor.request("POST", "/api/v1/agents/personal", {}));
+    await su.query(
+      "update app.approval_requests set requested_for_user_id = (select user_id from app.org_members where user_id <> $2 limit 1), requested_by_agent_id = $3 where id = $1",
+      [own.approvalId, samId, theirs.agent.id],
+    );
+    const later = await says("sí");
+    expect(await answer(later, { outcome: "approved", approvalId: own.approvalId })).toMatchObject({
+      code: "none_waiting",
+    });
+    expect(await answer(later, { outcome: "approved", approvalId: randomUUID() })).toMatchObject({
+      code: "none_waiting",
+    });
+    expect(await title(id)).toBe("Billing work");
+    await clearWaiting();
+  });
+});
+
+describe("the limits stay", () => {
+  it("a session's text cannot act on another session, and outside content cannot act at all", async () => {
+    const [read, other] = [await session(), await session()];
+    const t = await says("mira cómo va y renómbrala");
+    await cell(t, "/work-zone/sessions", { action: "get", workSessionId: read }, null);
+    const crossed = await cell(t, "/work-zone/control", rename(other, "X"));
+    expect(crossed).toMatchObject({ status: "proposed", consent: "card;outside_content" });
+    expect(await title(other)).toBe("Billing work");
+    expect((await cell(t, "/work-zone/control", rename(read, "Y"))).consent).toMatch(/^applied;/u);
+
+    const tainted = await says("lee la web y renómbrala", { tainted: true });
+    expect((await cell(tainted, "/work-zone/control", rename(read, "Z"))).consent).toBe(
+      "card;outside_content",
+    );
+    expect(await title(read)).toBe("Y");
+    await clearWaiting();
+  });
+
+  it("no higher mode, no missing right, no foreign or malformed claim", async () => {
+    const id = await session();
+    const t = await says("ponla en acceso completo, te doy permiso");
+    expect(
+      await cell(t, "/work-zone/control", {
+        action: "settings",
+        workSessionId: id,
+        permissionMode: "fullAccess",
+      }),
+    ).toMatchObject({ ok: false, code: "mode_not_raised" });
+    for (const claim of [`${randomUUID()};once`, "current;always", "current"]) {
+      const out = await cell(t, "/work-zone/control", rename(id, claim.slice(0, 20)), claim);
+      expect(out.consent ?? "card", claim).toMatch(/^card/u);
+    }
+    expect(await title(id)).toBe("Billing work");
+    await clearWaiting();
+
+    await ok(
+      victor.request("POST", "/api/v1/permission-rules", {
+        effect: "deny",
+        permission: "work_session.configure",
+        subjectKind: "user",
+        subjectId: samId,
+      }),
+    );
+    expect(await cell(await says("renómbrala ya"), "/work-zone/control", rename(id, "N"))).toMatchObject({
+      ok: false,
+      code: "not_allowed",
+    });
+  });
+});

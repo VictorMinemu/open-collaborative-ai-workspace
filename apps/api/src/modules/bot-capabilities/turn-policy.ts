@@ -2,6 +2,7 @@ import {
   A2A_MAX_DEPTH,
   A2A_MAX_TARGETS,
   API_DRAFT_FLAGS,
+  APPROVAL_ANSWER_FLAGS,
   ASK_FLAGS,
   ASK_NOTICE_REMINDER_TOOL_NAMES,
   ATTACHMENT_READ_FLAGS,
@@ -2060,7 +2061,8 @@ export async function turnPolicy(
         if (name === BUILTIN_TOOLS.workStatus) reserve(name, WORK_STATUS_FLAGS);
         else if (name === BUILTIN_TOOLS.automationManage) {
           if (computed.effective.dateTime.effective) reserve(name, AUTOMATION_MANAGE_FLAGS);
-        } else if (usesWorkZone)
+        } else if (name === BUILTIN_TOOLS.approvalAnswer) reserve(name, APPROVAL_ANSWER_FLAGS);
+        else if (usesWorkZone)
           reserve(
             name,
             name === BUILTIN_TOOLS.workZoneSessions ? WORK_ZONE_SESSIONS_FLAGS : WORK_ZONE_CONTROL_FLAGS,

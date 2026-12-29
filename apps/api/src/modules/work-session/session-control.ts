@@ -79,7 +79,7 @@ export interface SessionControlDeps {
   perms: PermissionService;
   svc: WorkSessionService;
   hub: DeviceHub;
-  approvals: Pick<ApprovalService, "register" | "request">;
+  approvals: Pick<ApprovalService, "register" | "request" | "consentPending">;
 }
 
 /** The delivered turn, already checked by the route: its owner's, in their private chat. */
@@ -883,8 +883,11 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
         and(eq(workZoneProposals.eventId, turn.eventId), eq(workZoneProposals.promptSha256, promptSha256)),
       )
       .limit(1);
-    if (same)
-      return same.status === "pending" && same.active ? { approvalId: same.id } : refused("already_decided");
+    if (same) {
+      if (same.status !== "pending" || !same.active) return refused("already_decided");
+      await deps.approvals.consentPending(tx, same.id, s.id);
+      return { approvalId: same.id };
+    }
     const [pending] = await tx
       .select({ n: sql<number>`count(*)::int` })
       .from(approvalRequests)
@@ -937,6 +940,7 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
         ...(turn.messageId ? { inReplyToMessageId: turn.messageId } : {}),
         threadRootMessageId: asked?.threadId ?? null,
       },
+      consentSessionId: s.id,
     });
     return { approvalId: id };
   }

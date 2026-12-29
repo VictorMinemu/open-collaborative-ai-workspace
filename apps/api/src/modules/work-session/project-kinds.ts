@@ -141,7 +141,10 @@ async function propose(
     .select({ approvalId: workProjectProposals.approvalId })
     .from(workProjectProposals)
     .where(and(eq(workProjectProposals.eventId, turn.eventId), eq(workProjectProposals.payload, payload)));
-  if (existing?.approvalId) return { approvalId: existing.approvalId, created: false };
+  if (existing?.approvalId) {
+    await deps.approvals.consentPending(tx, existing.approvalId);
+    return { approvalId: existing.approvalId, created: false };
+  }
   const [today] = await tx
     .select({ n: count() })
     .from(approvalRequests)
@@ -170,7 +173,7 @@ async function propose(
     .select({ threadId: messages.threadId })
     .from(messages)
     .where(eq(messages.id, turn.messageId));
-  const { id, cardMessageId } = await deps.approvals.request(tx, {
+  const { id } = await deps.approvals.request(tx, {
     kind,
     resourceId: proposal.id,
     requestedByAgentId: agentId,
@@ -182,11 +185,13 @@ async function propose(
       inReplyToMessageId: turn.messageId,
       threadRootMessageId: message?.threadId ?? null,
     },
+    async linked(current, r) {
+      await current
+        .update(workProjectProposals)
+        .set({ approvalId: r.id, messageId: r.cardMessageId })
+        .where(eq(workProjectProposals.id, proposal.id));
+    },
   });
-  await tx
-    .update(workProjectProposals)
-    .set({ approvalId: id, messageId: cardMessageId })
-    .where(eq(workProjectProposals.id, proposal.id));
   await deps.core.audit.record(tx, {
     action: "work_project.proposed_by_agent",
     resourceType: "work_project_proposal",

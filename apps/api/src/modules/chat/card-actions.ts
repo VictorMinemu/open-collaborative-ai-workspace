@@ -663,6 +663,8 @@ export async function mirrorCardDecision(
      * decision locks its streams in the order a message post does (conversation, `user:`, cell; 07.5-16).
      */
     beforeCardAction?: () => Promise<void>;
+    /** ADR-0150: false when the agent already knows, so its card action starts no turn. */
+    followUp?: boolean;
   } & Pick<
     CardAction,
     "turnUserId" | "decidedBy" | "grant" | "tainted" | "memberData" | "sessionOutputRead" | "resultCode"
@@ -701,6 +703,7 @@ export async function mirrorCardDecision(
     });
   }
   await a.beforeCardAction?.();
+  if (a.followUp === false) return;
   await deps.chatAgent.emitCardAction(
     tx,
     {

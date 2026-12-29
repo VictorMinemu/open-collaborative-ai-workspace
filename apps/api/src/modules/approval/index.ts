@@ -8,6 +8,17 @@ import { type ApprovalService, createApprovalService } from "./service";
 export { reportAdaptiveFailure } from "./adaptive-holds";
 export { adaptiveObservation, predictAdaptive } from "./adaptive-observations";
 export { type AdaptiveSeries, adaptiveClock, adaptiveSeries, emptyEvidence } from "./adaptive-series";
+export {
+  type ConsentProof,
+  consentScope,
+  consentUsed,
+  destinationsAllowed,
+  personNamed,
+  proveConsent,
+  registerChatConsent,
+  reportConsent,
+  underConsent,
+} from "./chat-consent";
 export { actionHash, type HashAtom } from "./hash";
 /**
  * The `approval` module (MEM-06, D-05, D-08, ADR-0023): the reusable approve-and-apply primitive. Kinds register on
@@ -31,6 +42,7 @@ export type {
   ConsumeGrantResult,
   DecideInput,
   PendingApproval,
+  ProvedConsent,
   RequestApprovalInput,
 } from "./service";
 

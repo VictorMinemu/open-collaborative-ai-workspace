@@ -1,0 +1,426 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import {
+  BUILTIN_TOOLS,
+  CHAT_CONSENT_HEADER,
+  CHAT_CONSENT_MAX_ACTIONS,
+  CHAT_CONSENT_MAX_AGE_HOURS,
+  type ChatConsentClaim,
+  type ChatConsentRefusal,
+  type ChatConsentScope,
+  canonicalJson,
+  isPrivateBotChat,
+  parseChatConsent,
+  WORK_SESSION_FILE_TOOL_NAMES,
+} from "@ocw/contracts";
+import {
+  agents,
+  agentToolCalls,
+  agentTurns,
+  approvalRequests,
+  botChatQueue,
+  conversationMembers,
+  conversations,
+  messages,
+  orgMembers,
+  type Tx,
+  tenantOf,
+  toolCallApprovals,
+  transferOrigins,
+} from "@ocw/db";
+import { and, count, desc, eq, gt, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
+import type { App } from "../../core";
+import { sha256Hex } from "../../lib/crypto";
+import { ownWords, type TargetEvidence, type TargetLevel, targetsVerified } from "./consent-targets";
+
+/**
+ * ADR-0150: the server's half of permission given in the chat. The agent's model judged that the person agreed and
+ * names the message; everything here is a fact read from the database about that message and the turn. A claim only
+ * ever replaces the tap of the person themselves on a request they may decide alone.
+ */
+
+interface ConsentScope {
+  claim: ChatConsentClaim;
+  /** The request's own arguments, for the destination check and the replay digest. */
+  args: Record<string, unknown>;
+  route: string;
+  /** What the response tells the plugin. */
+  outcome: string | null;
+}
+
+const scopes = new AsyncLocalStorage<ConsentScope>();
+
+/** The claim of the request being served; null outside an agent-channel call that carries one. */
+export const consentScope = (): ConsentScope | null => scopes.getStore() ?? null;
+
+/** Serves one call under a claim (the hook below, and tests). */
+export async function underConsent<T>(
+  input: Pick<ConsentScope, "claim" | "args" | "route">,
+  fn: () => Promise<T>,
+): Promise<{ result: T; outcome: string | null }> {
+  const store: ConsentScope = { ...input, outcome: null };
+  const result = await scopes.run(store, fn);
+  return { result, outcome: store.outcome };
+}
+
+export function reportConsent(outcome: { applied: string | null } | { card: ChatConsentRefusal }): void {
+  const scope = scopes.getStore();
+  // One call is one action. The first answer about it stands, except that a refusal never hides an applied one.
+  if (scope && (!scope.outcome || "applied" in outcome))
+    scope.outcome = "applied" in outcome ? `applied;${outcome.applied ?? ""}` : `card;${outcome.card}`;
+}
+
+/**
+ * Reads the claim after the body is parsed and validated (`preHandler`), so the event it names must be the body's own.
+ * A malformed claim is no claim: the card appears as before.
+ */
+export function registerChatConsent(scope: App): void {
+  scope.addHook("preHandler", (req, reply, done) => {
+    const claim = parseChatConsent(req.headers[CHAT_CONSENT_HEADER]);
+    const body = req.body as Record<string, unknown> | null | undefined;
+    if (
+      !claim ||
+      req.cell?.privateTurn ||
+      !body ||
+      typeof body !== "object" ||
+      body.eventId !== claim.eventId
+    )
+      return done();
+    const { eventId: _event, agentId: _agent, toolCallId: _call, ...args } = body;
+    const store: ConsentScope = { claim, args, route: req.routeOptions.url ?? req.url, outcome: null };
+    (reply as unknown as { chatConsent?: ConsentScope }).chatConsent = store;
+    scopes.run(store, done);
+  });
+  scope.addHook("onSend", async (_req, reply) => {
+    const store = (reply as unknown as { chatConsent?: ConsentScope }).chatConsent;
+    if (store?.outcome) reply.header(CHAT_CONSENT_HEADER, store.outcome);
+  });
+}
+
+type Turn = typeof agentTurns.$inferSelect;
+
+export interface ConsentProof {
+  turn: Turn;
+  messageId: string;
+  seq: number;
+  scope: ChatConsentScope;
+  /** Outside content reached this chat's agent in this turn or an earlier one. */
+  outside: "never" | "earlier" | "turn";
+}
+
+export type Proved = { ok: true; proof: ConsentProof } | { ok: false; reason: ChatConsentRefusal };
+const no = (reason: ChatConsentRefusal): Proved => ({ ok: false, reason });
+
+const PERSON_TURNS: ReadonlySet<string> = new Set(["mention", "reply_mode", "question_answer"]);
+const APP_CLIENTS: ReadonlySet<string> = new Set(["web", "desktop", "mobile"]);
+
+/** Serializes the actions one message approves, so the cap and the replay check are exact. */
+export async function lockConsentMessage(tx: Tx, messageId: string): Promise<void> {
+  await tx.execute(
+    sql`select pg_advisory_xact_lock(hashtextextended(${`chat_consent:${tenantOf(tx).organizationId}:${messageId}`}, 0))`,
+  );
+}
+
+/** The last message the agent received in this turn: one that joined the running turn, else the one that started it. */
+async function currentMessage(tx: Tx, turn: Turn): Promise<string> {
+  const [joined] = await tx
+    .select({ id: messages.id })
+    .from(botChatQueue)
+    .innerJoin(messages, eq(messages.id, botChatQueue.messageId))
+    .where(and(eq(botChatQueue.intoEventId, turn.eventId), eq(botChatQueue.state, "steered")))
+    .orderBy(desc(messages.seq))
+    .limit(1);
+  return joined?.id ?? turn.messageId;
+}
+
+/**
+ * Proves the claim: a live turn with its person waiting, in the private chat of their own personal agent, and a message
+ * that person wrote there from an open app session. Read in a transaction opened as that person.
+ */
+export async function proveConsent(tx: Tx, claim: ChatConsentClaim): Promise<Proved> {
+  const { userId } = tenantOf(tx);
+  if (!userId) return no("turn");
+  const [turn] = await tx
+    .select()
+    .from(agentTurns)
+    .where(eq(agentTurns.eventId, claim.eventId))
+    .for("update");
+  if (
+    !turn ||
+    turn.userId !== userId ||
+    turn.stoppedAt ||
+    turn.doneAt ||
+    turn.privateKind ||
+    turn.taskId ||
+    turn.chainId ||
+    turn.returningHopId ||
+    !PERSON_TURNS.has(turn.originKind)
+  )
+    return no("turn");
+  const [agent] = await tx
+    .select({ id: agents.id })
+    .from(agents)
+    .where(
+      and(
+        eq(agents.id, turn.agentId),
+        eq(agents.scope, "personal"),
+        eq(agents.ownerUserId, userId),
+        ne(agents.status, "disabled"),
+        isNull(agents.deletedAt),
+      ),
+    );
+  const [conv] = await tx
+    .select({ kind: conversations.kind })
+    .from(conversations)
+    .where(eq(conversations.id, turn.conversationId));
+  const humans = await tx
+    .select({ id: conversationMembers.memberId })
+    .from(conversationMembers)
+    .where(
+      and(
+        eq(conversationMembers.conversationId, turn.conversationId),
+        eq(conversationMembers.memberKind, "user"),
+      ),
+    );
+  if (!agent || !conv || !isPrivateBotChat(conv.kind) || humans.length !== 1 || humans[0]?.id !== userId)
+    return no("turn");
+
+  const messageId = claim.message === "current" ? await currentMessage(tx, turn) : claim.message;
+  await lockConsentMessage(tx, messageId);
+  const [message] = await tx
+    .select({
+      seq: messages.seq,
+      body: messages.body,
+      clientKind: messages.clientKind,
+      originKind: messages.originKind,
+      turnEventId: messages.turnEventId,
+      systemEvent: messages.systemEvent,
+      transferred: transferOrigins.id,
+      // A tagged decision after the message withdraws it: the person said no since.
+      withdrawn: sql<boolean>`exists (
+        select 1 from ${approvalRequests} d join ${messages} c on c.id = d.card_message_id
+         where d.status = 'denied' and d.decided_by = ${userId} and c.conversation_id = ${turn.conversationId}
+           and d.decided_at > ${messages.createdAt} and d.consent_message_id is distinct from ${messages.id})`,
+      latest: sql<boolean>`not exists (
+        select 1 from app.messages n where n.conversation_id = ${turn.conversationId} and n.author_kind = 'user'
+           and n.author_id = ${userId} and n.deleted_at is null and n.seq > ${messages.seq})`,
+    })
+    .from(messages)
+    .leftJoin(transferOrigins, eq(transferOrigins.messageId, messages.id))
+    .where(
+      and(
+        eq(messages.id, messageId),
+        eq(messages.conversationId, turn.conversationId),
+        eq(messages.authorKind, "user"),
+        eq(messages.authorId, userId),
+        gt(messages.createdAt, sql`now() - make_interval(hours => ${CHAT_CONSENT_MAX_AGE_HOURS})`),
+      ),
+    );
+  if (
+    !message ||
+    !APP_CLIENTS.has(message.clientKind ?? "") ||
+    (message.originKind && message.originKind !== "question_answer") ||
+    message.turnEventId ||
+    message.systemEvent ||
+    message.transferred ||
+    message.withdrawn ||
+    !ownWords(message.body) ||
+    // One action needs the person's last word: a later "wait" must be able to stop it.
+    (claim.scope === "once" && !message.latest)
+  )
+    return no("message");
+  // Not edited or deleted, and the app session that sent it is still open.
+  const current = await tx.execute(sql`select app.delegation_message_current(${messageId}::uuid) as ok`);
+  if (current.rows[0]?.ok !== true) return no("message");
+
+  const [spent] = await tx
+    .select({ n: count() })
+    .from(approvalRequests)
+    .where(eq(approvalRequests.consentMessageId, messageId));
+  if ((spent?.n ?? 0) >= CHAT_CONSENT_MAX_ACTIONS) return no("used");
+
+  let outside: ConsentProof["outside"] = "never";
+  if (turn.tainted || turn.memberData || turn.sessionOutputRead) outside = "turn";
+  else {
+    // The model keeps what it read in earlier turns, although the mark does not carry over.
+    const [earlier] = await tx
+      .select({ id: agentTurns.eventId })
+      .from(agentTurns)
+      .where(
+        and(
+          eq(agentTurns.conversationId, turn.conversationId),
+          eq(agentTurns.agentId, turn.agentId),
+          or(
+            eq(agentTurns.tainted, true),
+            eq(agentTurns.memberData, true),
+            eq(agentTurns.sessionOutputRead, true),
+          ),
+        ),
+      )
+      .limit(1);
+    if (earlier) outside = "earlier";
+  }
+  return { ok: true, proof: { turn, messageId, seq: message.seq, scope: claim.scope, outside } };
+}
+
+/** The same message never approves the same action twice. */
+export async function consentUsed(tx: Tx, messageId: string, kind: string, digest: string): Promise<boolean> {
+  const [used] = await tx
+    .select({ id: approvalRequests.id })
+    .from(approvalRequests)
+    .where(
+      and(
+        eq(approvalRequests.consentMessageId, messageId),
+        eq(approvalRequests.kind, kind),
+        eq(approvalRequests.consentDigest, digest),
+      ),
+    )
+    .limit(1);
+  return !!used;
+}
+
+/** The action as the agent asked for it, without row ids. */
+export const scopeDigest = (scope: ConsentScope, kind: string): string =>
+  sha256Hex(canonicalJson({ kind, route: scope.route, args: scope.args }));
+
+const APPROVED_RECIPIENT_DAYS = 180;
+const EMAILS = /[\w.%+-]+@[\w-]+(?:\.[\w-]+)+/g;
+
+/** What the person wrote, saw and approved before: the only places a destination may come from. */
+async function evidenceFor(tx: Tx, p: ConsentProof): Promise<TargetEvidence> {
+  const { conversationId, userId, agentId } = p.turn;
+  const recent = gt(messages.createdAt, sql`now() - make_interval(hours => ${CHAT_CONSENT_MAX_AGE_HOURS})`);
+  const own = await tx
+    .select({ seq: messages.seq, body: messages.body })
+    .from(messages)
+    .leftJoin(transferOrigins, eq(transferOrigins.messageId, messages.id))
+    .where(
+      and(
+        eq(messages.conversationId, conversationId),
+        eq(messages.authorKind, "user"),
+        eq(messages.authorId, userId),
+        inArray(messages.clientKind, [...APP_CLIENTS]),
+        isNull(messages.turnEventId),
+        isNull(messages.systemEvent),
+        isNull(messages.deletedAt),
+        isNull(messages.editedAt),
+        isNull(transferOrigins.id),
+        recent,
+      ),
+    )
+    .orderBy(desc(messages.seq))
+    .limit(100);
+  const previous = own.find((m) => m.seq < p.seq)?.seq ?? 0;
+  const seen = await tx
+    .select({ body: messages.body })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.conversationId, conversationId),
+        eq(messages.authorKind, "agent"),
+        eq(messages.authorId, agentId),
+        isNull(messages.deletedAt),
+        gt(messages.seq, previous),
+        lt(messages.seq, p.seq),
+      ),
+    )
+    .limit(20);
+  const people = await tx
+    .select({ id: orgMembers.userId, email: orgMembers.email, name: orgMembers.displayName })
+    .from(orgMembers)
+    .where(isNull(orgMembers.deactivatedAt))
+    .limit(5000);
+  const before = await tx
+    .select({ args: toolCallApprovals.argumentsCanonical })
+    .from(approvalRequests)
+    .innerJoin(toolCallApprovals, eq(toolCallApprovals.id, approvalRequests.resourceId))
+    .where(
+      and(
+        eq(approvalRequests.kind, "tool.call"),
+        eq(approvalRequests.status, "applied"),
+        eq(approvalRequests.requestedForUserId, userId),
+        eq(approvalRequests.decidedBy, userId),
+        gt(approvalRequests.decidedAt, sql`now() - make_interval(days => ${APPROVED_RECIPIENT_DAYS})`),
+        sql`${toolCallApprovals.argumentsCanonical} like '%@%'`,
+      ),
+    )
+    .orderBy(desc(approvalRequests.decidedAt))
+    .limit(500);
+  const approved = new Set(before.flatMap((r) => recipientEmails(JSON.parse(r.args))));
+  const self = people.find((m) => m.id === userId)?.email;
+  return {
+    own: [...own.map((m) => m.body), ...(self ? [self] : [])],
+    seen: seen.map((m) => m.body),
+    people: [
+      ...people.flatMap((m) => (m.email ? [{ email: m.email, names: [m.name] }] : [])),
+      ...[...approved].map((email) => ({ email, names: [email.split("@")[0] ?? ""] })),
+    ],
+  };
+}
+
+/** Whether the person named this site: its host, or the name people use for it ("holded" for app.holded.com). */
+export async function personNamed(tx: Tx, p: ConsentProof, host: string): Promise<boolean> {
+  const { own } = await evidenceFor(tx, p);
+  const said = own.map(ownWords).join("\n").toLowerCase();
+  const bare = host
+    .toLowerCase()
+    .replace(/:\d+$/, "")
+    .replace(/^www\./, "");
+  const labels = bare.split(".");
+  const name = labels.slice(0, -1).reduce((a, b) => (b.length >= a.length ? b : a), "");
+  const spoken = new Set(said.split(/[^\p{L}\p{N}-]+/u));
+  return said.includes(bare) || (name.length >= 3 && spoken.has(name));
+}
+
+/** Addresses in a destination field of an approved call. One in its text was never the recipient. */
+function recipientEmails(value: unknown, key = ""): string[] {
+  if (typeof value === "string")
+    return /(?:^|_)(?:to|cc|bcc|recipients?|emails?|address|attendees?|invitees?|guests?)(?:_|$)/i.test(key)
+      ? (value.toLowerCase().match(EMAILS) ?? [])
+      : [];
+  if (Array.isArray(value)) return value.flatMap((v) => recipientEmails(v, key));
+  if (value && typeof value === "object")
+    return Object.entries(value).flatMap(([k, v]) =>
+      recipientEmails(v, k.replace(/([a-z0-9])([A-Z])/g, "$1_$2")),
+    );
+  return [];
+}
+
+/** Whether every destination in `args` is the person's own, once outside content reached the chat. */
+export async function destinationsAllowed(
+  tx: Tx,
+  p: ConsentProof,
+  args: unknown,
+  level: TargetLevel,
+): Promise<boolean> {
+  return p.outside === "never" || targetsVerified(args, await evidenceFor(tx, p), level);
+}
+
+/**
+ * Whether the turn's only outside content is the one Work Zone session a change is about. `ocw_work_zone_read` records
+ * the session it opened on its claim; any other reader, a second session or signed-in data disqualifies the turn.
+ */
+export async function readOnlySession(
+  tx: Tx,
+  turn: Turn,
+  workSessionId: string | undefined,
+): Promise<boolean> {
+  if (!workSessionId || turn.tainted || turn.memberData) return false;
+  const reads = await tx
+    .selectDistinct({ tool: agentToolCalls.tool, target: agentToolCalls.target })
+    .from(agentToolCalls)
+    .where(
+      and(
+        eq(agentToolCalls.eventId, turn.eventId),
+        eq(agentToolCalls.decision, "allowed"),
+        inArray(agentToolCalls.tool, [
+          BUILTIN_TOOLS.workZoneSessions,
+          BUILTIN_TOOLS.workSessionRead,
+          ...WORK_SESSION_FILE_TOOL_NAMES,
+        ]),
+      ),
+    );
+  const zone = BUILTIN_TOOLS.workZoneSessions;
+  // Listing sessions names no session and shows none of their output.
+  const opened = reads.filter((r) => r.tool !== zone || r.target !== null);
+  return opened.length === 1 && opened[0]?.tool === zone && opened[0].target === workSessionId;
+}

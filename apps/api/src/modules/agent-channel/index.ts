@@ -47,7 +47,7 @@ import {
   cellSubscriptions,
   findAgent,
 } from "../agent";
-import type { ApprovalService } from "../approval";
+import { type ApprovalService, registerChatConsent } from "../approval";
 import { linkTurnAttachments, type ObjectStorage } from "../artifact";
 import type {
   AutomationFanOut,
@@ -337,7 +337,7 @@ export function createAgentChannelModule(
      * (`/tool-calls`, `/connectors/call`, `/http-requests`) inside its claim transaction.
      */
     toolApproval: ToolApprovalGate;
-    delegation?: Pick<ApprovalService, "request">;
+    delegation?: Pick<ApprovalService, "request" | "answerWaiting">;
     /**
      * Bot sandboxes (07.8-05, D-02 (b)): the sandboxd client of the sandbox module, null when `OCW_SANDBOX_URL` is not
      * configured (every sandbox call then answers `service_unavailable` after its decision).
@@ -560,6 +560,8 @@ export function createAgentChannelModule(
           // The cell acts as its own principal: every route is decided as `cell.sync` (bots, when they act,
           // are decided again as agent principals below and in chat).
           scope.addHook("preHandler", perms.requirePermission("cell.sync"));
+          // ADR-0150: the agent's claim that the person already allowed this call, for the approval module alone.
+          registerChatConsent(scope);
           registerPrivateRoutes(scope, { core, perms });
 
           scope.get(
@@ -976,6 +978,7 @@ export function createAgentChannelModule(
               perms,
               reminders: opts.reminders,
               proposals: opts.automations,
+              approvals: opts.delegation,
             });
           }
           // Long bot tasks (07.17.1.1.2-08, D-02, PD-08): start, continue and finish the bot's own task in its thread,

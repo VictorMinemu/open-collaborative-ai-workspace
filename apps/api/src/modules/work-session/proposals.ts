@@ -79,7 +79,7 @@ export interface WorkZoneProposalDeps {
   core: Pick<Core, "audit">;
   perms: PermissionService;
   start: WorkSessionStartFn;
-  approvals: Pick<ApprovalService, "request">;
+  approvals: Pick<ApprovalService, "request" | "consentPending">;
 }
 
 /** What the Agent Channel routes call (the work-session module's `proposals`). */
@@ -523,7 +523,10 @@ export async function proposeWorkZone(
       ),
     )
     .limit(1);
-  if (same) return { approvalId: same.approvalId, created: false };
+  if (same) {
+    await deps.approvals.consentPending(tx, same.approvalId);
+    return { approvalId: same.approvalId, created: false };
+  }
 
   const [pending] = await tx
     .select({ n: sql<number>`count(*)::int` })

@@ -251,6 +251,7 @@ const MEMORY_DM_TOOLS = [
   "ocw_work_status",
   "ocw_work_zone_read",
   "ocw_work_zone_control",
+  "ocw_approval_answer",
   "ocw_search",
   "ocw_recall",
   "ocw_memory_search",

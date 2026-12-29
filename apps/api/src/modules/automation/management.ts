@@ -388,6 +388,7 @@ export function registerManagement(deps: Deps): ManageAutomation {
         and(eq(approvalRequests.resourceId, automationDrafts.id), eq(approvalRequests.kind, kind)),
       )
       .where(and(eq(automationDrafts.eventId, eventId), eq(automationDrafts.management, management)));
+    if (prior?.status === "pending" && prior.active) await deps.approvals.consentPending(tx, prior.id);
     if (prior)
       return prior.status === "pending" && prior.active
         ? { ok: true, action, status: "proposed", approvalId: prior.id }

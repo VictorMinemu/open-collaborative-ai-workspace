@@ -1007,8 +1007,10 @@ async function proposeAutomation(
       r.d.actionKind === columns.actionKind &&
       r.d.reminderNote === columns.reminderNote,
   );
-  if (again)
+  if (again) {
+    await approvals.consentPending(tx, again.approvalId);
     return { ok: true, approvalId: again.approvalId, sentence: proposalSentences.proposed(name, person) };
+  }
 
   if (input.routineTemplate && !(await routineSlotFree(tx, turn.agentId, input.routineTemplate)))
     return refuse(
@@ -1042,16 +1044,18 @@ async function proposeAutomation(
       ...(turn.messageId ? { inReplyToMessageId: turn.messageId } : {}),
       threadRootMessageId,
     },
+    async linked(current, r) {
+      if (input.routineTemplate)
+        await current.insert(routineBindings).values({
+          organizationId: tenantOf(current).organizationId,
+          userId: human,
+          agentId: turn.agentId,
+          templateId: input.routineTemplate,
+          requestId: draft.id,
+          pendingApprovalId: r.id,
+        });
+    },
   });
-  if (input.routineTemplate)
-    await tx.insert(routineBindings).values({
-      organizationId: tenantOf(tx).organizationId,
-      userId: human,
-      agentId: turn.agentId,
-      templateId: input.routineTemplate,
-      requestId: draft.id,
-      pendingApprovalId: approvalId,
-    });
   await core.audit.record(tx, {
     action: "automation.proposed",
     resourceType: RESOURCE_TYPE,
