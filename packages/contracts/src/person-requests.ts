@@ -223,12 +223,19 @@ export function ownWords(body: string): string {
     .replace(/«[^»]*»|“[^”]*”|"[^"\n]*"/gu, " ");
 }
 
-/** Whether the text names this person by their full name or first name, as whole words. */
-export function namesPerson(text: string, displayName: string): boolean {
+/**
+ * Whether the text names this person, as whole words: by their full name, or by their first name when none of the
+ * `others` shares it. A text that fits somebody else as well names nobody.
+ */
+export function namesPerson(text: string, displayName: string, others: readonly string[] = []): boolean {
   const words = ` ${fold(text)} `;
   const full = fold(displayName);
   const first = full.split(" ")[0] ?? "";
-  return !!full && (words.includes(` ${full} `) || (first.length > 1 && words.includes(` ${first} `)));
+  if (!full) return false;
+  const rest = others.map(fold);
+  if (words.includes(` ${full} `))
+    return !rest.some((o) => o === full || (o.includes(full) && words.includes(` ${o} `)));
+  return first.length > 1 && words.includes(` ${first} `) && !rest.some((o) => o.split(" ")[0] === first);
 }
 
 const ASKS =
@@ -255,10 +262,10 @@ const TRUST = /\b(?:confia|confio|fiate|me fio|trust)\b/u;
  * adelante"). A quote never counts, a negation or an exception never counts, and the message has to be short: a pasted
  * document is not a statement. Pure and deliberately narrow; the card and Settings are always there.
  */
-export function trustStatement(body: string, displayName: string): boolean {
+export function trustStatement(body: string, displayName: string, others: readonly string[] = []): boolean {
   const own = ownWords(body).trim();
   if (!own || own.length > 400 || own !== body.trim()) return false;
-  if (!namesPerson(own, displayName)) return false;
+  if (!namesPerson(own, displayName, others)) return false;
   const words = fold(own);
   const unasked = WITHOUT_ASKING.test(words);
   WITHOUT_ASKING.lastIndex = 0;

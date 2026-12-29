@@ -81,6 +81,16 @@ describe("what a message is", () => {
     expect(namesPerson("hola", "")).toBe(false);
   });
 
+  it("names nobody when the words fit two people", () => {
+    const others = ["Nacho Gil", "Rosa Mora"];
+    expect(namesPerson("todo lo de Nacho", "Nacho Pérez", others)).toBe(false);
+    expect(namesPerson("todo lo de Nacho Pérez", "Nacho Pérez", others)).toBe(true);
+    expect(namesPerson("todo lo de Nacho Pérez Gil", "Nacho Pérez", ["Nacho Pérez Gil"])).toBe(false);
+    expect(namesPerson("todo lo de Nacho", "Nacho", ["Nacho"])).toBe(false);
+    expect(trustStatement("lo que pida Nacho, adelante", "Nacho Pérez", others)).toBe(false);
+    expect(trustStatement("lo que pida Nacho Pérez, adelante", "Nacho Pérez", others)).toBe(true);
+  });
+
   it("reads only the person's own words", () => {
     expect(ownWords("> dile que sí\nno sé").trim()).toBe("no sé");
     expect(goAhead("Dile que a las 5")).toBe(true);
