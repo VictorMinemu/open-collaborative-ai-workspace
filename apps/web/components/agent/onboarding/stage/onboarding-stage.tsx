@@ -2,11 +2,12 @@
 
 import type { ConnectLanguage, Message, OnboardingStatus, PersonalAgent } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
-import { RefreshCw, WifiOff, X } from "lucide-react";
+import { RefreshCw, WifiOff } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   type ReactNode,
+  type Ref,
   useCallback,
   useEffect,
   useMemo,
@@ -18,21 +19,23 @@ import { toast } from "sonner";
 import { Composer, type ComposerApi } from "@/components/chat/composer";
 import { useDirectChatLive } from "@/components/chat/use-direct-chat-live";
 import { useDirectChatSend } from "@/components/chat/use-direct-chat-send";
-import { Markdown } from "@/components/markdown/markdown";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Spinner } from "@/components/ui/spinner";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { markAgentChatRead } from "@/lib/agent-queries";
 import { useBotQueue } from "@/lib/bot-queue-queries";
-import { useOnboarding, useOnboardingPending } from "@/lib/onboarding-queries";
+import { useOnboarding, useOnboardingAction, useOnboardingPending } from "@/lib/onboarding-queries";
 import { useMe } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 import { agentChatPath } from "../../model";
 import { FogBackground } from "../fog-background";
+import { failureText } from "../interview-offer";
 import { FogOrb } from "../onboarding-hero";
 import { STAGE_COPY, type StageCopyKey, stageLanguage } from "./stage-copy";
-import { leadSize, type StageState, stageGuard, stageState, stageTransition, stageView } from "./stage-model";
+import { type StageState, stageGuard, stageState, stageTransition, stageView } from "./stage-model";
+import { StageProgress } from "./stage-progress";
+import { type StageEcho, StageStep } from "./stage-step";
+import { StageTopBar } from "./stage-top-bar";
 
 /**
  * Phase 35 (D-01, D-02, D-03, D-05; UI-SPEC § 1): the onboarding stage at `/agent/<botId>/welcome`. The interview is
@@ -44,8 +47,11 @@ import { leadSize, type StageState, stageGuard, stageState, stageTransition, sta
  *
  * Routing (§ 1.7) is `stageGuard` once the row is read and `stageTransition` on every later change: a row that is done,
  * skipped or absent replaces to the agent's chat, a 404 (`null`, the onboarding route's answer to anyone but the owner)
- * to `/agent`, and a skip by another cause while open to the chat with the "ended" toast. Plan 07 replaces the inline top
- * bar and step with its components; plan 10 inserts the completion moment before the `complete` replace.
+ * to `/agent`, and a skip by another cause while open to the chat with the "ended" toast; the stage's own Skip flags
+ * itself so the same change reads `skipped-here`. Plan 07 (D-03, D-04, D-05) composes the step (`StageStep`: earlier
+ * lines, lead, echo, typing and activity lines, cards through `AgentCardView`, routines, Skip), the top bar with the
+ * unlabelled progress line and the "View conversation" drawer; plan 10 inserts the completion moment before the
+ * `complete` replace.
  */
 type Copy = Record<StageCopyKey, string>;
 
@@ -89,13 +95,30 @@ const SLOW_AFTER_MS = 60_000;
 const TOUCH = "max-lg:h-11";
 const STEP_IN = "motion-safe:animate-[ocw-stage-in_500ms_ease-out_both]";
 
+/** The step copy `StageStep` reads. */
+const stepCopy = (copy: Copy) => ({
+  earlier: copy.earlier,
+  echo: copy.echo,
+  echoFailed: copy.echoFailed,
+  echoRetry: copy.echoRetry,
+  typing: copy.typing,
+  skip: copy.skip,
+  skipBusy: copy.skipBusy,
+});
+
 export function OnboardingStage({ agent, isDesktop }: { agent: PersonalAgent; isDesktop: boolean }) {
   const lang = stageLanguage();
   const copy = STAGE_COPY[lang];
   const router = useRouter();
   const row = useOnboarding(agent.id);
-  const skipPending = useOnboardingPending(agent.id) === "skip";
+  const pendingAction = useOnboardingPending(agent.id);
+  const act = useOnboardingAction(agent.id);
   const online = useBrowserOnline();
+  // The highest progress value shown in this visit: the line never moves back, even across a remount (§ 1.3).
+  const highest = useRef(0);
+  // The stage's own Skip, flagged before the call so the row's change reads `skipped-here`, not `ended`.
+  const skippingHere = useRef(false);
+  const skipPending = pendingAction === "skip" || skippingHere.current;
 
   // `undefined` = not read yet; `null` (the whole state) = the route's 404; a state with `status: null` = no row.
   const notFound = row.data === null;
@@ -133,11 +156,28 @@ export function OnboardingStage({ agent, isDesktop }: { agent: PersonalAgent; is
     if (guard.kind === "replace") router.replace(guard.href);
   }, [status, notFound, conversationId, agent.id, agent.dmId, chatHref, copy.endedToast, router]);
 
+  const onSkip = async () => {
+    if (skippingHere.current) return;
+    skippingHere.current = true;
+    skipRef.current = true;
+    try {
+      await act.mutateAsync({ action: "skip" });
+      toast(copy.skipToast);
+      router.replace(chatHref);
+    } catch (err) {
+      skippingHere.current = false;
+      skipRef.current = false;
+      toast.error(failureText(err, copy.skipFailed));
+    }
+  };
+
   const frame = {
     agentName: agent.name,
     copy,
     offline: !online,
     onExit: () => router.push(exitHref),
+    highest,
+    done: status === "done",
   };
 
   if (agent.status === "error" || agent.status === "disabled") {
@@ -175,6 +215,7 @@ export function OnboardingStage({ agent, isDesktop }: { agent: PersonalAgent; is
       lang={lang}
       online={online}
       isDesktop={isDesktop}
+      skip={{ busy: skipPending || act.isPending, onSkip: () => void onSkip() }}
     />
   );
 }
@@ -187,6 +228,7 @@ function StageLive({
   lang,
   online,
   isDesktop,
+  skip,
 }: {
   agent: PersonalAgent;
   conversationId: string;
@@ -195,6 +237,7 @@ function StageLive({
   lang: ConnectLanguage;
   online: boolean;
   isDesktop: boolean;
+  skip: { busy: boolean; onSkip: () => void };
 }) {
   const copy = STAGE_COPY[lang];
   const qc = useQueryClient();
@@ -205,7 +248,7 @@ function StageLive({
     (seq: number) => markAgentChatRead(qc, conversationId, seq),
     [qc, conversationId],
   );
-  const { messages, typers, markReadNow } = useDirectChatLive({
+  const { messages, typers, live, markReadNow } = useDirectChatLive({
     conversationId,
     agentId: agent.id,
     meId,
@@ -215,7 +258,7 @@ function StageLive({
   const queue = useBotQueue(conversationId, meId, !!meId, typing);
   const composerApi = useRef<ComposerApi | null>(null);
   // The chat's own send path with no extras: no quote, no context tray, no attached file (35-02's hand-off).
-  const { send } = useDirectChatSend({ conversationId, composerApi, markReadNow, queue });
+  const { pending, send, retry } = useDirectChatSend({ conversationId, composerApi, markReadNow, queue });
   const wide = useMediaQuery("(min-width: 1024px)");
 
   const list = messages.data?.messages;
@@ -228,13 +271,22 @@ function StageLive({
     if (lastSeq > 0 && document.visibilityState === "visible") markReadNow(lastSeq);
   }, [lastSeq, markReadNow]);
 
+  // A first turn that posts only a card is a step, not the empty state.
   const state = stageState({
     loading: messages.isPending,
     error: messages.isError,
     completing: false,
-    waiting: view.waiting,
+    waiting: view.waiting && view.cards.length === 0 && pending.length === 0,
     typing,
   });
+  // The echo: the latest message still sending (or failed) here, else the persisted one nothing has answered yet.
+  const sending = pending.at(-1);
+  const echo: StageEcho | null = sending
+    ? { body: sending.body, failed: sending.failed, onRetry: () => retry(sending) }
+    : view.echo
+      ? { body: view.echo.body, failed: false }
+      : null;
+  const activity = live.find((row) => row.agentId === agent.id)?.phrase ?? null;
   const slow = useAfter(state === "waiting", SLOW_AFTER_MS);
 
   let content: ReactNode = null;
@@ -243,50 +295,19 @@ function StageLive({
   } else if (state === "waiting") {
     content = <StageWaiting name={agent.name} lang={lang} slow={slow} />;
   } else if (state !== "loading") {
-    const lead = view.lead;
     content = (
-      <div className="flex flex-col">
-        {lead ? (
-          <div
-            key={lead.id}
-            data-testid="stage-lead"
-            data-size={leadSize(lead.body)}
-            className={cn(
-              "transition-colors duration-200",
-              typing || view.echo ? "text-muted-foreground" : "text-foreground",
-              STEP_IN,
-            )}
-          >
-            <Markdown
-              text={lead.body}
-              className={cn(
-                "text-inherit",
-                leadSize(lead.body) === "display"
-                  ? "text-[26px] leading-[1.25] font-normal tracking-tight text-pretty wrap-anywhere sm:text-[32px] [&_p]:text-inherit"
-                  : "max-w-prose text-base leading-relaxed",
-              )}
-            />
-          </div>
-        ) : null}
-        {view.echo ? (
-          <p
-            data-testid="stage-echo"
-            className="mt-4 line-clamp-2 text-sm text-muted-foreground motion-safe:animate-[ocw-fog-in_200ms_ease-out_both]"
-          >
-            {fill(copy.echo, { text: view.echo.body })}
-          </p>
-        ) : null}
-        {typing ? (
-          <p
-            role="status"
-            data-testid="stage-typing"
-            className="mt-2 flex items-center gap-2 text-sm text-muted-foreground motion-safe:animate-[ocw-fog-in_200ms_ease-out_both]"
-          >
-            <Spinner className="size-3.5" />
-            {fill(copy.typing, { agent: agent.name })}
-          </p>
-        ) : null}
-      </div>
+      <StageStep
+        view={view}
+        agentId={agent.id}
+        agentName={agent.name}
+        copy={stepCopy(copy)}
+        typing={typing}
+        activity={activity}
+        echo={echo}
+        running
+        skip={skip}
+        onOpenConversation={() => {}}
+      />
     );
   }
 
@@ -294,6 +315,7 @@ function StageLive({
     <StageFrame
       {...frame}
       state={state}
+      progress={view.progress}
       busy={state === "loading"}
       composer={
         state === "error" ? null : (
@@ -325,6 +347,16 @@ interface StageFrameProps {
   copy: Copy;
   offline: boolean;
   onExit: () => void;
+  /** The highest progress value shown in this visit (the stage's ref). */
+  highest: { current: number };
+  done: boolean;
+  /** `stageView().progress`; 0 before the conversation is read. */
+  progress?: number;
+  onOpenConversation?: (() => void) | null;
+  conversationOpen?: boolean;
+  conversationRef?: Ref<HTMLButtonElement>;
+  /** Rendered inside the root after the column (the drawer, the live region). */
+  extra?: ReactNode;
   busy?: boolean;
   composer?: ReactNode;
   children?: ReactNode;
@@ -337,6 +369,13 @@ function StageFrame({
   copy,
   offline,
   onExit,
+  highest,
+  done,
+  progress = 0,
+  onOpenConversation = null,
+  conversationOpen = false,
+  conversationRef,
+  extra,
   busy = false,
   composer,
   children,
@@ -355,25 +394,25 @@ function StageFrame({
       <h2 id="stage-title" className="sr-only">
         {copy.title}
       </h2>
-      <header
-        data-testid="stage-top-bar"
-        className="sticky top-0 z-10 grid h-12 shrink-0 grid-cols-[1fr_auto_1fr] items-center border-white/60 border-b bg-(--fog-panel) px-2 sm:h-14 sm:px-4 dark:border-white/10"
-      >
-        <div className="flex justify-start">
-          <Button
-            variant="ghost"
-            data-testid="stage-exit"
-            aria-label={copy.exitLabel}
-            onClick={onExit}
-            className="h-11 gap-1.5 px-3 text-muted-foreground hover:text-foreground lg:h-9"
-          >
-            <X className="size-4" aria-hidden="true" />
-            {copy.exit}
-          </Button>
-        </div>
-        <p className="max-w-[40vw] truncate text-center font-semibold text-sm">{agentName}</p>
-        <div aria-hidden="true" />
-      </header>
+      <StageTopBar
+        agentName={agentName}
+        exitText={copy.exit}
+        exitLabel={copy.exitLabel}
+        onExit={onExit}
+        conversationText={copy.conversation}
+        onOpenConversation={onOpenConversation}
+        conversationOpen={conversationOpen}
+        conversationRef={conversationRef}
+        progress={
+          <StageProgress
+            value={progress}
+            done={done}
+            highest={highest}
+            label={copy.progressLabel}
+            valueText={done ? copy.progressDone : copy.progressRunning}
+          />
+        }
+      />
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pt-4 sm:px-6 sm:pt-8 lg:px-8 lg:pt-12">
         <div className="mx-auto flex min-h-full w-full max-w-[42rem] flex-col justify-center pb-4">
           <div
@@ -403,6 +442,7 @@ function StageFrame({
           <div className="mx-auto w-full max-w-[42rem]">{composer}</div>
         </div>
       ) : null}
+      {extra}
     </section>
   );
 }

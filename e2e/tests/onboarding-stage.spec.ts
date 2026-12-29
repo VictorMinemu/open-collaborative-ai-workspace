@@ -12,7 +12,8 @@ import { answerInterview } from "../support/onboarding";
  * fog, answers in the stage's composer, reads the next message as the new lead, and Exit lands in the interview's chat,
  * where the whole exchange is and the interview strip still shows. The fake cell answers the interview's turns in plain
  * words (spec-local, after onboarding.spec.ts's `interviewCell`). Plans 07, 10 and 13 extend this spec; the immersive
- * frame is plan 05's and is proven in plan 13.
+ * frame is plan 05's and is proven in plan 13. Plan 07 adds a question card answered on the stage (the card's own call)
+ * moving the step and the unlabelled progress line.
  */
 
 test.describe.configure({ mode: "serial" });
@@ -26,12 +27,16 @@ const WAIT = { timeout: 30_000 };
 const STAGE_URL = /\/agent\/([0-9a-f-]{36})\/welcome$/;
 const CHAT_URL = /\/agent\/([0-9a-f-]{36})\/c\/([0-9a-f-]{36})$/;
 
+/** One scripted interview turn: plain words, or a question card (`ocw_ask`, 35-07). */
+type Turn = string | { ask: { question: string; options: string[] } };
+
 /**
- * A fake cell answering interview turn n of each agent with `script[n]` in plain words (no tool calls) and every other
- * turn with a short reply. The reply text is looked up by the turn's event id, which the interview hook recorded.
+ * A fake cell answering interview turn n of each agent with `script[n]`: plain words (no tool calls) or a question card
+ * through the persona's `ocw_ask`, and every other turn with a short reply. The reply text is looked up by the turn's
+ * event id, which the interview hook recorded.
  */
-async function interviewCell(script: readonly string[]): Promise<FakeCellPlugin> {
-  const hook = answerInterview(script.map(() => ({ calls: [] })));
+async function interviewCell(script: readonly Turn[]): Promise<FakeCellPlugin> {
+  const hook = answerInterview(script.map((t) => (typeof t === "string" ? { calls: [] } : t)));
   const counts = new Map<string, number>();
   const turnOf = new Map<string, number>();
   return startCell({
@@ -44,9 +49,15 @@ async function interviewCell(script: readonly string[]): Promise<FakeCellPlugin>
     replyText: (m) => {
       const n = turnOf.get(m.eventId);
       const said = n === undefined ? undefined : script[n];
-      return said ?? "Thanks, noted.";
+      return typeof said === "string" ? said : "Thanks, noted.";
     },
   });
+}
+
+/** The progress line's rounded value (`aria-valuenow`). */
+async function progressOf(page: Page): Promise<number> {
+  const now = await page.getByTestId("stage-top-bar").getByRole("progressbar").getAttribute("aria-valuenow");
+  return Number(now ?? "NaN");
 }
 
 /** Holds the fog's drift so a screenshot is one deterministic frame (as proactive-onboarding.spec.ts does). */
@@ -131,6 +142,77 @@ test("the hero opens the stage, an answer there moves the lead, and Exit lands i
     expect(await row.json()).toMatchObject({ status: "running", conversationId: dmId });
     const bodies = (await messagesOf(api, dmId ?? "")).map((m) => m.body);
     for (const text of [Q1, A1, Q2]) expect(bodies, `the chat holds "${text}"`).toContain(text);
+  } finally {
+    await sam.context.close();
+    await cell.stop();
+    await api.dispose();
+  }
+});
+
+const ASK = "Where do most of your working hours go?";
+const ASK_OPTIONS = ["Meetings", "Deep work"];
+
+test("a question card answered on the stage moves the step and the progress line", async ({
+  browser,
+}, info) => {
+  test.setTimeout(180_000);
+  const { sam: api, samId } = await samApi();
+  await removePersonalAgents(api, samId);
+  const cell = await interviewCell([{ ask: { question: ASK, options: ASK_OPTIONS } }, Q2]);
+  const sam = await openAs(browser, SAM, info.project.name);
+  try {
+    const { page } = sam;
+    await page.goto(`${BASE_URL}/agent`);
+    await expect(page.getByTestId("agent-empty")).toHaveAttribute("data-case", "create");
+    await page.getByTestId("onboarding-start").click();
+    await expect(page).toHaveURL(STAGE_URL, { timeout: 15_000 });
+
+    // ---- The first turn's question card is on the stage, under the lead, through the chat's own card
+    const panel = page.getByTestId("stage-panel");
+    const card = panel.getByTestId("question-card");
+    await expect(card).toHaveAttribute("data-state", "pending", WAIT);
+    await expect(card.getByTestId("question-option")).toHaveCount(ASK_OPTIONS.length);
+    await expect(panel.locator('[data-testid="agent-card"]').filter({ hasText: ASK })).toHaveCount(1);
+    const lead = page.getByTestId("stage-lead");
+    await expect(lead).toBeVisible();
+    const leadBox = await lead.boundingBox();
+    const cardBox = await card.boundingBox();
+    expect(cardBox?.y ?? 0, "the card sits under the lead").toBeGreaterThan(
+      leadBox?.y ?? Number.POSITIVE_INFINITY,
+    );
+    // The progress line: unlabelled, no step names or counts anywhere on the stage.
+    const bar = page.getByTestId("stage-top-bar").getByRole("progressbar");
+    await expect(bar).toHaveAccessibleName("Interview progress");
+    await expect(bar).toHaveAttribute("aria-valuetext", "Interview in progress");
+    // No text: Base UI's own visually hidden `role="presentation"` node aside, the bar holds nothing to read.
+    expect(
+      await bar.evaluate((el) => {
+        const copy = el.cloneNode(true) as HTMLElement;
+        for (const n of copy.querySelectorAll('[role="presentation"]')) n.remove();
+        return (copy.textContent ?? "").trim();
+      }),
+    ).toBe("");
+    await expect(page.getByTestId("stage-skip")).toHaveText("Skip the interview");
+    const before = await progressOf(page);
+    await card.scrollIntoViewIfNeeded();
+    await captureStage(page, "0035-stage-card", info.project.name);
+
+    // ---- Tapping an option is the card's own decision: the answer is Sam's message, the next turn the new lead
+    await card.getByTestId("question-option").first().click();
+    await expect(lead).toHaveText(Q2, WAIT);
+    await expect(panel.getByTestId("question-card")).toHaveCount(0);
+    await expect.poll(() => progressOf(page), { timeout: 15_000 }).toBeGreaterThan(before);
+    const botId = STAGE_URL.exec(new URL(page.url()).pathname)?.[1] ?? "";
+    const row = (await (await api.get(`/api/v1/agents/${botId}/onboarding`)).json()) as {
+      conversationId: string;
+      status: string;
+    };
+    expect(row.status).toBe("running");
+    const said = await messagesOf(api, row.conversationId);
+    expect(
+      said.some((m) => m.authorKind === "user" && m.body.includes(ASK_OPTIONS[0] ?? "")),
+      "the option is Sam's answer in the chat",
+    ).toBe(true);
   } finally {
     await sam.context.close();
     await cell.stop();

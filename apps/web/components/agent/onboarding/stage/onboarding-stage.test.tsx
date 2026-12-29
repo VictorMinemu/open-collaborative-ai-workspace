@@ -75,13 +75,19 @@ vi.mock("@/components/chat/message-list", () => ({
 vi.mock("@/components/ui/sheet", () => {
   const pass =
     (tag: string, extra: Record<string, unknown> = {}) =>
-    ({ children, className, ...rest }: { children?: unknown; className?: string } & Record<string, unknown>) =>
+    ({
+      children,
+      className,
+      ...rest
+    }: { children?: unknown; className?: string } & Record<string, unknown>) =>
       createElement(
         tag,
         {
           className,
           ...extra,
-          ...Object.fromEntries(Object.entries(rest).filter(([k]) => k.startsWith("data-") || k.startsWith("aria-"))),
+          ...Object.fromEntries(
+            Object.entries(rest).filter(([k]) => k.startsWith("data-") || k.startsWith("aria-")),
+          ),
         },
         children as never,
       );
@@ -455,8 +461,12 @@ describe("OnboardingStage, the full step (35-07 task 1)", () => {
     expect(html).not.toContain(`data-card-id="${anchor.id}"`);
     // Routines while running, then the skip row.
     expect(h.routines.at(-1)).toMatchObject({ agentId: BOT, compact: true });
-    expect(html.indexOf('data-testid="routines-stub"')).toBeGreaterThan(html.indexOf(`data-card-id="${connect.id}"`));
-    expect(html.indexOf('data-testid="stage-skip"')).toBeGreaterThan(html.indexOf('data-testid="routines-stub"'));
+    expect(html.indexOf('data-testid="routines-stub"')).toBeGreaterThan(
+      html.indexOf(`data-card-id="${connect.id}"`),
+    );
+    expect(html.indexOf('data-testid="stage-skip"')).toBeGreaterThan(
+      html.indexOf('data-testid="routines-stub"'),
+    );
   });
 
   it("five earlier lines show the last two and 'See 3 earlier messages'", () => {
@@ -488,10 +498,13 @@ describe("OnboardingStage, the full step (35-07 task 1)", () => {
     // connect floor 0.25, one answer: 0.25 + 0.35 × 0.2 = 0.32.
     expect(bar).toContain('aria-valuenow="32"');
     expect(html).toMatch(/transform:scaleX\(0\.3[12]\d*\)/);
-    expect(textAfter(html, bar).trim()).toBe("");
+    // Nothing to read in it: only Base UI's visually hidden `role="presentation"` node (a screen-reader workaround).
+    const inBar = html.slice(html.indexOf(bar), html.indexOf("</header>", html.indexOf(bar)));
+    expect(inBar).toContain('role="presentation"');
+    expect(inBar.replace(/<span role="presentation"[^>]*>x<\/span>/, "").replace(/<[^>]+>/g, "").trim()).toBe("");
     expect(tagOf(html, "stage-top-bar")).toBeTruthy();
     // The bar is the top bar's last child and nothing beside it carries text about steps.
-    expect(html).not.toMatch(/Step \d|\d+ ?%/);
+    expect(html.replace(/<[^>]+>/g, " ")).not.toMatch(/Step \d|\d+ ?%/);
   });
 
   it("at done the progress reads 'Interview finished'", () => {
@@ -548,8 +561,9 @@ describe("OnboardingStage, the full step (35-07 task 1)", () => {
   });
 
   it("a card-only first turn shows the card, not the waiting state", () => {
+    const anchor = anchorMsg();
     const question = cardMsg("question", "Pick your tool");
-    h.messages.data = { messages: [anchorMsg(), question], lastSeq: 2 };
+    h.messages.data = { messages: [anchor, question], lastSeq: 2 };
     const html = render();
     expect(tagOf(html, "onboarding-stage")).toContain('data-state="step"');
     expect(html).toContain(`data-card-id="${question.id}"`);
