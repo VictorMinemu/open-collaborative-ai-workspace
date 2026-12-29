@@ -483,6 +483,44 @@ describe("hardening", () => {
     });
   });
 
+  it("stores no chat or sender name that looks like a phone number or a WhatsApp address (CR-04)", async () => {
+    const s = f.get();
+    const owner = (await addMember(s.stack, s.admin.client, "Name Owner")).userId;
+    const { link, peer } = await allowedChats(owner);
+    const stranger = "34600000009@s.whatsapp.net";
+    await peer.emit({
+      kind: "chats",
+      items: [
+        // A known chat renamed to a number keeps its name; new chats named by a number or an address get none.
+        { jid: work, group: false, name: "+34 600 123 456", lastAt: null },
+        { jid: stranger, group: false, name: "34600000009@s.whatsapp.net", lastAt: null },
+        { jid: family, group: false, name: "Mamá ６００１２３４５６", lastAt: null },
+      ],
+    });
+    await peer.emit({
+      kind: "personal",
+      items: [
+        item(group, { fromMe: false, participant: nacho, senderName: "600 12 34 56", text: "From a number" }),
+        item(group, { fromMe: false, participant: ana, senderName: "Ana", text: "From Ana" }),
+      ],
+    });
+    const chats = await s.su.query(
+      "select name from app.messaging_personal_chats where link_id = $1 order by name nulls last",
+      [link.linkId],
+    );
+    expect(chats.rows.map((r) => r.name)).toEqual(["Team", "Work", null, null]);
+    const senders = await s.su.query(
+      "select body, sender_name from app.messaging_personal_messages where link_id = $1 order by seq",
+      [link.linkId],
+    );
+    expect(senders.rows).toEqual([
+      { body: "From a number", sender_name: null },
+      { body: "From Ana", sender_name: "Ana" },
+    ]);
+    const stored = JSON.stringify([chats.rows, senders.rows]);
+    expect(stored).not.toMatch(/\d{7}|whatsapp\.net|６００/);
+  });
+
   it("never brings a deleted message back from a later copy", async () => {
     const s = f.get();
     const { link, peer, read } = await allowedChats(

@@ -13198,5 +13198,22 @@ BEGIN
   $fn$;
   REVOKE ALL ON FUNCTION app.personal_sender(uuid, text, text, uuid, text, boolean) FROM PUBLIC;
   GRANT EXECUTE ON FUNCTION app.personal_sender(uuid, text, text, uuid, text, boolean) TO ocw_app;
+
+  -- Phase 34 review CR-04 (ADR-0143 §5): a chat or sender name is chosen by the other party, and an unsaved contact
+  -- often shows its number. The API stores NULL for a name that carries a WhatsApp address or seven or more digits
+  -- (personal-ingest.ts `storedName`, the tool contract's `isWhatsAppAddressLike`); this clears rows stored before
+  -- that check, with the same normalization as far as SQL allows (NFKC, common format characters dropped).
+  UPDATE app.messaging_personal_chats c SET name = NULL
+   WHERE c.name IS NOT NULL AND (
+     regexp_replace(normalize(c.name, NFKC), '[\u00AD\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF]', '', 'g')
+       ~* '@(s\.whatsapp\.net|lid|g\.us|c\.us|broadcast)\M'
+     OR regexp_replace(normalize(c.name, NFKC), '[\u00AD\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF]', '', 'g')
+       ~ '[[:digit:]]([[:space:]+().-]*[[:digit:]]){6,}');
+  UPDATE app.messaging_personal_messages m SET sender_name = NULL
+   WHERE m.sender_name IS NOT NULL AND (
+     regexp_replace(normalize(m.sender_name, NFKC), '[\u00AD\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF]', '', 'g')
+       ~* '@(s\.whatsapp\.net|lid|g\.us|c\.us|broadcast)\M'
+     OR regexp_replace(normalize(m.sender_name, NFKC), '[\u00AD\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF]', '', 'g')
+       ~ '[[:digit:]]([[:space:]+().-]*[[:digit:]]){6,}');
 END
 $personal_whatsapp$;

@@ -1,4 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startTestDatabase } from "./testing";
@@ -15,6 +17,17 @@ const PERSONAL = [
   "messaging_personal_aliases",
 ] as const;
 const hex = (c: string) => c.repeat(64);
+const POST_MIGRATE = join(import.meta.dirname, "../sql/post-migrate.sql");
+/** A fresh member of `org` (no link yet). */
+async function newMember() {
+  const id = randomUUID();
+  await mig.query("insert into auth.user(id,name,email) values ($1,'Test',$2)", [id, `${id}@example.test`]);
+  await mig.query(
+    "insert into app.org_members(organization_id,user_id,display_name,role) values ($1,$2,'M','standard')",
+    [org, id],
+  );
+  return id;
+}
 
 let db: Awaited<ReturnType<typeof startTestDatabase>>;
 let mig: pg.Client, app: pg.Client;
@@ -544,6 +557,46 @@ describe("personal WhatsApp schema", () => {
     );
     expect(rows).toEqual([{ body: null }, { body: null }]);
   });
+
+  it("clears stored chat and sender names that carry a phone number or an address on upgrade (CR-04)", async () => {
+    const user = await newMember();
+    const s = await seed(user);
+    const named = async (name: string) =>
+      (
+        await mig.query(
+          "insert into app.messaging_personal_chats(organization_id,link_id,owner_user_id,handle,name) values ($1,$2,$3,$4,$5) returning id",
+          [org, s.link, user, randomBytes(32).toString("hex"), name],
+        )
+      ).rows[0].id as string;
+    const chats = {
+      number: await named("+34 600 123 456"),
+      jid: await named("Ana 34600000009@S.WHATSAPP.NET"),
+      wide: await named("Mamá ６００１２３４５６"),
+      hidden: await named("600\u200B123\u200B456"),
+      short: await named("Team 2026"),
+    };
+    await mig.query("update app.messaging_personal_messages set sender_name = '600 12 34 56' where id = $1", [
+      s.message,
+    ]);
+    await mig.query(readFileSync(POST_MIGRATE, "utf8"));
+    const names = await mig.query<{ id: string; name: string | null }>(
+      "select id, name from app.messaging_personal_chats where link_id = $1",
+      [s.link],
+    );
+    const byId = new Map(names.rows.map((r) => [r.id, r.name]));
+    expect(Object.fromEntries(Object.entries(chats).map(([k, id]) => [k, byId.get(id)]))).toEqual({
+      number: null,
+      jid: null,
+      wide: null,
+      hidden: null,
+      short: "Team 2026",
+    });
+    expect(byId.get(s.chat)).toBe("Work");
+    const sender = await mig.query("select sender_name from app.messaging_personal_messages where id = $1", [
+      s.message,
+    ]);
+    expect(sender.rows).toEqual([{ sender_name: null }]);
+  }, 120_000);
 
   it("lists connected personal links that need a sync, ids only", async () => {
     const due = await as<{ organization_id: string; link_id: string }>(

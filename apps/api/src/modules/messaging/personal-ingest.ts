@@ -1,4 +1,5 @@
 import {
+  isWhatsAppAddressLike,
   type MessagingFrame,
   type PersonalChat,
   PersonalJid,
@@ -29,6 +30,14 @@ function owned(l: Link): Owned {
   if (l.mode !== "personal" || !l.ownerUserId || l.provider !== "whatsapp")
     throw new Error("Not a personal link");
   return l as Owned;
+}
+/**
+ * A chat or sender name as it may be stored (ADR-0143 §5: no phone number or WhatsApp address in plain text). The
+ * remote party chooses these names, and an unsaved contact often shows its number, so a name the tool contract would
+ * refuse (a JID, or seven or more digits after normalization) is stored as NULL; the read model then shows "Chat".
+ */
+export function storedName(name: string | null | undefined): string | null {
+  return name && !isWhatsAppAddressLike(name) ? name : null;
 }
 function asOwner(l: { organizationId: string; ownerUserId: string }) {
   return { organizationId: l.organizationId, userId: l.ownerUserId };
@@ -126,7 +135,7 @@ async function createChat(
       handle,
       addressId,
       isGroup: chat.group,
-      name: chat.name,
+      name: storedName(chat.name),
       lastAt: chat.lastAt ? new Date(chat.lastAt).toISOString() : null,
     })
     .onConflictDoNothing()
@@ -182,7 +191,11 @@ export async function ingestChats(core: Core, lease: Lease, items: PersonalChat[
       const addressId = row.addressId ?? (await putRecord(tx, core, addressBinding(l, handle), chat.jid));
       const [saved] = await tx
         .update(messagingPersonalChats)
-        .set({ name: chat.name ?? row.name, lastAt: later(row.lastAt, chat.lastAt), addressId })
+        .set({
+          name: storedName(chat.name) ?? storedName(row.name),
+          lastAt: later(row.lastAt, chat.lastAt),
+          addressId,
+        })
         .where(eq(messagingPersonalChats.id, row.id))
         .returning();
       if (saved) known.set(handle, saved);
@@ -314,7 +327,7 @@ export async function ingestPersonal(core: Core, lease: Lease, items: PersonalTe
       // No RETURNING: an insert must not need the SELECT policy (which also hides expired text).
       const inserted = await tx
         .insert(messagingPersonalMessages)
-        .values({ ...row, senderName: m.senderName ?? null, body })
+        .values({ ...row, senderName: storedName(m.senderName), body })
         .onConflictDoNothing();
       stored += inserted.rowCount ?? 0;
       const lastAt = later(chat.lastAt, at);
