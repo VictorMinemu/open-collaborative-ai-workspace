@@ -18,7 +18,7 @@ const TOOLS = [
   "ocw_start_work_zone: start a Work Zone session on a project (Web).",
   "ocw_reminder_create: set a reminder for the person.",
   "ocw_automation_propose: create a scheduled automation.",
-  "ocw_skill_draft: save a skill for the person.",
+  "ocw_skill_draft: create, change or undo a skill. available_skills: linkedin-posts (how to write their LinkedIn posts).",
   "ocw_approval_answer: decide a card that was already waiting (outcome approved or denied).",
 ];
 const FIELDS = ["step", "tool", "to", "allowed_by_message", "allowed_for", "outcome", "effect"] as const;

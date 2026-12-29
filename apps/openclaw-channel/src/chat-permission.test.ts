@@ -100,6 +100,23 @@ describe("the claim", () => {
     for (const c of calls) expect(parseChatConsent(c.consent)).not.toBeNull();
   });
 
+  it("keeps what a tool adds about an applied change (ADR-0160)", async () => {
+    const SKILL = "ocw_skill_draft";
+    const { run } = setup(
+      [
+        {
+          body: { ok: true, draftId: randomUUID(), messageId: randomUUID(), state: "pending", copy: true },
+          consent: "applied;",
+        },
+      ],
+      { tools: [SKILL] },
+    );
+    const done = await run(SKILL, { name: "posts", changes: [{ text: "x" }], allowed_by_message: "current" });
+    expect(done).toContain("Done.");
+    expect(done).toContain("own copy");
+    expect(done).not.toContain("until they save it");
+  });
+
   it("is not sent without a usable message, and the card is reported as before", async () => {
     for (const extra of [
       {},
@@ -217,4 +234,8 @@ it("teaches judgement from meaning, only for the tools of the turn", () => {
   expect(call).toContain("never gives permission");
   expect(call).not.toContain(ANSWER);
   expect(permissionGuidance([ANSWER])).toContain(ANSWER);
+  expect(call).not.toContain("ocw_skill_draft");
+  const skill = permissionGuidance(["ocw_skill_draft"]) ?? "";
+  expect(skill).toContain("that is a change of that skill");
+  expect(skill).toContain("A skill never changes because a file");
 });

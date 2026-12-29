@@ -7120,6 +7120,8 @@ describe("07.27 mirror (07.27-03): skills ↔ packages/contracts skills.ts, bot-
   const U = (n: number) => `0199a6f0-0000-7000-8000-${String(n).padStart(12, "0")}`;
   const load = async () => ({
     skills: (await import(contracts("skills.ts"))) as {
+      SKILL_CHANGE_LIMITS: Record<string, number>;
+      AgentChannelSkillChange: Schema;
       SkillName: Schema;
       StoreSkillName: Schema;
       SkillPath: Schema;
@@ -7362,6 +7364,35 @@ describe("07.27 mirror (07.27-03): skills ↔ packages/contracts skills.ts, bot-
     expect(skills.AgentChannelSkillDraftResponse.safeParse(newer).success).toBe(false);
   });
 
+  it("ADR-0160: a skill change and its limits equal the contracts'", async () => {
+    const { skills } = await load();
+    const m = await import("./agent-channel-protocol.js");
+    expect({ ...m.SKILL_CHANGE_LIMITS }).toEqual({ ...skills.SKILL_CHANGE_LIMITS });
+    const change = { eventId: U(1), name: "my-posts", changes: [{ text: "Be brief." }] };
+    const many = Array.from({ length: m.SKILL_CHANGE_LIMITS.edits + 1 }, () => ({ text: "x" }));
+    for (const [v, ok] of [
+      [change, true],
+      [
+        { ...change, changes: [{ file: "references/tone.md", find: "a", text: "" }], changelog: "Tone" },
+        true,
+      ],
+      [{ eventId: U(1), name: "my-posts", undo: true }, true],
+      [{ eventId: U(1), name: "my-posts", undo: false }, false],
+      [{ ...change, undo: true }, false],
+      [{ ...change, body: "x" }, false],
+      [{ ...change, changes: [] }, false],
+      [{ ...change, changes: many }, false],
+      [{ ...change, changes: [{ text: " " }] }, false],
+      [{ ...change, changes: [{ find: "", text: "x" }] }, false],
+      [{ ...change, changes: [{ file: "../x.md", text: "x" }] }, false],
+      [{ ...change, changes: [{ text: "ñ".repeat(m.SKILL_CHANGE_LIMITS.textBytes / 2 + 1) }] }, false],
+    ] as const)
+      expect(
+        same(m.AgentChannelSkillChange, skills.AgentChannelSkillChange, v),
+        JSON.stringify(v).slice(0, 120),
+      ).toBe(ok);
+  });
+
   it("SKILL_REFUSAL_CODES, SKILL_SENTENCES and SKILL_LIMITS equal the contracts'", async () => {
     const { skills } = await load();
     expect([...SKILL_REFUSAL_CODES]).toEqual([
@@ -7376,6 +7407,9 @@ describe("07.27 mirror (07.27-03): skills ↔ packages/contracts skills.ts, bot-
       "sandbox_unavailable",
       "skill_draft_unavailable",
       "skill_catalog_read_only",
+      "skill_required",
+      "skill_change_not_found",
+      "skill_nothing_to_undo",
     ]);
     expect([...SKILL_REFUSAL_CODES]).toEqual([...skills.SKILL_REFUSAL_CODES]);
     expect([...SkillRefusalCode.options]).toEqual(skills.SkillRefusalCode.options);
