@@ -233,7 +233,8 @@ export function registerAppRoutes(app: App, ctx: Apps) {
   app.get(
     "/apps/:appId/people",
     { ...read, schema: { tags, params: appParams, response: { 200: AppPeople } } },
-    (req) => within(req, req.params.appId, async (tx) => ({ people: await appPeople(tx, req.params.appId) })),
+    (req) =>
+      as(req, "use", async (tx, actor) => ({ people: await appPeople(tx, ctx, actor, req.params.appId) })),
   );
   app.get(
     "/apps/:appId/shares",

@@ -166,7 +166,10 @@ describe("the sweeper", () => {
     const fresh = await upload(s.mia);
     const kept = await upload(s.mia);
     const { row } = await ok(add(s.mia, [kept]));
+    const reads = () => s.mia.request("GET", at(`/files/${kept}/picture`));
+    await ok(reads());
     await ok(s.mia.request("POST", at(`/rows/${row.id}/remove`), { version: 1 }));
+    await fails(reads(), 404);
     // The database keeps this date itself.
     await s.su.query("alter table app.app_files disable trigger made_app_guard");
     await s.su.query("update app.app_files set loose_at=now()-interval '25 hours' where id=$1", [loose]);

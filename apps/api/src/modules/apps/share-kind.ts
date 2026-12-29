@@ -29,24 +29,28 @@ const CAN = { view: "Look at it", use: "Use it and add to it", edit: "Change the
 export const fold = (text: string) =>
   text.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replace(/\s+/g, " ").trim();
 
-/** Who the agent means: an id, a name, or `company`. Two people with one name are a question, never a guess. */
-export async function whom(tx: Tx, actor: AppActor, said: string): Promise<Whom> {
-  const wanted = fold(said);
-  if (wanted === "company") return { kind: "company", id: null, name: "Everyone in the company" };
+/** Everybody a person can share with. */
+async function reachable(tx: Tx, userId: string): Promise<Whom[]> {
   const members = await tx
     .select({ id: orgMembers.userId, name: orgMembers.displayName })
     .from(orgMembers)
     .where(isNull(orgMembers.deactivatedAt));
-  const all: Whom[] = [
+  return [
     ...members.map((m) => ({ kind: "person" as const, ...m })),
-    ...(await ownTeams(tx, actor.userId)).map((t) => ({ kind: "team" as const, id: t.id, name: t.name })),
+    ...(await ownTeams(tx, userId)).map((t) => ({ kind: "team" as const, id: t.id, name: t.name })),
   ];
-  const matches = [
-    all.filter((w) => w.id === said.trim()),
-    all.filter((w) => fold(w.name) === wanted),
-    all.filter((w) => fold(w.name).split(" ").includes(wanted)),
-  ].find((found) => found.length);
-  if (!matches)
+}
+/** A whole name or one word of it. "Sam" is every Sam, also next to somebody called only that. */
+const called = (w: Whom, name: string) => fold(w.name) === name || fold(w.name).split(" ").includes(name);
+
+/** Who the agent means: an id, a name, or `company`. Two people with one name are a question, never a guess. */
+export async function whom(tx: Tx, actor: AppActor, said: string): Promise<Whom> {
+  const wanted = fold(said);
+  if (wanted === "company") return { kind: "company", id: null, name: "Everyone in the company" };
+  const all = await reachable(tx, actor.userId);
+  const byId = all.filter((w) => w.id === said.trim());
+  const matches = byId.length ? byId : all.filter((w) => called(w, wanted));
+  if (!matches.length)
     throw invalid([
       `Nobody called "${said}" is in the company, and the person is in no team with that name. For everybody use "company".`,
     ]);
@@ -207,10 +211,22 @@ export function shareKind(ctx: Apps): ApprovalKind {
       const { appId, targetKind, targetId, role } = (await loaded(tx, row)).request;
       return { appId, targetKind, targetId, role };
     },
-    // Who gets it must be the person's own word. The app, the right and "everybody" are choices the API knows.
+    // Words are enough to let somebody use an app. Changing it, or everybody having it at once, is seen on the card.
+    async needsCard(tx, row) {
+      const { request } = await loaded(tx, row);
+      if (request.role === "edit") return true;
+      return (
+        request.targetKind === "organization" &&
+        (await administrators(tx, ctx, [request.requestedBy])).length > 0
+      );
+    },
+    // Who gets it must be the person's own word: the whole name, or the first one when nobody else has it.
     async said(tx, row) {
       const { request, who } = await loaded(tx, row);
-      return request.targetKind === "organization" ? [] : [[who, who.split(" ")[0]!]];
+      if (request.targetKind === "organization") return [];
+      const first = who.split(" ")[0]!;
+      const others = (await reachable(tx, request.requestedBy)).filter((w) => called(w, fold(first)));
+      return [others.length > 1 ? [who] : [who, first]];
     },
     canDecide: async (_tx, userId, row) => userId === row.requestedForUserId,
     audience: async (_tx, row) => (row.requestedForUserId ? [row.requestedForUserId] : []),

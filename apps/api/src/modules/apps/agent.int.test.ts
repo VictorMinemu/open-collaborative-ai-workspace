@@ -503,6 +503,21 @@ describe("mini apps from the person's own chat", () => {
       expect(await shares(appId)).toHaveLength(1);
     });
 
+    it("asks on a card before somebody can change the app, everybody has it, or it is unclear which Sam", async () => {
+      const appId = await make(ada, "Rotas");
+      const eventId = await turn(ada, "Compártela con Sam para que la cambie y con toda la empresa");
+      const ask = (call: Json) =>
+        allowed(ada, { action: "share", appId, role: "use", ...call }, eventId).then((r) => r.text);
+      expect(await ask({ with: "Sam", role: "edit" })).toMatch(/^Nobody has it yet/);
+      expect(await ask({ with: "company" })).toMatch(/^Nobody has it yet/);
+      const other = (await addMember(stack, ada.client, "Sam")).userId;
+      expect(await ask({ with: "Sam" })).toMatch(/can be: .*Sam Rivera/);
+      // The model cannot settle it by itself with an id.
+      expect(await ask({ with: sam.userId })).toMatch(/^Nobody has it yet/);
+      expect(await shares(appId)).toEqual([]);
+      await su.query("update app.org_members set deactivated_at=now() where user_id=$1", [other]);
+    });
+
     it("leaves the whole company to one administrator, and never guesses a name", async () => {
       const appId = await make(sam, "Ideas");
       const eventId = await turn(sam, "Compártela con toda la empresa");

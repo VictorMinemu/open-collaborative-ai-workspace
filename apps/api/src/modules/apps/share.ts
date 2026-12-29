@@ -320,7 +320,10 @@ export async function unshareApp(tx: Tx, ctx: Apps, actor: AppActor, appId: stri
 }
 
 /** Everybody who has the app, for its owner's choices and for the app itself. */
-export async function appPeople(tx: Tx, appId: string) {
+export async function appPeople(tx: Tx, ctx: Apps, actor: AppActor, appId: string) {
+  const [mine] = await tx.select({ role: appRole }).from(apps).where(eq(apps.id, appId));
+  // An administrator without the app chooses its next owner from them.
+  if (!mine?.role) await managed(tx, ctx, actor, appId);
   const found = await people(
     tx,
     (await peopleOf(tx, appId)).map((p) => p.userId),

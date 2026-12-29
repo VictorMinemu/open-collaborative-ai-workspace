@@ -10,7 +10,7 @@ import {
   Id,
   sanitizeFilename,
 } from "@ocw/contracts";
-import { appFiles, type Tx } from "@ocw/db";
+import { appFiles, appRows, type Tx } from "@ocw/db";
 import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -145,12 +145,21 @@ export function registerAppFileRoutes(app: App, ctx: Apps) {
       await assertGrain(tx, ctx, { organizationId, userId, madeBy: "person" });
       markDecided(req);
       await openApp(tx, appId);
-      const [file] = await tx
-        .select()
+      const [found] = await tx
+        .select({ file: appFiles })
         .from(appFiles)
-        .where(and(eq(appFiles.appId, appId), eq(appFiles.id, fileId), isNotNull(appFiles.readyAt)));
-      if (!file) throw noFile();
-      return file;
+        .leftJoin(appRows, eq(appRows.id, appFiles.rowId))
+        .where(
+          and(
+            eq(appFiles.appId, appId),
+            eq(appFiles.id, fileId),
+            isNotNull(appFiles.readyAt),
+            // A deleted row takes its files with it, until it comes back.
+            isNull(appRows.deletedAt),
+          ),
+        );
+      if (!found) throw noFile();
+      return found.file;
     });
 
   /** A picture small enough to show, as text, so it crosses the app's port and the desktop's bridge as it is. */
