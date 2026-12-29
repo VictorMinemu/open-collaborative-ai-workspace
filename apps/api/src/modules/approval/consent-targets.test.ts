@@ -324,12 +324,26 @@ describe("a no that names somebody else", () => {
     ["another channel", { channel: "Ana" }],
     ["a phone number", { phone: "+34 600 111 222" }],
     ["somebody the message does not name", { cc: "x@evil.example" }],
+    ["a name beside the address", { to: `${LUIS.email}, Ana` }],
+    ["a group beside the address", { to: `${LUIS.email}; todos` }],
+    ["a field nobody knows", { forward: "Ana" }],
+    ["an existing thread", { thread_id: "18c2f0a9" }],
+    ["a numbered list", { list: 1234 }],
   ])("asks when the call also reaches %s", (_, extra) => {
     expect(corrects({ ...luis, ...extra })).toBe(false);
   });
   it("asks when either call names no email address", () => {
     expect(corrects({ body: "Hola" })).toBe(false);
     expect(corrects(luis, undefined, { event_id: "abc" })).toBe(false);
+  });
+  it("asks when the address is only in the text", () => {
+    expect(corrects({ text: `Contacto: ${LUIS.email}` })).toBe(false);
+  });
+  it("counts no name when nobody knows whose address was declined", () => {
+    const declined = { to: "ana.old@x.example" };
+    expect(corrects({ ...luis, to: ANA_HOME.email }, "no, a Ana no", declined)).toBe(false);
+    expect(corrects(luis, undefined, declined)).toBe(false);
+    expect(corrects(luis, `no, mejor a ${LUIS.email}`, declined)).toBe(true);
   });
   it("finds a declined address in any field", () => {
     for (const declined of [{ contacts: [LUIS.email] }, { roles: { [LUIS.email]: "writer" } }])

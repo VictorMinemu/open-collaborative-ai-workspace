@@ -314,9 +314,13 @@ function emailsIn(args: unknown): Set<string> {
   return new Set(all.flatMap((text) => addressesIn(text).emails));
 }
 
+/** How a text is written. Any other setting of a call after a no is not known to be harmless. */
+const TEXT_FORMAT = /^(?:html|text|plain|markdown|text\/(?:html|plain|markdown)|utf-?8|normal|high|low)$/i;
+
 /**
- * "No, send it to Luis": whether the call goes only to email addresses that very message names, and to none of those the
- * declined calls held. Any other destination, or a name shared with somebody declined, is not a clear correction.
+ * "No, send it to Luis": whether the call is only a message to email addresses that very message names, and none of the
+ * declined ones appears in it. It reads nothing it does not know: another field, a loose name beside an address or a
+ * name that may be the declined person's asks again.
  */
 export function correctsTargets(
   args: unknown,
@@ -325,20 +329,23 @@ export function correctsTargets(
   people: TargetEvidence["people"],
 ): boolean {
   const refused = new Set(declined.flatMap((d) => [...emailsIn(d)]));
-  const to = emailsIn(args);
-  if (!to.size || !refused.size || [...to].some((email) => refused.has(email))) return false;
-  for (const { key, inside, value } of leaves(args))
-    if (
-      (DESTINATION_KEY.test(key) || DESTINATION_KEY.test(inside)) &&
-      value.trim() &&
-      !ownAccount(key, value) &&
-      !addressesIn(value).emails.length
-    )
-      return false;
-  const theirs = new Set(
-    people.filter((p) => refused.has(exact(p.email))).flatMap((p) => p.names.flatMap(wordsOf)),
-  );
-  const others = people.filter((p) => !p.names.flatMap(wordsOf).some((w) => theirs.has(w)));
+  if (!refused.size || [...emailsIn(args)].some((email) => refused.has(email))) return false;
+  let recipients = 0;
+  for (const { key, inside, value } of leaves(args)) {
+    if (!value.trim() || ownAccount(key, value)) continue;
+    const within = DESTINATION_KEY.test(inside);
+    if (NAMES_DESTINATION.test(key) || within) {
+      const { emails } = addressesIn(value);
+      if (!emails.length || /[^\s,;<>]/.test(straight(value).replace(EMAIL, " "))) return false;
+      recipients += emails.length;
+    } else if (!CONTENT_KEY.test(key) && !TEXT_FORMAT.test(value.trim())) return false;
+  }
+  if (!recipients) return false;
+  // Whose address was declined decides which names are theirs. Unknown: only an address written in full counts.
+  const theirs = people.filter((p) => refused.has(exact(p.email)));
+  const known = [...refused].every((email) => theirs.some((p) => exact(p.email) === email));
+  const names = new Set(theirs.flatMap((p) => p.names.flatMap(wordsOf)));
+  const others = known ? people.filter((p) => !p.names.flatMap(wordsOf).some((w) => names.has(w))) : [];
   return targetsVerified(args, { own: [message], seen: [], people: others }, "strict");
 }
 
