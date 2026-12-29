@@ -1,6 +1,7 @@
 // ADR-0134: installing a missing Claude Code or Codex with the vendor's own installer. No network and no real
 // installer here: the "official script" is a few shell lines served by a fake fetch, run in a scratch home.
 
+import { type SpawnOptions, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -116,6 +117,21 @@ describe.skipIf(process.platform === "win32")("runInstall", () => {
       outcome: "failed",
     });
     expect(existsSync(join(home, ".local"))).toBe(false);
+  });
+
+  it("on Windows PowerShell runs without a window: the daemon has no console to share", async () => {
+    const started: { file: string; options: SpawnOptions }[] = [];
+    const spawnFn = ((file: string, _args: readonly string[], options: SpawnOptions) => {
+      started.push({ file, options });
+      return spawn(process.execPath, ["-e", ""], options);
+    }) as typeof spawn;
+    await run("claude-code", "param()\n", { platform: "win32", spawnFn });
+    expect(started).toEqual([
+      {
+        file: expect.stringContaining("powershell.exe"),
+        options: expect.objectContaining({ windowsHide: true }),
+      },
+    ]);
   });
 
   it("an installer that hangs is stopped with everything it started", async () => {
