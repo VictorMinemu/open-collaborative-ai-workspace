@@ -20,12 +20,14 @@ import { CARD_ACTIONS } from "@/components/chat/agent-card-styles";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { errorMessage, isApiError } from "@/lib/api";
+import { useSignInStep } from "@/lib/browser-signin";
 import { decideCard, refreshCard } from "@/lib/card-queries";
 import { useMe } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 import { HostChip } from "./host-chip";
 import { endedSentence, type LiveBot, useLiveStore } from "./live-store";
 import { useOptionalLiveView } from "./live-view-provider";
+import { SignInSteps } from "./sign-in-steps";
 
 /**
  * The body of the platform-owned "Sign in needed" card (07.8-26; D-07, D-08, R1, UI-SPEC Surface 2), rendered by
@@ -33,9 +35,10 @@ import { useOptionalLiveView } from "./live-view-provider";
  *
  * - The site is the page's host from the server's sign-in link (never the bot's words); the bot's reason is quoted
  *   plain text under "Why" (T-07.8-26-02).
- * - Waiting: the assurance line and the countdown (every minute, every second under one; announced at 5 and 1 min).
- *   Only the requester (`viewerCan.sign_in`) gets Open and sign in and Not now; anyone else reads "Only {person} can
- *   sign in here."
+ * - Waiting: the countdown (every minute, every second under one; announced at 5 and 1 min). Only the requester
+ *   (`viewerCan.sign_in`) gets the step the page is at (ADR-0152, `SignInSteps`: its own fields, code, choice or phone
+ *   approval) and Not now; anyone else reads "Only {person} can sign in here."
+ * - The live view stays for what the card can't ask (a captcha, an unknown page) and as the quiet other way.
  * - Open and sign in / Return to sign-in open the live view on the card's page and take control in one step (large view
  *   on desktop, full sheet on phones). Not now is the card's denied decision. After the hand back the card reads Signed
  *   in, links to Keychain, and the toast says "Signed in to {host}. {bot} continues."
@@ -192,7 +195,10 @@ export function SignInCardBody({
   // The hand back from this card's view: the toast once the card says "Signed in".
   const handBack = useLiveStore((s) => s.signInHandBack);
   useEffect(() => {
-    if (!handBack || handBack.messageId !== messageId || status !== "signed_in") return;
+    if (!handBack || handBack.messageId !== messageId) return;
+    // The page still asks for something: the card shows it, and nobody is told the bot goes on.
+    if (status === "waiting") useLiveStore.getState().setSignInHandBack(null);
+    if (status !== "signed_in") return;
     useLiveStore.getState().setSignInHandBack(null);
     toast(SIGNIN_TOAST(handBack.host, handBack.bot));
   }, [handBack, messageId, status]);
@@ -250,10 +256,11 @@ export function SignInCardBody({
         </dl>
         {status === "waiting" ? (
           <>
-            <Line testId="signin-assurance" icon={LockKeyhole}>
-              You type in the page yourself. {bot.name} never sees what you type, and password fields are
-              hidden from it.
-            </Line>
+            {maySignIn ? null : (
+              <Line testId="signin-assurance" icon={LockKeyhole}>
+                {bot.name} never sees what {person} types.
+              </Line>
+            )}
             <Line testId="signin-timer" icon={Hourglass}>
               <time dateTime={link.expiresAt}>{signInExpiresIn(link.expiresAt, now)}</time>
             </Line>
@@ -306,33 +313,46 @@ export function SignInCardBody({
         )}
       </div>
       {status === "waiting" && maySignIn ? (
-        <div
-          data-testid="agent-card-actions"
-          className={cn(CARD_ACTIONS, "@max-[26rem]:flex-col-reverse @max-[26rem]:items-stretch")}
-        >
-          <Button
-            variant="ghost"
-            size="sm"
-            data-testid="signin-skip"
+        <>
+          <CardSteps
+            messageId={messageId}
+            link={link}
+            bot={bot}
             disabled={skipping || openingNow}
-            onClick={() => void notNow()}
-            className="max-lg:h-11"
-          >
-            {skipping ? <Spinner /> : null}
-            Not now
-          </Button>
-          <Button
-            size="sm"
-            data-testid="signin-open"
-            aria-haspopup="dialog"
-            disabled={openingNow || skipping}
-            onClick={openAndSignIn}
-            className="max-lg:h-11 @[26rem]:ml-auto"
-          >
-            {openingNow ? <Spinner /> : <LogIn aria-hidden />}
-            {openingNow ? "Opening…" : "Open and sign in"}
-          </Button>
-        </div>
+            openPage={(quiet) => (
+              <Button
+                size="sm"
+                variant={quiet ? "link" : "default"}
+                data-testid="signin-open"
+                aria-haspopup="dialog"
+                disabled={openingNow || skipping}
+                onClick={openAndSignIn}
+                className={cn(
+                  "max-lg:h-11",
+                  quiet
+                    ? "h-auto px-0 font-normal text-muted-foreground text-xs"
+                    : "w-full @[26rem]:ml-auto @[26rem]:w-auto",
+                )}
+              >
+                {openingNow ? <Spinner /> : quiet ? null : <LogIn aria-hidden />}
+                {openingNow ? "Opening…" : quiet ? "Do it on the page instead" : "Open and sign in"}
+              </Button>
+            )}
+          />
+          <div data-testid="agent-card-actions" className={CARD_ACTIONS}>
+            <Button
+              variant="ghost"
+              size="sm"
+              data-testid="signin-skip"
+              disabled={skipping || openingNow}
+              onClick={() => void notNow()}
+              className="max-lg:h-11 @max-[26rem]:w-full"
+            >
+              {skipping ? <Spinner /> : null}
+              Not now
+            </Button>
+          </div>
+        </>
       ) : status === "waiting" ? (
         <div data-testid="agent-card-actions" className={CARD_ACTIONS}>
           <p data-testid="signin-only" className="min-w-0 text-muted-foreground text-xs leading-4">
@@ -374,6 +394,30 @@ export function SignInCardBody({
         </div>
       ) : null}
     </>
+  );
+}
+
+/** The step the page is at, for the person it asks only: read, answered and moved on without leaving the chat. */
+function CardSteps({
+  messageId,
+  link,
+  bot,
+  disabled,
+  openPage,
+}: {
+  messageId: string;
+  link: AgentCardBrowserSignInLink;
+  bot: LiveBot;
+  disabled: boolean;
+  openPage: (quiet: boolean) => ReactNode;
+}) {
+  const state = useSignInStep(messageId, link, true);
+  const done = state.view?.status === "signed_in";
+  useEffect(() => {
+    if (done) toast(SIGNIN_TOAST(link.host, bot.name));
+  }, [done, link.host, bot.name]);
+  return (
+    <SignInSteps state={state} host={link.host} botName={bot.name} disabled={disabled} openPage={openPage} />
   );
 }
 

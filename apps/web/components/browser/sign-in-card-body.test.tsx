@@ -1,8 +1,14 @@
-import type { AgentCard, AgentCardBrowserSignInLink } from "@ocw/contracts";
+import type {
+  AgentCard,
+  AgentCardBrowserSignInLink,
+  BrowserSignInStep,
+  BrowserSignInView,
+} from "@ocw/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { AgentCardView } from "@/components/chat/agent-card";
+import { shownStep } from "@/lib/browser-signin";
 import { signInAnnouncement, signInExpiresIn, signInStatusOf } from "./sign-in-card-body";
 
 /**
@@ -55,9 +61,39 @@ function card(l: AgentCardBrowserSignInLink, viewerCan: AgentCard["viewerCan"] =
   };
 }
 
-function render(c: AgentCard, me: string): string {
+const view = (step: Partial<BrowserSignInStep> | null, over: Partial<BrowserSignInView> = {}) =>
+  ({
+    status: "waiting",
+    stepNo: 1,
+    step: step && {
+      kind: "credentials",
+      origin: `https://${HOST}`,
+      secure: true,
+      fields: [
+        { id: "username", kind: "username", label: "Work email" },
+        { id: "password", kind: "password", label: "" },
+      ],
+      options: [],
+      error: null,
+      hint: null,
+      number: null,
+      captcha: false,
+      confirm: false,
+      ...step,
+    },
+    expiresAt: new Date(Date.now() + 15 * MIN).toISOString(),
+    save: true,
+    busy: false,
+    note: null,
+    saved: [],
+    ...over,
+  }) satisfies BrowserSignInView;
+
+function render(c: AgentCard, me: string, v?: BrowserSignInView): string {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   qc.setQueryData(["me"], { user: { id: me }, organization: { id: "01a11635-d6e7-7c87-9f17-b6b1dc048900" } });
+  const l = c.browserSignIn;
+  if (v && l) qc.setQueryData(["browser-signin", MESSAGE_ID, l.step?.no ?? 0, l.status], v);
   return renderToStaticMarkup(
     <QueryClientProvider client={qc}>
       <AgentCardView
@@ -86,7 +122,7 @@ const testIds = (html: string) => [...html.matchAll(/data-testid="([^"]+)"/g)].m
 
 describe("SignInCardBody: waiting", () => {
   it("the requester: kind, workspace badge, pill, title, site from the page, the reason quoted, assurance, timer, actions", () => {
-    const html = render(card(link(), ["follow", "sign_in"]), SAM);
+    const html = render(card(link(), ["follow", "sign_in"]), SAM, view({}));
     const t = text(html);
     expect(html).toContain('data-kind="browser"');
     expect(t).toContain("Sign-in");
@@ -96,11 +132,12 @@ describe("SignInCardBody: waiting", () => {
     expect(html).toContain('data-testid="signin-host"');
     expect(html).toContain('data-secure="true"');
     expect(t).toContain(`“${REASON}”`);
-    expect(t).toContain(
-      "You type in the page yourself. Scout never sees what you type, and password fields are hidden from it.",
-    );
+    expect(t).toContain(`It goes encrypted to ${HOST} and nowhere else. Scout never sees it.`);
     expect(t).toContain("Expires in 15 min");
-    expect(buttons(html)).toEqual(expect.arrayContaining(["Not now", "Open and sign in"]));
+    expect(buttons(html)).toEqual(
+      expect.arrayContaining(["Continue", "Do it on the page instead", "Not now"]),
+    );
+    expect(buttons(html)).not.toContain("Open and sign in");
     expect(t).not.toContain("can sign in here");
     // The generic field list is not rendered for this card (the body owns Site and Why).
     expect(testIds(html)).not.toContain("agent-card-fields");
@@ -109,6 +146,8 @@ describe("SignInCardBody: waiting", () => {
   it("anyone else: 'Only {person} can sign in here.' and no action", () => {
     const html = render(card(link(), ["follow"]), ALEX);
     expect(text(html)).toContain("Only Sam Lee can sign in here.");
+    expect(text(html)).toContain("Scout never sees what Sam Lee types.");
+    expect(html).not.toContain("<input");
     expect(buttons(html)).not.toContain("Open and sign in");
     expect(buttons(html)).not.toContain("Not now");
   });
@@ -123,6 +162,97 @@ describe("SignInCardBody: waiting", () => {
     const html = render(c, SAM);
     expect(html).not.toContain('href="https://evil.example"');
     expect(html).toContain("&lt;a href=");
+  });
+});
+
+describe("SignInCardBody: the step the page is at (ADR-0152)", () => {
+  const mine = (v: BrowserSignInView) => render(card(link(), ["sign_in"]), SAM, v);
+  const inputs = (html: string) => [...html.matchAll(/<input\b[^>]*>/g)].map((m) => m[0]);
+
+  it("asks the page's own fields, with the platform's label where the site gave none", () => {
+    const html = mine(view({}));
+    expect(text(html)).toContain("Enter your account");
+    expect(text(html)).toContain("Work email");
+    expect(text(html)).toMatch(/Password/);
+    const password = inputs(html).find((i) => i.includes('name="password"'));
+    expect(password).toContain('type="password"');
+    expect(password).toContain('autoComplete="new-password"');
+    expect(html).toContain('aria-label="Show password"');
+    expect(inputs(html).find((i) => i.includes("checkbox"))).toContain("checked");
+    expect(text(html)).toContain("Save it for next time");
+    expect(text(html)).toContain("Codes are never saved.");
+  });
+
+  it("a code is one field: no save choice, a number pad only when the site says digits", () => {
+    const code = { kind: "code", fields: [{ id: "code", kind: "code", label: "" }] } as const;
+    const html = mine(
+      view({ ...code, fields: [...code.fields], hint: "We sent a 6-digit code to s•••@x.test" }),
+    );
+    expect(text(html)).toContain("Enter the code");
+    expect(text(html)).toContain("“We sent a 6-digit code to s•••@x.test”");
+    expect(inputs(html)).toHaveLength(1);
+    expect(inputs(html)[0]).toContain('autoComplete="one-time-code"');
+    expect(inputs(html)[0]).toContain('inputMode="numeric"');
+    expect(text(html)).not.toContain("Save it");
+    const backup = mine(view({ ...code, fields: [{ id: "code", kind: "code", label: "Backup code" }] }));
+    expect(inputs(backup)[0]).toContain('inputMode="text"');
+  });
+
+  it("a wrong password comes back with the site's own reason, quoted and as text", () => {
+    const html = mine(
+      view({ error: 'Wrong password <a href="https://evil.example">reset</a>' }, { stepNo: 2 }),
+    );
+    expect(html).toContain('role="alert"');
+    expect(text(html)).toContain(`${HOST} didn’t accept it`);
+    expect(html).not.toContain('href="https://evil.example"');
+    expect(html).not.toMatch(/value="[^"]+"/);
+  });
+
+  it("a choice lists the site's options; a phone approval shows the number and that it goes on by itself", () => {
+    const choice = mine(
+      view({
+        kind: "choice",
+        fields: [],
+        options: [
+          { id: "o1", label: "Text me at •••12" },
+          { id: "o2", label: "Use my authenticator app" },
+        ],
+      }),
+    );
+    expect(buttons(choice)).toEqual(
+      expect.arrayContaining(["Text me at •••12", "Use my authenticator app", "Not now"]),
+    );
+    const approval = mine(view({ kind: "approval", fields: [], number: "42" }));
+    expect(approval).toMatch(/data-testid="signin-number"[^>]*>42</);
+    expect(text(approval)).toContain("This card continues by itself once you approve it.");
+    expect(buttons(approval)).toContain("I approved it");
+  });
+
+  it("saved sign-ins are offered by name", () => {
+    const saved = [{ id: ALEX, alias: "sam@acme.test" }];
+    expect(buttons(mine(view({}, { saved })))).toContain("sam@acme.test");
+  });
+
+  it("while an answer goes in nothing can be sent twice", () => {
+    const html = mine(view({}, { busy: true }));
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*data-testid="signin-submit"/);
+    expect(text(html)).toContain("Signing in…");
+  });
+
+  it("a page the card can't ask about (a captcha) goes to the live view", () => {
+    const html = mine(view(null));
+    expect(buttons(html)).toEqual(expect.arrayContaining(["Open and sign in", "Not now"]));
+    expect(html).not.toContain("<input");
+  });
+
+  it("the newest step wins, and why an answer was not written stays with its step", () => {
+    const read = view({}, { stepNo: 2 });
+    const answered = view({ kind: "code" }, { stepNo: 3 });
+    expect(shownStep(read, null)).toBe(read);
+    expect(shownStep(read, answered)).toBe(answered);
+    expect(shownStep(view({}, { stepNo: 4 }), answered)?.stepNo).toBe(4);
+    expect(shownStep(read, { ...read, note: "changed" })?.note).toBe("changed");
+    expect(shownStep(view({}, { stepNo: 3 }), { ...read, note: "changed" })?.note).toBe(null);
   });
 });
 
