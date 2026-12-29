@@ -1,7 +1,9 @@
 import { type APIRequestContext, expect, type Page, test } from "@playwright/test";
 import { apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
+import { cellToken } from "../support/cell-token";
 import { freshChannel, messageRow, openMessageActions, postAs } from "../support/chat";
-import { ADMIN, shot } from "./env";
+import { FakeCellPlugin } from "../support/fake-cell-plugin";
+import { ADMIN, API_URL, shot } from "./env";
 
 /**
  * CHAT-13 / CHAT-14 (04-03): "Copy link" on any message; opening the link loads history around it (even far older
@@ -19,6 +21,21 @@ async function bothThemes(page: Page, name: string) {
 async function seedHistory(api: APIRequestContext, conversationId: string, count: number, label: string) {
   const out: Array<{ id: string; seq: number }> = [];
   for (let n = 1; n <= count; n++) out.push(await postAs(api, conversationId, `${label} #${n}`));
+  return out;
+}
+
+/** The same in a bot's DM, where at most ten messages wait for their turn (ADR-0069): the rest go in as it answers. */
+async function seedDmHistory(api: APIRequestContext, conversationId: string, count: number, label: string) {
+  const out: Array<{ id: string; seq: number }> = [];
+  for (let n = 1; n <= count; n++) {
+    await expect(async () => {
+      const res = await api.post(`/api/v1/conversations/${conversationId}/messages`, {
+        data: { body: `${label} #${n}` },
+      });
+      expect(res.ok(), `post ${label} #${n}: ${res.status()}`).toBe(true);
+      out.push((await res.json()) as { id: string; seq: number });
+    }).toPass({ timeout: 30_000, intervals: [250] });
+  }
   return out;
 }
 
@@ -163,6 +180,8 @@ test("thread reply link: the channel opens around its root with the thread panel
 
 test("bot DM link: the DM opens around the message, highlighted", async ({ browser }, info) => {
   test.setTimeout(180_000);
+  const token = cellToken();
+  test.skip(!token, "OCW_CELL_TOKEN is not configured");
   const project = info.project.name;
   const size = project === "mobile" ? "390" : "1440";
   const admin = await apiAs(ADMIN);
@@ -190,7 +209,9 @@ test("bot DM link: the DM opens around the message, highlighted", async ({ brows
   expect(opened.ok(), "open DM").toBe(true);
   const dmId = ((await opened.json()) as { dmId: string }).dmId;
   expect(dmId, "dm id").toBeTruthy();
-  const notes = await seedHistory(sam, dmId as string, 70, "Note");
+  const plugin = new FakeCellPlugin({ apiUrl: API_URL, token, autoAck: true, autoReply: true });
+  await plugin.start();
+  const notes = await seedDmHistory(sam, dmId as string, 70, "Note").finally(() => plugin.stop());
   const second = notes[1] as { id: string };
 
   const s = await openAs(browser, SAM, project);
