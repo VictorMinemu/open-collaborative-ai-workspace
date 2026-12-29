@@ -17,6 +17,7 @@ import {
   showOptions,
   workingControl,
 } from "../support/session-controls";
+import { unfoldWorkZone } from "../support/sidebar";
 import { grantSessionAction } from "../support/work-zone-actions";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
 import { ADMIN, API_URL, shot } from "./env";
@@ -78,6 +79,7 @@ test("Work Zone layout (ref-4): sidebar rows and groups, collapsible turns, chan
   const openSidebar = async () => {
     if (mobile) await page.getByTestId("mobile-nav-trigger").click();
     await expect(page.getByTestId("session-list")).toBeVisible();
+    await unfoldWorkZone(page);
   };
   const closeSidebar = async () => {
     if (!mobile) return;
