@@ -25,26 +25,18 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { useToastClearance } from "@/hooks/use-toast-clearance";
 import { errorMessage, isApiError } from "@/lib/api";
-import { appendContext, askContextBody, canSuggestContext, useContextHandoff } from "@/lib/ask-context-store";
+import { appendContext, canSuggestContext, useContextHandoff } from "@/lib/ask-context-store";
 import { askFileRef } from "@/lib/ask-queries";
 import { useAttachmentsConfig } from "@/lib/attachment-queries";
 import { useBotQueue } from "@/lib/bot-queue-queries";
 import { useBotChatSettings, useUpdateBotChatSettings } from "@/lib/bot-settings-queries";
 import { CONTEXT_WAITS } from "@/lib/bot-steer";
 import { showChatControls } from "@/lib/chat-model";
-import {
-  applyMessage,
-  chatKeys,
-  markConversationUnread,
-  postMessage,
-  setReadHold,
-  usePins,
-} from "@/lib/chat-queries";
+import { markConversationUnread, usePins } from "@/lib/chat-queries";
 import { feedbackChoices } from "@/lib/growth-input";
 import { interviewStripFor, useOnboarding } from "@/lib/onboarding-queries";
 import { parsePermalink, permalinkPath } from "@/lib/permalink";
 import { useMe } from "@/lib/queries";
-import { checkChatIntent } from "@/lib/secret-preflight";
 import { toSlashSkills, useCompactCommand, useConversationSkills } from "@/lib/skill-chat-queries";
 import { useOpenContext } from "@/lib/use-open-context";
 import { cn } from "@/lib/utils";
@@ -63,14 +55,15 @@ import { type AskFile, ContextTray, ContextUnreadable } from "./context-tray";
 import { EffortChip } from "./effort-chip";
 import { JumpToLatest } from "./jump-to-latest";
 import { MentionContext } from "./markdown";
-import { MessageList, type PendingMessage } from "./message-list";
+import { MessageList } from "./message-list";
 import { MessageUnavailable } from "./message-unavailable";
 import { PinnedSheet } from "./pinned-sheet";
-import { quoteFields, useQuoteDraft } from "./quote-preview";
+import { useQuoteDraft } from "./quote-preview";
 import { SteerConfirm } from "./steer-confirm";
 import { type Typer, TypingIndicator } from "./typing";
 import { useOrgDirectory } from "./use-chat-directory";
 import { useDirectChatLive } from "./use-direct-chat-live";
+import { useDirectChatSend } from "./use-direct-chat-send";
 import { useCentreOnce, usePermalinkWindow, useWindowPaging } from "./use-permalink-window";
 import { useReadCursor } from "./use-read-cursor";
 import { useStickToBottom } from "./use-stick-to-bottom";
@@ -84,12 +77,6 @@ import { useStickToBottom } from "./use-stick-to-bottom";
  * `DirectChatBody` is the shared body (every DM kind uses it); `PrivateBotChatView` is that body for a private chat
  * with a bot: a bot DM, or one of a personal agent's chats.
  */
-
-function newId(): string {
-  return typeof crypto !== "undefined" && "randomUUID" in crypto
-    ? crypto.randomUUID()
-    : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-}
 
 /** What the body knows that the surface's header shows (the notify menu, the pinned button). */
 export interface ChatBodyContext {
@@ -297,7 +284,6 @@ export function DirectChatBody({
     queueEnabled,
     !!agentId && botTurnRunning(typers, agentId),
   );
-  const { afterPost, setFull } = queue;
   const contextEnabled = queueEnabled && canSuggestContext(!!commands?.personalOwner, variant);
   const { attached, setAttached } = useContextHandoff(
     conversationId,
@@ -363,7 +349,31 @@ export function DirectChatBody({
       />
     </>
   ) : null;
-  const [pending, setPending] = useState<PendingMessage[]>([]);
+  // Phase 35 D-02, D-03: the send path (optimistic rows, post, queue hand-off, retry, refusals) is one hook the
+  // onboarding stage shares. The scroll below depends on `pending`, so the scroll step and the quote are read when a
+  // message is sent, never during render.
+  const { pending, send, retry } = useDirectChatSend({
+    conversationId,
+    composerApi,
+    markReadNow,
+    queue,
+    beforeSend: () => {
+      // Posting from old history returns to the live tail, where the message appears.
+      if (detached) jumpToLatest();
+      scroll.scrollToBottom();
+    },
+    extras: {
+      takeQuote: (body, attachments) => quote.take(body, attachments),
+      context: {
+        enabled: contextEnabled,
+        attached,
+        setAttached,
+        file: attachedFile,
+        setFile,
+        setUnreadable,
+      },
+    },
+  });
 
   // 07.27 (D-31, D-32): the `/` menu's skills (asked once, the first time a slash word is typed) and `/compact`.
   const botChat = commands?.botChat === true;
@@ -430,123 +440,6 @@ export function DirectChatBody({
   const linkFor = linkForProp ?? defaultLinkFor;
 
   const quote = useQuoteDraft(me.id, conversationId, null, composerApi, linkFor, !readOnly && !lost);
-  const deliver = useCallback(
-    async (p: PendingMessage, shortcut: typeof queue.shortcut = null) => {
-      try {
-        const msg = await postMessage(conversationId, {
-          body: p.body,
-          ...(p.learningInput ? { learningInput: p.learningInput } : {}),
-          ...quoteFields(p.quotedMessageId),
-          clientMessageId: p.clientMessageId,
-          ...askContextBody(p.attachedContext ?? []),
-          ...(p.attachedFile ? { fileRef: p.attachedFile.ref } : {}),
-          ...(p.attachments?.length ? { attachmentIds: p.attachments.map((a) => a.id) } : {}),
-        });
-        applyMessage(qc, msg);
-        afterPost(msg.id, shortcut, !!(p.attachments?.length || p.attachedContext?.length || p.attachedFile));
-        setPending((prev) => prev.filter((x) => x.clientMessageId !== p.clientMessageId));
-        // Sending ends a "marked unread" hold: the member is reading here (CHAT-09).
-        setReadHold(conversationId, null);
-        markReadNow(msg.seq);
-      } catch (err) {
-        if (
-          p.restoreQuote &&
-          isApiError(err) &&
-          err.status >= 400 &&
-          err.status < 500 &&
-          err.status !== 429
-        ) {
-          if (p.attachedContext) setAttached((prev) => appendContext(p.attachedContext ?? [], prev));
-          if (p.attachedFile) setFile(p.attachedFile);
-          if (err.code === "queue_full") setFull(true);
-          if (err.code === "context_unreadable" || err.code === "file_not_found") setUnreadable(true);
-          p.restoreQuote();
-          setPending((prev) => prev.filter((x) => x.clientMessageId !== p.clientMessageId));
-          toast.error("Your reply was not sent. Check the original message or remove the quote.");
-          return;
-        }
-        if (
-          isApiError(err) &&
-          (err.code === "queue_full" || err.code === "context_unreadable" || err.code === "file_not_found")
-        ) {
-          // The refusal may mean a linked source on an older message is no longer readable.
-          // Refresh the visible tail and any open permalink without dropping the unsent draft.
-          if (err.code === "context_unreadable")
-            void qc.invalidateQueries({ queryKey: chatKeys.messages(conversationId) });
-          setFull(err.code === "queue_full");
-          setUnreadable(err.code !== "queue_full");
-          if (p.attachedContext) setAttached((prev) => appendContext(p.attachedContext ?? [], prev));
-          if (p.attachedFile) setFile(p.attachedFile);
-          setPending((prev) => prev.filter((x) => x.clientMessageId !== p.clientMessageId));
-          if (p.body) composerApi.current?.restoreDraft?.(p.body);
-          for (const file of p.attachments ?? []) composerApi.current?.addServerAttachment(file);
-          return;
-        }
-        setPending((prev) =>
-          prev.map((x) => (x.clientMessageId === p.clientMessageId ? { ...x, failed: true } : x)),
-        );
-        toast.error(errorMessage(err));
-      }
-    },
-    [conversationId, qc, markReadNow, afterPost, setFull, composerApi, setAttached],
-  );
-
-  const send = useCallback(
-    (
-      body: string,
-      attachments: Attachment[] = [],
-      learningInput: LearningInput = { kind: "excluded" },
-      shortcut: typeof queue.shortcut = null,
-    ) => {
-      if (!checkChatIntent(body)) return;
-      const submission = quote.take(body, attachments);
-      const p: PendingMessage = {
-        clientMessageId: newId(),
-        ...submission,
-        learningInput:
-          submission.quotedMessageId || (contextEnabled && (attached.length || attachedFile))
-            ? { kind: "excluded" }
-            : learningInput,
-        body,
-        threadRootId: null,
-        failed: false,
-        createdAt: new Date().toISOString(),
-        ...(attachments.length ? { attachments } : {}),
-        ...(contextEnabled && attached.length ? { attachedContext: attached } : {}),
-        ...(contextEnabled && attachedFile ? { attachedFile } : {}),
-      };
-      setAttached([]);
-      setFile(null);
-      setUnreadable(false);
-      // Posting from old history returns to the live tail, where the message appears.
-      if (detached) jumpToLatest();
-      scroll.scrollToBottom();
-      setPending((prev) => [...prev, p]);
-      void deliver(p, shortcut);
-    },
-    [
-      contextEnabled,
-      attached,
-      attachedFile,
-      setAttached,
-      deliver,
-      scroll,
-      detached,
-      jumpToLatest,
-      quote.take,
-    ],
-  );
-
-  const retry = useCallback(
-    (p: PendingMessage) => {
-      if (!checkChatIntent(p.body)) return;
-      setPending((prev) =>
-        prev.map((x) => (x.clientMessageId === p.clientMessageId ? { ...x, failed: false } : x)),
-      );
-      void deliver({ ...p, failed: false });
-    },
-    [deliver],
-  );
 
   // ---------------------------------------------------------------- older / newer pages
   const { onScroll, loadingOlder, loadingNewer } = useWindowPaging({
