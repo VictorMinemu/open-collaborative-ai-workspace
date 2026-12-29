@@ -13739,7 +13739,7 @@ BEGIN
   -- Limits, numbering and identity hold whatever the caller sends.
   CREATE OR REPLACE FUNCTION app.made_app_guard()
   RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
-  DECLARE last integer;
+  DECLARE last integer; stranger boolean;
   BEGIN
     IF TG_TABLE_NAME='apps' THEN
       IF TG_OP='INSERT' THEN
@@ -13760,6 +13760,11 @@ BEGIN
              WHERE v.organization_id=NEW.organization_id AND v.app_id=NEW.id AND v.id=NEW.version_id) THEN
           RAISE EXCEPTION 'app_version' USING ERRCODE='23514';
         END IF;
+        -- Where the app's words come from is remembered for the agents that read them, and never forgotten.
+        stranger:=app.mini_app_actor() IS DISTINCT FROM NEW.owner_id;
+        NEW.outside_source:=OLD.outside_source OR NEW.outside_source OR (stranger AND
+          (NEW.name,NEW.icon,NEW.description,NEW.version_id) IS DISTINCT FROM (OLD.name,OLD.icon,OLD.description,OLD.version_id));
+        NEW.outside_data:=OLD.outside_data OR NEW.outside_data OR (stranger AND NEW.problems IS DISTINCT FROM OLD.problems);
       END IF;
     ELSIF TG_TABLE_NAME='app_versions' THEN
       PERFORM 1 FROM app.apps a WHERE a.organization_id=NEW.organization_id AND a.id=NEW.app_id FOR UPDATE;
@@ -13813,6 +13818,10 @@ BEGIN
     END IF;
     UPDATE app.app_usage u SET rows=u.rows+row_delta,bytes=greatest(0,u.bytes+byte_delta)
       WHERE u.organization_id=item.organization_id AND u.app_id=item.app_id;
+    IF TG_OP<>'DELETE' THEN
+      UPDATE app.apps a SET outside_data=true WHERE a.organization_id=NEW.organization_id AND a.id=NEW.app_id
+        AND NOT a.outside_data AND (NEW.author_id<>a.owner_id OR NEW.updated_by<>a.owner_id);
+    END IF;
     RETURN NULL;
   END
   $fn$;

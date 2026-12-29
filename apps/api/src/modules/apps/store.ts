@@ -57,6 +57,11 @@ export async function openApp(tx: Tx, appId: string) {
   if (!found?.role) throw noApp();
   return { ...found, role: found.role, collections: AppCollections.parse(found.version.collections) };
 }
+/** Whether an app's page and its data hold words that are not this person's own. The page writes data, so it counts for both. */
+export function strangers({ app }: Pick<OpenApp, "app">, userId: string) {
+  const page = app.ownerId !== userId || app.outsideSource;
+  return { page, data: page || app.outsideData };
+}
 export type OpenApp = Awaited<ReturnType<typeof openApp>>;
 
 export async function editableApp(tx: Tx, appId: string) {
@@ -231,6 +236,7 @@ export async function saveApp(tx: Tx, ctx: Apps, actor: AppActor, { appId, baseV
       description: draft.description,
       versionId: version.id,
       problems: [],
+      ...(actor.outside ? { outsideSource: true } : {}),
       updatedAt: sql`now()`,
     })
     .where(eq(apps.id, id));

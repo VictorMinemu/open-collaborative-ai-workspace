@@ -14,6 +14,8 @@ export interface AppActor {
   userId: string;
   agentId?: string;
   madeBy: "person" | "agent" | "work_zone";
+  /** An agent that has read outside content: what it writes may carry it. */
+  outside?: boolean;
 }
 
 /** Missing, archived and not shared are one answer. */

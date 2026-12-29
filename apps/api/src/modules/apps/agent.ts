@@ -8,12 +8,12 @@ import {
   type AppToolName,
   type AppToolReply,
 } from "@ocw/contracts";
-import { appVersions, type Tx } from "@ocw/db";
-import { and, eq, ne } from "drizzle-orm";
+import { apps, type Tx } from "@ocw/db";
+import { and, eq } from "drizzle-orm";
 import type { z } from "zod";
 import { HttpError } from "../../lib/errors";
 import { type AppActor, type Apps, invalid } from "./context";
-import { addRow, othersWrote, queryRows, removeRow, summarize, updateRow } from "./rows";
+import { addRow, queryRows, removeRow, summarize, updateRow } from "./rows";
 import {
   appCard,
   archiveApp,
@@ -25,6 +25,7 @@ import {
   openApp,
   restoreVersion,
   saveApp,
+  strangers,
   trying,
 } from "./store";
 
@@ -84,17 +85,16 @@ export function createAppTools(ctx: Apps): AppTools {
   async function read(tx: Tx, actor: AppActor, appId: string, from: number): Promise<Answer> {
     const open = await editableApp(tx, appId);
     const { app, version } = open;
-    const [other] = await tx
-      .select({ id: appVersions.id })
-      .from(appVersions)
-      .where(and(eq(appVersions.appId, appId), ne(appVersions.authorId, actor.userId)))
-      .limit(1);
+    const { page, data } = strangers(open, actor.userId);
+    const reported = Array.isArray(app.problems) ? app.problems.length : 0;
     const to = Math.min(version.source.length, from + APP_TOOL_LIMITS.answerChars);
     const about = {
       ...(await appCard(tx, actor, appId)),
       version: version.number,
       versionId: version.id,
-      problemsWhileRunning: app.problems,
+      // Their text may repeat what others wrote, so then it is asked for on its own and this app can still be changed.
+      problemsWhileRunning:
+        data && !page && reported ? `${reported} reported. Read them with action: problems` : app.problems,
       collections: open.collections,
     };
     return {
@@ -103,7 +103,7 @@ export function createAppTools(ctx: Apps): AppTools {
         `Page, characters ${from} to ${to} of ${version.source.length}${to < version.source.length ? `. Read on with from: ${to}` : ""}:`,
         version.source.slice(from, to),
       ].join("\n"),
-      outside: !!other,
+      outside: page,
     };
   }
 
@@ -148,12 +148,20 @@ export function createAppTools(ctx: Apps): AppTools {
         return { text: GUIDE };
       case "list": {
         const found = await listApps(tx, actor, call.deleted);
-        const apps = found.slice(0, 200).map((a) => ({
+        const own = new Set(
+          (
+            await tx
+              .select({ id: apps.id })
+              .from(apps)
+              .where(and(eq(apps.ownerId, actor.userId), eq(apps.outsideSource, false)))
+          ).map((a) => a.id),
+        );
+        const list = found.slice(0, 200).map((a) => ({
           id: a.id,
           name: a.name,
           icon: a.icon,
           // What somebody else wrote about their app is read with the app, as outside content.
-          ...(a.owner?.id === actor.userId ? { description: a.description } : {}),
+          ...(own.has(a.id) ? { description: a.description } : {}),
           owner: a.owner?.id === actor.userId ? "the person" : a.owner?.name,
           role: a.role,
           reach: a.reach,
@@ -163,7 +171,7 @@ export function createAppTools(ctx: Apps): AppTools {
         }));
         return {
           text: found.length
-            ? `${found.length} apps${found.length > apps.length ? ", the latest 200 shown" : ""}: ${JSON.stringify(apps)}`
+            ? `${found.length} apps${found.length > list.length ? ", the latest 200 shown" : ""}: ${JSON.stringify(list)}`
             : call.deleted
               ? "No deleted apps."
               : "No apps yet.",
@@ -187,6 +195,7 @@ export function createAppTools(ctx: Apps): AppTools {
         };
       }
       case "versions": {
+        const open = await editableApp(tx, call.appId);
         const versions = await listVersions(tx, call.appId);
         return {
           text: JSON.stringify(
@@ -195,8 +204,12 @@ export function createAppTools(ctx: Apps): AppTools {
               by: author?.id === actor.userId ? "the person" : author?.name,
             })),
           ),
-          outside: versions.some((v) => v.author?.id !== actor.userId),
+          outside: strangers(open, actor.userId).page,
         };
+      }
+      case "problems": {
+        const open = await editableApp(tx, call.appId);
+        return { text: JSON.stringify(open.app.problems), outside: strangers(open, actor.userId).data };
       }
       case "restore": {
         await mayChange(tx, actor, turn, call.appId);
@@ -261,7 +274,7 @@ export function createAppTools(ctx: Apps): AppTools {
         `People: ${JSON.stringify(Object.fromEntries(page.people.map((p) => [p.id, p.name])))}`,
         ...lines,
       ].join("\n"),
-      outside: await othersWrote(tx, open, q, actor.userId),
+      outside: strangers(open, actor.userId).data,
     };
   }
 
@@ -273,10 +286,12 @@ export function createAppTools(ctx: Apps): AppTools {
       const q = { ...rest, where: filters(where) };
       return {
         text: JSON.stringify((await summarize(tx, open, q)).groups),
-        outside: await othersWrote(tx, open, q, actor.userId),
+        outside: strangers(open, actor.userId).data,
       };
     }
     await mayChange(tx, actor, turn, call.appId);
+    if (actor.outside && !open.app.outsideData)
+      await tx.update(apps).set({ outsideData: true }).where(eq(apps.id, call.appId));
     const done: { id: string; version: number }[] = [];
     // One after another: they share a transaction, and all of them count or none does.
     if (call.action === "add")
@@ -291,7 +306,8 @@ export function createAppTools(ctx: Apps): AppTools {
     };
   }
 
-  return async (tx, actor, turn, tool, input) => {
+  return async (tx, person, turn, tool, input) => {
+    const actor = { ...person, outside: turn.tainted };
     try {
       const { text, outside = false } = await trying(tx, async (sp) => {
         await assertGrain(sp, ctx, actor);

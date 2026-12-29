@@ -1,7 +1,7 @@
 {
   "version": "8",
   "dialect": "postgres",
-  "id": "ef2829d2-05a5-4c3e-a10b-e7d2c4983dfe",
+  "id": "e216b6a9-8ede-47e5-8931-cded46f8f3e4",
   "prevIds": [
     "79d94865-0d3a-437b-9519-2706d5d24bff"
   ],
@@ -11456,6 +11456,32 @@
       "generated": null,
       "identity": null,
       "name": "problems",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "apps"
+    },
+    {
+      "type": "boolean",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "false",
+      "generated": null,
+      "identity": null,
+      "name": "outside_source",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "apps"
+    },
+    {
+      "type": "boolean",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "false",
+      "generated": null,
+      "identity": null,
+      "name": "outside_data",
       "entityType": "columns",
       "schema": "app",
       "table": "apps"

@@ -55,6 +55,8 @@ export const AppsCall = z.discriminatedUnion("action", [
     note: AppNote.default(""),
   }),
   z.strictObject({ action: z.literal("versions"), ...app }),
+  /** What the page reported while people used it. */
+  z.strictObject({ action: z.literal("problems"), ...app }),
   z.strictObject({ action: z.literal("restore"), ...app, versionId: Id }),
   z.strictObject({ action: z.literal("delete"), ...app }),
   z.strictObject({ action: z.literal("undelete"), ...app }),

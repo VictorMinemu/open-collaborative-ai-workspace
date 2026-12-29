@@ -73,6 +73,8 @@ CREATE TABLE "app"."apps" (
 	"description" text DEFAULT '' NOT NULL,
 	"version_id" uuid,
 	"problems" jsonb DEFAULT '[]' NOT NULL,
+	"outside_source" boolean DEFAULT false NOT NULL,
+	"outside_data" boolean DEFAULT false NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"archived_at" timestamp with time zone,

@@ -22,7 +22,7 @@ const TOOLS = [
     name: APPS_TOOL,
     label: "Mini apps",
     description:
-      "The person's mini apps: small pages with their own data that people open in Tandem (an issue list, a form, a dashboard, a calculator). list (deleted: true for deleted ones). guide: how to write one, with an example; read it before your first create in a chat. create with name, icon, description, collections and html. read an app's page, collections, versions and the problems it had while running; continue a long page with from. change with only what changes: name, icon, description, collections (the whole list), edits (exact find and replace pieces of the page) or a whole new html with the versionId you read as baseVersionId; add a short note. versions, and restore with versionId. delete, and undelete within 30 days. A save checks the page first: fix the problems it returns and save again. Then give the person the link it returns.",
+      "The person's mini apps: small pages with their own data that people open in Tandem (an issue list, a form, a dashboard, a calculator). list (deleted: true for deleted ones). guide: how to write one, with an example; read it before your first create in a chat. create with name, icon, description, collections and html. read an app's page, collections, versions and the problems it had while running; continue a long page with from. change with only what changes: name, icon, description, collections (the whole list), edits (exact find and replace pieces of the page) or a whole new html with the versionId you read as baseVersionId; add a short note. problems: what its page reported while people used it. versions, and restore with versionId. delete, and undelete within 30 days. A save checks the page first: fix the problems it returns and save again. Then give the person the link it returns.",
     parameters: z.object({
       action: z.enum([
         "list",
@@ -32,6 +32,7 @@ const TOOLS = [
         "change",
         "versions",
         "restore",
+        "problems",
         "delete",
         "undelete",
       ]),

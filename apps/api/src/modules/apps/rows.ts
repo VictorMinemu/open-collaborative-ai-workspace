@@ -192,26 +192,6 @@ export async function queryRows(tx: Tx, open: OpenApp, userId: string, query: Ap
   return { rows, total, people: await named(tx, collection, rows) };
 }
 
-/** Whether a matching row carries words that are not this person's own: another author, another editor or an agent. */
-export async function othersWrote(
-  tx: Tx,
-  open: OpenApp,
-  query: AppQuery | AppSummaryQuery,
-  userId: string,
-): Promise<boolean> {
-  const [other] = await tx
-    .select({ id: appRows.id })
-    .from(appRows)
-    .where(
-      and(
-        matching(open, collectionOf(open, query.collection), query),
-        sql`(${appRows.authorId}<>${userId}::uuid or ${appRows.updatedBy}<>${userId}::uuid or ${appRows.agentId} is not null)`,
-      ),
-    )
-    .limit(1);
-  return !!other;
-}
-
 export async function summarize(tx: Tx, open: OpenApp, query: AppSummaryQuery): Promise<AppSummary> {
   const collection = collectionOf(open, query.collection);
   const where = matching(open, collection, query);

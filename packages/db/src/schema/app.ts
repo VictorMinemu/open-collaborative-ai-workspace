@@ -18417,6 +18417,12 @@ export const apps = appSchema.table(
     versionId: uuid("version_id"),
     /** What the frame reported while running, newest first; cleared by the next version. */
     problems: jsonb("problems").notNull().default([]),
+    /**
+     * Somebody other than the owner, or something the owner's agent read elsewhere, has been written into the app's page,
+     * name or description, or into its rows and problems. An agent that reads it has read outside content. Never cleared.
+     */
+    outsideSource: boolean("outside_source").notNull().default(false),
+    outsideData: boolean("outside_data").notNull().default(false),
     createdAt: createdAt(),
     updatedAt: ts("updated_at").notNull().defaultNow(),
     archivedAt: ts("archived_at"),
