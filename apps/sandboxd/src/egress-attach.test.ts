@@ -182,10 +182,16 @@ class EgressDocker implements Docker {
   networks = new Map<string, Net>();
   container: {
     Id: string;
+    Image: string;
     Running: boolean;
     Labels: Record<string, string>;
     nets: Map<string, string>;
   } | null = null;
+  /** The image the tag names now (null: Docker cannot say), as a rebuilt or a new tag changes it. */
+  imageId: string | null = "sha256:one";
+  /** Networks Docker refuses to connect the proxy to. */
+  refused = new Set<string>();
+  created = 0;
   policyFile: string | null = null;
   execs = new Map<string, { cmd: string[]; user: string; stdin: Buffer; exit: number | null }>();
   attached: PassThrough[] = [];
@@ -236,6 +242,7 @@ class EgressDocker implements Docker {
       const n = this.networks.get(m[1] as string);
       if (!n) return json(404);
       if (m[2] === "connect") {
+        if (this.refused.has(n.Name)) return json(500);
         const aliases = (body as { EndpointConfig: { Aliases: string[] } }).EndpointConfig.Aliases;
         if (!aliases.includes("sandbox-egress")) return json(400);
         this.container.nets.set(n.Name, n.subnet.replace(/0\/24$/, "2"));
@@ -247,6 +254,7 @@ class EgressDocker implements Docker {
       if (!c) return json(404);
       return json(200, {
         Id: c.Id,
+        Image: c.Image,
         Config: { Labels: c.Labels },
         State: { Running: c.Running },
         NetworkSettings: {
@@ -256,13 +264,24 @@ class EgressDocker implements Docker {
     }
     if (method === "POST" && path === "/containers/create") {
       const b = body as { Labels: Record<string, string>; HostConfig: { NetworkMode: string } };
+      if (this.container) return json(409);
       this.container = {
-        Id: "egress1",
+        Id: `egress${++this.created}`,
+        Image: this.imageId ?? "",
         Running: false,
         Labels: b.Labels,
         nets: new Map([[b.HostConfig.NetworkMode, "172.30.0.2"]]),
       };
       return json(201);
+    }
+    if (method === "GET" && path === "/images/egress:test/json") {
+      return this.imageId === null ? json(404) : json(200, { Id: this.imageId });
+    }
+    m = /^\/containers\/([^/]+)$/.exec(path);
+    if (method === "DELETE" && m) {
+      if (this.container?.Id !== m[1]) return json(404);
+      this.container = null;
+      return json(204);
     }
     m = /^\/containers\/([^/]+)\/(start|kill|exec)$/.exec(path);
     if (method === "POST" && m && this.container) {
@@ -508,5 +527,65 @@ describe("createEgress", () => {
     await again.setOrgPolicy(policy(ORG));
     expect(file(s.docker).networks[0].mode).toBe("public");
     again.close();
+  });
+
+  /** An installation whose proxy serves two bots, and the sandboxd an upgrade starts beside it. */
+  async function upgraded(imageId: string | null) {
+    const s = setup();
+    await s.egress.attach({ orgId: ORG, agentId: A }, "brw", s.brwNet);
+    await s.egress.attach({ orgId: ORG2, agentId: B }, "sbx", s.bSbx);
+    s.egress.close();
+    s.docker.imageId = imageId;
+    const again = createEgress({ docker: s.docker, ns: NS, image: "egress:test", reloadTimeoutMs: 500 });
+    return { ...s, again };
+  }
+
+  it("an upgrade renews a proxy of an older image and puts it back on every bot network", async () => {
+    const s = await upgraded("sha256:two");
+    await s.again.ensure();
+    expect(s.docker.container).toMatchObject({ Id: "egress2", Image: "sha256:two", Running: true });
+    expect(s.again.entries()).toEqual([
+      { network: s.brwNet, address: "10.2.0.2", target: { orgId: ORG, agentId: A }, kind: "brw" },
+      { network: s.bSbx, address: "10.3.0.2", target: { orgId: ORG2, agentId: B }, kind: "sbx" },
+    ]);
+    expect(file(s.docker).networks.map((n: { mode: string }) => n.mode)).toEqual(["off", "off"]);
+    await s.again.setOrgPolicy(policy(ORG));
+    expect(file(s.docker).networks.map((n: { mode: string }) => n.mode)).toEqual(["public", "off"]);
+    s.again.close();
+  });
+
+  it("a network Docker refuses never leaves the other bots without the renewed proxy", async () => {
+    const s = await upgraded("sha256:two");
+    s.docker.refused.add(s.brwNet);
+    await s.again.ensure();
+    expect(s.again.entries().map((e) => e.network)).toEqual([s.bSbx]);
+    // The refused one is attached when its bot next asks.
+    s.docker.refused.clear();
+    await s.again.attach({ orgId: ORG, agentId: A }, "brw", s.brwNet);
+    expect(s.again.entries().map((e) => e.network)).toEqual([s.bSbx, s.brwNet]);
+    s.again.close();
+  });
+
+  it("keeps the proxy when its image is the current one, or when Docker cannot say", async () => {
+    for (const imageId of ["sha256:one", null]) {
+      const s = await upgraded(imageId);
+      await s.again.ensure();
+      expect(s.docker.container?.Id).toBe("egress1");
+      expect(s.again.entries()).toHaveLength(2);
+      s.again.close();
+    }
+  });
+
+  it("never cuts a proxy it already serves with: a rebuilt image waits until the proxy is stopped", async () => {
+    const s = setup();
+    await s.egress.attach({ orgId: ORG, agentId: A }, "sbx", s.sbxNet);
+    s.docker.imageId = "sha256:two";
+    await s.egress.attach({ orgId: ORG, agentId: A }, "brw", s.brwNet);
+    expect(s.docker.container?.Id).toBe("egress1");
+    (s.docker.container as NonNullable<typeof s.docker.container>).Running = false;
+    await s.egress.ensure();
+    expect(s.docker.container).toMatchObject({ Id: "egress2", Image: "sha256:two", Running: true });
+    expect(s.egress.entries().map((e) => e.kind)).toEqual(["sbx", "brw"]);
+    s.egress.close();
   });
 });
