@@ -191,6 +191,8 @@ import {
   AgentChannelApprovalAnswerResponse,
   type AgentChannelAutomationManage,
   AgentChannelAutomationManageResponse,
+  type AgentChannelSettings,
+  AgentChannelSettingsResponse,
   type AgentChannelWorkStatus,
   AgentChannelWorkStatusResponse,
   type AgentChannelWorkZoneControl,
@@ -1707,6 +1709,11 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
     async approvalAnswer(body: AgentChannelApprovalAnswer, signal?: AbortSignal) {
       const raw = await request("POST", "/approvals/answer", body, signal, 1, REMINDER_REQUEST_TIMEOUT_MS);
       return AgentChannelApprovalAnswerResponse.parse(raw);
+    },
+    // A proposal may have been recorded even when the response was lost. Never retry blindly.
+    async settings(body: AgentChannelSettings, signal?: AbortSignal) {
+      const raw = await request("POST", "/settings", body, signal, 1, REMINDER_REQUEST_TIMEOUT_MS);
+      return AgentChannelSettingsResponse.parse(raw);
     },
     async reminderList(
       body: AgentChannelReminderList,

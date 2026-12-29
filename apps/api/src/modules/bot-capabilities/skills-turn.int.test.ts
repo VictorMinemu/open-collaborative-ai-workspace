@@ -380,9 +380,9 @@ describe("the catalog ceiling equals the pinned TURN_CATALOG_TOOLS_MAX (D-36, T-
   // 07.27-03 reserved one more slot for `ocw_skill_draft` (D-11), which 07.27-10 offers on every bot's turn; 07.41-07
   // reserved two more for `ocw_connect` and `ocw_connections` (D-01). 07.44 adds `ocw_api_draft`. The four personal
   // work tools keep their own slots. 07.45 (D-23, D-36) reserves `ocw_skill_find`.
-  it("the reserve is 71 and the catalog ceiling 57 of the provider's 128", () => {
-    expect(TURN_PLATFORM_RESERVE).toBe(71);
-    expect(TURN_CATALOG_TOOLS_MAX).toBe(57);
+  it("the reserve is 72 and the catalog ceiling 56 of the provider's 128", () => {
+    expect(TURN_PLATFORM_RESERVE).toBe(72);
+    expect(TURN_CATALOG_TOOLS_MAX).toBe(56);
     expect(TURN_TOOLS_MAX).toBe(128);
   });
 

@@ -234,6 +234,8 @@ const RUNTIME_SWITCH = "20270118090000_work_zone_runtime_switch";
 const SIDEBAR_STATE = "20270119090000_sidebar_state";
 /** ADR-0163: how the app looks, for a person (six nullable columns) and for a company (one table). */
 const APPEARANCE = "20270120090000_appearance";
+/** ADR-0161: settings the owner's agent proposes to change. */
+const SETTINGS_PROPOSALS = "20270121090000_settings_proposals";
 const POST_MIGRATE = join(
   dirname(fileURLToPath(import.meta.url)),
   "../../../packages/db/sql/post-migrate.sql",
@@ -379,6 +381,7 @@ const HEAD_ONLY = [
   RUNTIME_SWITCH,
   SIDEBAR_STATE,
   APPEARANCE,
+  SETTINGS_PROPOSALS,
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -2646,6 +2649,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         RUNTIME_SWITCH,
         SIDEBAR_STATE,
         APPEARANCE,
+        SETTINGS_PROPOSALS,
       ]);
       const client = new pg.Client({ connectionString: urls.migrator });
       await client.connect();

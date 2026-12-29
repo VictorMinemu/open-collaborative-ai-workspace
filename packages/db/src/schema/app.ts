@@ -12181,6 +12181,27 @@ export const workProjectProposals = appSchema.table(
   ],
 );
 
+/** ADR-0161: settings the owner's agent proposes to change. The payload is what the person reviews and what is applied. */
+export const settingsProposals = appSchema.table(
+  "settings_proposals",
+  {
+    id: id(),
+    organizationId: orgId(),
+    requestedBy: uuid("requested_by").notNull(),
+    agentId: uuid("agent_id").notNull(),
+    eventId: uuid("event_id").notNull(),
+    conversationId: uuid("conversation_id").notNull(),
+    payload: jsonb("payload").notNull(),
+    approvalId: uuid("approval_id"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("settings_proposals_approval_uq").on(t.approvalId),
+    index("settings_proposals_owner_idx").on(t.organizationId, t.requestedBy, t.createdAt),
+    check("settings_proposals_size_ck", sql`pg_column_size(${t.payload}) <= 131072`),
+  ],
+);
+
 // ADR-0065. A review belongs to a person and one of their own agents. A run survives changes to
 // preferences so a lost acknowledgement can never turn an old charge into permission to send again.
 const growthOwner = () => ({

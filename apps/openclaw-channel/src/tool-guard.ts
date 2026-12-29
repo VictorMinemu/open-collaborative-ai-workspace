@@ -63,6 +63,7 @@ import {
   REMINDER_CREATE_TOOL,
   REMINDER_LIST_TOOL,
   REMINDER_TOOL_NAMES,
+  SETTINGS_TOOL,
   SKILL_DRAFT_TOOL_NAME,
   SKILL_FIND_TOOL_NAME,
   SKILL_TOOL_NAME,
@@ -494,6 +495,7 @@ const REMINDER_FLAGS: Readonly<Record<string, TurnToolFlags>> = {
   [WORK_ZONE_CONTROL_TOOL]: { untrustedOutput: false, sideEffecting: true },
   // Contracts `APPROVAL_ANSWER_FLAGS` (ADR-0150).
   [APPROVAL_ANSWER_TOOL]: { untrustedOutput: false, sideEffecting: true },
+  [SETTINGS_TOOL]: { untrustedOutput: false, sideEffecting: true },
   [REMINDER_CREATE_TOOL]: { untrustedOutput: false, sideEffecting: true },
   [REMINDER_LIST_TOOL]: { untrustedOutput: false, sideEffecting: false },
   [REMINDER_CANCEL_TOOL]: { untrustedOutput: false, sideEffecting: true },

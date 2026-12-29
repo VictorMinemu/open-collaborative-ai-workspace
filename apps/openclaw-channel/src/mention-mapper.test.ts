@@ -1134,6 +1134,11 @@ describe("the approved re-run (07.5-04, D-02, P-06, Pitfall 1): the card-action 
     expect(instructionOf(left)).toBe(
       `Marta Gil approved “${TITLE}”, but it failed: they are not in the project that repository belongs to. Don't retry on your own; tell Ana Pérez what went wrong.`,
     );
+    const settings = mapCardAction(
+      grantAction({ outcome: "approved", decidedBy: MARTA, resultCode: "settings_changed" }, "x"),
+      BOT,
+    );
+    expect(instructionOf(settings)).toContain("those settings changed after the card was posted");
     const unknown = mapCardAction(
       grantAction({ outcome: "approved", decidedBy: MARTA, resultCode: "stale_base" }, "x"),
       BOT,

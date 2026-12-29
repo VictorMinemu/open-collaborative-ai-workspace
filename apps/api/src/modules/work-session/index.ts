@@ -169,7 +169,7 @@ export { loadWorkGrowthFeedback, type WorkGrowthFeedback } from "./growth-feedba
 export { sessionNotFound } from "./hidden";
 export { createWorkSessionAttachmentScope } from "./images";
 export type { OrgQueueOptions, OrgTask } from "./org-queue";
-export { decideArtifactStorage, loadWorkZonePolicy } from "./policy";
+export { changeSessionDefaults, decideArtifactStorage, loadWorkZonePolicy } from "./policy";
 export { projectFacts } from "./projects";
 // The signed-in member and an approved personal agent proposal use the same creation path.
 export {

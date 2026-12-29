@@ -1625,6 +1625,9 @@ const FAILED_REASONS: Record<string, string> = {
   not_in_project: "they are not in the project that repository belongs to",
   project_archived: "the project is archived",
   no_account: "no account is available for that runtime on that device",
+  // ADR-0161: a change of settings.
+  settings_changed: "those settings changed after the card was posted, so nothing was applied",
+  settings_not_allowed: "they may no longer change those settings",
   // ADR-0154: another person's device, which only its owner can allow.
   host_unavailable:
     "that device can't take sessions from other people until its owner updates or pairs it again",

@@ -1,12 +1,10 @@
 import type { HrWorkersChannelCreated } from "@ocw/contracts";
 import { conversations, hrSettings, type Tx } from "@ocw/db";
 import { and, eq, isNull, sql } from "drizzle-orm";
-import type { FastifyRequest } from "fastify";
-import { authOf, type Core } from "../../core";
+import type { Core } from "../../core";
 import { HttpError } from "../../lib/errors";
 import { addMember, type ConversationRow, createChannel } from "../chat";
-import { orgResource, type PermissionService } from "../organization";
-import { liveHrAgentId } from "./access";
+import { type HrCaller, liveHrAgentId } from "./access";
 
 /**
  * Phase 07.20 (D-05, D-27, PD-22, PD-24; ADR-0055): the workers channel, the one place the HR agent may ask the team
@@ -72,11 +70,6 @@ export async function setWorkersChannel(
   });
 }
 
-/** Whether the request's user may create channels (the resolver's `channel.create` at organization scope). */
-export function mayCreateChannels(perms: PermissionService, req: FastifyRequest, tx: Tx): Promise<boolean> {
-  return perms.can(req, tx, "channel.create", orgResource());
-}
-
 /**
  * `POST /hr/workers-channel`: a new public channel named `name`, created as the caller through `createChannel`, the HR
  * agent added and the setting pointed at it. The route already decided `hr.manage` (and holds the lens); this decides
@@ -85,9 +78,8 @@ export function mayCreateChannels(perms: PermissionService, req: FastifyRequest,
  */
 export async function createWorkersChannel(
   core: ChatCore,
-  perms: PermissionService,
   tx: Tx,
-  req: FastifyRequest,
+  caller: HrCaller,
   name: string,
 ): Promise<HrWorkersChannelCreated> {
   const [settings] = await tx
@@ -95,12 +87,11 @@ export async function createWorkersChannel(
     .from(hrSettings)
     .limit(1);
   if (!settings) throw new HttpError(409, "not_set_up", "Set HR up first");
-  await perms.assertCan(req, tx, "channel.create", orgResource());
-  const auth = authOf(req);
+  await caller.assertCan(tx, "channel.create");
   const conv = await createChannel(
     tx,
     { audit: core.audit, realtime: core.realtime },
-    { userId: auth.userId, sessionId: auth.sessionId },
+    { userId: caller.userId, sessionId: caller.sessionId },
     { name, visibility: "public", layout: "text", unit: null },
   );
   await setWorkersChannel(tx, core, settings.id, settings.agentId, conv);

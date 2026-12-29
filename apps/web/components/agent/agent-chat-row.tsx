@@ -1,6 +1,11 @@
 "use client";
 
-import type { AgentChatSummary, InboxItem, PersonalAgent } from "@ocw/contracts";
+import {
+  type AgentChatSummary,
+  type InboxItem,
+  type PersonalAgent,
+  SETTINGS_CHANGE_KIND,
+} from "@ocw/contracts";
 import Link from "next/link";
 import { type Ref, type RefObject, useEffect, useRef, useState } from "react";
 import { AiChatTitleInput } from "@/components/ai-chat/ai-chat-header";
@@ -196,6 +201,8 @@ function pendingAction(item: InboxItem | undefined, count: number) {
     case "work_zone.start":
     case "work_zone.change":
       return "Review session";
+    case SETTINGS_CHANGE_KIND:
+      return "Review settings";
     case "work_project.create":
     case "work_project.update":
       return "Review project";

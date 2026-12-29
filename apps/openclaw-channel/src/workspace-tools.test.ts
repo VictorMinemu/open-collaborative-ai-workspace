@@ -38,7 +38,7 @@ function setup(...answers: unknown[]) {
       const path = new URL(String(url)).pathname;
       calls.push({ path, body: JSON.parse(String(init?.body)) });
       // The guard reports activity on its own; only the tools' routes take an answer.
-      if (!/\/(automations|work|work-zone)\b/u.test(path)) return Response.json({ ok: true });
+      if (!/\/(automations|work|work-zone|settings)\b/u.test(path)) return Response.json({ ok: true });
       return Response.json(answers.shift() ?? { ok: false }, { status: 200 });
     },
   });
@@ -429,5 +429,98 @@ it("mirrors the platform's Work Zone actions and answers", async () => {
   ])
     expect(mirror.AgentChannelWorkZoneControlResponse.safeParse(answer).success).toBe(
       api.AgentChannelWorkZoneControlResponse.safeParse(answer).success,
+    );
+});
+
+const configure = "ocw_settings";
+const reading = {
+  ok: true,
+  action: "read",
+  settings: {
+    area: "hr",
+    canChange: false,
+    askInstead: ["Marta Gil"],
+    current: { setUp: true, timeZone: "Europe/Madrid" },
+    missing: ["No calendar has holidays"],
+    operations: [{ op: "hr.settings", needsId: false, values: "timeZone" }],
+  },
+};
+const setTimeZone = { op: "hr.settings", values: { timeZone: "America/Bogota" } };
+
+it("reads an area of OCW's settings, then proposes its changes on one card", async () => {
+  const { begin, calls, tool } = setup(reading, {
+    ok: true,
+    action: "change",
+    status: "proposed",
+    approvalId,
+  });
+  begin([configure]);
+  const client = tool(configure);
+  expect(JSON.stringify(client?.parameters)).not.toMatch(/eventId|agentId|userId/u);
+  const read = { action: "read", area: "hr", search: "Marta" };
+  const change = { action: "change", changes: [setTimeZone] };
+  expect(JSON.stringify((await client?.execute("1", read))?.content)).toContain("Marta Gil");
+  expect(JSON.stringify((await client?.execute("2", change))?.content)).toContain("Nothing has been applied");
+  const path = "/agent-channel/v1/settings";
+  expect(calls).toEqual([
+    { path, body: { ...read, eventId, agentId } },
+    { path, body: { ...change, eventId, agentId } },
+  ]);
+});
+
+it("never touches settings after outside content, outside the owner's chat or without a valid change", async () => {
+  const { begin, calls, tool } = setup();
+  const change = { action: "change", changes: [setTimeZone] };
+  begin([configure], true);
+  expect((await tool(configure)?.execute("1", change))?.details).toMatchObject({ code: "tainted" });
+  begin([configure], false, false);
+  expect(tool(configure)).toBeNull();
+  begin([configure]);
+  for (const bad of [
+    { action: "change", changes: [] },
+    { action: "change", changes: [{ op: "DELETE /api", values: {} }] },
+    { action: "change", changes: [setTimeZone], userId: agentId },
+    { action: "read", area: "billing" },
+  ])
+    expect((await tool(configure)?.execute("3", bad))?.details, JSON.stringify(bad)).toMatchObject({
+      ok: false,
+    });
+  expect(calls).toEqual([]);
+});
+
+// The tool lists no operations: a read names them, and the API refuses any other.
+it("mirrors the platform's settings operations and answers", async () => {
+  const api = await import(
+    new URL("../../../packages/contracts/src/agent-settings.ts", import.meta.url).href
+  );
+  const origin = { eventId, agentId };
+  const id = randomUUID();
+  for (const args of [
+    ...api.SETTINGS_AREAS.map((area: string) => ({ action: "read", area })),
+    ...api.SETTINGS_OPERATIONS.map((op: string) => ({ action: "change", changes: [{ op, id, values: {} }] })),
+    { action: "change", changes: [setTimeZone] },
+    { action: "change", changes: [] },
+    { action: "change", changes: Array(11).fill(setTimeZone) },
+    { action: "read", area: "hr", changes: [setTimeZone] },
+    { action: "read", area: "hr", search: " Marta " },
+    { action: "read", area: "hr", search: " " },
+    { action: "read", area: "hr", search: "x".repeat(81) },
+    { action: "change", changes: [setTimeZone], search: "Marta" },
+  ]) {
+    const model = mirror.settingsInput.safeParse(args);
+    const server = api.AgentChannelSettings.safeParse({ ...args, ...origin });
+    expect(model.success, JSON.stringify(args)).toBe(server.success);
+    if (model.success) expect({ ...model.data, ...origin }).toEqual(server.data);
+  }
+  for (const answer of [
+    reading,
+    { ...reading, settings: { ...reading.settings, area: "billing" } },
+    { ok: true, action: "change", status: "proposed", approvalId },
+    { ok: true, action: "change", status: "applied", approvalId },
+    { ok: true, action: "change", status: "done", approvalId },
+    { ok: false, code: "not_allowed", sentence: "They can't change this. Who can: Marta Gil." },
+  ])
+    expect(mirror.AgentChannelSettingsResponse.safeParse(answer).success, JSON.stringify(answer)).toBe(
+      api.AgentChannelSettingsResponse.safeParse(answer).success,
     );
 });

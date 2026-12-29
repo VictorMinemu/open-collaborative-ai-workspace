@@ -42,6 +42,7 @@ export const CARD_REASONS: Record<string, string> = {
     "the person has several accounts of this service and did not say which one, so the card shows the one you chose",
   outside_content:
     "outside content was read in this chat and the person has not seen this exact text or change",
+  values: "some values were not in the person's own words or in a draft they saw, so the card shows them",
   used: "that message already allowed this action, answered another card, or allowed too many",
   failed: "it could not be applied, and the card says what to check",
 };

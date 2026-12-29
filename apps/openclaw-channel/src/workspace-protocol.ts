@@ -326,3 +326,49 @@ export const AgentChannelApprovalAnswerResponse = z.union([
     resultRoute: z.string().max(300).nullable(),
   }),
 ]);
+
+// ADR-0161: settings by chat (contracts `agent-settings.ts`). The API holds each change to its operation's own shape and
+// a read says what that shape is, so neither list is repeated here.
+const area = z.enum(["hr", "me", "company"]);
+const opName = z.string().regex(/^[a-z_.]{3,60}$/u);
+const settingsChange = z.strictObject({
+  op: opName,
+  id: uuid.optional(),
+  values: z.record(z.string().max(60), z.json()).default({}),
+});
+const changes = z.array(settingsChange).min(1).max(10);
+const settingsSearch = z.string().trim().min(1).max(80);
+export const settingsParameters = z.strictObject({
+  action: z.enum(["read", "change"]),
+  area: area.optional(),
+  search: settingsSearch.optional(),
+  changes: changes.optional(),
+});
+export const settingsInput = z.discriminatedUnion("action", [
+  z.strictObject({ action: z.literal("read"), area, search: settingsSearch.optional() }),
+  z.strictObject({ action: z.literal("change"), changes }),
+]);
+export type AgentChannelSettings = z.infer<typeof settingsInput> & { eventId: string; agentId: string };
+export const AgentChannelSettingsResponse = z.union([
+  refused,
+  z.strictObject({
+    ok,
+    action: z.literal("read"),
+    settings: z.strictObject({
+      area,
+      canChange: z.boolean(),
+      askInstead: z.array(z.string().max(200)).max(5),
+      current: z.record(z.string(), z.json()),
+      missing: z.array(z.string().max(300)).max(20),
+      operations: z
+        .array(z.strictObject({ op: opName, needsId: z.boolean(), values: z.string().max(1000) }))
+        .max(20),
+    }),
+  }),
+  z.strictObject({
+    ok,
+    action: z.literal("change"),
+    status: z.enum(["proposed", "applied"]),
+    approvalId: uuid,
+  }),
+]);

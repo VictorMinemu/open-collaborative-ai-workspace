@@ -9,6 +9,8 @@ import {
   AgentChannelReminderCreateResponse,
   AgentChannelReminderList,
   AgentChannelReminderListResponse,
+  AgentChannelSettings,
+  AgentChannelSettingsResponse,
   AgentChannelWorkStatus,
   AgentChannelWorkStatusResponse,
   AgentChannelWorkZoneControl,
@@ -26,6 +28,7 @@ import {
   REMINDER_TOOL_SENTENCES,
   type ReminderListItem,
   type ReminderRefusal,
+  SETTINGS_FLAGS,
   type TurnToolFlags,
   WORK_STATUS_FLAGS,
   WORK_ZONE_CONTROL_FLAGS,
@@ -35,6 +38,7 @@ import { agents, agentTurns, automations, type Tx, withSavepoint } from "@ocw/db
 import { and, eq, inArray } from "drizzle-orm";
 import type { App, Core } from "../../core";
 import { HttpError, notFound } from "../../lib/errors";
+import type { AgentSettings } from "../agent-settings";
 // Types only: the automation module imports this module's index (run delivery), so a value import would be a cycle.
 import type { ApprovalService } from "../approval";
 import type {
@@ -119,6 +123,8 @@ export interface ReminderDeps {
     readWorkStatus: typeof import("../background").readWorkStatus;
     /** ADR-0129: the owner's Work Zone sessions; absent = its two routes are not served. */
     sessions?: WorkSessionControl | null;
+    /** ADR-0161: settings by chat; absent = its route is not served. */
+    settings?: AgentSettings;
     create: AutomationReminders["create"];
     list: AutomationScheduled["list"];
     cancel: AutomationScheduled["cancel"];
@@ -421,6 +427,32 @@ export function registerReminderRoutes(scope: App, core: Core, deps: ReminderDep
         if (known.success) return known.data;
         const code = !out.ok && out.code === "tainted" ? "tainted" : "not_in_turn";
         return { ok: false, code, sentence: APPROVAL_ANSWER_SENTENCES[code] };
+      },
+    );
+
+  // ADR-0161: the person's settings by chat. A change is always a card they approve, and never after outside content.
+  const settings = deps.reminders.settings;
+  if (settings)
+    scope.post(
+      "/settings",
+      {
+        config: { authz: "cell" as const },
+        schema: {
+          tags,
+          security: bearer,
+          body: AgentChannelSettings,
+          response: { 200: AgentChannelSettingsResponse },
+        },
+      },
+      async (req): Promise<AgentChannelSettingsResponse> => {
+        const body = req.body;
+        return inOwnerTurn<AgentChannelSettingsResponse>(
+          cellOf(req),
+          body,
+          BUILTIN_TOOLS.settings,
+          SETTINGS_FLAGS,
+          async (t) => (await claimPrivate(t)) ?? settings(t.tx, t.turn, body),
+        );
       },
     );
 

@@ -1185,6 +1185,7 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
   - Chat titles from the agent itself, one-tap archive and self-recovering chats (ADR-0156).
   - Work Zone sessions switch between Codex and Claude Code and start child sessions (ADR-0158).
   - The sidebar's state follows the person, and chats can be put in personal groups (ADR-0159).
+  - The agent does the work itself, researches first and sets OCW up from the chat (ADR-0161).
   - Visible app updates and required releases (ADR-0162).
   - Personal and company appearance, 12/24-hour clock, chat styles, compact connection cards (ADR-0163).
   - Outlook tools after connecting, and several accounts of one service (ADR-0166).

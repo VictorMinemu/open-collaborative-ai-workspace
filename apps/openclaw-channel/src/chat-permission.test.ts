@@ -147,6 +147,49 @@ describe("the claim", () => {
   });
 });
 
+describe("ocw_settings (ADR-0161)", () => {
+  const change = { action: "change", changes: [{ op: "hr.time_off", values: { daysPerYear: 23 } }] };
+  const answer = (status: string) => ({ ok: true, action: "change", status, approvalId });
+  const turn = { tools: ["ocw_settings"] };
+
+  it("a change the person asked for is reported as done", async () => {
+    const { calls, properties, run } = setup([{ body: answer("applied"), consent: "applied;" }], turn);
+    expect(properties("ocw_settings")).toHaveProperty("allowed_by_message");
+    const text = await run("ocw_settings", { ...change, allowed_by_message: "current" });
+    expect(text).toContain("Done.");
+    expect(text).not.toMatch(/awaiting|nothing has been applied/iu);
+    expect(calls[0]).toEqual({
+      path: "/settings",
+      body: { ...change, eventId, agentId },
+      consent: `${eventId};current;once`,
+    });
+  });
+
+  it("a card says why it is needed, and a read is only a read", async () => {
+    const reading = {
+      area: "hr",
+      canChange: true,
+      askInstead: [],
+      current: {},
+      missing: [],
+      operations: [],
+    };
+    const { run } = setup(
+      [
+        { body: answer("proposed"), consent: "card;values" },
+        { body: answer("proposed"), consent: "card;action" },
+        { body: { ok: true, action: "read", settings: reading } },
+      ],
+      turn,
+    );
+    const allowed = { ...change, allowed_by_message: "current" };
+    expect(await run("ocw_settings", allowed)).toContain(CARD_REASONS.values);
+    expect(await run("ocw_settings", allowed)).toContain(CARD_REASONS.action);
+    const read = await run("ocw_settings", { action: "read", area: "hr", allowed_by_message: "current" });
+    expect(read).toContain('"canChange":true');
+  });
+});
+
 describe("ocw_approval_answer", () => {
   const answered = { ok: true, approvalId, title: "Rename session", status: "applied", resultRoute: null };
   it("says what happened, and lists the cards when several wait", async () => {
@@ -222,4 +265,8 @@ it("teaches judgement from meaning, only for the tools of the turn", () => {
   expect(call).toContain("ask them when you cannot tell");
   expect(permissionGuidance([CONTROL])).not.toContain("several accounts");
   expect(permissionGuidance([ANSWER])).toContain(ANSWER);
+  const settings = permissionGuidance(["ocw_settings"]) ?? "";
+  expect(settings).toContain("asking for a change of the person's own settings is permission");
+  expect(settings).toContain("in a draft you showed them and they accepted");
+  expect(call).not.toContain("ocw_settings");
 });

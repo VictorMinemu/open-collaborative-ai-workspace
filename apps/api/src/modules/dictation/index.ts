@@ -37,5 +37,6 @@ export function createDictationModule(
 }
 
 export type { MeasuredTranscription } from "./measured";
+export { loadDictationLanguage, saveDictationLanguage } from "./preferences";
 export { dictationError } from "./settings";
 export { dictationLimit, readBounded as readDictationBody } from "./transcribe-route";

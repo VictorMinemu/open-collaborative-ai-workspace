@@ -1443,6 +1443,10 @@ async function seedOrg(c: pg.Client, org: string) {
     "insert into app.work_project_proposals(organization_id,requested_by,agent_id,conversation_id,event_id,payload) values ($1,$2,$3,$4,$5,'{}')",
     [org, user, agent, conv, randomUUID()],
   );
+  await q(
+    "insert into app.settings_proposals(organization_id,requested_by,agent_id,conversation_id,event_id,payload) values ($1,$2,$3,$4,$5,'{}')",
+    [org, user, agent, conv, randomUUID()],
+  );
 
   // Phase 07.26 (D-02, D-20, D-27, D-29): the member's running interview with their personal agent in its DM; an
   // applied import into it with the one file row it wrote (the seeded memory file); a pending proposal of an MCP server
@@ -2469,6 +2473,7 @@ describe("tenant isolation (RLS)", () => {
                   tbl === "app.skill_growth_evaluations" ||
                   tbl === "app.skill_growth_examples" ||
                   tbl === "app.work_project_proposals" ||
+                  tbl === "app.settings_proposals" ||
                   tbl.startsWith("app.local_folder") ||
                   BACKGROUND_TABLES.includes(tbl) ||
                   tbl.startsWith("app.mini_app") ||

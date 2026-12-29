@@ -499,6 +499,8 @@ const STOPPED_TURN_FIXTURES: Record<string, StoppedTurnFixture> = {
   "POST /teammate": { body: (t) => ({ ...turn(t), call: { action: "list" } }), expected: UNKNOWN },
   // ADR-0150: a "yes" read by a stopped turn decides no card.
   "POST /approvals/answer": { body: (t) => ({ ...turn(t), outcome: "approved" }), expected: UNKNOWN },
+  // ADR-0161: a stopped turn neither reads nor changes a setting.
+  "POST /settings": { body: (t) => ({ ...turn(t), action: "read", area: "me" }), expected: UNKNOWN },
   // 07.24-31: a stopped turn sets, lists and cancels no reminder.
   "POST /reminders": {
     body: (t) => ({

@@ -13049,3 +13049,15 @@ BEGIN
   REVOKE TRUNCATE ON app.organization_appearance FROM ocw_app;
 END
 $appearance$;
+
+-- ADR-0161: a proposed settings change is the person's own, whoever administers the organization.
+DO $settings_proposals$
+BEGIN
+  IF to_regclass('app.settings_proposals') IS NULL THEN RETURN; END IF;
+  DROP POLICY IF EXISTS settings_proposals_owner_only ON app.settings_proposals;
+  CREATE POLICY settings_proposals_owner_only ON app.settings_proposals AS RESTRICTIVE FOR ALL
+   USING (requested_by = nullif(current_setting('app.user_id', true), '')::uuid)
+   WITH CHECK (requested_by = nullif(current_setting('app.user_id', true), '')::uuid);
+  REVOKE TRUNCATE ON app.settings_proposals FROM ocw_app;
+END
+$settings_proposals$;

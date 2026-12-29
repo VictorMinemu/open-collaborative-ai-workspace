@@ -26,7 +26,7 @@ export {
   textShown,
   underConsent,
 } from "./chat-consent";
-export { wholeOnCard } from "./consent-targets";
+export { type Said, wholeOnCard } from "./consent-targets";
 export { actionHash, type HashAtom } from "./hash";
 /**
  * The `approval` module (MEM-06, D-05, D-08, ADR-0023): the reusable approve-and-apply primitive. Kinds register on

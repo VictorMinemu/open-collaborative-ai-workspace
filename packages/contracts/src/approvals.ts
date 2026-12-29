@@ -57,6 +57,9 @@ export const MINI_APP_APPROVAL_KINDS = [
   "mini_app.public",
 ] as const;
 
+/** ADR-0161: applies the settings change a person's agent proposed. Its review shows every value before and after. */
+export const SETTINGS_CHANGE_KIND = "settings.change";
+
 /** The full action inbox is one fixed filter, shared by the page and its nav badge. */
 export const ACTION_APPROVAL_KINDS = [
   "tool.call",
@@ -65,6 +68,7 @@ export const ACTION_APPROVAL_KINDS = [
   ...MINI_APP_APPROVAL_KINDS,
   "work_connector.call",
   WORK_ZONE_CHANGE_KIND,
+  SETTINGS_CHANGE_KIND,
 ] as const;
 export const KNOWN_APPROVAL_KINDS = [
   "memory.write",
@@ -80,6 +84,7 @@ export const KNOWN_APPROVAL_KINDS = [
   DELEGATE_KIND,
   "work_connector.call",
   WORK_ZONE_CHANGE_KIND,
+  SETTINGS_CHANGE_KIND,
 ] as const;
 export type KnownApprovalKind = (typeof KNOWN_APPROVAL_KINDS)[number];
 
