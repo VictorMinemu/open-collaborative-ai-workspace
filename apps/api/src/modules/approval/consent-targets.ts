@@ -215,6 +215,23 @@ const NAME_WORDS = 8;
 /** Lines too short to say anything alone, such as a heading. More of them could spell out a new instruction. */
 const SHORT_LINES = 3;
 
+const CODE = /(`+)([\s\S]+?)\1(?!`)/g;
+const plainBlock = (text: string) => text.replace(/\r\n?/g, "\n").trim();
+
+/** Whether one code span or block of these messages is `text`, character by character: a command is not its words. */
+export function blockShown(text: string, messages: readonly string[]): boolean {
+  const wanted = plainBlock(text);
+  if (!wanted) return false;
+  return messages.some((body) =>
+    [...plainBlock(body).matchAll(CODE)].some(([, fence = "", inside = ""]) =>
+      // A fenced block starts with its language line.
+      [inside, ...(fence.length > 2 ? [inside.replace(/^[^\n]*\n/, "")] : [])].some(
+        (code) => plainBlock(code) === wanted,
+      ),
+    ),
+  );
+}
+
 /**
  * Whether the person wrote or read what an action says, line by line and in that order. For what outside text could
  * otherwise put in their name: a message in the turn that read it, or instructions and notes that stay.

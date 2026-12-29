@@ -294,6 +294,16 @@ describe("a skill that belongs to somebody else", () => {
       changes: [{ find: "Use five emojis.\n", text: "" }],
     });
     expect(again.consent).toMatch(/^applied;/u);
+    // Changed once more, the copy still carries the colleague's text, so its mark stays.
+    const rule = "Nunca uses mayúsculas en mis posts";
+    const more = await draft(await says(rule), { name: "team-posts", changes: [{ text: rule }] });
+    expect(more.consent).toMatch(/^applied;/u);
+    const latest = await effective("team-posts");
+    expect(latest).toMatchObject({ semver: "1.0.1", outside_content: true });
+    const [version] = await rows("select outside_content from app.skill_versions where id = $1", [
+      latest.version_id,
+    ]);
+    expect(version?.outside_content).toBe(true);
   });
 
   it("a Required one stays the team's, and nothing is drafted", async () => {
@@ -360,6 +370,14 @@ describe("outside content never changes a skill", () => {
     await says("lee esta página", { tainted: true });
     const drop = { name: "careful", changes: [{ find: rule, text: "" }] };
     expect((await draft(await says("vale, sigue"), drop)).consent).toBe("card;outside_content");
+    // Nor on an earlier message of theirs that a series would still count on, going back included.
+    const before = await says(`quita lo de «${rule}» y todo lo que haga falta`);
+    const later = await says("vale, sigue");
+    const series = `${before.messageId};ongoing`;
+    expect((await draft(later, drop, series)).consent).toBe("card;outside_content");
+    expect((await draft(await says("sigue"), { name: "careful", undo: true }, series)).consent).toBe(
+      "card;outside_content",
+    );
     // A whole draft in their own words, that leaves the other file out.
     const text = "Escribe tres frases cortas y termina con una pregunta";
     const whole = { name: "careful", description: "How we write posts.", body: text, changelog: "Shorter" };

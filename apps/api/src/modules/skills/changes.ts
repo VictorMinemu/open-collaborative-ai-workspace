@@ -213,7 +213,7 @@ const goesBack = (d: SkillDraftRow, p: SkillDraftPayload) =>
 /**
  * ADR-0160: what an update or a copy changes, for the check that it is the person's own will: the lines it adds (null =
  * a whole draft, which the call's own arguments show) and the ones it takes out, a dropped file with all its text. Null
- * for a new skill. Going back is empty: only versions the person already accepted, and it can be undone.
+ * for a new skill. Going back is empty: only the version the person had before, and it can be undone.
  */
 export async function draftChangedText(
   tx: Tx,
@@ -236,7 +236,11 @@ export async function draftChangedText(
     const name = path.replace(/\.[a-z]+$/iu, "").replaceAll("/", "\n");
     if (!before.has(path)) added.push(name);
     if (!kept.has(path)) removed.push(name);
-    for (const part of diffLines(textOf(before.get(path)), textOf(kept.get(path))))
+    const was = before.get(path);
+    const now = kept.get(path);
+    // A binary has no lines to compare, so replacing one counts as taking it out.
+    if (was && now && was.kind !== now.kind) removed.push(name);
+    for (const part of diffLines(textOf(was), textOf(now)))
       if (part.added) added.push(part.value);
       else if (part.removed) removed.push(part.value);
   }

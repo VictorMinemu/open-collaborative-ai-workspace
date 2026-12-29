@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  blockShown,
   contentShown,
   correctsTargets,
   ownWords,
@@ -359,5 +360,24 @@ describe("a no that names somebody else", () => {
   it("finds a declined address in any field", () => {
     for (const declined of [{ contacts: [LUIS.email] }, { roles: { [LUIS.email]: "writer" } }])
       expect(corrects(luis, "no, a Luis no", declined)).toBe(false);
+  });
+});
+
+describe("blockShown (ADR-0160)", () => {
+  const ask = "La sesión quiere ejecutar `rm -rf ./build`. ¿Lo permito?";
+  it("is the whole request, character by character, as one code span or block", () => {
+    expect(blockShown("rm -rf ./build", [ask])).toBe(true);
+    expect(blockShown("cd api\nrm -r x", ["Quiere:\n```sh\ncd api\r\nrm -r x\n```\n¿Sí?"])).toBe(true);
+    expect(blockShown("cd api\nrm -r x", ["Quiere:\n```\ncd api\nrm -r x\n```"])).toBe(true);
+  });
+  it.each(["rm -rf . /build", "rm -rf ./Build", "rm -rf", "rm -rf ./build --no-preserve-root", "", "¿?"])(
+    "not %j",
+    (text) => {
+      expect(blockShown(text, [ask])).toBe(false);
+    },
+  );
+  it("not when only the words around it say so, or two messages together", () => {
+    expect(blockShown("rm -rf ./build", ["Quiere ejecutar rm -rf ./build"])).toBe(false);
+    expect(blockShown("a\nb", ["`a`", "`b`"])).toBe(false);
   });
 });

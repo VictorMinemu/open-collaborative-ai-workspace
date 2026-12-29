@@ -71,13 +71,13 @@ export interface ApprovalKind {
   /**
    * ADR-0160: what the request adds or takes out, when the call's own arguments say more or less than that. It replaces
    * them in the checks that destinations and stored text are the person's (`text` null = the arguments). `removed` must
-   * be in what they just read or wrote, not in something they said long before. `always`: the person must have read
-   * the text even in a chat no outside content reached.
+   * be in what they just read or wrote, not in something they said long before. `verbatim`: the person must have been
+   * shown exactly this text just before, as code, even in a chat no outside content reached.
    */
   consentText?(
     tx: Tx,
     row: ApprovalRow,
-  ): Promise<{ text: string | null; removed?: string; always?: boolean } | null>;
+  ): Promise<{ text: string | null; removed?: string; verbatim?: boolean } | null>;
   answerable?(tx: Tx, row: ApprovalRow, chat: { outside: boolean }): Promise<boolean>;
   /** Additional live proof required for an approval or a grant consumption. Denial stays available. */
   readyToApprove?(tx: Tx, row: ApprovalRow): Promise<boolean>;

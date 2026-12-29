@@ -44,6 +44,7 @@ import {
   consentScope,
   consentUsed,
   destinationsAllowed,
+  exactlyShown,
   proveConsent,
   readOnlySession,
   reportConsent,
@@ -764,9 +765,9 @@ export function createApprovalService(
       !(await textShown(tx, proof, said))
     )
       return refuse({ card: "outside_content" });
-    if (exact?.removed && !(await textShown(tx, proof, { text: exact.removed }, "now")))
+    if (exact?.removed !== undefined && !(await textShown(tx, proof, { text: exact.removed }, "now")))
       return refuse({ card: "outside_content" });
-    if (exact?.always && !(await textShown(tx, { ...proof, outside: "turn" }, said, "now")))
+    if (exact?.verbatim && !(await exactlyShown(tx, proof, exact.text ?? "")))
       return refuse({ card: "outside_content" });
     const digest = scopeDigest(scope, row.kind);
     if (await consentUsed(tx, proof.messageId, row.kind, digest)) return refuse({ card: "used" });

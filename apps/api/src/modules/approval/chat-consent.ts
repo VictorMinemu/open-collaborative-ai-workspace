@@ -34,6 +34,7 @@ import { getDomain, getDomainWithoutSuffix } from "tldts";
 import type { App } from "../../core";
 import { sha256Hex } from "../../lib/crypto";
 import {
+  blockShown,
   contentShown,
   correctsTargets,
   ownWords,
@@ -113,6 +114,8 @@ export interface ConsentProof {
   messageId: string;
   seq: number;
   scope: ChatConsentScope;
+  /** The message is what this turn received, not an earlier one a series still counts on. */
+  current: boolean;
   /** Outside content reached this chat's agent in this turn or an earlier one. */
   outside: "never" | "earlier" | "turn";
 }
@@ -266,6 +269,7 @@ export async function proveConsent(tx: Tx, claim: ChatConsentClaim): Promise<Pro
       messageId,
       seq: message.seq,
       scope: claim.scope,
+      current: messageId === joined,
       outside: read ? "turn" : before?.any ? "earlier" : "never",
     },
   };
@@ -389,7 +393,13 @@ async function evidenceFor(tx: Tx, p: ConsentProof, when?: "now"): Promise<Targe
 
 /** Whether the person wrote or read this whole text, once outside content reached the chat. */
 export async function textShown(tx: Tx, p: ConsentProof, args: unknown, when?: "now"): Promise<boolean> {
-  return p.outside === "never" || contentShown(args, await evidenceFor(tx, p, when));
+  if (p.outside === "never") return true;
+  return (!when || p.current) && contentShown(args, await evidenceFor(tx, p, when));
+}
+
+/** Whether the agent showed exactly this, as code, just before the message this turn received. */
+export async function exactlyShown(tx: Tx, p: ConsentProof, text: string): Promise<boolean> {
+  return p.current && blockShown(text, (await evidenceFor(tx, p, "now")).seen);
 }
 
 const domains = { allowPrivateDomains: true };
