@@ -634,9 +634,8 @@ describe("the dock while the agent's interview runs (35-19, D-17)", () => {
     });
     expect(html).toContain('data-testid="interview-gate-notice"');
     expect(html).toContain("Finish the interview to use its other chats.");
-    expect(html).toMatch(
-      new RegExp(`<a[^>]*href="/agent/${BOT}/welcome"[^>]*data-testid="interview-gate-continue"`),
-    );
+    const action = html.match(/<a[^>]*data-testid="interview-gate-continue"[^>]*>/)?.[0] ?? "";
+    expect(action).toContain(`href="/agent/${BOT}/welcome"`);
     expect(html).not.toContain('data-testid="dock-body"');
   });
 

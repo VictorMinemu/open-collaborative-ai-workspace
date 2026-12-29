@@ -3,6 +3,7 @@
 import type { AgentChatSummary, AgentColor } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import { Ellipsis } from "lucide-react";
+import { useRouter } from "next/navigation";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { AiChatTitleInput } from "@/components/ai-chat/ai-chat-header";
 import { LiveViewProvider } from "@/components/browser/live-view-provider";
@@ -20,6 +21,7 @@ import {
   usePersonalAgents,
 } from "@/lib/agent-queries";
 import { isApiError } from "@/lib/api";
+import { chatWindowPath } from "@/lib/chat-window";
 import { cn } from "@/lib/utils";
 import { AgentChatMenu, useAgentChatMenuItems } from "./agent-chat-menu";
 import { AgentColorDot } from "./agent-color-dot";
@@ -27,6 +29,7 @@ import { AgentEmojiPicker } from "./agent-emoji-picker";
 import { AgentEmojiTileButton } from "./agent-emoji-tile";
 import { AgentUnavailable } from "./agent-empty-state";
 import { agentChatPath, agentColorVar, chatTitle } from "./model";
+import { InterviewGateNotice, useInterviewGate } from "./onboarding/interview-gate";
 import { TurnActivityLine } from "./turn-activity-line";
 
 /**
@@ -73,6 +76,11 @@ export function AgentWindow({ conversationId }: { conversationId: string }) {
     [qc, conversationId],
   );
   const agentId = row?.agentId ?? null;
+  // Phase 35 (D-17): while the agent's interview runs, the window shows the gate notice for any of its other chats.
+  const router = useRouter();
+  const interview = useInterviewGate(agent ? agentId : null);
+  const gate = agentId ? interview.decide({ kind: "chat", botId: agentId, chatId: conversationId }) : "open";
+  const interviewChat = interview.conversationId;
   const linkFor = useCallback(
     (m: { id: string }) =>
       agentId ? `${agentChatPath(agentId, conversationId)}?m=${encodeURIComponent(m.id)}` : "",
@@ -85,11 +93,21 @@ export function AgentWindow({ conversationId }: { conversationId: string }) {
 
   let body: ReactNode;
   if (unavailable) body = <AgentUnavailable kind="chat" />;
-  else if (!row || !agent) {
+  else if (!row || !agent || gate === "pending") {
     body = (
       <div className="flex flex-1 items-center justify-center text-muted-foreground" aria-busy>
         <Spinner />
       </div>
+    );
+  } else if (gate === "stage") {
+    // The action opens the interview conversation in this same window; with none named, the stage link (which the
+    // window hands to the window that opened it).
+    body = (
+      <InterviewGateNotice
+        agentName={agent.name}
+        agentId={agent.id}
+        {...(interviewChat ? { onContinue: () => router.replace(chatWindowPath(interviewChat)) } : {})}
+      />
     );
   } else {
     body = (
