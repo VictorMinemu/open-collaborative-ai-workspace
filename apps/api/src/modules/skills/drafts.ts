@@ -606,6 +606,8 @@ export async function saveDraftAsVersion(
     await rollbackSkill(tx, ctx, { actorUserId: deciderUserId, skillId: draft.skillId, seq: existing.seq });
     return { ok: true, versionId: existing.id };
   }
+  // The text it keeps counts too, as in a copy: a clean turn does not wash what an earlier version read.
+  const outsideContent = draft.tainted || !(await keptIsTrusted(tx, payload, deciderUserId));
   let versionId: string;
   try {
     ({ versionId } = await createSkillVersion(tx, ctx, {
@@ -619,7 +621,7 @@ export async function saveDraftAsVersion(
       origin: "agent",
       authorUserId: deciderUserId,
       authorAgentId: draft.agentId,
-      outsideContent: draft.tainted,
+      outsideContent,
     }));
   } catch (err) {
     if (
@@ -632,7 +634,7 @@ export async function saveDraftAsVersion(
   await tx.execute(sql`
     update app.skills
        set stable_version_id = ${versionId}::uuid,
-           outside_content = outside_content or ${draft.tainted},
+           outside_content = outside_content or ${outsideContent},
            updated_at = now()
      where id = ${draft.skillId}::uuid`);
   return { ok: true, versionId };
