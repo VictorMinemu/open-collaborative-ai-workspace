@@ -126,6 +126,12 @@ export function attentionIssue(attention: PersonalAttention | null): FlowIssue {
   }
 }
 
+/** Why the server refused to go on with a QR pairing: the link's own reason, read now. */
+export async function qrFailure(read = readPersonalStatus): Promise<FlowIssue> {
+  const status = await read().catch(() => null);
+  return attentionIssue(status?.link?.attention ?? null);
+}
+
 type IssueAction = "flow.retry" | "flow.getAnother" | "flow.qrNew" | "flow.useQr";
 /** The sentence, the one button (or none) and how long that button waits, per issue (UI-SPEC § 2.4, 34-07 limits). */
 export function issueView(
@@ -416,10 +422,7 @@ export function LinkFlow({
     } else if (step === "pairing") seen.current = true;
     else if (step === "stale" || (step === "lost" && seen.current)) {
       drop(pair);
-      dispatch({
-        type: "issue",
-        issue: step === "stale" ? "failed" : attentionIssue(data.link?.attention ?? null),
-      });
+      dispatch({ type: "issue", issue: attentionIssue(data.link?.attention ?? null) });
     }
   }, [data, state.pair, state.phase, language, onLinked, drop]);
 
@@ -458,8 +461,12 @@ export function LinkFlow({
       dispatch({ type: "reset" });
     }
   };
-  const onQrEnd = useCallback((expired: boolean) => {
-    if (expired) dispatch({ type: "left", now: Date.now() });
+  const onQrEnd = useCallback((expired: boolean, failed: boolean) => {
+    if (!failed) return void (expired && dispatch({ type: "left", now: Date.now() }));
+    const mine = generation.current;
+    void qrFailure().then((issue) => {
+      if (mine === generation.current) dispatch({ type: "issue", issue });
+    });
   }, []);
   const onCodeFailed = useCallback(() => {
     drop(active.current);

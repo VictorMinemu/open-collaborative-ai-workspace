@@ -16,7 +16,10 @@ export interface MessagingConfig {
   token: string;
   runtime: () => Promise<DockerRuntime>;
   egress: Pick<Egress, "attach" | "detachNetwork">;
+  /** The step a worker could not pass, with its link's id: the API and the member only learn that it did not start. */
+  refused?: (step: OpenStep, linkId: string) => void;
 }
+type OpenStep = "network" | "proxy" | "address" | "create" | "attach" | "start" | "bootstrap";
 type Owner = Omit<MessagingLease, "writer">;
 type Active = {
   grant: BrokerGrant;
@@ -213,6 +216,7 @@ export function createMessagingBroker(c: MessagingConfig) {
           throw fail();
         await retire(previous);
       }
+      let step: OpenStep = "network";
       const runtime = await c.runtime();
       const { network, container } = names(ns, g);
       // A pre-existing name is never adopted or removed by a provision request.
@@ -227,11 +231,17 @@ export function createMessagingBroker(c: MessagingConfig) {
         Options: { "com.docker.network.bridge.gateway_mode_ipv4": "isolated" },
         Labels: labels(ns, g),
       });
-      if (created.status !== 201) throw fail();
+      if (created.status !== 201) {
+        c.refused?.(step, g.linkId);
+        throw fail();
+      }
       let attach: Duplex | undefined;
       try {
+        step = "proxy";
         const proxy = await authorize(g);
+        step = "address";
         const answer = answerGrant(token, g, proxy);
+        step = "create";
         const built = await docker.request(
           "POST",
           `/containers/create?name=${container}`,
@@ -240,13 +250,16 @@ export function createMessagingBroker(c: MessagingConfig) {
         if (built.status !== 201) throw fail();
         const node = await inspect(g, "container");
         if (!node || node.id !== obj(built.body).Id) throw quarantined();
+        step = "attach";
         attach = await docker.hijack(
           `/containers/${node.id}/attach?stream=1&stdin=1&stdout=1&stderr=0`,
           null,
         );
         attach.on("error", () => attach?.destroy());
+        step = "start";
         const start = await docker.request("POST", `/containers/${node.id}/start`);
         if (closed || start.status !== 204 || attach.destroyed || !verifyGrant(token, g)) throw fail();
+        step = "bootstrap";
         await sendBootstrap(attach, answer.boot);
         const entry: Active = { grant: g, attach, proxy };
         live.set(g.linkId, entry);
@@ -264,6 +277,7 @@ export function createMessagingBroker(c: MessagingConfig) {
           },
         };
       } catch {
+        c.refused?.(step, g.linkId);
         attach?.destroy();
         await remove(g);
         throw fail();

@@ -23,6 +23,24 @@ it("burns a rotated frame once for its authenticated session and forgets stale c
   frames.cancel(lease.linkId);
   expect(frames.consume(l, actor, query)).toBeNull();
 });
+it("keeps each code as long as WhatsApp takes it: the first about a minute, the next ones 20 seconds", async () => {
+  const s = get(),
+    lease = await seedLink(s);
+  const frames = new PairingFrames();
+  const actor = { userId: s.admin.userId, sessionId: randomUUID() };
+  const l = await s.core.db.withTenant(lease, (tx) => lockLease(tx, lease));
+  const query = { ...frames.begin(l, actor), expectedRevision: l.revision };
+  const life = (value: string, after: number) => {
+    const at = Date.now();
+    frames.publish(lease, value);
+    return Date.parse(frames.consume(l, actor, { ...query, after })?.expiresAt ?? "") - at;
+  };
+  const first = life("inert-a", 0);
+  expect(first).toBeGreaterThan(50_000);
+  expect(first).toBeLessThanOrEqual(61_000);
+  expect(life("inert-b", 1)).toBeLessThanOrEqual(21_000);
+  frames.close();
+});
 it("refuses the production worker and reveals no pairing data without the opted-in broker", async () => {
   const s = get();
   const lease = await seedLink(s);
