@@ -33,7 +33,7 @@ import { type Deps, userRoute } from "./access";
 import { opaque, openRecord } from "./credentials";
 import type { Lease } from "./leases";
 import { type Connections, trustedOrigin } from "./link-lifecycle";
-import { PERSONAL_CHAT_LABELS } from "./personal-read";
+import { PERSONAL_CHAT_LABELS, showableName } from "./personal-read";
 import { loadPersonalLink, personalAccess } from "./personal-state";
 import type { PersonalRef } from "./personal-window";
 
@@ -103,7 +103,6 @@ export type SendPorts = {
 /** The approval service each core's messaging module registered the kind on (unset = sending is not wired). */
 const services = new WeakMap<object, ApprovalService>();
 
-const HIDDEN_CHARS = /[\p{Cc}\p{Cf}]/u;
 const NEUTRAL = new Set(Object.values(PERSONAL_CHAT_LABELS).map((l) => l.toLowerCase()));
 /**
  * The recipient as the owner sees it: a chat name the read model would show (34-09: no address, no run of digits, no
@@ -111,7 +110,7 @@ const NEUTRAL = new Set(Object.values(PERSONAL_CHAT_LABELS).map((l) => l.toLower
  * the message, and a send is refused (`recipient_unknown`). Never a number or masked digits.
  */
 function recipientLabel(name: string | null) {
-  if (!name || HIDDEN_CHARS.test(name)) return null;
+  if (!showableName(name)) return null;
   const parsed = WhatsAppChatName.safeParse(name);
   if (!parsed.success || NEUTRAL.has(parsed.data.trim().toLowerCase())) return null;
   return parsed.data;

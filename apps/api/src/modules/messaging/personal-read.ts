@@ -1,4 +1,5 @@
 import {
+  hasHiddenCharacters,
   WHATSAPP_LIMITS,
   WhatsAppChatName,
   type WhatsAppChatView,
@@ -26,13 +27,24 @@ export const PERSONAL_CHAT_LABELS = { chat: "Chat", group: "Grupo" } as const;
 
 /** Invisible and control characters (bidi overrides, zero-width joiners): a name carrying one is not shown. */
 const HIDDEN_CHARS = /[\p{Cc}\p{Cf}]/u;
+/** A letter, a digit or a symbol (emoji included): a name with none of them looks blank, or is only punctuation. */
+const VISIBLE = /[\p{L}\p{N}\p{S}]/u;
+
+/**
+ * Whether a name may be shown as someone's name (34 review WR-02): no control or format character, nothing the text
+ * check refuses (`hasHiddenCharacters`: Default_Ignorable, Hangul fillers, the braille blank), and something visible.
+ * The read model and the send card's recipient use this one rule.
+ */
+export function showableName(name: string | null): name is string {
+  return !!name && !HIDDEN_CHARS.test(name) && !hasHiddenCharacters(name) && VISIBLE.test(name);
+}
 
 /**
  * A display name the contracts accept, or null. One bad name never makes a whole answer fail to parse: a name that
  * carries a JID, a run of seven or more digits, or an invisible character is dropped here (T-34-03-03).
  */
 function shownName(name: string | null, schema: typeof WhatsAppChatName | typeof WhatsAppSenderName) {
-  if (!name || HIDDEN_CHARS.test(name)) return null;
+  if (!showableName(name)) return null;
   const parsed = schema.safeParse(name);
   return parsed.success ? parsed.data : null;
 }

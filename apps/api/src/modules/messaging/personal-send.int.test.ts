@@ -425,8 +425,9 @@ describe("live conditions", () => {
 
   it("refuses a send whose recipient the owner cannot identify, and never names it by its number", async () => {
     const { draft, approval } = await proposed("canary-nameless hi", chats.nameless);
-    // No name, a name that is a phone number, or only a neutral label: blocked, whatever the hash.
-    for (const name of [null, "+34 600 11 22 33", "Chat", "Grupo"]) {
+    // No name, a name that is a phone number, only a neutral label, or a name that looks blank (WR-02: Hangul filler,
+    // braille blank, a hidden character, only punctuation): blocked, whatever the hash.
+    for (const name of [null, "+34 600 11 22 33", "Chat", "Grupo", "\u3164", "\u2800", "Ana\u2060", "..."]) {
       await s.su.query("update app.messaging_personal_chats set name = $2 where id = $1", [
         chats.nameless,
         name,
