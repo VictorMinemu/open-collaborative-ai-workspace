@@ -1,6 +1,6 @@
 "use client";
 
-import type { AgentCard, AgentCardStatus } from "@ocw/contracts";
+import { type AgentCard, type AgentCardStatus, connectLanguage } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { type ReactNode, useEffect, useState } from "react";
@@ -29,6 +29,14 @@ export function projectPill(card: AgentCard, now: number): { status: AgentCardSt
     case "expired":
       return { status: "cancelled", label: "Expired" };
   }
+}
+
+/** Why the first session did not start. Only what the person can act on is named; the rest keeps the plain sentence. */
+function firstSessionFailure(code: string | undefined, device: string): string {
+  if (code !== "host_consent_required") return "The first session didn’t start. Start it from the project.";
+  return connectLanguage(typeof navigator === "undefined" ? null : navigator.language) === "es"
+    ? `La primera sesión no ha empezado: hace falta el permiso de la persona dueña de ${device}. Pulsa «Start session» para pedírselo.`
+    : `The first session didn’t start: the owner of ${device} has to allow it. Press Start session to ask them.`;
 }
 
 export function ProjectCard({
@@ -137,7 +145,7 @@ export function ProjectCard({
             <p key={t.id}>{t.name} didn’t get access. Check the team’s permissions.</p>
           ))}
           {project?.partial?.sessionFailed ? (
-            <p>The first session didn’t start. Start it from the project.</p>
+            <p>{firstSessionFailure(project.partial.sessionError, project.device.name)}</p>
           ) : null}
           <div className="flex flex-wrap items-center gap-2">
             <Link

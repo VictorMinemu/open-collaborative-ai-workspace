@@ -2331,6 +2331,40 @@ it("shows the owner the proposed project, literal prompt and the created session
   expect(done).toContain('data-testid="work-project-session"');
   expect(done).not.toContain('data-testid="work-project-create"');
   expect(done).not.toContain("agent-card-approve");
+  const unstarted = (sessionError?: string) =>
+    render(
+      memoryCard(
+        {
+          ...base,
+          workProject: {
+            ...view,
+            state: "created",
+            unitId: ME,
+            folderId: ME,
+            partial: { teamsNotAdded: [], sessionFailed: true, ...(sessionError ? { sessionError } : {}) },
+          },
+        },
+        { kind: "work_project.create", status: "applied" },
+      ),
+      "",
+      { me: ME },
+    );
+  expect(unstarted()).toContain("The first session didn’t start. Start it from the project.");
+  expect(unstarted("device_offline")).toContain("The first session didn’t start. Start it from the project.");
+  try {
+    vi.stubGlobal("navigator", { language: "en-GB" });
+    expect(unstarted("host_consent_required")).toContain(
+      "The first session didn’t start: the owner of Autofy has to allow it. Press Start session to ask them.",
+    );
+    vi.stubGlobal("navigator", { language: "es-ES" });
+    const es = unstarted("host_consent_required");
+    expect(es).toContain(
+      "La primera sesión no ha empezado: hace falta el permiso de la persona dueña de Autofy. Pulsa «Start session» para pedírselo.",
+    );
+    expect(es).toContain('data-testid="work-project-start"');
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 describe("Mini app history", () => {

@@ -22,7 +22,7 @@ import {
 } from "@ocw/db";
 import { and, asc, count, eq, inArray, ne, sql } from "drizzle-orm";
 import type { Core } from "../../core";
-import { conflict } from "../../lib/errors";
+import { conflict, HttpError } from "../../lib/errors";
 import { type ApprovalKind, type ApprovalRow, type ApprovalService, wholeOnCard } from "../approval";
 import { orgResource, unitResource } from "../organization";
 import {
@@ -366,7 +366,8 @@ export function registerWorkProjectKinds(deps: Deps): ProjectToolService {
 }
 
 /** Only the device's success creates a unit. Each optional follow-up has its own savepoint, so a
- * newly-revoked right or an unavailable runtime leaves the project and the other granted teams intact. */
+ * newly-revoked right or an unavailable runtime leaves the project and the other granted teams intact.
+ * Why the first session did not start stays on the creation, so its card can say it. */
 export async function finishProjectProposal(
   tx: Tx,
   deps: Pick<Deps, "core" | "perms" | "service">,
@@ -404,6 +405,7 @@ export async function finishProjectProposal(
     if (result) granted.push(teamUnitId);
   }
   let firstSessionId: string | null = null;
+  let errorCode: string | null = null;
   if (creation.firstPrompt) {
     const prompt = creation.firstPrompt,
       approvalId = creation.approvalId;
@@ -417,12 +419,20 @@ export async function finishProjectProposal(
           { approvalId, proposedByAgentId: proposal.agentId },
         ),
       (r) => r.ok,
-    ).catch(() => null);
-    if (result?.ok) firstSessionId = result.session.id;
+    ).catch((err: unknown) => {
+      if (err instanceof HttpError && err.statusCode < 500) return { ok: false as const, code: err.code };
+      deps.core.log.warn(
+        { creationId: creation.id, error: err instanceof Error ? err.name : "unknown" },
+        "The first session of a new project did not start",
+      );
+      return { ok: false as const, code: "internal_error" };
+    });
+    if (result.ok) firstSessionId = result.session.id;
+    else errorCode = result.code;
   }
   await tx
     .update(workProjectCreations)
-    .set({ firstSessionId, extraTeamUnitIds: granted })
+    .set({ firstSessionId, errorCode, extraTeamUnitIds: granted })
     .where(eq(workProjectCreations.id, creation.id));
   await updateWorkProjectCard(tx, deps.core, creation.cardMessageId);
 }
