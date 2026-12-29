@@ -4,7 +4,15 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type * as ApprovalQueriesModule from "@/lib/approval-queries";
-import { activeItem, agentNavName, agentUnreadLabel, isActive, isVisible, NAV_ITEMS } from "./nav";
+import {
+  activeItem,
+  agentNavName,
+  agentUnreadLabel,
+  isActive,
+  isVisible,
+  NAV_ITEMS,
+  visibleNavItems,
+} from "./nav";
 import { NavLinkView, NavList } from "./nav-list";
 
 vi.mock("next/navigation", () => ({
@@ -298,4 +306,61 @@ it("shows Mini apps on the rail and mobile menu only with module access and keep
   } finally {
     perms.denied.clear();
   }
+});
+
+/**
+ * Phase 35 (D-09): the rail, the drawer and the tour read one visibility rule. `visibleNavItems` is the predicate NavList
+ * used inline before the phase, so every permission set yields exactly the same entries.
+ */
+describe("visibleNavItems", () => {
+  /** The inline filter NavList had before 35-03, kept here verbatim as the reference. */
+  const before = (can: (p: Permission) => boolean, me: MeResponse, secondary = false) =>
+    NAV_ITEMS.filter(
+      (i) =>
+        !!i.secondary === secondary &&
+        (!i.permission || can(i.permission)) &&
+        (!i.anyOf || i.anyOf.some(can)) &&
+        isVisible(i, me),
+    );
+  const me = { personalAgents: undefined } as MeResponse;
+  const only =
+    (...allowed: Permission[]) =>
+    (p: Permission) =>
+      allowed.includes(p);
+  const without =
+    (...denied: Permission[]) =>
+    (p: Permission) =>
+      !denied.includes(p);
+  const cases: [string, (p: Permission) => boolean][] = [
+    ["every permission", () => true],
+    [
+      "none of the module grains",
+      without("work_session.read", "mini_app.use", "skill.use", "memory.read", "bot.read"),
+    ],
+    ["only messaging.read", only("messaging.read")],
+    ["no permission at all", () => false],
+  ];
+
+  it.each(cases)("matches the old inline filter with %s", (_name, can) => {
+    expect(visibleNavItems(can, me).map((i) => i.id)).toEqual(before(can, me).map((i) => i.id));
+    expect(visibleNavItems(can, me, { secondary: true }).map((i) => i.id)).toEqual(
+      before(can, me, true).map((i) => i.id),
+    );
+  });
+
+  it("drops an entry whose `visible` rule answers false for the member", () => {
+    const hidden = NAV_ITEMS.map((i) => (i.id === "agent" ? { ...i, visible: () => false } : i));
+    const can = () => true;
+    // The same rule over a list where the Agent entry hides itself for this member.
+    const ids = hidden
+      .filter((i) => !i.secondary && (!i.visible || i.visible(me)))
+      .map((i) => i.id)
+      .filter((id) => id !== "agent");
+    expect(visibleNavItems(can, me, { items: hidden }).map((i) => i.id)).toEqual(ids);
+    expect(visibleNavItems(can, me, { items: hidden }).some((i) => i.id === "agent")).toBe(false);
+  });
+
+  it("returns only Settings for the secondary group", () => {
+    expect(visibleNavItems(() => true, me, { secondary: true }).map((i) => i.id)).toEqual(["settings"]);
+  });
 });
