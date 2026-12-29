@@ -43,6 +43,8 @@ export function installSignInWorld() {
   const NOT_CODE =
     /zip|postal|country|area code|promo|coupon|discount|gift|referral|invit|descuento|cup[oó]n|pa[ií]s/i;
   const STRICT_CODE = /one.?time|\botp\b|\bmfa\b|\b2fa\b|\btotp\b|verification|verificaci[oó]n/i;
+  const PASSWORD =
+    /pass ?(word|phrase)|passwd|\bpwd\b|\bpass\b|contrase|\bclave\b|passwort|kennwort|mot de passe|\bsenha\b/i;
   const USER =
     /user|e-?mail|log[io]n|phone|mobile|\btel\b|account|identifier|member|usuario|correo|tel[eé]fono|m[oó]vil|cuenta|\bdni\b|\bnif\b|benutzer|utilisateur|utente/i;
   const SEARCH = /search|buscar|query|^q$|^s$/i;
@@ -62,7 +64,19 @@ export function installSignInWorld() {
   const APPROVE =
     /(check|open|unlock|look at) your (phone|mobile|device|tablet)|open the .{1,40} app|approve (the|this|your)? ?(sign|log|request|notification)|sent (a |you a )?(push|notification|prompt)|tap yes|confirm on your|waiting for (approval|your)|(abre|mira|comprueba|desbloquea|revisa) (tu|el) (tel[eé]fono|m[oó]vil|dispositivo)|abre la app|aprueba|(hemos enviado|te enviamos) una notificaci[oó]n|confirma en tu/i;
   const ERROR =
-    /incorrect|wrong|invalid|doesn.t match|do(es)? not match|didn.t match|not recogni[sz]|couldn.t (find|verify|sign)|could not (find|verify|sign)|no account|try again|expired|too many|locked|failed|not valid|required|no coincide|incorrecta|incorrecto|no es (correct|v[aá]lid)|inv[aá]lid|no (hemos )?(encontrad|reconoc)|caducad|equivocad|demasiados|int[eé]ntalo|vuelve a intentar|bloquead|ung[uü]ltig|falsch|errat/i;
+    /incorrect|wrong|invalid|doesn.t match|do(es)? not match|didn.t match|not recogni[sz]|couldn.t (find|verify|sign)|could not (find|verify|sign)|no account|try again|expired|too many|locked|failed|not valid|required|not correct|isn.t correct|no coincide|incorrec|incorret|err[oó]ne|erroné|no (es|son) (correct|v[aá]lid)|inv[aá]lid|no (hemos )?(encontrad|reconoc)|caducad|equivocad|demasiados|int[eé]ntalo|vuelve a intentar|bloquead|ung[uü]ltig|falsch|errat/i;
+  /** A page without a form that is not a way in: a locked account, a refused approval, a link that ran out. */
+  const DEAD_END =
+    /locked|suspended|disabled|deactivated|denied|rejected|declined|cancell?ed|too many|try again|expired|couldn.t|could not|unable to|not (allowed|authori[sz]ed)|(something|went) wrong|bloquead|suspendid|desactivad|deneg|rechazad|cancelad|demasiad|int[eé]ntalo|caducad|no (hemos podido|se pudo|se ha podido|tienes acceso)|algo (ha ido|fue|sali[oó]) mal/i;
+  /** The site goes on somewhere else: a link in an e-mail opens in the person's own browser, not here. */
+  const MAILED =
+    /(check|open) your (e-?mail|inbox|mail)|(sent|e-?mailed) (you )?(an?|the) ([\w-]+ ){0,3}(link|e-?mail)|magic link|(revisa|mira|comprueba|abre) tu (correo|bandeja|buz[oó]n|e-?mail)|(hemos|he) enviado un ([a-záéíóúñ]+ ){0,3}(enlace|correo|e-?mail)|te enviamos un ([a-záéíóúñ]+ ){0,3}(enlace|correo|e-?mail)/i;
+  const LOADING =
+    /loading|please wait|just a moment|one moment|redirecting|signing (you )?in|logging (you )?in|cargando|espera|un momento|redirigiendo|iniciando sesi[oó]n|entrando/i;
+  /** Leave to use the account for another app is the person's own decision, never a "stay signed in". */
+  const CONSENT =
+    /\baccess\b|\ballow\b|permission|authori[sz]|\bgrant\b|wants to|would like to|\bconsent|\bacceso\b|\bacceder\b|permiso|permitir|autoriz|consentimiento/i;
+  const CONSENT_PATH = /consent|oauth|authori[sz]e|grant|permission/i;
   const SENT =
     /sent|texted|emailed|code to|ending in|enter the|enviad|enviamos|mandad|terminad[oa] en|introduce|escribe el|[•*]{2,}/i;
   const REMEMBER =
@@ -161,11 +175,24 @@ export function installSignInWorld() {
     return open.at(-1) ?? null;
   };
 
+  /**
+   * A masked field is a password only when nothing says it is a code: what is taken for a password may be saved, and a
+   * code never is.
+   */
+  const maskedCode = (el, words) => {
+    if (STRICT_CODE.test(words)) return true;
+    if (/current-password|new-password/.test(autocomplete(el))) return false;
+    const label = labelOf(el);
+    if (PASSWORD.test(label)) return false;
+    if (CODE.test(label)) return true;
+    if (PASSWORD.test(words)) return false;
+    return CODE.test(words) || el.inputMode === "numeric" || (el.maxLength > 0 && el.maxLength <= 8);
+  };
   const isCode = (el) => {
     if (/one-time-code/.test(autocomplete(el))) return true;
     const words = wordsOf(el);
     if (NOT_CODE.test(words) || CAPTCHA.test(words)) return false;
-    if (el.type === "password") return STRICT_CODE.test(words);
+    if (el.type === "password") return maskedCode(el, words);
     if (/username|email/.test(autocomplete(el)) || el.type === "email") return false;
     return CODE.test(words);
   };
@@ -223,7 +250,7 @@ export function installSignInWorld() {
     return after(typed.filter((b) => named.includes(b))) ?? after(typed) ?? after(named);
   };
 
-  const errorIn = (nodes, inputs) => {
+  const errorIn = (nodes, inputs, re = ERROR, anywhere = true) => {
     const marked = nodes.filter((el) => {
       const role = el.getAttribute("role");
       const live = el.getAttribute("aria-live");
@@ -240,14 +267,15 @@ export function installSignInWorld() {
     for (const el of marked) {
       if (!visible(el)) continue;
       const t = textOf(el);
-      if (t.length >= 3 && t.length <= 240 && ERROR.test(t)) return clip(t, 200);
+      if (t.length >= 3 && t.length <= 240 && re.test(t)) return clip(t, 200);
     }
+    if (!anywhere) return null;
     // No markup says it: a short leaf text that reads as a rejection.
     for (const el of nodes) {
       if (el.childElementCount > 0 || /^(script|style|input|button|a|option|label)$/.test(el.localName))
         continue;
       const t = clip(el.textContent, 220);
-      if (t.length >= 8 && t.length <= 200 && ERROR.test(t) && visible(el)) return clip(t, 200);
+      if (t.length >= 8 && t.length <= 200 && re.test(t) && visible(el)) return clip(t, 200);
     }
     return null;
   };
@@ -483,8 +511,11 @@ export function installSignInWorld() {
           buttons.filter((el) => YES_NO.test(optionLabel(el))),
           4,
         );
-        if (yes.length > 0)
-          return { ...base, kind: "choice", options: yes, hint: verifyHint(), confirm: true };
+        if (yes.length > 0) {
+          const consent =
+            CONSENT.test(main) || CONSENT_PATH.test(location.pathname + location.search) || inputs.length > 0;
+          return { ...base, kind: "choice", options: yes, hint: verifyHint(), confirm: !consent };
+        }
       }
       if ((VERIFY.test(head) || loginContext) && VERIFY.test(head) && methods.length > 0) {
         const more =
@@ -519,7 +550,23 @@ export function installSignInWorld() {
     );
     if (newPassword || frame || (LOGIN_PATH.test(location.pathname) && (loginButtons || LOGIN.test(heading))))
       return { ...base, kind: "unknown", error: errorIn(nodes, inputs) };
-    return { ...base, kind: "none" };
+
+    // 6. No form. Only a page with something on it, and none of the ways a sign-in stops short, is a way in.
+    const short = main.length < 700;
+    const empty =
+      main === "" &&
+      !nodes.some(
+        (el) =>
+          el.childElementCount === 0 &&
+          !/^(script|style|template|noscript|meta|link|title)$/.test(el.localName) &&
+          clip(el.textContent, 20).length > 1 &&
+          visible(el),
+      );
+    if (empty || (main.length < 120 && LOADING.test(main))) return { ...base, kind: "none", busy: true };
+    if (short && inputs.length === 0 && MAILED.test(main))
+      return { ...base, kind: "unknown", hint: verifyHint() };
+    const error = short || loginContext ? errorIn(nodes, inputs, DEAD_END, short) : null;
+    return { ...base, kind: "none", error };
   }
 
   const describe = (s) => {
@@ -545,6 +592,7 @@ export function installSignInWorld() {
       number: s.number,
       captcha: s.captcha,
       confirm: s.confirm === true,
+      busy: s.busy === true,
       doc,
     };
   };
@@ -565,14 +613,24 @@ export function installSignInWorld() {
   };
   // Through the prototype: a control named `action` hides the form's own property, in this world too.
   const formAction = Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, "action").get;
-  /** Every address this form can post to is https; a script address stays in the page. */
-  const postsSafely = (form, submit) => {
+  /**
+   * Every address this form can post to is https and of the same site as the page (`site`, from the platform: this
+   * document cannot tell which domains belong together); a script address stays in the page.
+   */
+  const ofSite = (url, site) => {
+    const u = new URL(url);
+    return (
+      u.protocol === "https:" &&
+      (u.origin === location.origin || (!!site && !u.port && `.${u.hostname}`.endsWith(`.${site}`)))
+    );
+  };
+  const postsSafely = (form, submit, site) => {
     const addresses = form ? [formAction.call(form)] : [];
     const submitters = form ? all().filter((el) => el.form === form) : [];
     for (const el of [submit, ...submitters])
       if (/^(button|input)$/.test(el?.localName) && el.hasAttribute("formaction"))
         addresses.push(el.formAction);
-    return addresses.every((a) => /^(https|javascript):/i.test(a));
+    return addresses.every((a) => /^javascript:/i.test(a) || (URL.canParse(a) && ofSite(a, site)));
   };
   const here = (origin) =>
     window.top === window &&
@@ -582,9 +640,9 @@ export function installSignInWorld() {
 
   /**
    * Writes the person's values. Refused (nothing written) unless this top-level document's origin is `origin`, over
-   * https, its form does not post in the clear, and it still shows the very fields the person answered.
+   * https, its form posts to its own site only, and it still shows the very fields the person answered.
    */
-  function fill(origin, values, remember) {
+  function fill(origin, values, remember, site) {
     if (!here(origin)) return { ok: false, code: "origin" };
     last = analyse();
     const shown = describe(last);
@@ -592,7 +650,7 @@ export function installSignInWorld() {
     const given = Object.keys(values);
     if (given.length === 0 || given.some((id) => !ids.includes(id))) return { ok: false, code: "changed" };
     const target = last.group instanceof HTMLFormElement ? last.group : null;
-    if (!postsSafely(target, last.submit)) return { ok: false, code: "insecure_form" };
+    if (!postsSafely(target, last.submit, site)) return { ok: false, code: "insecure_form" };
     last.fields.forEach((f, i) => {
       const value = values[ids[i]];
       if (value === undefined) return;
@@ -669,16 +727,43 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /** Text values worth hiding if the page repeats them; shorter ones would blank unrelated text. */
 export const SECRET_MIN = 4;
 
-/** Replaces every occurrence of the typed secrets in `text`, longest first, however the page spaces them. */
+/**
+ * Replaces every occurrence of the typed secrets in `text`, longest first, however the page spaces them. A secret made
+ * of digits hides every number that long: hiding only the right one would tell whoever can put numbers on the page
+ * (a bot that types guesses) which one it is.
+ */
 export function scrubTyped(text, secrets) {
   let out = String(text ?? "");
   for (const s of [...secrets].sort((a, b) => b.length - a.length)) {
     const words = s.split(/\s+/).filter(Boolean);
-    if (words.join("").length < SECRET_MIN) continue;
+    const compact = words.join("");
+    if (compact.length < SECRET_MIN) continue;
+    if (/^\d+$/.test(compact)) {
+      out = out.replace(new RegExp(`\\d(?:\\s?\\d){${compact.length - 1},}`, "gu"), "[redacted]");
+      continue;
+    }
     const literal = words.map((w) => w.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")).join("\\s+");
     out = out.replace(new RegExp(literal, "gu"), "[redacted]");
   }
   return out;
+}
+
+/**
+ * The typed secrets a bot's own words may hold: it knows them already, and hiding them would tell it that its guess was
+ * right. Digits are left to `scrubTyped`, which never tells one number from another.
+ */
+export function knownFrom(text, secrets) {
+  const forms = [String(text ?? "")];
+  try {
+    forms.push(decodeURIComponent(forms[0].replace(/\+/g, " ")));
+  } catch {
+    // Not an encoded address.
+  }
+  const flat = forms.map((f) => f.replace(/\s+/g, ""));
+  return [...secrets].filter((s) => {
+    const compact = s.replace(/\s+/g, "");
+    return !/^\d+$/.test(compact) && flat.some((f) => f.includes(compact));
+  });
 }
 
 const sameQuestion = (a, b) =>
@@ -717,6 +802,9 @@ export function createSignInDriver({ cdp, world, click, enter, loading }) {
     }
   }
 
+  /** A page that never finished loading is not a way in. */
+  const certain = (step) => (step.busy ? { ...step, kind: "unknown" } : step);
+
   /**
    * What the page asks once it stopped moving. After an answer (`before`), the same question in the same document is
    * only believed after a while (the page is still sending it), a new one after two equal reads, "nothing" after six.
@@ -737,9 +825,10 @@ export function createSignInDriver({ cdp, world, click, enter, loading }) {
           before && step.doc === before.doc && sameQuestion(before, step) && step.error === before.error;
         const waited = Date.now() - started;
         const enough = step.kind === "none" || step.kind === "unknown" ? NONE_POLLS : 1;
-        if (unchanged ? waited >= SAME_MS : equal >= enough) return step;
+        // A page still on its way ("Signing you in…") says nothing yet.
+        if (!step.busy && (unchanged ? waited >= SAME_MS : equal >= enough)) return step;
       }
-      if (Date.now() - started >= maxMs) return prev ?? (await read());
+      if (Date.now() - started >= maxMs) return certain(prev ?? (await read()));
       await sleep(POLL_MS);
     }
   }
@@ -766,11 +855,11 @@ export function createSignInDriver({ cdp, world, click, enter, loading }) {
 
   return {
     read: () => settled(null, 6_000),
-    check: () => read(),
+    check: async () => certain(await read()),
     /** `{ ok: false, code }`, or the next step the page shows. */
-    async fill({ origin, values, remember }) {
+    async fill({ origin, values, remember, site }) {
       const before = await read();
-      const wrote = await call("fill", [origin, values, remember === true]);
+      const wrote = await call("fill", [origin, values, remember === true, site ?? null]);
       if (!wrote?.ok) return { ok: false, code: wrote?.code ?? "changed" };
       // A person must answer the CAPTCHA first: what they typed stays in the page, nothing is sent.
       if (wrote.captcha) return { ok: true, step: { ...(await read()), kind: "captcha" } };

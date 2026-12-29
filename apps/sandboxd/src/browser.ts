@@ -455,6 +455,19 @@ export function createBrowsers(options: BrowsersOptions): Browsers {
 
   // ------------------------------------------------------------ lifecycle
 
+  /** The image the configured name stands for now; null when Docker cannot say (then no browser is replaced for it). */
+  async function currentImageId(): Promise<string | null> {
+    if (!options.image) return null;
+    const res = await call("GET", `/images/${encodeURIComponent(options.image)}/json`);
+    const id = res.status === 200 ? asRecord(res.body).Id : null;
+    return typeof id === "string" && id.length > 0 ? id : null;
+  }
+  const outdated = async (c: Record<string, unknown>) => {
+    if (typeof c.Image !== "string" || c.Image === "") return false;
+    const want = await currentImageId();
+    return want !== null && c.Image !== want;
+  };
+
   async function ensureLocked(target: SandboxdTarget): Promise<BotBrowser> {
     const existing = bots.get(keyOf(target));
     if (existing && !existing.link.closed && !existing.stopping) return existing;
@@ -472,13 +485,17 @@ export function createBrowsers(options: BrowsersOptions): Browsers {
     const egressAddress = await egress.attach(target, "brw", network);
 
     let c = await inspectBrowser(target);
+    // An upgrade builds a new browser image under the same name: a browser of the old one would never learn what the API
+    // now asks of it (ADR-0152). Found running here, sandboxd itself has just started and no page of it is known.
     if (
       c &&
-      asRecord(c.State).Running !== true &&
-      !egressHostsCurrent(asRecord(c.HostConfig).ExtraHosts, egressAddress)
+      ((await outdated(c)) ||
+        (asRecord(c.State).Running !== true &&
+          !egressHostsCurrent(asRecord(c.HostConfig).ExtraHosts, egressAddress)))
     ) {
-      // Stopped with a stale entry (the proxy restarted, or brw predates the entry): created again below. brw keeps
-      // nothing outside its tmpfs, so removing the stopped container loses nothing.
+      // Or stopped with a stale entry (the proxy restarted, or brw predates the entry): created again below. brw keeps
+      // nothing outside its tmpfs, so removing the container loses nothing.
+      if (asRecord(c.State).Running === true) sandboxes.expectStop(String(c.Id));
       const removed = await call("DELETE", `/containers/${encodeURIComponent(String(c.Id))}?force=1`);
       if (removed.status !== 204 && removed.status !== 404) throw down("the Docker daemon is unavailable");
       c = null;
@@ -727,7 +744,12 @@ export function createBrowsers(options: BrowsersOptions): Browsers {
       const now = clock.now();
       // Up to 15 minutes, never beyond 15 minutes after the context's last real activity.
       ctx.holdUntil = input.hold ? Math.min(now + BROWSER_HOLD_MS, ctx.lastActivity + BROWSER_HOLD_MS) : 0;
-      await onContext<unknown>(input, "contextHold", { hold: input.hold }, { activity: false });
+      await onContext<unknown>(
+        input,
+        "contextHold",
+        { hold: input.hold, reason: input.reason },
+        { activity: false },
+      );
       return { held: ctx.holdUntil > now };
     },
 

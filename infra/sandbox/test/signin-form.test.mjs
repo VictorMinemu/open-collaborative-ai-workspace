@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { after, before, describe, test } from "node:test";
-import { scrubTyped } from "../browser/signin-form.mjs";
+import { knownFrom, scrubTyped } from "../browser/signin-form.mjs";
 import { APP, CODE, EVIL, ID, PASSWORD, PROVIDER, startLoginSite } from "./login-site.mjs";
 import { NativeAgent } from "./native-agent.mjs";
 
@@ -144,6 +144,89 @@ describe("sign-in forms", { concurrency: 6 }, () => {
     await close(s);
   });
 
+  test("no form is not always a way in: a mailed link, a locked account, a page still loading", async () => {
+    const next = async (user) => {
+      const c = await open(`https://${ID}/login`);
+      const { step } = await fill(c, { username: user, password: PASSWORD });
+      await close(c);
+      return step;
+    };
+    const mailed = await next("mailed");
+    assert.deepEqual([mailed.kind, mailed.error], ["unknown", null]);
+    const locked = await next("locked");
+    assert.match(locked.error, /has been locked/);
+    // Blank for a while, then "Signing you in…", then in.
+    const slow = await next("slow");
+    assert.deepEqual([slow.kind, slow.error, slow.origin], ["none", null, `https://${APP}`]);
+  });
+
+  test("a masked code is a code, and an app's own question is never “stay signed in”", async () => {
+    const c = await open(`https://${ID}/login`);
+    const code = (await fill(c, { username: "masked", password: PASSWORD })).step;
+    assert.deepEqual([code.kind, kinds(code)], ["code", ["code"]]);
+    await close(c);
+    const d = await open(`https://${ID}/login`);
+    const consent = (await fill(d, { username: "consent", password: PASSWORD })).step;
+    assert.deepEqual([consent.kind, consent.confirm], ["choice", false]);
+    await close(d);
+  });
+
+  test("by hand, the person may leave the locked site for their provider; the bot may not", async () => {
+    const c = await open(`https://${APP}/buttons`, { ...SITE, memberId: randomUUID() });
+    const provider = async () => {
+      await agent.ok("contextTakeover", { contextId: c, active: true });
+      // The link has the focus.
+      const enter = { type: "key", key: "Enter", code: "Enter" };
+      await agent.ok("contextInput", {
+        contextId: c,
+        events: [
+          { ...enter, event: "down" },
+          { ...enter, event: "up" },
+        ],
+      });
+      await new Promise((r) => setTimeout(r, 1_500));
+      return agent.ok("contextSignIn", { contextId: c, action: "read" });
+    };
+    assert.equal((await provider()).step.origin, `https://${APP}`, "no sign-in waits: still locked");
+    await agent.ok("contextHold", { contextId: c, hold: true, reason: "signin" });
+    const there = await provider();
+    assert.equal(there.step.origin, `https://${PROVIDER}`);
+    assert.deepEqual(there.visited, [PROVIDER]);
+    await agent.ok("contextTakeover", { contextId: c, active: false });
+    assert.deepEqual(
+      (await agent.ok("contextNavigate", { contextId: c, url: `https://${PROVIDER}/login` }))
+        .blockedNavigation,
+      { host: PROVIDER },
+    );
+    await close(c);
+  });
+
+  test("the bot can't find out a password or a number by putting its guesses on the page", async () => {
+    const c = await open(`https://${ID}/login`);
+    await fill(c, { username: "ana", password: PASSWORD });
+    await lockAndExport(c);
+    const looked = async (q, on = c) => {
+      await agent.ok("contextNavigate", {
+        contextId: on,
+        url: `https://${APP}/repeat?q=${encodeURIComponent(q)}`,
+      });
+      return /You looked for ([^\n"]*)/.exec(
+        (await agent.ok("contextSnapshot", { contextId: on })).text,
+      )?.[1];
+    };
+    assert.equal(await looked("Wrong-Guess-1"), "Wrong-Guess-1");
+    assert.equal(await looked(PASSWORD), PASSWORD, "what the bot wrote itself is no news to it");
+    await close(c);
+    const n = await open(`https://${ID}/echo`);
+    await fill(n, { username: "ana", password: "90817263" });
+    await lockAndExport(n);
+    assert.equal(await looked("11112222", n), "[redacted]");
+    assert.equal(await looked("90817263", n), "[redacted]");
+    await close(n);
+    assert.deepEqual(knownFrom("a+Secret%21word", new Set(["Secret!word", "Other"])), ["Secret!word"]);
+    assert.deepEqual(knownFrom("1234", new Set(["1234"])), []);
+  });
+
   test("what is not a sign-in, and what a person must finish", async () => {
     const cases = [
       [`https://${APP}/nothing`, null],
@@ -169,7 +252,7 @@ describe("sign-in forms", { concurrency: 6 }, () => {
       code: "changed",
     });
     await close(c);
-    for (const path of ["/clobbered", "/second-button"]) {
+    for (const path of ["/clobbered", "/second-button", "/foreign"]) {
       const hidden = await open(`https://${EVIL}${path}`);
       assert.deepEqual(
         await fill(hidden, { username: "ana", password: secret }, `https://${EVIL}`),

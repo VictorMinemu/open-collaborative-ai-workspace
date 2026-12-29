@@ -546,6 +546,29 @@ describe("createBrowsers", () => {
     ).toHaveLength(1);
   });
 
+  it("ADR-0152: a browser of an older image is created again, running or not, when no page of it is known", async () => {
+    const s = setup();
+    const name = nameFor("brw", NS, AGENT);
+    s.docker.images.set("brw:test", "sha256:old");
+    await s.browsers.ensure(target);
+    const old = s.docker.container(name)?.Id;
+    // Upgraded while it runs: the browser in use is not cut.
+    s.docker.images.set("brw:test", "sha256:new");
+    await s.browsers.ensure(target);
+    expect(s.docker.container(name)?.Id).toBe(old);
+    // sandboxd restarted with the upgrade: it holds no page of that browser, which still runs.
+    (s.links[0] as FakeLink).close();
+    await s.browsers.ensure(target);
+    const fresh = s.docker.container(name)?.Id;
+    expect(fresh).not.toBe(old);
+    expect(s.docker.container(name)?.Running).toBe(true);
+    // The same image, or one Docker cannot name: kept.
+    (s.links[1] as FakeLink).close();
+    s.docker.images.delete("brw:test");
+    await s.browsers.ensure(target);
+    expect(s.docker.container(name)?.Id).toBe(fresh);
+  });
+
   it("D-14: refuses a posture the runtime cannot have, and a browser that did not start", async () => {
     const lying = setup({ posture: "chromium+gvisor" });
     await expect(lying.browsers.ensure(target)).rejects.toMatchObject({

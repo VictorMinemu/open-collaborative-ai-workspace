@@ -735,6 +735,8 @@ export const SandboxdContextSignIn = z.discriminatedUnion("action", [
     origin: HttpsOrigin,
     values: z.partialRecord(BrowserSignInFieldId, z.string().min(1).max(BROWSER_SIGNIN_LIMITS.valueMaxChars)),
     remember: z.boolean(),
+    /** The registrable domain of `origin`, when it has one: the page's form may post to it, and to nothing else. */
+    site: SiteHost.optional(),
   }),
   ContextRef.extend({
     action: z.literal("choose"),
@@ -744,9 +746,16 @@ export const SandboxdContextSignIn = z.discriminatedUnion("action", [
   }),
 ]);
 export type SandboxdContextSignIn = z.infer<typeof SandboxdContextSignIn>;
-/** `ok: false`: nothing was written (another origin, a form that changed, or one that posts in the clear). */
+/**
+ * `ok: false`: nothing was written (another origin, a form that changed, or one that posts in the clear or to another
+ * site). `visited`: the hosts a person went through while they signed in by hand on this page.
+ */
 export const SandboxdSignInResult = z.discriminatedUnion("ok", [
-  z.strictObject({ ok: z.literal(true), step: BrowserSignInStep }),
+  z.strictObject({
+    ok: z.literal(true),
+    step: BrowserSignInStep,
+    visited: z.array(SiteHost).max(3).optional(),
+  }),
   z.strictObject({ ok: z.literal(false), code: z.enum(["origin", "changed", "insecure_form"]) }),
 ]);
 export type SandboxdSignInResult = z.infer<typeof SandboxdSignInResult>;

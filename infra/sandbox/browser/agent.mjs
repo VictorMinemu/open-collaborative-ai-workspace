@@ -31,7 +31,7 @@ import { chromium } from "playwright-core";
 import { maskedScreenshot, startScreencast } from "./capture.mjs";
 import { allowPublicOutput, privateStep } from "./private-signin.mjs";
 import { backendIdFromRef, isSensitive, isSensitiveField, serializeSnapshot } from "./redact.mjs";
-import { createSignInDriver, scrubTyped } from "./signin-form.mjs";
+import { createSignInDriver, knownFrom, scrubTyped } from "./signin-form.mjs";
 import { filterStateForScope, hostInSite, parseStorageState } from "./site.mjs";
 import { createWorld, replaceWorldScript } from "./world.mjs";
 
@@ -287,9 +287,16 @@ const CLOSED_PAGE = {
   truncated: false,
 };
 
+/** What a person typed that the bot must not read back; not what the bot wrote itself (`knownFrom`). */
+const hiddenFrom = (ctx) => new Set([...ctx.typed].filter((s) => !ctx.known.has(s)));
+/** The bot's own words are about to reach the page: the typed secrets among them are not news to it. */
+const saidByBot = (ctx, text) => {
+  for (const s of knownFrom(text, ctx.typed)) ctx.known.add(s);
+};
+
 async function pageState(ctx) {
   const said = await readOpenPage(ctx, () => ctx.page.title().catch(() => ""));
-  const title = clip(scrubTyped(said ?? "", ctx.typed), LIMITS.titleMax);
+  const title = clip(scrubTyped(said ?? "", hiddenFrom(ctx)), LIMITS.titleMax);
   const url = ctx.page.url();
   return {
     host: clip(hostOf(url) ?? "about:blank", LIMITS.hostMax),
@@ -306,6 +313,11 @@ function attachPage(ctx) {
     const url = frame.url();
     const host = hostOf(url);
     if (host !== ctx.approvedHost && !ctx.allowCrossSite) ctx.approvedHost = null;
+    // The hosts the person signs in on ("Continue with …"): their session is linked to them, as when the card types.
+    if (host && url.startsWith("https:") && signsInByHand(ctx)) {
+      ctx.visited.delete(host);
+      ctx.visited.add(host);
+    }
     if (host)
       emit("navigated", {
         contextId: ctx.id,
@@ -334,6 +346,12 @@ function isMainNavigation(req, page) {
   }
 }
 
+/**
+ * ADR-0152: the person has control of a page whose sign-in waits for them. The lock keeps the bot, and a page it opened,
+ * from taking the person's session elsewhere; here it would only stop them from reaching their identity provider.
+ */
+const signsInByHand = (ctx) => ctx.takeover && ctx.signInWaits && ctx.holdUntil > Date.now();
+
 /** D-13 site lock: a top-level or pop-up navigation to another host is aborted (the page stays) and reported. */
 async function onRoute(ctx, route) {
   const req = route.request();
@@ -349,7 +367,8 @@ async function onRoute(ctx, route) {
   if (!topLevel) return route.fallback();
   const host = hostOf(req.url());
   if (hostInSite(ctx.siteLock, ctx.siteLockSubdomains, host)) return route.fallback();
-  if ((ctx.signingIn || (ctx.allowCrossSite && host === ctx.approvedHost)) && host) return route.fallback();
+  if ((ctx.signingIn || signsInByHand(ctx) || (ctx.allowCrossSite && host === ctx.approvedHost)) && host)
+    return route.fallback();
   // ADR-0152: the site may send the page through the identity provider host the person signed in on (a silent renewal).
   // Not the bot: nothing on that host loads while it opens an address there or acts on a page.
   const linked = ctx.linkedHosts.includes(host ?? "");
@@ -374,7 +393,10 @@ async function onPopup(ctx, popup) {
   await popup.close().catch(() => {});
   const host = hostOf(url);
   const allowed =
-    !ctx.siteLock || ctx.signingIn || hostInSite(ctx.siteLock, ctx.siteLockSubdomains, host ?? "");
+    !ctx.siteLock ||
+    ctx.signingIn ||
+    signsInByHand(ctx) ||
+    hostInSite(ctx.siteLock, ctx.siteLockSubdomains, host ?? "");
   if (!ctx.privateOperation && host && allowed) {
     await serialize(ctx, () => ctx.page.goto(url, { timeout: LIMITS.navigationTimeoutMs })).catch(() => {});
   }
@@ -419,6 +441,10 @@ async function contextOpen(input) {
     signInHost: siteLock,
     signingIn: false,
     typed: new Set(),
+    typedCodes: new Set(),
+    known: new Set(),
+    signInWaits: false,
+    visited: new Set(),
     framesMutedUntil: 0,
     openingHost: null,
     acting: false,
@@ -515,6 +541,7 @@ async function contextNavigate(input) {
     const url = String(input.url ?? "");
     const host = hostOf(url);
     if (!host || !/^https?:/i.test(url) || url.length > 2000) fail("invalid_request", "an http(s) URL");
+    saidByBot(ctx, url);
     return withCrossSite(ctx, input, async () => {
       let response = null;
       ctx.openingHost = host;
@@ -556,7 +583,8 @@ async function redactedSnapshot(ctx) {
   if (ctx.typed.size === 0) return serializeSnapshot(nodes, marks, facts);
   // ADR-0152: a page that repeats a password or a code it was given never shows it to the bot. On the raw names and
   // values, before the serializer collapses, cuts or quotes them. A number field's value is a number here.
-  const scrubbed = (v) => (v?.value == null ? v : { ...v, value: scrubTyped(v.value, ctx.typed) });
+  const hidden = hiddenFrom(ctx);
+  const scrubbed = (v) => (v?.value == null ? v : { ...v, value: scrubTyped(v.value, hidden) });
   return serializeSnapshot(
     nodes.map((n) => ({ ...n, name: scrubbed(n.name), value: scrubbed(n.value) })),
     marks,
@@ -853,6 +881,7 @@ async function contextAct(input) {
     let before = 0;
     if (input.ref !== undefined) backendNodeId = resolveRef(ctx, input.ref);
     else if (action !== "press" && action !== "scroll") fail("invalid_request", "this action names a ref");
+    if (typeof input.text === "string") saidByBot(ctx, input.text);
     return withCrossSite(ctx, input, async () => {
       ctx.acting = true;
       try {
@@ -883,10 +912,11 @@ async function maskRects(ctx) {
   const { facts, marks, contextId } = await readFieldState(ctx);
   const { nodes } = await ctx.cdp.send("Accessibility.getFullAXTree");
   const ids = new Set(marks);
+  const hidden = hiddenFrom(ctx);
   for (const node of nodes) {
     if (!node.backendDOMNodeId) continue;
     const said = `${node.name?.value ?? ""}\n${node.value?.value ?? ""}`;
-    if (isSensitive(node, marks, facts) || (ctx.typed.size > 0 && scrubTyped(said, ctx.typed) !== said))
+    if (isSensitive(node, marks, facts) || (hidden.size > 0 && scrubTyped(said, hidden) !== said))
       ids.add(node.backendDOMNodeId);
   }
   for (const [id, f] of facts) if (isSensitiveField(f)) ids.add(id);
@@ -1130,6 +1160,10 @@ async function contextLock(input) {
     ctx.approvedHost = null;
     ctx.signInHost = lock;
     ctx.signingIn = false;
+    // A used code is worth nothing now, and hiding every number of its length would blank the page's own.
+    for (const code of ctx.typedCodes) ctx.typed.delete(code);
+    ctx.typedCodes.clear();
+    ctx.visited.clear();
     ctx.memberId = typeof input.memberId === "string" ? input.memberId : ctx.memberId;
     if (!ctx.routed) {
       await ctx.context.route("**/*", (route) => onRoute(ctx, route));
@@ -1172,11 +1206,18 @@ function stepOf(ctx, step) {
  * API sends this op, never the bot. Its input is never logged (`handle`); a password or a code it wrote is kept in this
  * process's memory only, to blank it if the page repeats it.
  */
+/** The site the answer's form may post to besides the page's own origin; null: that origin only. */
+const siteOfInput = (input) => {
+  const site = typeof input.site === "string" ? input.site.toLowerCase() : "";
+  return HOST_RE.test(site) && !site.includes(":") ? site : null;
+};
+
 async function contextSignIn(input) {
   const ctx = getContext(input);
   return serialize(ctx, async () => {
     const driver = driverOf(ctx);
-    if (input.action === "read") return { ok: true, step: stepOf(ctx, await driver.read()) };
+    if (input.action === "read")
+      return { ok: true, step: stepOf(ctx, await driver.read()), visited: [...ctx.visited].slice(-3) };
     if (input.action === "check") return { ok: true, step: stepOf(ctx, await driver.check()) };
     if (ctx.takeover) fail("paused", "a person is in control of this browser");
     const origin = String(input.origin ?? "");
@@ -1191,9 +1232,18 @@ async function contextSignIn(input) {
         if (typeof value !== "string" || value.length < 1 || value.length > 4096)
           fail("invalid_request", "a value of 1 to 4096 characters");
         // A code is written without its spaces: hide what reaches the page too.
-        if (!id.startsWith("username")) ctx.typed.add(value).add(value.replace(/\s+/g, ""));
+        if (id.startsWith("username")) continue;
+        for (const v of [value, value.replace(/\s+/g, "")]) {
+          if (id.startsWith("code") && !ctx.typed.has(v)) ctx.typedCodes.add(v);
+          ctx.typed.add(v);
+        }
       }
-      out = await driver.fill({ origin, values, remember: input.remember === true });
+      out = await driver.fill({
+        origin,
+        values,
+        remember: input.remember === true,
+        site: siteOfInput(input),
+      });
     } else if (input.action === "choose") {
       out = await driver.choose({
         origin,
@@ -1208,6 +1258,7 @@ async function contextSignIn(input) {
 async function contextHold(input) {
   const ctx = getContext(input);
   ctx.holdUntil = input.hold === true ? Date.now() + LIMITS.holdMs : 0;
+  ctx.signInWaits = input.hold === true && input.reason === "signin";
   return { hold: input.hold === true };
 }
 
