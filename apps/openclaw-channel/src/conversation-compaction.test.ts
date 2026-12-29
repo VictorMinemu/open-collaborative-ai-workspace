@@ -237,6 +237,7 @@ describe("real port: reconcile writes compaction; resetSession deletes the turn'
           calls.push(params);
           return true;
         },
+        patchSessionEntry: async () => null,
       }),
     });
     expect(await p.resetSession?.(mention())).toBe(true);
@@ -266,7 +267,10 @@ describe("real port: reconcile writes compaction; resetSession deletes the turn'
       accountId: "default",
       cfg: {},
       log: { info: (m) => logs.push(m), warn: (m) => logs.push(m) },
-      sessionStore: async () => ({ deleteSessionEntry: () => answer() }),
+      sessionStore: async () => ({
+        deleteSessionEntry: () => answer(),
+        patchSessionEntry: async () => null,
+      }),
     });
     expect(await p.resetSession?.(mention())).toBe(false);
     answer = async () => {
@@ -274,6 +278,56 @@ describe("real port: reconcile writes compaction; resetSession deletes the turn'
     };
     expect(await p.resetSession?.(mention())).toBe(false);
     expect(logs.join("\n")).toContain("store locked");
+  });
+
+  it("releases a chat whose last run died with the gateway, and only that chat", async () => {
+    const patches: Array<{ sessionKey: string; patch: Record<string, unknown> | null }> = [];
+    let status = "running";
+    let failure = "restart recovery claim changed before agent adoption";
+    const { runtime } = runtimeWith({});
+    Object.assign(runtime.channel, {
+      inbound: {
+        ingress: {
+          resolveStable: async () => {
+            throw new Error(failure);
+          },
+        },
+      },
+    });
+    const p = createOpenClawPort({
+      runtime,
+      accountId: "default",
+      cfg: {},
+      sessionStore: async () => ({
+        deleteSessionEntry: async () => false,
+        patchSessionEntry: async ({ sessionKey, update }) => {
+          const patch = update({ status, abortedLastRun: false });
+          patches.push({ sessionKey, patch });
+          if (patch) status = String(patch.status);
+          return patch;
+        },
+      }),
+    });
+    const turn = () =>
+      p.dispatchMention(
+        mention({ sender: { id: "u-1", name: "Ana", isBot: false } } as Partial<MappedMention>),
+        async () => {},
+        new AbortController().signal,
+      );
+    // The turn still fails: the bridge retries it, and by then OpenClaw accepts the session.
+    await expect(turn()).rejects.toThrow(failure);
+    expect(patches).toEqual([
+      {
+        sessionKey: "agent:ocw-agent-astra:ocw:channel:conv-1",
+        patch: { status: "failed", abortedLastRun: false, endedAt: expect.any(Number) },
+      },
+    ]);
+    // Nothing left to release, and any other failure never touches the session.
+    await expect(turn()).rejects.toThrow(failure);
+    expect(patches[1]?.patch).toBeNull();
+    failure = "the provider is down";
+    await expect(turn()).rejects.toThrow(failure);
+    expect(patches).toHaveLength(2);
   });
 });
 

@@ -146,7 +146,16 @@ export type SessionStoreModule = {
     agentId?: string;
     archiveTranscript?: boolean;
   }): Promise<boolean>;
+  patchSessionEntry(params: {
+    sessionKey: string;
+    agentId?: string;
+    preserveActivity?: boolean;
+    update: (entry: { status?: string; abortedLastRun?: boolean }) => Record<string, unknown> | null;
+  }): Promise<unknown>;
 };
+
+/** What OpenClaw 2026.9.7 throws before the model runs while a session still belongs to an earlier run. */
+const STALE_RUN_ERROR = "restart recovery claim changed before agent adoption";
 
 export function threadSessionKey(base: string, threadRootId: string): string {
   return `${base}:thread:${threadRootId.toLowerCase()}`;
@@ -208,6 +217,43 @@ export function createOpenClawPort(opts: RealPortOptions): OpenClawPort {
       dmScope: "main",
     });
     return sessionKeyFor(baseSessionKey, m);
+  }
+
+  /**
+   * A gateway that dies during a turn (out of memory, a killed host) leaves that turn's session marked as running.
+   * OpenClaw recovers such sessions at boot, but only for the bots of its boot config, and ours arrive afterwards from
+   * the API: every later turn of that chat was refused for good. This runs in the session's lane, so nothing of ours is
+   * running there. The dead run is recorded as failed, the transcript stays, and the bridge's retry goes through.
+   */
+  async function releasingDeadRun<T>(
+    m: MappedMention,
+    sessionKey: string,
+    run: () => Promise<T>,
+  ): Promise<T> {
+    try {
+      return await run();
+    } catch (error) {
+      if (!(error instanceof Error && error.message.includes(STALE_RUN_ERROR))) throw error;
+      try {
+        let released = false;
+        await (await sessionStore()).patchSessionEntry({
+          sessionKey,
+          agentId: m.openClawAgentId,
+          preserveActivity: true,
+          update: (entry) => {
+            released = entry.status === "running";
+            return released ? { status: "failed", abortedLastRun: false, endedAt: Date.now() } : null;
+          },
+        });
+        if (released)
+          opts.log?.warn?.(`turn ${m.eventId}: released ${sessionKey} from a run that died with the gateway`);
+      } catch (failure) {
+        opts.log?.warn?.(
+          `turn ${m.eventId}: session ${sessionKey} not released (${failure instanceof Error ? failure.message.slice(0, 120) : "error"})`,
+        );
+      }
+      throw error;
+    }
   }
 
   const running = new Map<string, { m: MappedMention; sessionKey: string; signal: AbortSignal }>();
@@ -362,7 +408,9 @@ export function createOpenClawPort(opts: RealPortOptions): OpenClawPort {
           )
             throw new Error("Private dispatch refused");
           used = true;
-          const ran = await dispatchOne(mention, key, deliver, AbortSignal.any([signal, deadline]), event);
+          const ran = await releasingDeadRun(mention, key, () =>
+            dispatchOne(mention, key, deliver, AbortSignal.any([signal, deadline]), event),
+          );
           if (ran.privateReported) return "reported" as const;
         });
       });
@@ -372,7 +420,9 @@ export function createOpenClawPort(opts: RealPortOptions): OpenClawPort {
       // One OpenClaw session per (bot, thread) — per (bot, conversation) for a DM: OpenClaw serialises runs
       // per session lane, which gives "one generation per thread / DM" for free.
       const sessionKey = sessionKeyOf(m);
-      return inLane(sessionKey, () => dispatchOne(m, sessionKey, deliver, signal));
+      return inLane(sessionKey, () =>
+        releasingDeadRun(m, sessionKey, () => dispatchOne(m, sessionKey, deliver, signal)),
+      );
     },
 
     /**

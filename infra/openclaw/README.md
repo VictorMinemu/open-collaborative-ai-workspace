@@ -189,7 +189,7 @@ therefore sets `npm_config_fetch_retries=1` and short retry and fetch timeouts u
 |---|---|
 | `OCW_API_URL` | required, e.g. `http://api:4000` |
 | `OCW_CELL_TOKEN_FILE` / `OCW_CELL_TOKEN` | required; same token the API verifies |
-| `NODE_OPTIONS` | compose default `--max-old-space-size=512` (see Memory) |
+| `NODE_OPTIONS` | compose default `--max-old-space-size-percentage=25`, set with `OCW_CELL_NODE_OPTIONS` (see Memory) |
 | `OCW_BUNDLED_PLUGINS` | bundled search plugins to load: default `duckduckgo,searxng`, `none` disables both |
 | `OCW_SEARXNG_URL` | SearXNG base URL as seen from the cell (`http://searxng:8080` with the `search` profile) |
 | `OCW_CLAWHUB_URL` | the only origin marketplace artifacts are downloaded from (default `https://clawhub.ai`; same value as the API) |
@@ -212,13 +212,19 @@ operator.admin scope), which is why the guard uses the gateway client.
 
 ## Memory
 
-During a turn the gateway uses about 1.1–1.2 GB RSS; at idle it uses about 0.8 GB.
+The heap may grow to 25 % of the machine's memory, or of the container's limit when it has one. That is a ceiling, not
+a reservation. A turn takes about 1.1–1.2 GB RSS and an idle gateway about 0.8 GB, so give the cell at least 2 GB. On a
+machine with several installs, lower the percentage with `OCW_CELL_NODE_OPTIONS`.
 
 | Heap setting | Result |
 |---|---|
 | No cap | VM-OOM-killed on a Docker host with about 1.3 GB headroom |
 | 256 MB | Enough for the fake provider; V8 heap OOM once the anthropic provider plugin loaded |
-| 512 MB | Works (also with the `openai` plugin: idle about 0.6–0.8 GB RSS, a ChatGPT turn up to about 1.35 GB) |
+| 512 MB | Works (also with the `openai` plugin: idle about 0.6–0.8 GB RSS, a ChatGPT turn up to about 1.35 GB); out of memory in production after 20 hours with four bots and long chats |
+| 25 % | Default |
+
+When the gateway dies during a turn, that chat stays marked as running and OpenClaw refuses its next turns. The plugin
+releases it on the first refusal (`releasingDeadRun` in `openclaw-port.ts`) and the same turn is retried.
 
 ## Test
 
