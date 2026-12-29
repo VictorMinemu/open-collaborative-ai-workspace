@@ -23,6 +23,7 @@ export type AgentRoute =
   | { kind: "usage" }
   | { kind: "scheduled"; botId: string }
   | { kind: "whatsapp"; botId: string }
+  | { kind: "welcome"; botId: string }
   | { kind: "follow-ups" | "missions"; botId: string; id: string | null }
   | { kind: "import"; botId: string }
   | { kind: "files"; botId: string; root: FileRouteRoot | null; ref: string[] }
@@ -46,7 +47,7 @@ function idOf(segment: string | undefined): string | null {
  * and `/agent/<botId>/scheduled`; 07.25's Files page (D-01, D-24): `/agent/<botId>/files[/<root>[/<ref…>]]`, with the
  * root one of `memory`, `sandbox`, `uploads`, `saved` and the ref segments decoded (whether they name a readable file is
  * the page's job, through `decodeFileRoute`); 07.26's Import page (D-18, CD-1): `/agent/<botId>/import`, its source and
- * import id carried as `?source=` / `?id=` URL state. The literal segments are matched before a segment is read as an id.
+ * import id carried as `?source=` / `?id=` URL state; Phase 35's onboarding stage (D-01): `/agent/<botId>/welcome`. The literal segments are matched before a segment is read as an id.
  * Everything else, a malformed escape, and every non-uuid id, is `unknown`.
  */
 export function resolveAgentRoute(
@@ -79,6 +80,7 @@ export function resolveAgentRoute(
   if (parts.length === 2 && parts[1] === "new") return { kind: "new", botId };
   if (parts.length === 2 && parts[1] === "scheduled") return { kind: "scheduled", botId };
   if (parts.length === 2 && parts[1] === "whatsapp") return { kind: "whatsapp", botId };
+  if (parts.length === 2 && parts[1] === "welcome") return { kind: "welcome", botId };
   if (parts[1] === "follow-ups" || parts[1] === "missions") {
     const id = idOf(parts[2]);
     if (parts.length === 2 || (parts.length === 3 && id)) return { kind: parts[1], botId, id };
@@ -127,6 +129,8 @@ export const missionsPath = (botId: string, id?: string | null) =>
 export const scheduledPath = (botId: string) => `${agentPath(botId)}/scheduled`;
 /** Phase 34 (D-02, UI-SPEC § 4): the member's own WhatsApp page beside this agent's list. */
 export const whatsappPath = (botId: string) => `${agentPath(botId)}/whatsapp`;
+/** Phase 35 (D-01, UI-SPEC § 1): the agent's onboarding stage, full width, over the fog. */
+export const welcomePath = (botId: string) => `${agentPath(botId)}/welcome`;
 
 /**
  * Whether the Agent section and Settings → Connections offer the WhatsApp page (UI-SPEC § 4.1): the switch is on and

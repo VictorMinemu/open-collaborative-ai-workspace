@@ -48,6 +48,7 @@ import {
 } from "./model";
 import { NewAgentChat } from "./new-agent-chat";
 import { NoticesPage } from "./notices/notices-page";
+import { OnboardingStage } from "./onboarding/stage/onboarding-stage";
 import { PersonalUsagePage } from "./personal-usage";
 import { QuickChat } from "./quick-chat";
 import { ScheduledPage } from "./scheduled/scheduled-page";
@@ -86,6 +87,7 @@ export function AgentSection({ slug }: { slug: string[] | undefined }) {
     route.kind === "new" ||
     route.kind === "scheduled" ||
     route.kind === "whatsapp" ||
+    route.kind === "welcome" ||
     route.kind === "follow-ups" ||
     route.kind === "missions" ||
     route.kind === "import" ||
@@ -162,6 +164,9 @@ export function AgentSection({ slug }: { slug: string[] | undefined }) {
         <AgentUnavailable kind="agent" />
       );
     }
+    // Phase 35 (D-01, UI-SPEC § 1.1): the onboarding stage replaces the list and chat panes for this agent only; an id
+    // that is not one of the viewer's agents never gets here (the unavailable states above).
+    if (route.kind === "welcome") return <OnboardingStage agent={agent} isDesktop={isDesktop} />;
     // `/agent/<botId>/scheduled` (D-20), `/agent/<botId>/files[/…]` (07.25 D-01) and `/agent/<botId>/import` (07.26
     // R1): that agent's own pages beside its list; anyone else's id is unavailable above.
     const page = agentOwnPage(route, agent, isDesktop);

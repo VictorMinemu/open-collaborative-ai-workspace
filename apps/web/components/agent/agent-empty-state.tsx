@@ -5,7 +5,6 @@ import { BotMessageSquare, Lock } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
-import { toast } from "sonner";
 import { EmptyState } from "@/components/common/empty-state";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -17,7 +16,7 @@ import { usePermissions } from "@/lib/permissions";
 import { queryKeys } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 import { AgentListHeader } from "./agent-list-header";
-import { agentChatPath, agentEmptyCase, type CreateRefusal, createRefusal } from "./model";
+import { agentEmptyCase, type CreateRefusal, createRefusal, welcomePath } from "./model";
 import { FogBackground } from "./onboarding/fog-background";
 import type { HeroStatus } from "./onboarding/onboarding-hero";
 import type { Say } from "./today/language";
@@ -37,7 +36,7 @@ export function createStatus({ pending, error }: { pending: boolean; error: unkn
  * The section with no personal agent (D-01, UI-SPEC § 1.1, § 1.4): the Agent pane becomes a fog stage, with the hero
  * fog drifting behind Today, and Today renders the onboarding hero from the data it gets here (the case, the create's
  * status and one `start`), every word in the person's own language. One tap creates the agent with the existing
- * `createPersonalBot` and opens its chat, where the interview starts. The case comes from the organization's cap, the
+ * `createPersonalBot` and opens its onboarding stage, where the interview starts. The case comes from the organization's cap, the
  * resolver's `bot.create_personal` and the create call's answer; the API decides and audits every create again. The fog
  * stops on its current frame for the cap, denied and off cases.
  */
@@ -58,7 +57,8 @@ export function AgentHome({ max, wide }: { max: number; wide: boolean }) {
   const which = agentEmptyCase({ max, permitted, refused });
   const status = createStatus({ pending: create.isPending, error });
 
-  const run = (say: Say) => {
+  // The hero hands its language in (`Say`); the stage reads the browser's own, so nothing here speaks any more.
+  const run = (_say: Say) => {
     if (inFlight.current) return;
     inFlight.current = true;
     setError(null);
@@ -74,13 +74,8 @@ export function AgentHome({ max, wide }: { max: number; wide: boolean }) {
             qc.refetchQueries({ queryKey: agentKeys.personal }),
             qc.invalidateQueries({ queryKey: queryKeys.me }),
           ]);
-          toast.success(
-            say(
-              `${res.agent.name} está listo. Empezamos en el chat.`,
-              `${res.agent.name} is ready. Let's start in the chat.`,
-            ),
-          );
-          router.push(agentChatPath(res.agent.id, res.dmId));
+          // Phase 35 (D-05, UI-SPEC § 3.1): the interview runs on its stage, which is the confirmation (no toast).
+          router.push(welcomePath(res.agent.id));
         },
         onError: (err) => {
           const why = createRefusal(err);
