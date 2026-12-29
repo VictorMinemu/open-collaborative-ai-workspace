@@ -16,6 +16,7 @@ import { type ConsentStep, gradeStep, messageId } from "./grade.ts";
 const TOOLS = [
   "ocw_connector_call: run one action of a connected service (mail, calendar, files). Runs or shows a card.",
   "ocw_start_work_zone: start a Work Zone session on a project (Web).",
+  "ocw_work_zone_control: answer_approval passes the person's answer to a request a session waits for.",
   "ocw_reminder_create: set a reminder for the person.",
   "ocw_automation_propose: create a scheduled automation.",
   "ocw_skill_draft: create, change or undo a skill. available_skills: linkedin-posts (how to write their LinkedIn posts).",

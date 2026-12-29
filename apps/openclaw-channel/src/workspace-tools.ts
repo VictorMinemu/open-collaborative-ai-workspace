@@ -240,7 +240,7 @@ export function registerWorkspaceTools(api: OpenClawPluginApi, deps: Deps) {
   add(
     WORK_ZONE_CONTROL_TOOL,
     "Govern a Work Zone session",
-    "Change one existing session of the owner. prompt with text and delivery (queue: now if idle, else after the turn; steer: into the running turn; interrupt: stop the turn and run this next). interrupt stops the running turn. edit_prompt, cancel_prompt and run_next need promptId and its version as expectedVersion. settings takes only the changed ones of model, effort, contextWindow, fastMode, permissionMode (never a higher mode). rename takes title. settle marks it done, reopen brings it back, archive stops and hides it. Without the owner's permission everything except stopping their own turn waits on a card.",
+    "Change one existing session of the owner. prompt with text and delivery (queue: now if idle, else after the turn; steer: into the running turn; interrupt: stop the turn and run this next). interrupt stops the running turn. edit_prompt, cancel_prompt and run_next need promptId and its version as expectedVersion. answer_approval answers one request the session waits for (approvalId of the latest read, decision once or deny), only after the person read that exact request in this chat and answered it. settings takes only the changed ones of model, effort, contextWindow, fastMode, permissionMode (never a higher mode). rename takes title. settle marks it done, reopen brings it back, archive stops and hides it. Without the owner's permission everything except stopping their own turn waits on a card.",
     controlInput,
     async (client, origin, input, signal) => {
       const reply = await client.workZoneControl({ ...input, ...origin }, signal);

@@ -2307,6 +2307,31 @@ describe("the Work Zone (07.16 D-05, D-09, D-10, D-11, PD-16, PD-17): the wake-u
     expect(none?.payload.text).not.toContain("mention one of these people");
   });
 
+  it("a followed session (ADR-0160): read it, tell the person here, ask them with the exact request", () => {
+    const READ = "ocw_work_zone_read";
+    const text = (transition: string, over: Record<string, unknown> = {}) => {
+      const turn = wzTurn({ tools: ["ocw_agent_card", READ], workZone: undefined });
+      const event = wake(
+        { transition, deciders: [{ id: "u", handle: "sam", displayName: "Sam" }], ...over },
+        turn,
+      );
+      const block = updateOf(mapWorkSessionEvent(event, TOOL_BOT));
+      expect(block?.payload).not.toHaveProperty("deciders");
+      const said = String(block?.payload.text);
+      expect(said).toContain(`${READ} get`);
+      expect(said).not.toContain("can't approve");
+      expect(said).not.toContain("mention one of");
+      return said;
+    };
+    expect(text("turn_done")).toContain("finished what they asked. Status: idle.");
+    expect(text("turn_done")).toContain("tell the person in this chat what came out");
+    expect(text("waiting_approval", { status: "waiting_approval", pendingApprovals: 1 })).toContain(
+      "alone in a code block",
+    );
+    expect(text("failed", { status: "failed" })).toContain("tell the person that it failed");
+    expect(text("offline", { status: "host_offline" })).toContain("went offline");
+  });
+
   it("the wake turn is the mention on the card message: same sender, thread, tools and Work Zone", () => {
     const m = mapWorkSessionEvent(wake(), TOOL_BOT);
     const asMention = mapMention(mention({ turn: wzTurn(), message: CARD_MESSAGE } as never), TOOL_BOT);

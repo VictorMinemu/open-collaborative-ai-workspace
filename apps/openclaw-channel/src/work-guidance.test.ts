@@ -50,3 +50,15 @@ it("only teaches available workspace tools, including an edit after an earlier r
     "messages, new recurring work,",
   );
 });
+
+it("a long task leaves the chat free, and a session's question is answered from it (ADR-0160)", () => {
+  const start = workGuidance("lanza la sesión", true, ["ocw_start_work_zone"]);
+  expect(start).toContain("this chat stays free");
+  expect(start).toContain("then end your turn");
+  expect(start).not.toContain("answer_approval");
+  const control = workGuidance("sí, que lo instale", true, ["ocw_work_zone_control"]);
+  expect(control).toContain("answer_approval");
+  expect(control).toContain("Never answer a request they have not read here");
+  expect(control).not.toContain("cannot answer a session");
+  expect(workGuidance("hola")).not.toContain("this chat stays free");
+});
