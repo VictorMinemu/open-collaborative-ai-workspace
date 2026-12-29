@@ -31,8 +31,8 @@ agent work on what others write in it.
 
 ### Isolation
 
-The document runs in `<iframe sandbox="allow-scripts">` on any installation, without a second domain. A separate file
-preview origin is used when there is one. It gets an opaque origin: no cookie, storage, parent page or session.
+The document runs in `<iframe sandbox="allow-scripts">` on any installation, without a second domain. It gets an opaque
+origin: no cookie, storage, parent page or session.
 
 The threat is an app whose author (a person, or an agent misled by outside content) wants to send away what the viewer
 can see. The frame has no way out:
@@ -43,9 +43,11 @@ can see. The frame has no way out:
 | the frame navigating itself | the parent page's `frame-src` |
 | code the API has not seen (`eval`, inline handlers, injected scripts) | `script-src` lists only sha256 hashes |
 | WebRTC, which no CSP directive covers | a boot script, first in the document, removes the constructors |
-| `<link rel="preconnect">` in WebKit, nested frames, base, meta refresh | the compiler refuses the tags; at run time a Trusted Types default policy escapes them and `createElement` refuses them |
+| `<link rel="preconnect">` in WebKit, nested frames, base, meta refresh | a Trusted Types default policy escapes the tags and `createElement` refuses them |
 
-The boot script uses no method the app can replace. `e2e/tests/app-isolation.spec.ts` attacks it in Chromium, WebKit and
+The API never decides what is safe by parsing the author's HTML. It serves the lock first, then the markup as data that
+the lock filters, then the author's code as one hashed script. The page is assembled again on every opening, so an old
+version always runs behind the newest lock. The lock uses no method the app can replace. `e2e/tests/app-isolation.spec.ts` attacks it in Chromium, WebKit and
 Firefox. A browser without Trusted Types keeps every barrier but the last one, where an app could reveal text through
 the name of a host it connects to.
 
@@ -77,8 +79,9 @@ frame. The host keeps the app's name and its owner's name outside the frame.
 | the whole company | one administrator; an administrator owner needs nobody else |
 | a public link | not available for these apps |
 
-A person can be given the right to see, to use or to edit. Editors change the app; only the owner and administrators
-share it. An administrator who has not been given an app sees that it exists, its owner and its reach, not its content.
+A person can be given the right to see, to use or to edit. Editors change the app; only the owner shares it, and an
+administrator can end any sharing. An administrator who has not been given an app sees its name, owner and reach, not
+its content, and cannot give it to themselves.
 
 ### Agents
 
