@@ -489,6 +489,7 @@ export function createWorkSessionModule(
     const approvals = deps.approvals;
     approvals.register(
       workZoneStartKind({
+        core,
         perms,
         // ADR-0154: on someone else's device a start may answer with a private request to its owner. Parsed like a
         // request's body: a start that waits is stored, and only that exact form can be read back.
@@ -507,7 +508,7 @@ export function createWorkSessionModule(
     );
     // ADR-0129: the owner's existing sessions, read and governed by their personal agent (`work_zone.change`).
     sessionControl = createSessionControl({ core, perms, svc: service, hub, approvals });
-    service.proposalStarts = createProposalStarts(approvals);
+    service.proposalStarts = createProposalStarts(core, approvals);
     const proposalDeps = { core, perms, approvals };
     proposals = {
       propose: (tx, p) => proposeWorkZone(tx, proposalDeps, p),

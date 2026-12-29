@@ -90,6 +90,7 @@ import {
   agents,
   agentTurns,
   aiChatGrants,
+  botWorkSessions,
   conversationMembers,
   conversations,
   delegatedTurns,
@@ -99,6 +100,7 @@ import {
   type Tx,
   tenantOf,
   watchedRecords,
+  workSessions,
 } from "@ocw/db";
 import { and, eq, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import type { Env } from "../../config/env";
@@ -2069,6 +2071,25 @@ export async function turnPolicy(
           );
       }
     }
+    // ADR-0160: a wake about a session the assistant only follows may read that session, to tell its person.
+    if (
+      p.origin?.kind === "work_session" &&
+      p.origin.ref &&
+      computed.personalOwner &&
+      scopeKind === "dm" &&
+      !p.chain &&
+      (await followsWorkSession(tx, { workSessionId: p.origin.ref, agentId: p.agentId })) &&
+      (
+        await perms.filterFor(
+          tx,
+          { kind: "agent", agentId: p.agentId, onBehalfOfUserId: p.humanUserId },
+          [BUILTIN_TOOLS.workZoneSessions],
+          "bot.tool.use",
+          (tool) => ({ ...computed.toolResource, tool }),
+        )
+      ).length > 0
+    )
+      reserve(BUILTIN_TOOLS.workZoneSessions, WORK_ZONE_SESSIONS_FLAGS);
     for (const name of SEARCH_TOOL_NAMES) reserve(name, SEARCH_TOOL_FLAGS);
     if (p.localFolder?.rights.length && !p.unattended && !p.chain)
       reserve(BUILTIN_TOOLS.localFolder, LOCAL_FOLDER_FLAGS);
@@ -2414,4 +2435,21 @@ export async function cellAgentCapabilities(
     });
   }
   return out;
+}
+
+/** ADR-0160: a session this agent follows for its person, never one of its own (those have their own read tool). */
+async function followsWorkSession(tx: Tx, p: { workSessionId: string; agentId: string }): Promise<boolean> {
+  const [row] = await tx
+    .select({ id: workSessions.id })
+    .from(botWorkSessions)
+    .innerJoin(workSessions, eq(workSessions.id, botWorkSessions.workSessionId))
+    .where(
+      and(
+        eq(botWorkSessions.workSessionId, p.workSessionId),
+        eq(botWorkSessions.agentId, p.agentId),
+        isNull(workSessions.startedByAgentId),
+      ),
+    )
+    .limit(1);
+  return row !== undefined;
 }

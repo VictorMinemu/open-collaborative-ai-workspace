@@ -2116,13 +2116,10 @@ export class WorkSessionService implements DeviceSessionHandler {
    * 07.16 (D-12, PD-16): a bot's session changed what its live card shows (its state, or its mode or model without a
    * state change: code review WR-07): one pending `work_session.bot_sync` per session. The handler refreshes the card
    * only when its fields changed and wakes the bot only for a wake-worthy state not woken yet, so a settings change
-   * alone never wakes it. A person's session does nothing.
+   * alone never wakes it. A person's session does nothing, unless their assistant follows it (ADR-0160).
    */
-  async syncBotCard(
-    tx: Tx,
-    s: Pick<SessionRow, "id" | "organizationId" | "startedByAgentId">,
-  ): Promise<void> {
-    if (!s.startedByAgentId || !this.deps.jobs) return;
+  async syncBotCard(tx: Tx, s: Pick<SessionRow, "id" | "organizationId">): Promise<void> {
+    if (!this.deps.jobs) return;
     const flipped = await tx.execute(sql`
       update app.bot_work_sessions set wake_pending = true
        where work_session_id = ${s.id} and not wake_pending

@@ -317,6 +317,15 @@ export function registerReminderRoutes(scope: App, core: Core, deps: ReminderDep
     exempt: { outsideContent?: boolean; sessionOutputExempt?: boolean; target?: string } = {},
   ) {
     const { turn, tx } = t;
+    // ADR-0160: a wake reads the one session it is about.
+    const woken =
+      turn.originKind === "work_session" &&
+      !!turn.originRef &&
+      turn.originRef === exempt.target &&
+      !turn.privateKind &&
+      !turn.chainId &&
+      (await isOneHumanDm(tx, turn.conversationId, turn.userId));
+    if (woken) return t.claim(exempt);
     if (
       turn.privateKind ||
       turn.taskId ||

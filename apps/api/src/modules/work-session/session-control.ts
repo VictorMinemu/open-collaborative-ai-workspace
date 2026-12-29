@@ -17,6 +17,7 @@ import {
   scrubHostPaths,
   WORK_ZONE_CHANGE_KIND,
   WORK_ZONE_CONTROL_LIMITS,
+  WORK_ZONE_PROPOSAL_LIMITS,
   type WorkSession,
   WorkZoneChange,
   type WorkZoneChangeText,
@@ -30,6 +31,7 @@ import {
   type Tx,
   tenantOf,
   withSavepoint,
+  workApprovals,
   workPrompts,
   workSessions,
   workZoneProposals,
@@ -43,7 +45,10 @@ import { agentFacts, findAgent } from "../agent";
 import type { ApprovalKind, ApprovalRow, ApprovalService } from "../approval";
 import type { DeviceHub } from "../device";
 import { AuthzDeniedError, agentResource, type PermissionService } from "../organization";
+import { sessionAdmission } from "./admission";
 import { readBotWorkSession } from "./bot-read";
+import { browserApproverRule } from "./browser-grant";
+import { followWorkSession } from "./chat-follow";
 import { loadControlsContext } from "./context";
 import {
   archiveWorkSession,
@@ -71,8 +76,9 @@ import { isSessionCommand } from "./start";
  * what the agent saw (the running turn, a prompt's version, the previous title and settings) and applied by the code
  * behind the Work Zone's own buttons. Only stopping the owner's own turn is immediate, and never after outside content.
  *
- * The agent never answers a session's runtime approvals, never raises its permission mode, never runs a slash command
- * and never reaches a private folder's session. Session text is redacted, and audits carry ids and codes only.
+ * The agent never raises a session's permission mode, never runs a slash command and never reaches a private folder's
+ * session. ADR-0160: it carries the person's answer to a runtime approval, once, when they read that exact request.
+ * Session text is redacted, and audits carry ids and codes only.
  */
 
 export interface SessionControlDeps {
@@ -117,6 +123,7 @@ const RIGHTS = [
   "work_session.interrupt",
   "work_session.configure",
   "work_session.archive",
+  "work_session.approve",
 ] as const satisfies readonly Permission[];
 
 const SettingsShape = z.record(z.string(), z.unknown());
@@ -150,6 +157,9 @@ const SENTENCES: Record<string, string> = {
     "An agent cannot raise a session's permission mode. The person can do it in the Work Zone.",
   settings_unavailable: "That setting is not available for this session. Read it for the choices.",
   no_change: "The session is already like that.",
+  approval_closed: "The session no longer waits for that answer. Read it again.",
+  approval_not_yours: "Only the person the browser runs for can answer that request, in the session.",
+  host_admission_required: "The owner of the device has to allow this session first.",
   interrupt_pending: "This turn already has a stop request.",
   interrupt_unsupported: "This device cannot stop a running turn.",
   too_many_pending:
@@ -186,6 +196,7 @@ const VERB: Record<WorkZoneOperation, string> = {
   edit_prompt: "Edit a waiting prompt in",
   cancel_prompt: "Cancel a waiting prompt in",
   run_next: "Run a waiting prompt next in",
+  answer_approval: "Allow a request of",
   settings: "Change the settings of",
   rename: "Rename",
   settle: "Settle",
@@ -250,6 +261,8 @@ function rightsFor(c: WorkZoneChange): readonly Permission[] {
       return ["work_session.prompt", "work_session.queue", "work_session.cancel"];
     case "run_next":
       return ["work_session.prompt", "work_session.queue", "work_session.reorder_queue"];
+    case "answer_approval":
+      return ["work_session.approve"];
     case "interrupt":
       return ["work_session.interrupt"];
     case "archive":
@@ -312,6 +325,38 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
     const attemptId = row && attempt(row);
     return row && attemptId ? { promptId: row.id, attemptId } : null;
   }
+
+  /**
+   * The pending request this person may answer now, by the rules of the Work Zone's own buttons: their right on the
+   * very tool it asks for, whose browser it is, and what the device's owner allows.
+   */
+  async function answerable(
+    tx: Tx,
+    userId: string,
+    s: SessionRow,
+    c: { approvalId: string; decision: "once" | "deny" },
+    lock = false,
+  ): Promise<{ ok: true; approval: typeof workApprovals.$inferSelect } | { ok: false; code: string }> {
+    const row = tx
+      .select()
+      .from(workApprovals)
+      .where(and(eq(workApprovals.id, c.approvalId), eq(workApprovals.workSessionId, s.id)));
+    // Only under the session's lock, the order of its other writers.
+    const [approval] = lock ? await row.for("update") : await row;
+    if (approval?.status !== "pending") return { ok: false, code: "approval_closed" };
+    const facts = await sessionFacts(tx, userId, s, approval.request.tool);
+    if (!(await perms.decide(tx, { kind: "user", userId }, "work_session.approve", facts)).allowed)
+      return { ok: false, code: "not_allowed" };
+    const approver = await browserApproverRule(tx, s, approval.request);
+    if (approver !== "approve_permission" && approver.only !== userId)
+      return { ok: false, code: "approval_not_yours" };
+    if (c.decision !== "deny" && (await sessionAdmission(tx, perms, s, userId)) !== "allowed")
+      return { ok: false, code: "host_admission_required" };
+    return { ok: true, approval };
+  }
+  /** What the session asks for, whole, as the person reads it. */
+  const requestText = (r: { tool: string; summary: string }) =>
+    scrubHostPaths(redactSecrets(r.summary.trim() || r.tool));
 
   function item(w: WorkSession, userId: string): ManagedWorkSession {
     return {
@@ -407,6 +452,7 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
       ["edit_prompt", offered.has("edit_prompt")],
       ["cancel_prompt", offered.has("cancel_prompt")],
       ["run_next", offered.has("run_next")],
+      ["answer_approval", w.pendingApprovals > 0 && has("work_session.approve")],
       ["settings", configure],
       ["rename", configure],
       ["settle", configure && !hasEnded(w) && !w.settledAt],
@@ -517,6 +563,15 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
         }
         return { ok: true, bound: { current: p.body } };
       }
+      case "answer_approval": {
+        const found = await answerable(tx, userId, s, c);
+        if (!found.ok) return refused(found.code);
+        // What a card or the chat cannot show whole is answered where it is.
+        const current = requestText(found.approval.request);
+        if (hasInvisible(current) || current.length > WORK_ZONE_PROPOSAL_LIMITS.promptChars)
+          return refused("protected_text");
+        return { ok: true, bound: { current } };
+      }
       case "settings": {
         const patch = settingsOf(c);
         if (patch.permissionMode && !notRaised(s, patch.permissionMode)) return refused("mode_not_raised");
@@ -555,7 +610,15 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
   /** The approved change, by the code behind the Work Zone's own buttons. Throws their refusals. */
   async function perform(
     tx: Tx,
-    p: { operationId: string; userId: string; agentId: string; tainted: boolean; stored: Stored },
+    p: {
+      operationId: string;
+      userId: string;
+      agentId: string;
+      tainted: boolean;
+      stored: Stored;
+      /** The proposal it comes from: the chat that hears how the prompt ends (ADR-0160). */
+      origin?: typeof workZoneProposals.$inferSelect;
+    },
   ): Promise<void> {
     const { change: c, bound } = p.stored;
     // The submission lock order: the operation, then the session.
@@ -588,6 +651,7 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
               }
             : {}),
         });
+        if (p.origin) await followWorkSession(tx, core, { ...p.origin, sessionId: s.id });
         return;
       case "interrupt":
         if (!turn) throw conflict("The running turn changed.", "turn_changed");
@@ -616,6 +680,15 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
           p.agentId,
         );
         return;
+      case "answer_approval": {
+        const found = await answerable(tx, p.userId, s, c, true);
+        if (!found.ok) throw conflict("The request cannot be answered.", found.code);
+        if (requestText(found.approval.request) !== bound.current)
+          throw conflict("The request changed.", "version_conflict");
+        if (!(await svc.decideApproval(tx, s, found.approval, p.userId, c.decision)))
+          throw conflict("This request was already decided", "approval_closed");
+        return;
+      }
       case "settings": {
         const patch = settingsOf(c);
         const now = pickSettings(requestedSettings(s), Object.keys(SETTING_LABEL));
@@ -689,7 +762,11 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
     const text = textOf(data.stored);
     const fields: ApprovalField[] = [{ label: "Project", value: where.slice(0, 500) }];
     if (c.action === "prompt") fields.push({ label: "When", value: DELIVERY[c.delivery] });
+    if (c.action === "answer_approval")
+      fields.push({ label: "Answer", value: c.decision === "once" ? "Allow this one time" : "Deny" });
     const effect = EFFECT[c.action];
+    const verb =
+      c.action === "answer_approval" && c.decision === "deny" ? "Deny a request of" : VERB[c.action];
     if (effect) fields.push({ label: "Effect", value: effect });
     if (c.action === "settings")
       for (const [key, value] of Object.entries(settingsOf(c)))
@@ -702,7 +779,7 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
       text,
       fields,
       where,
-      title: `${VERB[c.action]} “${found.s.title}”`.slice(0, 200),
+      title: `${verb} “${found.s.title}”`.slice(0, 200),
     };
   }
 
@@ -715,17 +792,27 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
       ? side === "current"
         ? "Current title"
         : "New title"
-      : side === "proposed"
-        ? "Prompt"
-        : action === "edit_prompt"
-          ? "Current prompt"
-          : "Waiting prompt";
+      : action === "answer_approval"
+        ? "The session asks"
+        : side === "proposed"
+          ? "Prompt"
+          : action === "edit_prompt"
+            ? "Current prompt"
+            : "Waiting prompt";
 
   const kind: ApprovalKind = {
     kind: WORK_ZONE_CHANGE_KIND,
     mode: "server_apply",
     resourceType: WORK_ZONE_PROPOSAL_RESOURCE,
     ttlMs: L.pendingTtlMs,
+    // ADR-0160: a yes to a request is theirs only when they just read the whole request. A no needs nothing.
+    async consentText(tx, row) {
+      const stored = (await load(tx, row))?.stored;
+      if (stored?.change.action !== "answer_approval" || stored.change.decision !== "once") return null;
+      const asked = stored.bound.current ?? "";
+      // The runtime shortens a long command, and nobody read what it left out.
+      return { text: /…$/mu.test(asked) ? "" : asked, verbatim: true };
+    },
     async sameAction(tx, row) {
       return (await load(tx, row))?.stored ?? [row.id];
     },
@@ -823,6 +910,7 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
           agentId: data.p.agentId,
           tainted: data.p.tainted,
           stored: data.stored,
+          origin: data.p,
         });
         return { ok: true };
       } catch (err) {
