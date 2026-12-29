@@ -15,9 +15,9 @@ import { openScheduled, scheduledRow, setTimeZone, zoneContext } from "../suppor
 import { ADMIN } from "./env";
 
 /**
- * A watch end to end (ADR-0157): Sam asks his agent for it, accepts the card, a check tells him one thing with its
- * reason, the next check knows it and stays silent, and he changes how much it tells him from its row. The spec plays
- * the agent: it sends what the real plugin sends for `ocw_automation_propose` and `ocw_watch_report`.
+ * A watch end to end (ADR-0157): Sam asks his agent for one and it starts at once (ADR-0150); he accepts another on its
+ * card; a check tells him one thing with its reason, the next check knows it and stays silent, and he changes how much
+ * it tells him from its row. The spec plays the agent: it sends what the real plugin sends for `ocw_automation_propose` and `ocw_watch_report`.
  */
 test.describe.configure({ mode: "serial" });
 
@@ -40,6 +40,9 @@ test.beforeAll(async () => {
   await clearAllAutomations();
   cell = await startCell({ autoReply: false, autoDone: false, replyText: agentReply });
   agent = await freshNamedAgent(sam, samId, "Nova", "violet");
+  // A new personal agent interviews its owner first (07.26 D-01), and a chat answers one turn at a time.
+  const skipped = await sam.post(`/api/v1/agents/${agent.id}/onboarding`, { data: { action: "skip" } });
+  expect(skipped.ok(), `skip the interview: ${skipped.status()}`).toBe(true);
   await waitBotReady(sam, agent.id);
 });
 test.afterAll(async () => {
@@ -69,7 +72,18 @@ async function check(id: string, items: Record<string, unknown>[]): Promise<Run>
   });
   expect(res.status, JSON.stringify(res.body)).toBe(200);
   expect(res.body).toMatchObject({ ok: true });
+  await cell.turnDone(turn, "replied");
   return turn;
+}
+
+/** Sam writes to his agent; the turn his agent answers. */
+async function asks(text: string): Promise<MentionPayload> {
+  await postAs(sam, agent.dmId, text);
+  const ev = await cell.waitFor(
+    (e) => e.type === "agent.mention.v1" && (e.data as unknown as MentionPayload).message.text === text,
+    20_000,
+  );
+  return ev.data as unknown as MentionPayload;
 }
 
 test("Sam asks for a watch, hears one thing once, and turns it down from its row", async ({
@@ -78,14 +92,35 @@ test("Sam asks for a watch, hears one thing once, and turns it down from its row
   test.setTimeout(240_000);
   const { context, page } = await zoneContext(browser, MADRID, { project: info.project.name });
   try {
-    // ---- one sentence, one card
-    const asked = "Avísame de los correos importantes y hazme un resumen cada mañana";
-    await postAs(sam, agent.dmId, asked);
-    const ev = await cell.waitFor(
-      (e) => e.type === "agent.mention.v1" && (e.data as unknown as MentionPayload).message.text === asked,
-      20_000,
+    // ---- one sentence starts it: his message is the permission
+    const orders = await asks("Avísame si algún proyecto o pedido va con retraso");
+    const started = await cell.request<{ ok: boolean }>(
+      "POST",
+      "/automations/propose",
+      {
+        eventId: orders.eventId,
+        agentId: agent.id,
+        name: "Projects and orders",
+        instructions: "Look at the projects board and the orders. Tell me about the ones running late.",
+        schedule: { cron: "0 9-18/3 * * 1-5", timeZone: MADRID },
+        target: { kind: "dm" },
+        watch: { summaryAt: null, quiet: { from: "21:00", to: "08:00" } },
+      },
+      { "x-ocw-chat-consent": `${orders.eventId};current;once` },
     );
-    const turn = ev.data as unknown as MentionPayload;
+    expect(started.body, JSON.stringify(started.body)).toMatchObject({ ok: true });
+    await cell.reply(
+      orders,
+      "Hecho. Miraré los proyectos y los pedidos cada 3 horas, de 9:00 a 18:00 los días laborables. Solo te escribo si algo va con retraso, y nunca entre las 21:00 y las 8:00. Dime «menos» o «páralo» cuando quieras.",
+    );
+    await cell.turnDone(orders, "replied");
+    await page.goto(`${BASE_URL}/agent/${agent.id}/c/${agent.dmId}`);
+    await expect(page.getByText("Hecho. Miraré los proyectos")).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByTestId("agent-card-create")).toHaveCount(0);
+    await reviewScreen(page, "watch-0-asked");
+
+    // ---- without that permission, one card
+    const turn = await asks("Avísame de los correos importantes y hazme un resumen cada mañana");
     const proposed = await cell.request<{ ok: boolean; approvalId: string }>("POST", "/automations/propose", {
       eventId: turn.eventId,
       agentId: agent.id,
@@ -100,13 +135,15 @@ test("Sam asks for a watch, hears one thing once, and turns it down from its row
       turn,
       "Miraré tu Gmail cada hora, de 9:00 a 18:00 los días laborables, y te mando un resumen a las 8:30. Acepta la tarjeta para activarlo.",
     );
-    await page.goto(`${BASE_URL}/agent/${agent.id}/c/${agent.dmId}`);
+    await cell.turnDone(turn, "replied");
     const card = page.getByTestId("agent-card").filter({ hasText: NAME });
     await expect(card).toContainText("Up to 5 alerts a day", { timeout: 20_000 });
-    await expect(card).toContainText("summary at 08:30");
+    await expect(card).toContainText("summary at 8:30 AM");
+    await expect(card).toContainText("Every hour from 9:00 AM to 6:00 PM on weekdays");
     await card.scrollIntoViewIfNeeded();
     await reviewScreen(page, "watch-1-card");
     await card.getByTestId("agent-card-create").click();
+    await page.getByTestId("agent-card-confirm-submit").click();
     await expect(card.getByTestId("agent-card-status")).toContainText("Created", { timeout: 15_000 });
 
     // ---- a check tells what matters and why; the next one knows it

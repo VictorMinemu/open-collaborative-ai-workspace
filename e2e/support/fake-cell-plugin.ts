@@ -1752,12 +1752,12 @@ export class FakeCellPlugin {
     method: string,
     path: string,
     body?: unknown,
-    privateHeaders?: { "x-ocw-private-connection": string; "x-ocw-private-lane": string },
+    extraHeaders?: Record<string, string>,
   ): Promise<{ status: number; body: T }> {
     const res = await fetch(`${this.base}${path}`, {
       method,
       headers: {
-        ...privateHeaders,
+        ...extraHeaders,
         authorization: `Bearer ${this.opts.token}`,
         ...(body !== undefined ? { "content-type": "application/json" } : {}),
       },
