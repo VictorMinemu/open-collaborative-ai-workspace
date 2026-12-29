@@ -68,3 +68,25 @@ Settings copy. Screenshots desktop and mobile.
 Sentinel sweep (logs, audit, messages, jobs, model context), isolation across members, bots and organizations, restart
 proof, ADR-0152, `docs/` update, `pnpm guard` once, independent security review of the diff, fixes, SUMMARY and
 VERIFICATION.
+
+## Amendments after the independent plan check (2026-12-28)
+
+1. A request that ends without success after a fill closes its page (`private_close_pending`) in the same transaction,
+   before the pending session row is deleted, whichever path ends it (a database trigger, not only the API).
+2. A pending session is always a separate placeholder row (the owner × bot × site uniqueness becomes partial). It is
+   never loaded, listed, re-sealed or treated as expired. On success the state is sealed into the site's row and the
+   placeholder goes.
+3. The pending row is committed and announced before the fill, and the agent sends no screencast frame from the start of
+   the first fill until longer than the live view's poll.
+4. The card's origin and the session's site are separate. The site is the registrable domain of the page the sign-in
+   ends on; the lock may widen from a host to its own site.
+5. Linked hosts are for state and for redirects started by a page. A bot navigation there still needs the cross-site
+   approval, and actions there count as signed in.
+6. Hand back is step-aware: it re-reads the page and shows the next step or finishes. No fill while a person controls.
+7. `keepForSite` and `siteKeyOf` stay as they are (the Work Zone browser uses them); the bot browser gets new functions.
+8. Page text in a step is scrubbed of everything typed and clipped in the agent, and cleared when the request ends.
+9. Drafts use the owner-only `signin_profile` secret kind and are removed by a SECURITY DEFINER trigger on end or delete.
+10. The migration ends stale waiting requests before creating the live-only index; a new request does the same.
+11. A re-seal carries when its export started; an older export never replaces a newer state (`state_at`).
+12. Pop-ups follow the site, not the exact host; the saved sign-in loop stops while the call still has time to answer and
+    hands the rest to the card; the audience rule is checked again before every fill.

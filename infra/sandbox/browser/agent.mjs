@@ -31,7 +31,8 @@ import { chromium } from "playwright-core";
 import { maskedScreenshot, startScreencast } from "./capture.mjs";
 import { allowPublicOutput, privateStep } from "./private-signin.mjs";
 import { backendIdFromRef, isSensitive, isSensitiveField, serializeSnapshot } from "./redact.mjs";
-import { domainMatch, parseStorageState } from "./site.mjs";
+import { createSignInDriver, scrubTyped } from "./signin-form.mjs";
+import { filterStateForScope, hostInSite, parseStorageState } from "./site.mjs";
 import { createWorld, replaceWorldScript } from "./world.mjs";
 
 // ---------------------------------------------------------------- limits (mirror BROWSER_LIMITS / SANDBOX_LIMITS)
@@ -51,6 +52,10 @@ const LIMITS = {
   titleMax: 200,
   hostMax: 260,
   maxContexts: 8,
+  linkedHosts: 3,
+  stateMaxBytes: 2 * 1024 * 1024,
+  // Longer than the live view's poll: by then every viewer who may not see a member's page is gone.
+  signInFramesMutedMs: 5_000,
   screenshotMaxBytes: 5_242_880,
 };
 const DOWNLOAD_DIR = "/tmp/downloads";
@@ -241,6 +246,8 @@ function getContext(input) {
 
 const notPaused = (ctx) => {
   if (ctx.takeover) fail("paused", "a person is in control of this browser");
+  // ADR-0152: from the first value the platform wrote until the sign-in ends, the bot neither sees nor touches the page.
+  if (ctx.signingIn) fail("paused", "a sign-in is in progress on this browser");
 };
 
 /** Run `fn` after every earlier op of the same context (ops on one page never interleave). */
@@ -252,7 +259,7 @@ function serialize(ctx, fn) {
 
 async function pageState(ctx) {
   const url = ctx.page.url();
-  const title = clip(await ctx.page.title().catch(() => ""), LIMITS.titleMax);
+  const title = clip(scrubTyped(await ctx.page.title().catch(() => ""), ctx.typed), LIMITS.titleMax);
   return {
     host: clip(hostOf(url) ?? "about:blank", LIMITS.hostMax),
     secure: url.startsWith("https:"),
@@ -309,8 +316,11 @@ async function onRoute(ctx, route) {
   }
   if (!topLevel) return route.fallback();
   const host = hostOf(req.url());
-  if (host === ctx.siteLock) return route.fallback();
-  if (ctx.allowCrossSite && host) return route.fallback();
+  if (hostInSite(ctx.siteLock, ctx.siteLockSubdomains, host)) return route.fallback();
+  if ((ctx.allowCrossSite || ctx.signingIn) && host) return route.fallback();
+  // ADR-0152: the site may send the page through the identity provider host the person signed in on (a silent renewal).
+  // The bot may not go there by itself: `opening` is its own address.
+  if (host && ctx.linkedHosts.includes(host) && ctx.opening !== req.url()) return route.fallback();
   const blocked = clip(host ?? "unknown", LIMITS.hostMax);
   ctx.opBlocked = { host: blocked };
   emit("blockedNavigation", { contextId: ctx.id, host: blocked });
@@ -330,7 +340,9 @@ async function onPopup(ctx, popup) {
   const url = popup.url();
   await popup.close().catch(() => {});
   const host = hostOf(url);
-  if (!ctx.privateOperation && host && (!ctx.siteLock || host === ctx.siteLock)) {
+  const allowed =
+    !ctx.siteLock || ctx.signingIn || hostInSite(ctx.siteLock, ctx.siteLockSubdomains, host ?? "");
+  if (!ctx.privateOperation && host && allowed) {
     await serialize(ctx, () => ctx.page.goto(url, { timeout: LIMITS.navigationTimeoutMs })).catch(() => {});
   }
 }
@@ -350,6 +362,7 @@ async function contextOpen(input) {
   if (contexts.has(id)) fail("exists", "the browser context exists");
   if (contexts.size >= LIMITS.maxContexts) fail("limit_reached", "too many browser contexts");
   const siteLock = input.siteLock ? String(input.siteLock).toLowerCase() : null;
+  const linkedHosts = linkedHostsOf(input.linkedHosts);
   const viewport = viewportOf(input.viewport);
   const storageState = storageStateOf(input.storageState);
   const phase = (name, since) => diag("open_phase", { ctx: id, phase: name, ms: Date.now() - since });
@@ -368,7 +381,13 @@ async function contextOpen(input) {
     page: null,
     cdp: null,
     siteLock,
+    siteLockSubdomains: input.siteLockSubdomains === true,
+    linkedHosts,
     signInHost: siteLock,
+    signingIn: false,
+    typed: new Set(),
+    framesMutedUntil: 0,
+    opening: null,
     routed: false,
     memberId: input.memberId ?? null,
     viewport,
@@ -416,6 +435,14 @@ async function contextOpen(input) {
   return { contextId: id, host: "about:blank" };
 }
 
+const HOST_RE = /^[a-z0-9.\-[\]:]{1,260}$/;
+function linkedHostsOf(list) {
+  const hosts = (Array.isArray(list) ? list : []).map((h) => String(h).toLowerCase());
+  if (hosts.length > LIMITS.linkedHosts || hosts.some((h) => !HOST_RE.test(h)))
+    fail("invalid_request", "linkedHosts is not a list of hosts");
+  return hosts;
+}
+
 function viewportOf(v) {
   const width = Number(v?.width ?? LIMITS.small.width);
   const height = Number(v?.height ?? LIMITS.small.height);
@@ -452,6 +479,7 @@ async function contextNavigate(input) {
     if (!host || !/^https?:/i.test(url) || url.length > 2000) fail("invalid_request", "an http(s) URL");
     return withCrossSite(ctx, input.allowCrossSite, async () => {
       let response = null;
+      ctx.opening = new URL(url).href;
       try {
         response = await ctx.page.goto(url, { waitUntil: "load", timeout: LIMITS.navigationTimeoutMs });
       } catch (err) {
@@ -459,6 +487,8 @@ async function contextNavigate(input) {
           if (err?.name === "TimeoutError") fail("timeout", "the page did not load in time");
           fail("navigation_refused", "the page could not be loaded");
         }
+      } finally {
+        ctx.opening = null;
       }
       // An https refusal fails the tunnel (above); an http one is the proxy's own 403/502 answer, marked with
       // X-OCW-Egress (07.8-12): the same refusal, never a page the bot "reached" (07.8-13).
@@ -481,7 +511,18 @@ function refusedByProxy(response) {
 async function redactedSnapshot(ctx) {
   const { facts, marks } = await readFieldState(ctx);
   const { nodes } = await ctx.cdp.send("Accessibility.getFullAXTree");
-  return serializeSnapshot(nodes, marks, facts);
+  const snap = serializeSnapshot(nodes, marks, facts);
+  if (ctx.typed.size === 0) return snap;
+  // ADR-0152: a page that repeats a password or a code it was given never shows it to the bot.
+  return {
+    ...snap,
+    nodes: snap.nodes.map((n) => ({
+      ...n,
+      name: clip(scrubTyped(n.name, ctx.typed), 200),
+      value: n.value === null ? null : scrubTyped(n.value, ctx.typed).slice(0, 2000),
+    })),
+    text: scrubTyped(snap.text, ctx.typed).slice(0, 32_000),
+  };
 }
 
 async function contextSnapshot(input) {
@@ -547,7 +588,7 @@ async function startFrames(ctx) {
     ctx.cdp,
     { maxWidth: size.width, maxHeight: size.height, quality: LIMITS.jpegQuality, fps: LIMITS.fps },
     (jpeg, dims) => {
-      if (!allowPublicOutput(ctx, epoch)) return;
+      if (!allowPublicOutput(ctx, epoch) || Date.now() < ctx.framesMutedUntil) return;
       const key = `${dims.width}x${dims.height}`;
       if (key !== lastSize) {
         lastSize = key;
@@ -783,7 +824,10 @@ async function maskRects(ctx) {
   const { nodes } = await ctx.cdp.send("Accessibility.getFullAXTree");
   const ids = new Set(marks);
   for (const node of nodes) {
-    if (node.backendDOMNodeId && isSensitive(node, marks, facts)) ids.add(node.backendDOMNodeId);
+    if (!node.backendDOMNodeId) continue;
+    const said = `${node.name?.value ?? ""}\n${node.value?.value ?? ""}`;
+    if (isSensitive(node, marks, facts) || (ctx.typed.size > 0 && scrubTyped(said, ctx.typed) !== said))
+      ids.add(node.backendDOMNodeId);
   }
   for (const [id, f] of facts) if (isSensitiveField(f)) ids.add(id);
   if (ctx.humanInput) {
@@ -1010,17 +1054,89 @@ async function contextResize(input) {
 async function contextLock(input) {
   const ctx = getContext(input);
   const lock = typeof input.siteLock === "string" ? input.siteLock.toLowerCase() : "";
-  if (!/^[a-z0-9.\-[\]:]{1,260}$/.test(lock)) fail("invalid_request", "siteLock is not a host");
-  if (ctx.siteLock && ctx.siteLock !== lock) fail("invalid_request", "the context is locked to another host");
+  const subdomains = input.siteLockSubdomains === true;
+  const linkedHosts = linkedHostsOf(input.linkedHosts);
+  if (!HOST_RE.test(lock)) fail("invalid_request", "siteLock is not a host");
+  // Only the same lock again, its own site (a host's registrable domain), or the site a sign-in on this page ended on.
+  if (ctx.siteLock && ctx.siteLock !== lock && !ctx.signingIn && !hostInSite(lock, subdomains, ctx.siteLock))
+    fail("invalid_request", "the context is locked to another host");
   return serialize(ctx, async () => {
     ctx.siteLock = lock;
+    ctx.siteLockSubdomains = subdomains;
+    ctx.linkedHosts = linkedHosts;
     ctx.signInHost = lock;
+    ctx.signingIn = false;
     ctx.memberId = typeof input.memberId === "string" ? input.memberId : ctx.memberId;
     if (!ctx.routed) {
       await ctx.context.route("**/*", (route) => onRoute(ctx, route));
       ctx.routed = true;
     }
     return { locked: true };
+  });
+}
+
+// ---------------------------------------------------------------- sign-in form (ADR-0152)
+
+const driverOf = (ctx) =>
+  createSignInDriver({
+    cdp: ctx.cdp,
+    world: () => worldContextId(ctx),
+    loading: () => ctx.pendingNav.size > 0,
+    click: (x, y) => mouseClick(ctx.cdp, x, y),
+    enter: () => ctx.page.keyboard.press("Enter"),
+  });
+
+/** A step as the platform gets it: the page's own words are clipped and never repeat what the person typed. */
+function stepOf(ctx, step) {
+  const say = (text, max) => (text ? clip(scrubTyped(text, ctx.typed), max) : null);
+  return {
+    kind: step.kind,
+    origin: clip(step.origin, 320),
+    secure: step.secure,
+    fields: step.fields.slice(0, 6).map((f) => ({ id: f.id, kind: f.kind, label: say(f.label, 80) ?? "" })),
+    options: step.options.slice(0, 12).map((o) => ({ id: o.id, label: say(o.label, 90) ?? "" })),
+    error: say(step.error, 200),
+    hint: say(step.hint, 200),
+    number: step.number,
+    captcha: step.captcha,
+    confirm: step.confirm,
+  };
+}
+
+/**
+ * ADR-0152: the platform reads which step of a sign-in the page shows and writes the person's answer to it. Only the
+ * API sends this op, never the bot. Its input is never logged (`handle`); a password or a code it wrote is kept in this
+ * process's memory only, to blank it if the page repeats it.
+ */
+async function contextSignIn(input) {
+  const ctx = getContext(input);
+  return serialize(ctx, async () => {
+    const driver = driverOf(ctx);
+    if (input.action === "read") return { ok: true, step: stepOf(ctx, await driver.read()) };
+    if (input.action === "check") return { ok: true, step: stepOf(ctx, await driver.check()) };
+    if (ctx.takeover) fail("paused", "a person is in control of this browser");
+    const origin = String(input.origin ?? "");
+    if (!/^https:\/\/[^/@?#\s]+$/.test(origin)) fail("invalid_request", "an https origin");
+    ctx.signingIn = true;
+    ctx.humanInput = true;
+    ctx.framesMutedUntil = Date.now() + LIMITS.signInFramesMutedMs;
+    let out;
+    if (input.action === "fill") {
+      const values = input.values ?? {};
+      for (const [id, value] of Object.entries(values)) {
+        if (typeof value !== "string" || value.length < 1 || value.length > 4096)
+          fail("invalid_request", "a value of 1 to 4096 characters");
+        if (!id.startsWith("username")) ctx.typed.add(value);
+      }
+      out = await driver.fill({ origin, values, remember: input.remember === true });
+    } else if (input.action === "choose") {
+      out = await driver.choose({
+        origin,
+        optionId: String(input.optionId),
+        label: String(input.label ?? ""),
+      });
+    } else fail("invalid_request", "read, check, fill or choose");
+    return out.ok ? { ok: true, step: stepOf(ctx, out.step) } : { ok: false, code: out.code };
   });
 }
 
@@ -1033,25 +1149,32 @@ async function contextHold(input) {
 // ---------------------------------------------------------------- storage state (D-08, P-09)
 
 async function contextExportState(input) {
+  const held = contexts.get(input.contextId);
+  const usedBefore = held?.lastUsed;
   const ctx = getContext(input);
+  // The platform's own periodic save is not use: the page still goes idle.
+  if (input.passive === true && usedBefore !== undefined) ctx.lastUsed = usedBefore;
   return serialize(ctx, async () => {
-    const signIn = ctx.signInHost;
-    if (!signIn) fail("invalid_request", "the context has no sign-in host");
-    const hostname = signIn.replace(/:\d+$/, "");
-    const state = await ctx.context.storageState();
-    const cookies = (state.cookies ?? []).filter((c) => domainMatch(hostname, c.domain));
-    const origins = (state.origins ?? []).filter((o) => {
-      try {
-        const u = new URL(o.origin);
-        return signIn.includes(":") ? u.host === signIn : u.hostname === hostname;
-      } catch {
-        return false;
-      }
-    });
-    const blob = JSON.stringify({ cookies, origins });
-    if (Buffer.byteLength(blob, "utf8") > 2 * 1024 * 1024)
-      fail("too_large", "the storage state is over 2 MiB");
-    return { storageState: blob };
+    const scope = input.scope
+      ? {
+          site: String(input.scope.site ?? "").toLowerCase(),
+          subdomains: input.scope.subdomains === true,
+          linkedHosts: linkedHostsOf(input.scope.linkedHosts),
+        }
+      : { site: ctx.signInHost, subdomains: ctx.siteLockSubdomains, linkedHosts: ctx.linkedHosts };
+    if (!scope.site) fail("invalid_request", "the context has no sign-in host");
+    // IndexedDB holds the session of many apps (ADR-0152). One that cannot be read, or that makes the state too large,
+    // is left out rather than losing the cookies with it.
+    for (const indexedDB of [true, false]) {
+      const state = await ctx.context.storageState({ indexedDB }).catch((err) => {
+        if (!indexedDB) throw err;
+        return null;
+      });
+      if (!state) continue;
+      const blob = JSON.stringify(filterStateForScope(scope, state));
+      if (Buffer.byteLength(blob, "utf8") <= LIMITS.stateMaxBytes) return { storageState: blob };
+    }
+    fail("too_large", "the storage state is over 2 MiB");
   });
 }
 
@@ -1156,6 +1279,7 @@ const OPS = {
   contextResize,
   contextHold,
   contextLock,
+  contextSignIn,
   contextExportState,
   contextDownload,
   contextClose,
