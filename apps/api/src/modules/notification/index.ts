@@ -5,7 +5,7 @@ import { registerPrefsRoutes } from "./prefs";
 import { registerNotificationRoutes } from "./routes";
 import { createNotificationService } from "./service";
 
-export { loadPrefs, registerPrefsRoutes } from "./prefs";
+export { loadPrefs, registerPrefsRoutes, savePrefs } from "./prefs";
 export { computeRecipients, type RecipientsInput } from "./recipients";
 export {
   MENTIONS_FILTER_KINDS,

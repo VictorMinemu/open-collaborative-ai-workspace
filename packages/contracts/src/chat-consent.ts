@@ -47,6 +47,8 @@ export const ChatConsentRefusal = z.enum([
   "account",
   /** Outside content was read and the person neither wrote nor saw this text or change. */
   "outside_content",
+  /** The agent chose a value the person neither wrote nor was shown (ADR-0161). */
+  "values",
   /** This message already approved this action, answered a card, or approved too many. */
   "used",
   /** Applying it failed; the card says what to check. */

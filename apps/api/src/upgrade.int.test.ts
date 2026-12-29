@@ -222,6 +222,8 @@ const GRANDFATHERED_ADMISSIONS = "20270101095500_grandfathered_admissions";
 const CHAT_CONSENT = "20270110090000_chat_consent";
 /** ADR-0151: messages between people through their agents, and trust per person. */
 const PERSON_REQUESTS = "20270111090000_person_requests";
+/** ADR-0152: the steps of a sign-in card and browser state that lasts (columns, indexes and checks). */
+const BROWSER_SIGNIN_CARDS = "20270112090000_browser_signin_cards";
 /** ADR-0156: owed chat titles and lost turns (three columns, two indexes, and the marks for recent chats). */
 const CHAT_TITLES_LOST_TURNS = "20270113090000_chat_titles_and_lost_turns";
 /** ADR-0153: the id of a browser takeover lease (one nullable column). */
@@ -234,6 +236,8 @@ const RUNTIME_SWITCH = "20270118090000_work_zone_runtime_switch";
 const SIDEBAR_STATE = "20270119090000_sidebar_state";
 /** ADR-0163: how the app looks, for a person (six nullable columns) and for a company (one table). */
 const APPEARANCE = "20270120090000_appearance";
+/** ADR-0161: settings the owner's agent proposes to change. */
+const SETTINGS_PROPOSALS = "20270121090000_settings_proposals";
 const POST_MIGRATE = join(
   dirname(fileURLToPath(import.meta.url)),
   "../../../packages/db/sql/post-migrate.sql",
@@ -373,12 +377,14 @@ const HEAD_ONLY = [
   GRANDFATHERED_ADMISSIONS,
   CHAT_CONSENT,
   PERSON_REQUESTS,
+  BROWSER_SIGNIN_CARDS,
   CHAT_TITLES_LOST_TURNS,
   TAKEOVER_LEASE_ID,
   PROPOSAL_HOST_REQUESTS,
   RUNTIME_SWITCH,
   SIDEBAR_STATE,
   APPEARANCE,
+  SETTINGS_PROPOSALS,
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -2640,12 +2646,14 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         GRANDFATHERED_ADMISSIONS,
         CHAT_CONSENT,
         PERSON_REQUESTS,
+        BROWSER_SIGNIN_CARDS,
         CHAT_TITLES_LOST_TURNS,
         TAKEOVER_LEASE_ID,
         PROPOSAL_HOST_REQUESTS,
         RUNTIME_SWITCH,
         SIDEBAR_STATE,
         APPEARANCE,
+        SETTINGS_PROPOSALS,
       ]);
       const client = new pg.Client({ connectionString: urls.migrator });
       await client.connect();

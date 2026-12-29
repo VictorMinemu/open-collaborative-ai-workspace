@@ -62,3 +62,29 @@ it("a long task leaves the chat free, and a session's question is answered from 
   expect(control).not.toContain("cannot answer a session");
   expect(workGuidance("hola")).not.toContain("this chat stays free");
 });
+
+it("does the work itself, researches first and sets OCW up, only with what this turn offers (ADR-0161)", () => {
+  const all = [
+    "ocw_sandbox_exec",
+    "ocw_browser_open",
+    "ocw_connector_call",
+    "ocw_start_work_zone",
+    "ocw_settings",
+  ];
+  const text = workGuidance("hazlo", true, all);
+  for (const tool of ["ocw_sandbox_exec", "ocw_browser_open", "ocw_settings"]) expect(text).toContain(tool);
+  expect(text).toContain("Never hand them steps");
+  expect(text).toContain("research first");
+  expect(text).toContain("Skip the research for a small or obvious change");
+  // Configuring is a tool now, not a line the person copies.
+  expect(text).not.toMatch(/Configura \[|Set vacation to \[/u);
+  // Nothing to act with: no promise that cannot be kept.
+  const none = workGuidance("hazlo", false, []);
+  expect(none).not.toContain("Never hand them steps");
+  expect(none).not.toContain("research first");
+  expect(none).not.toContain("ocw_settings");
+  // One tool alone is named alone.
+  const settings = workGuidance("hazlo", false, ["ocw_settings"]);
+  expect(settings).toContain("You have OCW's settings (ocw_settings).");
+  expect(settings).not.toContain("research first");
+});

@@ -11,6 +11,7 @@ import {
   type InboxItem,
   inboxItemId,
   MINI_APP_APPROVAL_KINDS,
+  SETTINGS_CHANGE_KIND,
   type ToolCallApprovalView,
   type WorkZoneProposalView as WorkZoneProposal,
 } from "@ocw/contracts";
@@ -489,7 +490,8 @@ export function ApprovalReview({ id, stacked, onBack, inboxHref, announce }: App
   if (
     detail.view.type === "fields" &&
     ((detail.kind === "automation.change" && detail.view.automationText) ||
-      (detail.kind === "work_zone.change" && detail.view.sessionChange))
+      (detail.kind === "work_zone.change" && detail.view.sessionChange) ||
+      detail.kind === SETTINGS_CHANGE_KIND)
   ) {
     if (q.isFetching) return <ReviewSkeleton />;
     const state =
@@ -500,7 +502,13 @@ export function ApprovalReview({ id, stacked, onBack, inboxHref, announce }: App
         detail={detail}
         title={detail.view.title}
         back={back}
-        testId={detail.kind === "work_zone.change" ? "session-change-review" : "schedule-review"}
+        testId={
+          detail.kind === "work_zone.change"
+            ? "session-change-review"
+            : detail.kind === SETTINGS_CHANGE_KIND
+              ? "settings-change-review"
+              : "schedule-review"
+        }
         meta={<MetaLine detail={detail} origin={detail.headline?.origin ?? null} />}
         footer={
           <FooterBar stacked={stacked} state={state}>

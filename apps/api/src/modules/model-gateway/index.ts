@@ -121,7 +121,7 @@ export {
   ModelUnavailableError,
   PlanTokenUnavailableError,
 } from "./errors";
-export { loadAiChatPolicy, webPolicyReason } from "./policy";
+export { changeAiChatPolicy, loadAiChatPolicy, webPolicyReason } from "./policy";
 export {
   PLAN_SMALL_MODELS,
   POOL_UTILITY_MAX_ACCOUNTS,

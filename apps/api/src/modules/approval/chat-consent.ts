@@ -38,9 +38,11 @@ import {
   contentShown,
   correctsTargets,
   ownWords,
+  type Said,
   type TargetEvidence,
   type TargetLevel,
   targetsVerified,
+  valuesShown,
   visibleText,
 } from "./consent-targets";
 
@@ -476,6 +478,11 @@ export async function textShown(tx: Tx, p: ConsentProof, args: unknown, when?: "
 /** Whether the agent showed exactly this, as code, just before the message this turn received. */
 export async function exactlyShown(tx: Tx, p: ConsentProof, text: string): Promise<boolean> {
   return p.current && blockShown(text, (await evidenceFor(tx, p, "now")).seen);
+}
+
+/** ADR-0161: whether the person wrote, or was shown, every one of these values. */
+export async function valuesSaid(tx: Tx, p: ConsentProof, said: Said): Promise<boolean> {
+  return said.length === 0 || valuesShown(said, await evidenceFor(tx, p));
 }
 
 const fold = (s: string) =>

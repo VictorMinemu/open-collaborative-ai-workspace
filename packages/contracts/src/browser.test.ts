@@ -27,7 +27,10 @@ import {
   BrowserRefusal,
   BrowserSessionItem,
   BrowserSessionList,
+  BrowserSignInAnswer,
   BrowserSignInStatus,
+  BrowserSignInStep,
+  BrowserSignInView,
   BrowserTabView,
   ConversationBrowserItem,
   ConversationBrowserList,
@@ -123,7 +126,8 @@ describe("browser limits and refusals (07.8-30, D-05…D-08, D-11)", () => {
     expect(BROWSER_REFUSAL_STATUS.element_gone).toBe(409);
     expect(BROWSER_REFUSAL_STATUS.too_large).toBe(413);
     expect(BROWSER_REFUSAL_STATUS.service_unavailable).toBe(503);
-    expect(BrowserRefusal.options).toHaveLength(28);
+    expect(BROWSER_REFUSAL_STATUS.secret_field).toBe(409);
+    expect(BrowserRefusal.options).toHaveLength(29);
   });
 
   it("the enums are exactly the agreed values", () => {
@@ -303,11 +307,29 @@ describe("Agent Channel browser bodies (P-07: no script, selector, DOM or cookie
       }).success,
     ).toBe(false);
     expect(AgentChannelBrowserWaitResponse.parse({ ...base, ok: true }).ok).toBe(true);
-    expect(AgentChannelBrowserSignInResponse.parse({ posted: true, host: "panel.autofy.app" }).posted).toBe(
-      true,
-    );
+    expect(
+      AgentChannelBrowserSignInResponse.parse({ posted: true, status: "posted", host: "panel.autofy.app" })
+        .posted,
+    ).toBe(true);
     expect(AgentChannelBrowserCloseResponse.parse({ closed: true })).toEqual({ closed: true });
     expect(AgentChannelBrowserOpenResponse.safeParse({ ...base, host: "https://x/" }).success).toBe(false);
+  });
+
+  it("ADR-0152: an answer names known fields only, one step at a time, and a step never carries a value", () => {
+    const submit = { action: "submit", stepNo: 1, values: { username: "ana", password: "x" }, save: true };
+    expect(BrowserSignInAnswer.safeParse(submit).success).toBe(true);
+    for (const bad of [
+      { ...submit, values: {} },
+      { ...submit, values: { cookie: "x" } },
+      { ...submit, values: { password: "" } },
+      { ...submit, values: { password: "x".repeat(4097) } },
+      { ...submit, stepNo: 0 },
+      { ...submit, origin: "https://evil.test" },
+      { action: "choose", stepNo: 1, optionId: "o13" },
+    ])
+      expect(BrowserSignInAnswer.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    expect(schemaKeys(BrowserSignInView)).not.toEqual(expect.arrayContaining(["value"]));
+    expect(schemaKeys(BrowserSignInStep)).not.toEqual(expect.arrayContaining(["value"]));
   });
 
   it("no exported schema of browser.ts has a key for page script, DOM, cookies, storage or HAR", () => {

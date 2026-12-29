@@ -1,3 +1,5 @@
+import { autonomyGuidance } from "./autonomy-guidance.js";
+
 /** Select examples only. Neither user text nor a quoted workplace message enters the persona prompt. */
 function spanish(text: string) {
   return /[¿¡áéíóúñ]|\b(?:el|la|las|los|que|para|como|de|con|un|una|pedido|entrega|vacaciones|quiero|necesito|revisa|avisa|dile|pide|proceso|hay|nos|mejor|siempre|mis|pendientes|encargos|historial|prepara|cambia|breve|corto|hazlo|cercano|avises|mandes|todavía|todavia|pensar|solo|nada|gracias)\b/iu.test(
@@ -36,7 +38,6 @@ const es = [
   "Pregunta para [persona]: [mensaje completo]",
   "Petición para [persona]: [mensaje completo]",
   "Propuesta: Quiero vacaciones del [AAAA-MM-DD] al [AAAA-MM-DD]",
-  "Propuesta: Configura [número en cifras] días de vacaciones",
   "Propuesta: Mis vacaciones",
   "Propuesta: Revisa las vacaciones pendientes",
   "Propuesta: Mis pendientes",
@@ -61,7 +62,6 @@ const en = [
   "Question for [person]: [complete message]",
   "Request for [person]: [complete message]",
   "Proposal: Request time off from [YYYY-MM-DD] to [YYYY-MM-DD]",
-  "Proposal: Set vacation to [number] days",
   "Proposal: My vacation balance",
   "Proposal: Review pending leave",
   "Proposal: Catch me up",
@@ -99,7 +99,7 @@ const widgets = [
 ];
 
 function workspaceGuidance(tools: readonly string[]) {
-  const lines: string[] = [];
+  const lines = autonomyGuidance(tools);
   if (tools.includes("ocw_work_status")) {
     lines.push(
       "For pending requests and company processes, check ocw_work_status first. Use the returned state, direction, next actor and due date. Resolve names only with authorized context. Null processes means unavailable. Respect pagination flags. Absence, submission or a code change alone never proves completion.",

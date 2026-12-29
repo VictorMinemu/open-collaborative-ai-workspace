@@ -1179,14 +1179,16 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
 - **Review of 2026-12-28** (integrated in one tree, not yet released). One quick task or phase per point:
   - Chat consent (ADR-0150): a person's own message runs the action with a receipt and no card.
   - Requests between people through their agents, with trust per person, one chat per pair and Undo (ADR-0151).
+  - Browser sign-ins on one card that follows the page, and browser sessions that last (ADR-0152).
   - The browser's Live View works in the installed desktop app and over slow links (ADR-0153).
   - Start on an agent's proposal asks the device's owner instead of failing silently (ADR-0154).
   - Agent files stay readable in every sandbox state; new personal agents have internet, sandbox and browser on (ADR-0155).
   - Chat titles from the agent itself, one-tap archive and self-recovering chats (ADR-0156).
   - Work Zone sessions switch between Codex and Claude Code and start child sessions (ADR-0158).
   - The sidebar's state follows the person, and chats can be put in personal groups (ADR-0159).
+  - The agent does the work itself, researches first and sets OCW up from the chat (ADR-0161).
   - Visible app updates and required releases (ADR-0162).
   - Personal and company appearance, 12/24-hour clock, chat styles, compact connection cards (ADR-0163).
   - Outlook tools after connecting, and several accounts of one service (ADR-0166).
   - Windows: a runtime that cannot start never blocks an update, and the pairing code can be copied or opened.
-  Pending observation: real Windows and Linux, a real mailbox and Outlook accounts, real agents and the real CLIs.
+  Pending observation: a sign-in on a real site, real Windows and Linux, a real mailbox and Outlook accounts, real agents and the real CLIs.

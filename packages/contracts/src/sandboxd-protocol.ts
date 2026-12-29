@@ -1,5 +1,11 @@
 import { z } from "zod";
-import { LiveInputFrame } from "./browser";
+import {
+  BROWSER_SIGNIN_LIMITS,
+  BrowserSignInFieldId,
+  BrowserSignInOptionId,
+  BrowserSignInStep,
+  LiveInputFrame,
+} from "./browser";
 import { Id, IsoDateTime } from "./common";
 import {
   SandboxRestoreRequest,
@@ -457,6 +463,8 @@ export const SandboxdErrorCode = z.enum([
   "limit_reached",
   "no_context",
   "element_gone",
+  /** The bot may not write in a field that asks for a password or a code (ADR-0152). */
+  "secret_field",
   "navigation_refused",
   /** A person holds the takeover lease: the bot's page ops wait (the brw agent's code; additive, 07.8-08). */
   "paused",
@@ -526,6 +534,10 @@ export const SnapshotNode = z
     name: z.string().max(200),
     value: z.string().max(2000).nullable(),
     redacted: z.boolean(),
+    /** Asks for a password or a code: only the person's sign-in card fills it (ADR-0152). */
+    secret: z.literal(true).optional(),
+    /** Takes text although its role does not say so (contenteditable). */
+    editable: z.literal(true).optional(),
     depth: z.number().int().min(0).max(256),
   })
   .refine((n) => !n.redacted || n.value === REDACTED_VALUE, {
@@ -540,6 +552,8 @@ export const SnapshotResult = z.object({
   nodes: z.array(SnapshotNode).max(600),
   text: z.string().max(32_000),
   truncated: z.boolean(),
+  /** A key pressed now would land in a password or code field, or in a frame (ADR-0152). */
+  keysSecret: z.literal(true).optional(),
 });
 export type SnapshotResult = z.infer<typeof SnapshotResult>;
 
@@ -603,6 +617,16 @@ export const SandboxdBrowserStatus = z.object({
 export type SandboxdBrowserStatus = z.infer<typeof SandboxdBrowserStatus>;
 
 /**
+ * ADR-0152: how far a site reaches. `siteLockSubdomains`: the site is a registrable domain and every host under it
+ * belongs to it (the API decides, with the public suffix list). `linkedHosts`: exact identity provider hosts the member
+ * signed in on for this site; their state is kept and the site may redirect there, the bot may not go there itself.
+ */
+const SiteScopeFields = {
+  siteLockSubdomains: z.boolean().optional(),
+  linkedHosts: z.array(SiteHost).max(3).optional(),
+};
+
+/**
  * A new ephemeral browser context. With a member's sealed session, `memberId` and `storageState` are set and
  * `siteLock` is the session's host: every top-level or pop-up navigation to another host is blocked and reported
  * (D-13, P-18).
@@ -613,6 +637,7 @@ export const SandboxdContextOpen = z.strictObject({
   memberId: Id.optional(),
   storageState: StorageStateBlob.optional(),
   siteLock: SiteHost.optional(),
+  ...SiteScopeFields,
   viewport: SandboxdViewport,
 });
 export type SandboxdContextOpen = z.infer<typeof SandboxdContextOpen>;
@@ -621,13 +646,22 @@ export type SandboxdContextOpen = z.infer<typeof SandboxdContextOpen>;
 export const SandboxdBlockedNavigation = z.object({ host: z.string().min(1).max(260) });
 export type SandboxdBlockedNavigation = z.infer<typeof SandboxdBlockedNavigation>;
 
-/** `allowCrossSite`: one navigation past the site lock, sent only after the requester approved it. */
-export const SandboxdContextNavigate = z.strictObject({
-  target: SandboxdTarget,
-  contextId: Id,
-  url: SandboxdUrl,
-  allowCrossSite: z.boolean().optional(),
-});
+/**
+ * `allowCrossSite`: one navigation past the site lock, sent only after the requester approved it. `crossSiteHost`
+ * (ADR-0152): the one host they approved. Nothing else opens, and a linked sign-in service's own page is the bot's to
+ * use only while the page stays on it.
+ */
+const namesApprovedHost = (v: { allowCrossSite?: boolean | undefined; crossSiteHost?: string | undefined }) =>
+  v.allowCrossSite !== true || v.crossSiteHost !== undefined;
+export const SandboxdContextNavigate = z
+  .strictObject({
+    target: SandboxdTarget,
+    contextId: Id,
+    url: SandboxdUrl,
+    allowCrossSite: z.boolean().optional(),
+    crossSiteHost: SiteHost.optional(),
+  })
+  .refine(namesApprovedHost, "allowCrossSite names the approved host");
 export type SandboxdContextNavigate = z.infer<typeof SandboxdContextNavigate>;
 
 export const SandboxdNavigateResult = z.object({
@@ -641,21 +675,30 @@ export type SandboxdNavigateResult = z.infer<typeof SandboxdNavigateResult>;
 export const SandboxdActAction = z.enum(["click", "type", "select", "press", "scroll"]);
 export type SandboxdActAction = z.infer<typeof SandboxdActAction>;
 
+/**
+ * One key of the bot's `press`, with modifiers before it and never two keys: a chord such as `Tab+a+b` would write past
+ * the field that was checked (ADR-0152).
+ */
+export const BROWSER_KEY_RE =
+  /^(?:(?:Control|ControlOrMeta|Alt|Meta|Shift)\+){0,4}(?:[A-Za-z0-9]|Enter|Tab|Escape|Backspace|Delete|Insert|Space|Home|End|PageUp|PageDown|Arrow(?:Up|Down|Left|Right)|F(?:[1-9]|1[0-2]))$/;
+/** Keys that write nothing in any field (an arrow changes a list or a number). */
+export const BROWSER_MOVING_KEY_RE = /^(?:Enter|Tab|Shift\+Tab|Escape|Backspace|Delete)$/;
+
 /** One action on a snapshot ref. Typed text is never logged or audited. */
-export const SandboxdContextAct = z.strictObject({
-  target: SandboxdTarget,
-  contextId: Id,
-  action: SandboxdActAction,
-  ref: SnapshotRef.optional(),
-  text: z.string().max(2000).optional(),
-  key: z
-    .string()
-    .regex(/^[A-Za-z0-9+]{1,32}$/, "a key name")
-    .optional(),
-  option: z.string().max(200).optional(),
-  direction: z.enum(["up", "down", "left", "right"]).optional(),
-  allowCrossSite: z.boolean().optional(),
-});
+export const SandboxdContextAct = z
+  .strictObject({
+    target: SandboxdTarget,
+    contextId: Id,
+    action: SandboxdActAction,
+    ref: SnapshotRef.optional(),
+    text: z.string().max(2000).optional(),
+    key: z.string().regex(BROWSER_KEY_RE, "a key name").optional(),
+    option: z.string().max(200).optional(),
+    direction: z.enum(["up", "down", "left", "right"]).optional(),
+    allowCrossSite: z.boolean().optional(),
+    crossSiteHost: SiteHost.optional(),
+  })
+  .refine(namesApprovedHost, "allowCrossSite names the approved host");
 export type SandboxdContextAct = z.infer<typeof SandboxdContextAct>;
 
 export const SandboxdActResult = z.object({
@@ -676,6 +719,60 @@ export type SandboxdContextWait = z.infer<typeof SandboxdContextWait>;
 
 export const SandboxdWaitResult = z.object({ ok: z.boolean(), host: z.string().min(1).max(260) });
 export type SandboxdWaitResult = z.infer<typeof SandboxdWaitResult>;
+
+/**
+ * `scope`: what to keep, for a page that is not locked yet. `passive`: the platform's periodic save, which does not count
+ * as use of the page.
+ */
+export const SandboxdContextExportState = ContextRef.extend({
+  scope: z
+    .strictObject({ site: SiteHost, subdomains: z.boolean(), linkedHosts: z.array(SiteHost).max(3) })
+    .optional(),
+  passive: z.boolean().optional(),
+});
+export type SandboxdContextExportState = z.infer<typeof SandboxdContextExportState>;
+
+/**
+ * ADR-0152: read which step of a sign-in the page shows, and write the person's answer. Sent by the API for a person,
+ * never for a bot call. `values` holds passwords and codes: never logged, kept or echoed by sandboxd or the agent.
+ */
+const HttpsOrigin = z
+  .string()
+  .max(320)
+  .regex(/^https:\/\/[^/@?#\s]+$/, "an https origin");
+export const SandboxdContextSignIn = z.discriminatedUnion("action", [
+  ContextRef.extend({ action: z.literal("read") }),
+  /** One quick look, for a page that waits for an approval on the phone. */
+  ContextRef.extend({ action: z.literal("check") }),
+  ContextRef.extend({
+    action: z.literal("fill"),
+    origin: HttpsOrigin,
+    values: z.partialRecord(BrowserSignInFieldId, z.string().min(1).max(BROWSER_SIGNIN_LIMITS.valueMaxChars)),
+    remember: z.boolean(),
+    /** The registrable domain of `origin`, when it has one: the page's form may post to it, and to nothing else. */
+    site: SiteHost.optional(),
+  }),
+  ContextRef.extend({
+    action: z.literal("choose"),
+    origin: HttpsOrigin,
+    optionId: BrowserSignInOptionId,
+    label: z.string().max(90),
+  }),
+]);
+export type SandboxdContextSignIn = z.infer<typeof SandboxdContextSignIn>;
+/**
+ * `ok: false`: nothing was written (another origin, a form that changed, or one that posts in the clear or to another
+ * site). `visited`: the hosts a person went through while they signed in by hand on this page.
+ */
+export const SandboxdSignInResult = z.discriminatedUnion("ok", [
+  z.strictObject({
+    ok: z.literal(true),
+    step: BrowserSignInStep,
+    visited: z.array(SiteHost).max(3).optional(),
+  }),
+  z.strictObject({ ok: z.literal(false), code: z.enum(["origin", "changed", "insecure_form"]) }),
+]);
+export type SandboxdSignInResult = z.infer<typeof SandboxdSignInResult>;
 
 /** The context's storage state after a sign-in or at the end of a turn, re-sealed by the API (P-09). */
 export const SandboxdExportStateResult = z.object({ storageState: StorageStateBlob });
@@ -701,6 +798,7 @@ export const SandboxdContextLock = z.strictObject({
   contextId: Id,
   memberId: Id,
   siteLock: SiteHost,
+  ...SiteScopeFields,
 });
 export type SandboxdContextLock = z.infer<typeof SandboxdContextLock>;
 
@@ -931,6 +1029,7 @@ export const SandboxdOp = z.enum([
   "contextLock",
   "contextTakeover",
   "contextPrivate",
+  "contextSignIn",
   "contextResize",
   "contextFrames",
   "contextInput",
@@ -1102,7 +1201,7 @@ export const SANDBOXD_ROUTES = {
   contextExportState: {
     method: "POST",
     path: "/v1/browsers/contexts/export-state",
-    input: ContextRef,
+    input: SandboxdContextExportState,
     output: SandboxdExportStateResult,
   },
   contextClose: {
@@ -1128,6 +1227,12 @@ export const SANDBOXD_ROUTES = {
     path: "/v1/browsers/contexts/private",
     input: PrivateSignInOperation,
     output: PrivateSignInResult,
+  },
+  contextSignIn: {
+    method: "POST",
+    path: "/v1/browsers/contexts/signin",
+    input: SandboxdContextSignIn,
+    output: SandboxdSignInResult,
   },
   contextTakeover: {
     method: "POST",

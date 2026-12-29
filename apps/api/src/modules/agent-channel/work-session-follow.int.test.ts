@@ -433,26 +433,41 @@ describe("what the session asks is answered in the chat", () => {
     });
   });
 
-  it.each([
-    ["the colleague's words", "update app.messages set origin_kind = 'person_request' where id = $1"],
-    [
-      "the answer written for them",
-      `update app.agent_turns set origin_kind = 'person_request'
-        where event_id = (select turn_event_id from app.messages where id = $1)`,
-    ],
-  ])("a request that only %s showed is never allowed by a message (ADR-0151)", async (_, sql) => {
+  it("a request that only a colleague's words showed is never allowed by a message (ADR-0151)", async () => {
     const { id } = await launched();
     const approvalId = await asks(id, "npm install left-pad");
+    const answer = { action: "answer_approval", workSessionId: id, approvalId, decision: "once" };
     const [wake] = await wakes(id);
-    const shown = await replies(wake?.eventId, "Quiere ejecutar `npm install left-pad`. ¿Lo permito?");
-    expect((await su.query(sql, [shown.messageId])).rowCount).toBe(1);
-    const out = await cell(await says("sí, que lo instale"), "/work-zone/control", {
-      action: "answer_approval",
-      workSessionId: id,
-      approvalId,
-      decision: "once",
-    });
-    expect(out).toMatchObject({ status: "proposed", consent: "card;outside_content" });
+    const [turn] = await rows("select origin_kind from app.agent_turns where event_id = $1", [wake?.eventId]);
+    const shown = async () =>
+      (await replies(wake?.eventId, "Quiere ejecutar `npm install left-pad`. ¿Lo permito?")).messageId;
+    const words = (messageId: string, origin: string | null) =>
+      su.query("update app.messages set origin_kind = $2 where id = $1", [messageId, origin]);
+    const run = (origin: string) =>
+      su.query("update app.agent_turns set origin_kind = $2 where event_id = $1", [wake?.eventId, origin]);
+
+    // In the chat when the person writes, their words mark the whole turn: it cannot change a session at all.
+    const first = await shown();
+    await words(first, "person_request");
+    const marked = await cell(await says("sí, que lo instale"), "/work-zone/control", answer);
+    await words(first, null);
+    expect(marked).toMatchObject({ ok: false, code: "not_in_turn", consent: null });
+
+    // Nor do they prove anything by themselves: a message with their words, then one the agent wrote for them.
+    const waits = { status: "proposed", consent: "card;outside_content" };
+    const second = await shown();
+    const yes = await says("sí, que lo instale");
+    await words(second, "person_request");
+    const byWords = await cell(yes, "/work-zone/control", answer);
+    await words(second, null);
+    expect(byWords).toMatchObject(waits);
+
+    await shown();
+    const again = await says("sí, que lo instale");
+    await run("person_request");
+    const byRun = await cell(again, "/work-zone/control", answer);
+    await run(turn?.origin_kind as string);
+    expect(byRun).toMatchObject(waits);
     expect((await decisionOf(approvalId)).status).toBe("pending");
   });
 

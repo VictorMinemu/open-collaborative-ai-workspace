@@ -586,6 +586,7 @@ describe("per-turn policy (D-07, SC4)", () => {
     "ocw_work_zone_read",
     "ocw_work_zone_control",
     "ocw_approval_answer",
+    "ocw_settings",
     // ADR-0151: messages to and from colleagues, on every private turn its owner writes.
     TEAMMATE,
   ];
@@ -667,6 +668,7 @@ describe("per-turn policy (D-07, SC4)", () => {
         ocw_work_zone_read: { untrustedOutput: false, sideEffecting: false },
         ocw_work_zone_control: { untrustedOutput: false, sideEffecting: true },
         ocw_approval_answer: { untrustedOutput: false, sideEffecting: true },
+        ocw_settings: { untrustedOutput: false, sideEffecting: true },
       },
       memory: [],
       maxToolCalls: MAX_TOOL_CALLS_PER_TURN,
@@ -817,6 +819,7 @@ describe("per-turn policy (D-07, SC4)", () => {
       ["agent", samBotId, "ocw_automation_manage", "ocw_work_status"],
       ["user", samId, "ocw_work_zone_control", "ocw_work_zone_read"],
       ["agent", samBotId, "ocw_work_zone_read", "ocw_work_zone_control"],
+      ["user", samId, "ocw_settings", "ocw_work_status"],
     ] as const) {
       const drop = await rule("deny", kind, id, "bot.tool.use", denied);
       try {

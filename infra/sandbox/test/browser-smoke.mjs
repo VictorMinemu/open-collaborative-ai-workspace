@@ -758,6 +758,7 @@ steps.lock = async (agent) => {
     contextId: ctx,
     url: `http://${EVIL}/landing`,
     allowCrossSite: true,
+    crossSiteHost: EVIL,
   });
   assert.equal(allowed.host, EVIL);
   assert.equal(allowed.blockedNavigation, null);

@@ -3,10 +3,16 @@ import { MODULE_CATALOG } from "../../packages/contracts/src/module-access.ts";
 import { expectNoSeriousA11y } from "../support/a11y";
 import { type Actor, apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
 import { freshTeamBot } from "../support/bot-tools";
-import { clearSessions, type SignInTurn, sessionsOf, signInThroughBot } from "../support/browser-signin";
+import {
+  clearSessions,
+  type SignInTurn,
+  sessionsOf,
+  signInThroughBot,
+  mentionOf as turnOf,
+} from "../support/browser-signin";
 import { cellToken } from "../support/cell-token";
 import { postAs } from "../support/chat";
-import { FakeCellPlugin, type MentionPayload } from "../support/fake-cell-plugin";
+import { FakeCellPlugin } from "../support/fake-cell-plugin";
 import { test } from "../support/keys-test";
 import {
   captureReview,
@@ -31,10 +37,10 @@ import { ADMIN, API_URL } from "./env";
 test.describe.configure({ mode: "serial" });
 
 const BOT = "Scout";
-const PANEL = "panel.fake.test";
-const INVOICES = "invoices.fake.test";
-const SHOP = "shop.fake.test";
-const DAY_S = 86_400;
+// One registrable domain each: a session belongs to the whole site (ADR-0152).
+const PANEL = "fake-panel.test";
+const INVOICES = "fake-invoices.test";
+const SHOP = "fake-shop.test";
 
 let admin: APIRequestContext;
 let samApi: APIRequestContext;
@@ -86,13 +92,7 @@ async function signIn(browser: Parameters<typeof openAs>[0], who: Actor, project
   return s.page;
 }
 
-async function mentionOf(messageId: string): Promise<MentionPayload> {
-  const ev = await cell.waitFor(
-    (e) => e.type === "agent.mention.v1" && (e.data as unknown as MentionPayload).message?.id === messageId,
-    30_000,
-  );
-  return ev.data as unknown as MentionPayload;
-}
+const mentionOf = (messageId: string) => turnOf(cell, messageId);
 
 const turnFor = (page: Page): SignInTurn => ({ cell, mentionOf, member: samApi, page, botId, dmId });
 
@@ -130,6 +130,7 @@ async function scoutOpens(host: string, tag: string): Promise<string> {
 test("tracer: Sam revokes a saved sign-in from Settings › Keychain; Scout's next page there is not signed in", async ({
   browser,
 }, info) => {
+  test.setTimeout(120_000); // many steps, each checked in light and dark
   const project = info.project.name;
   await freshScout();
   await clearSessions(samApi);
@@ -196,14 +197,14 @@ test("expiring in amber, expired with Remove, nobody else's rows (an admin inclu
   await clearSessions(samApi);
   const page = await signIn(browser, SAM, project);
   const t = turnFor(page);
-  const now = Math.floor(Date.now() / 1000);
   const panel = await signInThroughBot(t, PANEL, { tag: `states ${widthOf(project)}` });
-  const invoices = await signInThroughBot(t, INVOICES, {
-    expiresAt: now + 2 * DAY_S,
-    tag: `states ${widthOf(project)}`,
-  });
+  const invoices = await signInThroughBot(t, INVOICES, { tag: `states ${widthOf(project)}` });
   const shop = await signInThroughBot(t, SHOP, { tag: `states ${widthOf(project)}` });
-  // Expired yesterday (time passing is the only way there; the 7-day purge would remove it a week later).
+  // Time passing is the only way to these two: one ends in 2 days, one ended yesterday (purged a week later).
+  await asSuperuser(
+    "update app.browser_sessions set expires_at = now() + interval '47 hours' where id = $1 and user_id = $2",
+    [invoices.id, samId],
+  );
   await asSuperuser(
     "update app.browser_sessions set expires_at = now() - interval '1 day' where id = $1 and user_id = $2",
     [shop.id, samId],
@@ -228,7 +229,7 @@ test("expiring in amber, expired with Remove, nobody else's rows (an admin inclu
   await expect(expiredRow.getByTestId("browser-session-meta")).toHaveText("Sign in again when a bot asks.");
   await expect(expiredRow.getByTestId("browser-session-revoke")).toHaveCount(0);
   await expect(section).toContainText(
-    "Saved sign-ins are encrypted on the server and used only for your turns. Revoking one doesn't sign you out at the site.",
+    "Sessions are encrypted on the server and used only for your turns. Revoking one doesn't sign you out at the site, and a password under Saved sign-ins can open a new one until you remove it.",
   );
   await invariants(page, `browser sessions ${widthOf(project)}`, '[data-testid="browser-sessions"]');
   await page.evaluate(() => {

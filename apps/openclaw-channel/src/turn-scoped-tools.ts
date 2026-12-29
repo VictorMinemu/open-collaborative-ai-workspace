@@ -159,12 +159,15 @@ export const WORK_ZONE_CONTROL_TOOL = "ocw_work_zone_control";
 export const APPROVAL_ANSWER_TOOL = "ocw_approval_answer";
 /** ADR-0151: messages between people through their agents. Same value as contracts `BUILTIN_TOOLS.teammate`. */
 export const TEAMMATE_TOOL = "ocw_teammate";
+/** ADR-0161: the person's, HR's and the company's settings, read and proposed. */
+export const SETTINGS_TOOL = "ocw_settings";
 export const PERSONAL_WORK_TOOL_NAMES = [
   AUTOMATION_MANAGE_TOOL,
   WORK_STATUS_TOOL,
   WORK_ZONE_SESSIONS_TOOL,
   WORK_ZONE_CONTROL_TOOL,
   APPROVAL_ANSWER_TOOL,
+  SETTINGS_TOOL,
 ] as const;
 /**
  * 07.24 (D-18, D-19, D-31): `ocw_reminder_create|list|cancel`, offered by 07.24-31 only on a personal bot's turns run for

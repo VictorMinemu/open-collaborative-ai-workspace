@@ -23,6 +23,7 @@ import { isRefusedName, normalizeHost, PLATFORM_SERVICE_NAMES, REFUSED_NAMES } f
 import { isNull } from "drizzle-orm";
 import { z } from "zod";
 import type { Env } from "../../config/env";
+import type { Core } from "../../core";
 import { badRequest, conflict, forbidden, HttpError } from "../../lib/errors";
 import { lockArtifactPolicy, StoredArtifacts } from "../artifact";
 import {
@@ -241,6 +242,32 @@ export function artifactPolicyChannel(organizationId: string): string {
 }
 
 export { type ArtifactStorageCheck, decideArtifactStorage, lockArtifactPolicy } from "../artifact";
+
+/** The two policy fields that restrict nothing, changed by an administrator from chat (ADR-0161); audited like the page. */
+export async function changeSessionDefaults(
+  tx: Tx,
+  core: Pick<Core, "audit" | "env">,
+  patch: Pick<UpdateWorkZonePolicyRequest, "sessionNamingRule" | "completedArchiveDays">,
+  userId: string,
+): Promise<void> {
+  const { sessionNamingRule, completedArchiveDays } = patch;
+  const { changed } = await saveWorkZonePolicy(
+    tx,
+    {
+      ...(sessionNamingRule !== undefined ? { sessionNamingRule } : {}),
+      ...(completedArchiveDays !== undefined ? { completedArchiveDays } : {}),
+    },
+    userId,
+    { serverFileMaxBytes: serverFileMaxBytes(core.env) },
+  );
+  if (changed.length > 0)
+    await core.audit.record(tx, {
+      action: "work_zone_policy.updated",
+      resourceType: "work_zone_policy",
+      resourceId: tenantOf(tx).organizationId,
+      metadata: { changed },
+    });
+}
 
 /**
  * Upsert the policy. Returns the new policy and the changed top-level keys (empty = nothing written). 400

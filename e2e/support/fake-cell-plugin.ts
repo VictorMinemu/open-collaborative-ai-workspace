@@ -28,6 +28,10 @@ import {
   ChatOpenRefusal,
 } from "../../packages/contracts/src/agent-chats";
 import {
+  AgentChannelSettings,
+  AgentChannelSettingsResponse,
+} from "../../packages/contracts/src/agent-settings";
+import {
   AgentChannelAutomationManage,
   AgentChannelAutomationManageResponse,
   AgentChannelReminderCancel,
@@ -72,6 +76,7 @@ import { BrowserRefusal } from "../../packages/contracts/src/browser";
 import {
   AgentChannelApprovalAnswer,
   AgentChannelApprovalAnswerResponse,
+  CHAT_CONSENT_HEADER,
 } from "../../packages/contracts/src/chat-consent";
 import {
   AgentChannelConnect,
@@ -1044,6 +1049,19 @@ const TURN_TOOLS: Readonly<Record<string, TurnTool>> = {
     done: (a) => (a.status === "proposed" ? `proposed ${a.approvalId}` : `requested ${a.action}`),
     sentences: "api",
   },
+  [BUILTIN_TOOLS.settings]: {
+    path: "/settings",
+    keys: new Set(["action", "area", "changes"]),
+    turnIds: BOTH_TURN_IDS,
+    body: AgentChannelSettings,
+    answer: AgentChannelSettingsResponse,
+    log: "workspaceRequests",
+    done: (a) =>
+      a.action === "change"
+        ? `${a.status} ${a.approvalId}`
+        : `read ${a.settings.area}, ${a.settings.missing.length} missing`,
+    sentences: "api",
+  },
   [BUILTIN_TOOLS.reminderCreate]: {
     path: "/reminders",
     keys: REMINDER_CREATE_KEYS,
@@ -1752,12 +1770,12 @@ export class FakeCellPlugin {
     method: string,
     path: string,
     body?: unknown,
-    privateHeaders?: { "x-ocw-private-connection": string; "x-ocw-private-lane": string },
+    extraHeaders?: Record<string, string>,
   ): Promise<{ status: number; body: T }> {
     const res = await fetch(`${this.base}${path}`, {
       method,
       headers: {
-        ...privateHeaders,
+        ...extraHeaders,
         authorization: `Bearer ${this.opts.token}`,
         ...(body !== undefined ? { "content-type": "application/json" } : {}),
       },
@@ -3375,7 +3393,11 @@ export class FakeCellPlugin {
    * answer the contracts' schema accepts, the contracts' sentence for an in-band refusal of a known code (never the
    * API's own text), else `refused (<code>)` (the in-band code, the error envelope's code, else the HTTP status).
    */
-  private async turnToolCall(m: MentionPayload, tool: TurnTool, args: Record<string, unknown>) {
+  private async turnToolCall(m: MentionPayload, tool: TurnTool, given: Record<string, unknown>) {
+    // ADR-0150: the person's permission leaves the arguments and travels as ids in a header, as in the plugin.
+    const { allowed_by_message: allowed, ...args } = given;
+    const claim =
+      typeof allowed === "string" ? { [CHAT_CONSENT_HEADER]: `${m.eventId};${allowed};once` } : undefined;
     if (tool.log === "workspaceRequests" && Object.keys(args).some((key) => !tool.keys.has(key))) {
       return "refused (bad_args)";
     }
@@ -3384,7 +3406,7 @@ export class FakeCellPlugin {
     const ids = Object.fromEntries(tool.turnIds.map((key) => [key, turnIds[key]]));
     const body = tool.body.safeParse({ ...ids, ...own });
     if (!body.success) return "refused (bad_args)";
-    const res = await this.request<Loose | null>("POST", tool.path, body.data);
+    const res = await this.request<Loose | null>("POST", tool.path, body.data, claim);
     this[tool.log].push({
       eventId: m.eventId,
       path: tool.path,
