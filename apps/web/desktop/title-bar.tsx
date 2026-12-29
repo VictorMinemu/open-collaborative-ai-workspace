@@ -4,17 +4,20 @@ import { type MouseEvent, useEffect, useLayoutEffect, useState } from "react";
 import { LogoMark, PRODUCT_SHORT } from "@/components/brand/logo";
 import type { DesktopStatus, OcwDesktopApi } from "@/lib/desktop";
 import { cn } from "@/lib/utils";
+import { type AppUpdateApi, UpdateIndicator } from "./update-indicator";
 
 /** Matches apps/desktop/src/main/window-chrome.ts `TITLE_BAR_HEIGHT` (the native window buttons' height). */
 const HEIGHT = 32;
 
-type TitleBarApi = OcwDesktopApi & Required<Pick<OcwDesktopApi, "showAppMenu" | "setTitleBarTheme">>;
+type TitleBarApi = OcwDesktopApi & AppUpdateApi;
 
-/** The desktop bridge when this window draws its own title bar (the main window on Windows and Linux), else null. */
+/** The desktop bridge when this window draws its own title bar (the main window), else null: never in a browser. */
 export function titleBarApi(): TitleBarApi | null {
   if (typeof window === "undefined") return null;
   const api = window.ocwDesktop;
-  return api?.isDesktop && api.showAppMenu && api.setTitleBarTheme ? (api as TitleBarApi) : null;
+  return api?.isDesktop && api.appUpdate && api.onAppUpdate && api.appUpdateAction
+    ? (api as TitleBarApi)
+    : null;
 }
 
 const DOT: Record<DesktopStatus["state"], string> = {
@@ -27,7 +30,9 @@ const DOT: Record<DesktopStatus["state"], string> = {
 
 /**
  * A slim title bar in the sidebar's colour, like Discord's: the OCW menu (pairing, runtime, view) on the left, the
- * runtime's state on the right, and the native minimise / maximise / close buttons drawn by the system beyond it.
+ * app update (only when there is something to do) and the runtime's state on the right, and the native minimise /
+ * maximise / close buttons drawn by the system beyond them. macOS keeps its traffic lights on the left and its own
+ * application menu, so the bar shows the name and the app update.
  */
 export function DesktopTitleBar() {
   const [api] = useState(titleBarApi);
@@ -47,13 +52,13 @@ export function DesktopTitleBar() {
   }, [api]);
 
   useEffect(() => {
-    if (api && (resolvedTheme === "dark" || resolvedTheme === "light"))
+    if (api?.setTitleBarTheme && (resolvedTheme === "dark" || resolvedTheme === "light"))
       api.setTitleBarTheme(resolvedTheme).catch(() => undefined);
   }, [api, resolvedTheme]);
 
   // The runtime's state reaches a signed-in window only; before that the bar shows the menu alone.
   useEffect(() => {
-    if (!api) return;
+    if (!api?.showAppMenu) return;
     let live = true;
     api
       .status()
@@ -68,11 +73,27 @@ export function DesktopTitleBar() {
 
   if (!api) return null;
 
+  if (!api.showAppMenu)
+    return (
+      <header
+        data-testid="desktop-title-bar"
+        className="app-drag relative flex h-8 shrink-0 select-none items-center justify-end border-sidebar-border border-b bg-sidebar pr-2 text-sidebar-foreground"
+        // The traffic lights are at the left end, except in full screen.
+        style={{ paddingLeft: "calc(env(titlebar-area-x, 0px) + 8px)" }}
+      >
+        <span className="-translate-x-1/2 pointer-events-none absolute left-1/2 font-medium text-[12.5px] text-muted-foreground max-[560px]:hidden">
+          {PRODUCT_SHORT}
+        </span>
+        <UpdateIndicator api={api} />
+      </header>
+    );
+
+  const showAppMenu = api.showAppMenu;
   const openMenu = (event: MouseEvent<HTMLButtonElement>) => {
     const box = event.currentTarget.getBoundingClientRect();
-    api
-      .showAppMenu({ x: Math.max(0, Math.round(box.left)), y: Math.round(box.bottom + 4) })
-      .catch(() => undefined);
+    void showAppMenu({ x: Math.max(0, Math.round(box.left)), y: Math.round(box.bottom + 4) }).catch(
+      () => undefined,
+    );
   };
 
   return (
@@ -89,19 +110,20 @@ export function DesktopTitleBar() {
         aria-label="OCW menu"
         aria-haspopup="menu"
         onClick={openMenu}
-        className="app-no-drag inline-flex h-6 items-center gap-1.5 rounded-md px-1.5 outline-none transition-colors hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-ring/50"
+        className="app-no-drag inline-flex h-6 shrink-0 items-center gap-1.5 rounded-md px-1.5 outline-none transition-colors hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-ring/50"
       >
         <LogoMark className="size-4 rounded-[5px] shadow-none ring-0" />
         <span className="font-semibold text-[12.5px] text-foreground tracking-tight">{PRODUCT_SHORT}</span>
         <ChevronDown aria-hidden className="size-3 text-muted-foreground" />
       </button>
       <div className="flex-1" />
+      <UpdateIndicator api={api} />
       {status ? (
         <button
           type="button"
           onClick={openMenu}
           title={status.deviceName ? `This device: ${status.deviceName}` : undefined}
-          className="app-no-drag inline-flex h-6 max-w-[18rem] items-center gap-1.5 rounded-md px-2 text-muted-foreground text-xs outline-none transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+          className="app-no-drag inline-flex h-6 min-w-0 max-w-[18rem] items-center gap-1.5 rounded-md px-2 text-muted-foreground text-xs outline-none transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
         >
           <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", DOT[status.state])} />
           <span className="truncate">
