@@ -77,7 +77,7 @@ export const gitToplevel: GitToplevel = (dir) =>
     execFile(
       "git",
       ["-C", dir, "rev-parse", "--show-toplevel"],
-      { timeout: 5000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" } },
+      { timeout: 5000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" }, windowsHide: true },
       (err, stdout, stderr) => {
         if (err) {
           if ((err as { code?: unknown }).code === "ENOENT") return resolve(null);

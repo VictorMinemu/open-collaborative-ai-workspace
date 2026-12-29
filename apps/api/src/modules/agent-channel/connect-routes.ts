@@ -2,6 +2,7 @@ import {
   ConnectCardView,
   type ConnectErrorCode,
   ConnectorAccountAudience,
+  type ConnectorLoopback,
   ConnectSignInAnswer,
   ConnectSignInBody,
   Id,
@@ -22,6 +23,7 @@ import {
   botCredentialHeld,
   decideAccountAudience,
   discardConnectSignIn,
+  installedStart,
   prepareApiOAuthSignIn,
   releaseAtTap,
   sameServerAudience,
@@ -178,6 +180,7 @@ export async function signInFromCard(
   perms: PermissionService,
   requestId: string,
   actionHash: string,
+  loopback?: ConnectorLoopback,
 ): Promise<ConnectSignInAnswer> {
   // 1. The decision, as the caller.
   const decided = await core.db.withTenant(tenant(req), async (tx) => {
@@ -283,6 +286,7 @@ export async function signInFromCard(
             connect: { requestId: row.id, actionHash: attemptHash },
             serverAudience: consented ?? undefined,
             audience,
+            installed: installedStart(req, loopback),
           })
         : await startConnectSignIn(core, req, {
             ...(discovered ? { discovered } : {}),
@@ -293,6 +297,7 @@ export async function signInFromCard(
             audience,
             perms,
             serverAudience: consented,
+            loopback,
           });
   } catch (err) {
     if (err instanceof HttpError)
@@ -336,7 +341,7 @@ export async function signInFromCard(
     await (started.discard ? started.discard() : discardConnectSignIn(core, started.authorizeUrl));
     throw pending === "gone" ? cardNotFound() : notDecidable();
   }
-  return { authorizeUrl: started.authorizeUrl };
+  return { authorizeUrl: started.authorizeUrl, ...(started.flowId ? { flowId: started.flowId } : {}) };
 }
 
 export function registerConnectUserRoutes(app: App, core: Core, deps: { perms: PermissionService }): void {
@@ -404,7 +409,8 @@ export function registerConnectUserRoutes(app: App, core: Core, deps: { perms: P
         },
         async (req, reply): Promise<ConnectSignInAnswer> => {
           reply.header("cache-control", "no-store");
-          return signInFromCard(core, req, perms, req.params.requestId, req.body.actionHash);
+          const { actionHash, loopback } = req.body;
+          return signInFromCard(core, req, perms, req.params.requestId, actionHash, loopback);
         },
       );
     },

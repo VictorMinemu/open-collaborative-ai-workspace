@@ -285,6 +285,7 @@ function developmentControl(directory: string, path: string, sourceUrl: string) 
         timeout: 30000,
         env: compilerEnv,
         stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
       }),
     ),
   );

@@ -312,7 +312,9 @@ export function SignInCardBody({
           </Line>
         ) : (
           <Line testId="signin-state-line" icon={MonitorOff}>
-            {endedSentence(link.stopReason ?? undefined, bot.name)}
+            {link.stopReason
+              ? endedSentence(link.stopReason, bot.name)
+              : `${bot.name} asked again. Answer the newer card below.`}
           </Line>
         )}
       </div>

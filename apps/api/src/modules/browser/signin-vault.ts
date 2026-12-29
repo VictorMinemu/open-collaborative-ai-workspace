@@ -60,6 +60,13 @@ export async function writeDraft(core: Core, tx: Tx, r: Request, draft: Draft | 
   return { ...r, draftSecretId };
 }
 
+/** ADR-0172: the sign-in goes on in another request; what was typed so far is sealed again for that one. */
+export async function moveDraft(core: Core, tx: Tx, from: Request, to: Request): Promise<Request> {
+  const draft = await read(core, tx, from);
+  await writeDraft(core, tx, from, null);
+  return draft ? writeDraft(core, tx, to, draft) : to;
+}
+
 /**
  * The site refused what was typed at the current step. A password it did not take is never saved, however the sign-in ends
  * later, and a saved one is not used by itself again. What was typed at an earlier step stands: the site took it.

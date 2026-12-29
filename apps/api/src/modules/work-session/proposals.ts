@@ -433,6 +433,11 @@ export function workZoneStartKind(deps: {
       const p = await loadProposal(tx, row.resourceId);
       return !!p && (!outside || p.prompt.length <= WORK_ZONE_PROPOSAL_LIMITS.excerptChars);
     },
+    // ADR-0171: a new session starts in `default`, where commands still ask.
+    async asCalled(tx, row) {
+      const p = await loadProposal(tx, row.resourceId);
+      return p && { args: { prompt: p.prompt }, session: { id: null, unattended: p.tainted } };
+    },
 
     async card(tx, row) {
       const p = await loadProposal(tx, row.resourceId);

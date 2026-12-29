@@ -829,6 +829,14 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
   const shownWhole = (t: Pick<WorkZoneChangeText, "current" | "proposed">) =>
     [t.current, t.proposed].every((v) => v === undefined || (v.trim() !== "" && v.length <= L.cardChars));
 
+  const consentSessionOf = (s: SessionRow, change: WorkZoneChange) => ({
+    id: s.id,
+    // Running a waiting prompt next starts its text as sending one does.
+    unattended:
+      ("text" in change || change.action === "run_next") &&
+      PERMISSION_MODE_RANK[s.permissionMode] >= PERMISSION_MODE_RANK.auto,
+  });
+
   const TEXT_LABEL = (action: WorkZoneOperation, side: "current" | "proposed") =>
     action === "rename"
       ? side === "current"
@@ -850,10 +858,28 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
     // ADR-0160: a yes to a request is theirs only when they just read the whole request. A no needs nothing.
     async consentText(tx, row) {
       const stored = (await load(tx, row))?.stored;
+      // ADR-0171: the prompt this runs is on the card and not in the change. It is what they must have read.
+      if (stored?.change.action === "run_next") return { text: stored.bound.current ?? null };
       if (stored?.change.action !== "answer_approval" || stored.change.decision !== "once") return null;
       const request = await requestOf(tx, stored.change);
       // Nobody read what the text leaves out.
       return { text: request && saysAll(request) ? (stored.bound.current ?? "") : "", verbatim: true };
+    },
+    // ADR-0171: the card cuts a long order; the person's yes may still be about all of it.
+    async asCalled(tx, row) {
+      const data = await load(tx, row);
+      const found = data && (await open(tx, data.p.requestedForUserId, data.sessionId));
+      if (!data || !found) return null;
+      const { change } = data.stored;
+      const { tainted } = data.p;
+      const { current, proposed } = textOf(data.stored);
+      // Written in a turn that read outside content: with no text for the person to have read, only the review decides.
+      if (tainted && current === undefined && proposed === undefined) return null;
+      const session = consentSessionOf(found.s, change);
+      return {
+        args: tainted ? { ...change, current } : change,
+        session: { ...session, unattended: tainted || session.unattended },
+      };
     },
     async sameAction(tx, row) {
       return (await load(tx, row))?.stored ?? [row.id];
@@ -994,10 +1020,7 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
     tainted: boolean,
   ): Promise<{ approvalId: string } | Refused> {
     const { change } = stored;
-    const consentSession = {
-      id: s.id,
-      unattended: PERMISSION_MODE_RANK[s.permissionMode] >= PERMISSION_MODE_RANK.auto && "text" in change,
-    };
+    const consentSession = consentSessionOf(s, change);
     await tx.execute(
       sql`select pg_advisory_xact_lock(hashtextextended(${`work_zone:changes:${turn.agentId}:${turn.userId}`}, 0))`,
     );
