@@ -192,6 +192,8 @@ export async function startLoginSite() {
         );
       return html(page("Evil", "<h1>Evil</h1>"));
     }
+    if (host === PROVIDER_MAIL && route === "GET /onward")
+      return html(page("Onward", "", `location.href = "https://${EVIL}/file?onward";`));
     if (host === PROVIDER_MAIL && route === "GET /signed") return go(`https://${EVIL}/file`);
     if (host === PROVIDER_MAIL)
       return html(page("Inbox", `<h1>Inbox</h1><p>${jar.wide ? "Private mail of ana" : "Signed out"}</p>`));
@@ -228,10 +230,14 @@ export async function startLoginSite() {
         return html(
           page(
             "Files",
-            `<h1>Files</h1><a href="/file">Own</a> <a href="/to-cdn">Elsewhere</a> <a href="/to-mail-file">Mailed</a> <a href="/to-mail-signed">Signed</a> <a href="/to-mail-signed#x">Marked</a> <div id="hidden"></div><iframe src="https://${PROVIDER_MAIL}/" style="width:300px;height:150px"></iframe>`,
-            `document.getElementById("hidden").attachShadow({ mode: "closed" }).innerHTML = '<iframe src="https://${PROVIDER_MAIL}/" style="width:300px;height:150px"></iframe>';`,
+            `<h1>Files</h1><a href="/file">Own</a> <a href="/to-cdn">Elsewhere</a> <a href="/to-mail-file">Mailed</a> <a href="/to-mail-signed">Signed</a> <a href="/to-mail-signed#x">Marked</a> <a target="dl" href="https://${EVIL}/file?linked">Linked</a> <a target="dl" referrerpolicy="no-referrer" href="https://${EVIL}/file?bare">Bare</a> <iframe name="dl"></iframe> <div id="hidden"></div><iframe src="https://${PROVIDER_MAIL}/" style="width:300px;height:150px"></iframe>`,
+            `document.getElementById("hidden").attachShadow({ mode: "closed" }).innerHTML = '<iframe src="https://${PROVIDER_MAIL}/" style="width:300px;height:150px"></iframe>';
+const odd = document.createElementNS("http://www.w3.org/1999/xhtml", "x:iframe"); odd.src = "https://${PROVIDER_MAIL}/"; document.body.append(odd);`,
           ),
         );
+      // A page of the provider's in it sends itself on to a file kept elsewhere.
+      if (route === "GET /inside")
+        return html(page("Inside", `<h1>Inside</h1><iframe src="https://${PROVIDER_MAIL}/onward"></iframe>`));
       if (route === "GET /to-cdn") return go(`https://${EVIL}/file`);
       if (route === "GET /to-mail-file") return go(`https://${PROVIDER_MAIL}/file`);
       if (route === "GET /to-mail-signed") return go(`https://${PROVIDER_MAIL}/signed`);

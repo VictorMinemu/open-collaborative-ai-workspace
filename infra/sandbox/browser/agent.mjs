@@ -39,6 +39,8 @@ import { createWorld, replaceWorldScript } from "./world.mjs";
 
 const LIMITS = {
   fps: 8,
+  waysMax: 500,
+  wayHopsMax: 50,
   small: { width: 960, height: 600 },
   expanded: { width: 1280, height: 800 },
   jpegQuality: 55,
@@ -332,14 +334,7 @@ function attachPage(ctx) {
   });
   page.on("download", (download) => onDownload(ctx, download));
   ctx.context.on("request", (req) => {
-    if (ctx.linkedHosts.length > 0 && req.isNavigationRequest()) {
-      const from = req.redirectedFrom();
-      const at = withoutHash(req.url());
-      const way = [...((from && ctx.ways.get(withoutHash(from.url()))) ?? []), at];
-      ctx.ways.delete(at);
-      ctx.ways.set(at, way.slice(-20));
-      if (ctx.ways.size > 50) ctx.ways.delete(ctx.ways.keys().next().value);
-    }
+    if (req.isNavigationRequest()) noteWay(ctx, req);
     if (isMainNavigation(req, page)) ctx.pendingNav.add(req);
   });
   const done = (req) => ctx.pendingNav.delete(req);
@@ -480,7 +475,7 @@ async function contextOpen(input) {
     allowCrossSite: false,
     opBlocked: null,
     opDownload: null,
-    /** Final address of a navigation → the addresses it was redirected through (`fetchedAsMember`). */
+    /** Address of a navigation → what of the identity provider was on its way (`noteWay`, `fetchedAsMember`). */
     ways: new Map(),
     navCount: 0,
     pendingNav: new Set(),
@@ -951,7 +946,9 @@ async function maskRects(ctx) {
     const { root } = await ctx.cdp.send("DOM.getDocument", { depth: -1, pierce: true });
     const todo = [root];
     for (let n = todo.pop(); n; n = todo.pop()) {
-      if (/^(iframe|frame|fencedframe|embed|object)$/i.test(n.nodeName)) ids.add(n.backendNodeId);
+      // By what it holds as well as by its name: `x:iframe` is a frame too.
+      if (n.contentDocument || /^(iframe|frame|fencedframe|embed|object)$/i.test(n.localName || n.nodeName))
+        ids.add(n.backendNodeId);
       else todo.push(...(n.children ?? []), ...(n.shadowRoots ?? []));
     }
   }
@@ -1187,6 +1184,8 @@ async function contextLock(input) {
   return serialize(ctx, async () => {
     ctx.siteLock = lock;
     ctx.siteLockSubdomains = subdomains;
+    // What was noted looked at the hosts linked until now.
+    ctx.ways.clear();
     ctx.linkedHosts = linkedHosts;
     ctx.approvedHost = null;
     ctx.signInHost = lock;
@@ -1356,21 +1355,69 @@ async function contextDownload(input) {
 
 // ---------------------------------------------------------------- download capture
 
+const insideSite = (ctx, url) => hostInSite(ctx.siteLock, ctx.siteLockSubdomains, hostOf(url));
+
+/** Whether `url` could be sent a cookie of a linked host: they share the end of their names. */
+const nearProvider = (ctx, url) => {
+  const end = (host) => host.replace(/:\d+$/, "").split(".").slice(-2).join(".");
+  return ctx.linkedHosts.some((h) => end(h) === end(hostOf(url) ?? ""));
+};
+
 /**
- * ADR-0152: a file from outside the site that was fetched, on its way there, with the member's identity provider state:
- * theirs, never the bot's. A provider the site only passed through before it answered itself is the usual silent renewal.
+ * ADR-0152: keeps, for every address outside the site a navigation asked for, what `fetchedAsMember` must look at: who
+ * asked (the referrer; without one, any page of another service that is open), and the redirects since the site last
+ * answered. Two ways to one address are kept together, and only an address with nothing to look at is ever forgotten:
+ * one that is not here is refused.
+ */
+function noteWay(ctx, req) {
+  if (ctx.linkedHosts.length === 0 || insideSite(ctx, req.url())) return;
+  const chain = [];
+  let first = req;
+  for (let r = req; r; r = r.redirectedFrom()) {
+    chain.unshift(withoutHash(r.url()));
+    first = r;
+  }
+  const { referer } = first.headers();
+  const asked = referer
+    ? [referer]
+    : ctx.context
+        .pages()
+        .flatMap((p) => p.frames().map((f) => f.url()))
+        .filter((u) => !/^(about|chrome-error):|^$/.test(u) && !insideSite(ctx, u));
+  const way = [...asked, ...chain];
+  const at = withoutHash(req.url());
+  const hops = ctx.ways.get(at) ?? new Set();
+  for (const hop of way.slice(way.findLastIndex((u) => insideSite(ctx, u)) + 1))
+    if (!hostOf(hop) || nearProvider(ctx, hop)) hops.add(hop);
+  // Too many to keep: a hop that is never the bot's stands for them.
+  if (hops.size > LIMITS.wayHopsMax) {
+    hops.clear();
+    hops.add("unknown:");
+  }
+  ctx.ways.delete(at);
+  if (ctx.ways.size >= LIMITS.waysMax) {
+    const spare = [...ctx.ways].find(([, h]) => h.size === 0)?.[0];
+    if (spare === undefined) return;
+    ctx.ways.delete(spare);
+  }
+  ctx.ways.set(at, hops);
+}
+
+/**
+ * ADR-0152: a file from outside the site that was fetched, on its way there, with the member's identity provider state,
+ * or that a page of that provider asked for: theirs, never the bot's. A provider the site only passed through before it
+ * answered itself is the usual silent renewal.
  */
 async function fetchedAsMember(ctx, url) {
   if (ctx.linkedHosts.length === 0) return false;
-  const inside = (u) => hostInSite(ctx.siteLock, ctx.siteLockSubdomains, hostOf(u));
   // Text the page made itself, unless another service's frame on it may have.
   if (url.startsWith("data:"))
-    return ctx.page.frames().some((f) => !/^about:|^$/.test(f.url()) && !inside(f.url()));
-  if (inside(url)) return false;
+    return ctx.page.frames().some((f) => !/^about:|^$/.test(f.url()) && !insideSite(ctx, f.url()));
+  if (insideSite(ctx, url)) return false;
   const way = ctx.ways.get(withoutHash(url));
   // Where it came from is not known: not the bot's.
   if (!way) return true;
-  for (const hop of way.slice(way.findLastIndex(inside) + 1)) {
+  for (const hop of way) {
     if (!/^https?:/.test(hop)) return true;
     if (hostOf(hop) === ctx.approvedHost) continue;
     const sent = await ctx.context.cookies(hop);

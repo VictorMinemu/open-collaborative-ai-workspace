@@ -420,11 +420,23 @@ describe("sign-in forms", { concurrency: 6 }, () => {
         await get("Mailed"),
         await get("Signed"),
         await get("Marked"),
+        await get("Linked"),
+        await get("Bare"),
       ],
-      ["file.csv", "file.csv", null, null, null],
+      ["file.csv", "file.csv", null, null, null, "file.csv", null],
     );
-    // An embedded page of the provider's is masked, one in a closed shadow root too.
-    assert.ok((await agent.ok("contextScreenshot", { contextId: c })).masked >= 2);
+    // An embedded page of the provider's is masked, one in a closed shadow root or with an odd tag name too.
+    assert.ok((await agent.ok("contextScreenshot", { contextId: c })).masked >= 3);
+    // Nor a file one of those embedded pages sends itself to.
+    const heard = agent.events.length;
+    await agent.ok("contextNavigate", { contextId: c, url: `https://${APP}/inside` });
+    const files = () =>
+      agent.events.slice(heard).filter((e) => e.contextId === c && /^download/.test(e.event));
+    for (let i = 0; i < 40 && files().length === 0; i += 1) await new Promise((r) => setTimeout(r, 100));
+    assert.deepEqual(
+      files().map((e) => e.event),
+      ["downloadRefused"],
+    );
     // The person approved another host: a page that sends the bot on to the provider opens nothing.
     const other = { contextId: c, allowCrossSite: true, crossSiteHost: EVIL };
     const sent = await agent.ok("contextNavigate", { ...other, url: `https://${EVIL}/to-provider` });
