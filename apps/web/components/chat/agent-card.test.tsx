@@ -1,8 +1,15 @@
-import type { AgentCard, AgentCardApprovalLink, AgentCardResearch, AgentCardTaskLink } from "@ocw/contracts";
+import type {
+  AgentCard,
+  AgentCardApprovalLink,
+  AgentCardResearch,
+  AgentCardTaskLink,
+  ApprovalDetail,
+} from "@ocw/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { ApiRequestError } from "@/lib/api";
+import { approvalKeys } from "@/lib/approval-queries";
 import { cardKeys, hasViewerCopy, keepViewerView, PER_VIEWER_CARD_KINDS } from "@/lib/card-queries";
 import { AgentCardView, cardExpiresIn, ToolFieldList } from "./agent-card";
 import { MailFields } from "./private-mail";
@@ -53,9 +60,12 @@ function render(
     authorName?: string;
     author?: { id: string; name: string };
     reportLinkFor?: (id: string) => string;
+    /** The approval's review, as the card has read it. */
+    review?: ApprovalDetail;
   } = {},
 ): string {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  if (viewer.review) qc.setQueryData(approvalKeys.detail(viewer.review.id), viewer.review);
   // The signed-in person, as the app shell caches it (`useMe`).
   if (viewer.me) {
     qc.setQueryData(["me"], {
@@ -721,6 +731,66 @@ describe("AgentCardView: a linked tool.call card, exact view (07.5-14, D-02, UI-
     expect(textOf(html, "agent-card-timer")).toBe("Runs once · Expires in 24 h");
     expect(html).toMatch(/<a[^>]*data-testid="agent-card-open"[^>]*class="[^"]*bg-primary/);
     expect(html).not.toContain("agent-card-approve");
+  });
+});
+
+describe("AgentCardView: an order for a session that the card cuts (ADR-0171)", () => {
+  const order = "Check each invoice and write down what you find. ".repeat(20).trim();
+  const change = (over: Partial<AgentCard> = {}, link: Partial<AgentCardApprovalLink> = {}) =>
+    memoryCard(
+      {
+        title: "Send a prompt to “Answers · Claude Code”",
+        fields: [{ label: "Project", value: "Answers · Server-1" }],
+        // The server posts no Approve action: the card alone does not show the order.
+        actions: [{ kind: "open", label: "Review", target: `/approvals/${APPROVAL_ID}` }],
+        ...over,
+      },
+      { kind: "work_zone.change", display: "summary", warnings: [], ...link },
+    );
+  const review = (over: Record<string, unknown> = {}) =>
+    ({
+      id: APPROVAL_ID,
+      kind: "work_zone.change",
+      status: "pending",
+      actionHash: "b".repeat(64),
+      viewerCan: ["decide"],
+      view: { type: "fields", title: "x", fields: [], sessionChange: { action: "prompt", proposed: order } },
+      ...over,
+    }) as unknown as ApprovalDetail;
+  const CUT = "Open the review to read the whole text.";
+
+  it("its owner reads the whole order on the card and approves there", () => {
+    const html = render(change(), CUT, { me: ME, review: review() });
+    expect(html).toContain(order);
+    expect(html).toContain('data-testid="agent-card-approve"');
+    expect(buttons(html)).toEqual(expect.arrayContaining(["Approve", "Deny"]));
+    // The line that sends them away is only for a screen reader's description of the stored card.
+    expect(html).not.toContain('data-testid="agent-card-preview"');
+  });
+
+  it("offers no Approve until it is read: the server would refuse it", () => {
+    for (const shown of [undefined, review({ actionHash: "c".repeat(64) })]) {
+      const html = render(change(), CUT, { me: ME, ...(shown ? { review: shown } : {}) });
+      expect(html).not.toContain('data-testid="agent-card-approve"');
+      expect(html).toContain("Review and approve");
+      expect(buttons(html)).toContain("Deny");
+    }
+  });
+
+  it("after outside content it is decided on the review", () => {
+    const html = render(change({ notices: [{ tone: "warning", text: "Outside content" }] }), CUT, {
+      me: ME,
+      review: review(),
+    });
+    expect(html).not.toContain(order);
+    expect(html).not.toContain('data-testid="agent-card-approve"');
+    expect(html).toContain("Review and approve");
+  });
+
+  it("a short one keeps its Approve", () => {
+    const html = render(change({}, { display: "exact" }), "", { me: ME });
+    expect(html).toContain('data-testid="agent-card-approve"');
+    expect(html).not.toContain("Review and approve");
   });
 });
 

@@ -1475,6 +1475,7 @@ export class CodexRuntime implements AgentRuntime {
           cwd,
           env,
           stdio: ["pipe", "pipe", "pipe"],
+          windowsHide: true,
         });
     // A spawn that fails (ENOENT, EACCES) emits `error` asynchronously; unheard, it would crash the whole daemon. It
     // ends the process's output instead, so the JSON-RPC peer closes and the start or wake fails as unavailable.

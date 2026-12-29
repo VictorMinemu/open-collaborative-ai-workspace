@@ -273,6 +273,11 @@ export async function startSession(opts: SessionOptions) {
       await emitPersonal(frames);
     });
   });
+  // The release only logs a failed archive download, so without this the member waits for chats that never come.
+  opts.network.onArchiveFailure(() => {
+    if (!stopped)
+      queue(() => emitPersonal([{ kind: "history_done", chats: 0, messages: 0, unavailable: true }]));
+  });
   async function publish(items: DirectText[]) {
     // Negative controls take precedence across all fragments of the same provider event.
     const negative = (text: string) => {

@@ -19,7 +19,8 @@
 // Test controls (no token): POST /__control/down | /__control/up | /__control/reset | /__control/emit (an event body),
 // GET /__control/stats; browser: POST /__control/browser/leak (the next snapshot carries OCW-SENTINEL-PW-5521 on a
 // redacted node, to prove the API's second pass), /__control/browser/signed-in {contextId} (the context's site is
-// signed in), /__control/browser/pre-cookie {contextId, name?, value?} (07.8-28: the site sets a cookie that is no sign-in,
+// signed in), /__control/browser/at {contextId, host, signedIn?} (ADR-0172: where the page is now),
+// /__control/browser/pre-cookie {contextId, name?, value?, host?} (07.8-28: the site sets a cookie that is no sign-in,
 // e.g. a consent or CSRF cookie, carried by every export), /__control/browser/fail-lock (07.8-28: the next contextLock
 // answers 500 internal), /__control/browser/site-data {text} (07.8-28: every signed-in page shows that text to the
 // bot), /__control/browser/event {target, contextId, event: crashed|closed|focus_sensitive|download}
@@ -793,6 +794,8 @@ export function createFakeSandboxd(opts = {}) {
   function go(ctx, host, allowCrossSite) {
     if (ctx.siteLock && !inSite(ctx.siteLock, ctx.siteLockSubdomains, host) && allowCrossSite !== true)
       return { host };
+    // Past the lock only with the person's approval of that host.
+    if (ctx.siteLock && allowCrossSite === true) ctx.sentTo = host;
     ctx.host = host;
     ctx.navigations += 1;
     browserEvent(ctx, "navigated", { host });
@@ -817,20 +820,29 @@ export function createFakeSandboxd(opts = {}) {
     const host = ctx.siteLock ?? ctx.host;
     const pre =
       host && ctx.preCookies
-        ? ctx.preCookies.map((c) => ({ ...c, domain: host.split(":")[0], path: "/", expires: -1 }))
+        ? ctx.preCookies.map(({ host: of, ...c }) => ({
+            ...c,
+            domain: (of ?? host).split(":")[0],
+            path: "/",
+            expires: -1,
+          }))
         : [];
     const cookies = [
       ...pre,
       ...(ctx.signedIn && host
         ? [
-            {
-              name: "fake_session",
-              value: ctx.cookieValue ?? "fake-signed-in",
-              domain: host.split(":")[0],
-              path: "/",
-              expires: ctx.cookieExpires ?? -1,
-            },
-          ]
+            host,
+            // Past the lock (an approved visit), the page's own host has its cookies as well.
+            ...(ctx.siteLock && ctx.host && !inSite(ctx.siteLock, ctx.siteLockSubdomains, ctx.host)
+              ? [ctx.host]
+              : []),
+          ].map((h) => ({
+            name: "fake_session",
+            value: ctx.cookieValue ?? "fake-signed-in",
+            domain: h.split(":")[0],
+            path: "/",
+            expires: ctx.cookieExpires ?? -1,
+          }))
         : []),
     ];
     return JSON.stringify({ cookies, origins: [] });
@@ -1618,6 +1630,7 @@ export function createFakeSandboxd(opts = {}) {
           ctx.siteLock &&
           ctx.siteLock !== lock &&
           !ctx.signingIn &&
+          !(ctx.typedAway && ctx.sentTo && inSite(lock, subdomains, ctx.sentTo)) &&
           !inSite(lock, subdomains, ctx.siteLock)
         )
           throw invalid("siteLock");
@@ -1626,6 +1639,8 @@ export function createFakeSandboxd(opts = {}) {
         ctx.siteLockSubdomains = subdomains;
         ctx.linkedHosts = body.linkedHosts ?? [];
         ctx.signingIn = false;
+        ctx.sentTo = null;
+        ctx.typedAway = false;
         ctx.memberId = body.memberId;
         return { locked: true };
       }
@@ -1708,6 +1723,8 @@ export function createFakeSandboxd(opts = {}) {
         for (const ev of list) {
           const type = isObject(ev) && typeof ev.type === "string" ? ev.type.slice(0, 32) : "unknown";
           ctx.inputs[type] = (ctx.inputs[type] ?? 0) + 1;
+          // ADR-0172: the person typed past the lock while a sign-in waited.
+          if (ctx.holdReason === "signin" && ["key", "text"].includes(type)) ctx.typedAway = true;
         }
         return { accepted: list.length };
       }
@@ -1820,6 +1837,15 @@ export function createFakeSandboxd(opts = {}) {
         if (typeof body.expires === "number") ctx.cookieExpires = body.expires;
         return send(res, 200, { ok: true });
       }
+      case "POST /__control/browser/at": {
+        // {contextId, host, signedIn?}: the page is there now, and that site knows the person or not.
+        const body = await readJson(req);
+        const ctx = contexts.get(body?.contextId);
+        if (!ctx || !hostOfUrl(`https://${body.host}/`)) return send(res, 404, { error: "no such context" });
+        ctx.host = body.host;
+        if (typeof body.signedIn === "boolean") ctx.signedIn = body.signedIn;
+        return send(res, 200, { ok: true });
+      }
       case "POST /__control/browser/flow": {
         // ADR-0152: the sign-in a host shows: `steps` of `{ kind, accept, options, hint, number, confirm, error,
         // silent, says, host }`: `error` a refusal's words (`silent`: none), `says` a dead end's own.
@@ -1854,6 +1880,7 @@ export function createFakeSandboxd(opts = {}) {
           {
             name: typeof body.name === "string" ? body.name : "consent",
             value: typeof body.value === "string" ? body.value : "accepted",
+            ...(typeof body.host === "string" ? { host: body.host } : {}),
           },
         ];
         return send(res, 200, { ok: true });

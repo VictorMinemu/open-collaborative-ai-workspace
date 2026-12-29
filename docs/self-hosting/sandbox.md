@@ -162,7 +162,7 @@ in**: they take control of the page in the live view, sign in themselves and **H
 
 - **How many at once** depends on the server's memory: count 2 GB for each browser and 1 GB for each shell in use at the
   same moment, then set *Limits* to what fits. Idle ones stop on their own.
-- **Networks:** each bot has its own. When Docker's address pools are used up (about 30 networks), sandboxd takes
+- **Networks:** each bot has its own, and the egress proxy has one. When Docker's address pools are used up (about 30 networks), sandboxd takes
   subnets from `198.18.0.0/15` by itself; nothing to configure.
 - **Disk** is a soft quota: sandboxd measures before writes and every minute and stops a sandbox that goes over. For a
   hard limit, use XFS project quotas (infra/sandbox/README.md). The packages volume has no quota of its own.

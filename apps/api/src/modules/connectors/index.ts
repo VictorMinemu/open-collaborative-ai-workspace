@@ -207,7 +207,7 @@ export {
 export { type AdvancedInboxSource, createAdvancedInbox } from "./advanced/inbox";
 export { createAdvancedJobs } from "./advanced/jobs";
 export { ensureAdvancedRequest } from "./advanced/requests";
-export { startAdvancedSignIn } from "./advanced/signin-routes";
+export { installedStart, startAdvancedSignIn } from "./advanced/signin-routes";
 export { advancedWayIn, attachAdvancedWaiter, releaseAtTap } from "./advanced/way-in";
 export * from "./api-drafts";
 export * from "./api-edit";

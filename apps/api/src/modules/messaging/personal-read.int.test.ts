@@ -265,7 +265,7 @@ describe("personal chats, messages and search for the owner", () => {
     expect(read.messages[2]).toMatchObject({ fromMe: true, sender: null, edited: true, text: "Second" });
     expect(read.messages[1]).toMatchObject({ sender: null, text: "Third" });
     expect(read.messages[0]).toMatchObject({ kind: "photo", text: "", sender: "Luis" });
-    expect(JSON.stringify(read)).not.toMatch(/Gone|Old|600/u);
+    expect(JSON.stringify(read)).not.toMatch(/Gone|Old|\+34|600 11/u);
 
     const page = await as(owner, (tx) => readMessages(tx, { linkId: link, chatRef: chats.team, limit: 2 }));
     expect(page).toMatchObject({ ok: true, more: true });
