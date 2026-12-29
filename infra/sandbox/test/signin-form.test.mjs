@@ -288,6 +288,8 @@ describe("sign-in forms", { concurrency: 6 }, () => {
       Código: "typed",
       "Boarding pass": "typed",
       Then: no,
+      "Repeat it": no,
+      "Wi-Fi": no,
       "Email two": "typed",
     });
     const pick = async (name, option) => {
@@ -296,6 +298,25 @@ describe("sign-in forms", { concurrency: 6 }, () => {
     };
     assert.equal(await pick("Third", "b"), no);
     assert.equal(await pick("Size", "large"), undefined);
+    const act = async (args) => (await agent.call("contextAct", { contextId: c, ...args })).error?.code;
+    const third = nodes.find((n) => n.role === "combobox" && n.name === "Third").ref;
+    assert.equal(await act({ action: "press", ref: third, key: "ArrowDown" }), no);
+    const picks = nodes.filter((n) => n.role === "option" && n.name === "c");
+    assert.ok(picks.length > 0 && picks.every((n) => n.secret === true));
+    for (const n of picks) assert.notEqual(await act({ action: "click", ref: n.ref }), undefined);
+    assert.ok((await Promise.all([act({ action: "click", ref: picks.at(-1).ref })])).includes(no));
+    // Shown, it is still the password.
+    await agent.ok("contextAct", {
+      contextId: c,
+      action: "click",
+      ref: nodes.find((n) => n.role === "button" && n.name === "Show it").ref,
+    });
+    const wifi = nodes.find((n) => n.role === "textbox" && n.name === "Wi-Fi").ref;
+    assert.equal(await act({ action: "type", ref: wifi, text: "x" }), no);
+    // What takes text without a text role says so.
+    const editor = nodes.find((n) => n.name === "Editor");
+    assert.ok(/^textbox$/.test(editor.role) || editor.editable === true);
+    assert.equal(await act({ action: "type", ref: editor.ref, text: "hi" }), undefined);
     // Two keys at once would write past the field that was checked.
     const email = nodes.find((n) => n.role === "textbox" && n.name === "Email two").ref;
     for (const key of ["Tab+h+u+n", "h+u", "Shift+Tab+h", "Control+a+b", "hunter2"])

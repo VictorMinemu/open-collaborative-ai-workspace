@@ -171,6 +171,13 @@ async function readFieldState(ctx) {
       ids.forEach((id, i) => {
         if (own.result?.value?.[i]) secrets.add(id);
       });
+      const { result: options } = await cdp.send("Runtime.callFunctionOn", {
+        objectId: fields.result.objectId,
+        functionDeclaration:
+          "function () { return Array.from(this).filter((el) => el.localName === 'select' && __ocwSignIn.secret(el)).flatMap((el) => Array.from(el.options).slice(0, 100)); }",
+        objectGroup: group,
+      });
+      if (options?.objectId) for (const id of await backendIds(cdp, options.objectId)) secrets.add(id);
     }
     const marked = await cdp.send("Runtime.evaluate", {
       contextId,
@@ -601,6 +608,8 @@ function refusedByProxy(response) {
   return (status === 403 || status === 502) && typeof response.headers()["x-ocw-egress"] === "string";
 }
 
+const TEXT_ROLES = /^(textbox|searchbox|combobox|spinbutton)$/i;
+
 /** The only view of a page the caller ever gets (redact.mjs over the accessibility tree). */
 async function redactedSnapshot(ctx) {
   const read = await readOpenPage(ctx, async () => {
@@ -612,8 +621,7 @@ async function redactedSnapshot(ctx) {
   // What the page keeps in a closed shadow root is in no list of its fields: asked one by one.
   for (const n of nodes) {
     const id = n.backendDOMNodeId;
-    if (!id || facts.has(id) || !/^(textbox|searchbox|combobox|spinbutton)$/i.test(n.role?.value ?? ""))
-      continue;
+    if (!id || facts.has(id) || !TEXT_ROLES.test(n.role?.value ?? "")) continue;
     const secret = await callOnElement(ctx, id, "function () { return __ocwSignIn.secret(this); }").catch(
       () => true,
     );
@@ -622,7 +630,12 @@ async function redactedSnapshot(ctx) {
   // ADR-0152: which fields only the person's card fills, so that the platform refuses to type there.
   const named = (snap) => ({
     ...snap,
-    nodes: snap.nodes.map((n) => (secrets.has(backendIdFromRef(n.ref)) ? { ...n, secret: true } : n)),
+    nodes: snap.nodes.map((n) => {
+      const id = backendIdFromRef(n.ref);
+      const editable =
+        !TEXT_ROLES.test(n.role) && /^(contenteditable|textarea)$/.test(facts.get(id)?.type ?? "");
+      return { ...n, ...(secrets.has(id) ? { secret: true } : {}), ...(editable ? { editable } : {}) };
+    }),
   });
   if (ctx.typed.size === 0) return named(serializeSnapshot(nodes, marks, facts));
   // ADR-0152: a page that repeats a password or a code it was given never shows it to the bot. On the raw names and
@@ -926,9 +939,8 @@ async function perform(ctx, action, backendNodeId, input, still) {
   } else fail("invalid_request", "unknown action");
 }
 
-/** Keys that write nothing. */
-const MOVES =
-  /^(Enter|Tab|Shift\+Tab|Escape|Backspace|Delete|Home|End|Page(Up|Down)|Arrow(Up|Down|Left|Right))$/;
+/** Keys that write nothing in any field: an arrow changes a list or a number. */
+const MOVES = /^(Enter|Tab|Shift\+Tab|Escape|Backspace|Delete)$/;
 const writes = (action, input) =>
   action === "type" || action === "select" || (action === "press" && !MOVES.test(String(input.key ?? "")));
 /** One key, with modifiers before it (contracts `BROWSER_KEY_RE`): two would write past the field that was checked. */
@@ -942,10 +954,17 @@ const SECRET_FIELD = "a password or a code is the person's to give";
  * whoever told it one.
  */
 async function notSecret(ctx, action, backendNodeId, input) {
-  if (backendNodeId === null || !writes(action, input)) return;
+  const picks = action === "click";
+  if (backendNodeId === null || !(picks || writes(action, input))) return;
   const contextId = await worldContextId(ctx);
   await ctx.cdp.send("Runtime.evaluate", { contextId, expression: `(${installSignInWorld})()` });
-  const secret = await callOnElement(ctx, backendNodeId, "function () { return __ocwSignIn.secret(this); }");
+  const secret = await callOnElement(
+    ctx,
+    backendNodeId,
+    picks
+      ? "function () { return __ocwSignIn.secretPick(this); }"
+      : "function () { return __ocwSignIn.secret(this); }",
+  );
   if (secret !== false) fail("secret_field", SECRET_FIELD);
 }
 

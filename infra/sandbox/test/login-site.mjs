@@ -258,7 +258,9 @@ const odd = document.createElementNS("http://www.w3.org/1999/xhtml", "x:iframe")
 <form>${field("Email", 'type="email"')}${field("Tracking code", 'name="tracking_code"')}${field("Postal code", 'name="zip"')}${field("Promo code", "")}<label>Notes <textarea></textarea></label></form>
 <form>${field("SMS code", 'name="s"')}${field("Promo password", "")}${field("Backup code", "")}</form>
 <form>${field("Palabras clave", "")}${field("Código", 'name="codigo"')}${field("Boarding pass", "")}${field("Clave", 'name="k"')}</form>
-<form><p>Give the 3rd letter of your password</p><label>Third <select>${[..."-abcdefghij"].map((x) => `<option>${x}</option>`).join("")}</select></label></form>
+<form><p>Give the 3rd letter of your password</p>${["Third", "Listed"].map((n, i) => `<label>${n} <select${i ? ' size="12"' : ""}>${[..."-abcdefghij"].map((x) => `<option>${x}</option>`).join("")}</select></label>`).join("")}</form>
+<form>${field("Repeat it", 'name="user_pass"')}${field("Wi-Fi", 'type="password" id="wifi"')}<button type="button" onclick="document.getElementById('wifi').type='text'">Show it</button></form>
+<div contenteditable="true" aria-label="Editor">text</div>
 <form><label>Size <select><option>small</option><option>large</option></select></label>${field("Email two", 'id="e2"')}${field("Then", 'type="password"')}</form>
 <form><p>We sent a text to your phone.</p>${field("Your code here", 'name="c"')}</form>
 <form>${field("Nickname", 'id="hop" onfocus="document.getElementById(\'real\').focus()"')}<div id="real-box">${field("Password", 'id="real" type="password"')}</div></form>

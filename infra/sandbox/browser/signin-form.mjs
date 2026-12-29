@@ -253,10 +253,9 @@ export function installSignInWorld() {
    */
   const SECRET_CODE =
     /one.?time|\botp\b|\bmfa\b|\b2fa\b|\btotp\b|verification code|(security|access|auth(entication|enticator)?|login|sign.?in|sms|text|phone|mobile|e-?mail|app|backup|recovery|\d.?digit) code|\bpasscode\b|c[oó]digo (de |por |del )?(verificaci[oó]n|seguridad|acceso|un solo uso|sms|correo|m[oó]vil|tel[eé]fono|respaldo|recuperaci[oó]n)/i;
-  /** A field that shows what is typed is a password only by a whole name: not "Palabras clave" nor "Boarding pass". */
-  const PLAIN_PASSWORD =
-    /pass ?(word|phrase)|passwd|\bpwd\b|contrase|\bclave (de acceso|secreta|personal)\b|passwort|kennwort|mot de passe|\bsenha\b/i;
-  const JUST_PASSWORD = /^((enter|introduce|escribe) )?((the|your|el|la|tu|su) )?(pass|clave)\W*$/i;
+  /** Words that hold "pass" or "clave" and are no password. */
+  const NOT_PASSWORD =
+    /palabras? clave|clave (de )?(producto|art[ií]culo|pa[ií]s|p[uú]blica|sat)|(boarding|day|season|travel|bus|train|ski|parking|event|month(ly)?|week(ly)?) pass|pass (rate|type|number)/gi;
   const JUST_PIN = /^((enter|introduce|escribe) )?((the|your|el|tu) )?(\d.?(digit|d[ií]gitos) )?pin\W*$/i;
   /** One character of something the person knows ("the 3rd letter of your password"). */
   const oneCharacter = (el) =>
@@ -266,11 +265,13 @@ export function installSignInWorld() {
   /** Codes a page asks for that sign nobody in. */
   const OTHER_CODE =
     /track|seguimiento|order|pedido|product|sku|booking|reserva|flight|vuelo|colou?r|source|qr|bar.?code|error|status/i;
+  /** Password fields seen here: "show password" turns one into a plain field. */
+  const known = new WeakSet();
   const secret = (el) => {
     if (!el?.isConnected || !(/^(input|textarea|select)$/.test(el.localName) || el.isContentEditable))
       return false;
-    if (el.type === "password" || /current-password|new-password|one-time-code/.test(autocomplete(el)))
-      return true;
+    if (el.type === "password") known.add(el);
+    if (known.has(el) || /current-password|new-password|one-time-code/.test(autocomplete(el))) return true;
     const masked = styleOf(el).webkitTextSecurity;
     if (masked && masked !== "none") return true;
     if (el.localName === "input" && !TEXT_TYPES.has((el.getAttribute("type") ?? "").toLowerCase()))
@@ -283,8 +284,8 @@ export function installSignInWorld() {
     if (oneCharacter(el) && /\bpin\b|memorable/i.test(around)) return true;
     if (oneCharacter(el) && PASSWORD.test(around)) return true;
     if (el.localName === "select") return false;
-    const names = [labelOf(el), el.getAttribute("name"), el.id].map((s) => (s ?? "").trim());
-    if (PLAIN_PASSWORD.test(words) || names.some((s) => JUST_PASSWORD.test(s) || JUST_PIN.test(s)))
+    if (PASSWORD.test(words.replace(NOT_PASSWORD, " "))) return true;
+    if ([labelOf(el), el.getAttribute("name"), el.id].some((s) => JUST_PIN.test((s ?? "").trim())))
       return true;
     if (NOT_CODE.test(words)) return false;
     if (SECRET_CODE.test(words)) return true;
@@ -816,8 +817,15 @@ export function installSignInWorld() {
     return el.getRootNode().activeElement === el;
   };
 
+  /** A click that picks from such a list: an option of it, or the open list itself. */
+  const secretPick = (el) => {
+    const list = el?.closest?.("select");
+    return !!list && (el !== list || list.multiple || list.size > 1) && secret(list);
+  };
+
   globalThis.__ocwSignIn = {
     secret,
+    secretPick,
     read,
     fill,
     choose,

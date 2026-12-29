@@ -536,6 +536,8 @@ export const SnapshotNode = z
     redacted: z.boolean(),
     /** Asks for a password or a code: only the person's sign-in card fills it (ADR-0152). */
     secret: z.literal(true).optional(),
+    /** Takes text although its role does not say so (contenteditable). */
+    editable: z.literal(true).optional(),
     depth: z.number().int().min(0).max(256),
   })
   .refine((n) => !n.redacted || n.value === REDACTED_VALUE, {
@@ -679,9 +681,8 @@ export type SandboxdActAction = z.infer<typeof SandboxdActAction>;
  */
 export const BROWSER_KEY_RE =
   /^(?:(?:Control|ControlOrMeta|Alt|Meta|Shift)\+){0,4}(?:[A-Za-z0-9]|Enter|Tab|Escape|Backspace|Delete|Insert|Space|Home|End|PageUp|PageDown|Arrow(?:Up|Down|Left|Right)|F(?:[1-9]|1[0-2]))$/;
-/** Keys that write nothing. */
-export const BROWSER_MOVING_KEY_RE =
-  /^(?:Enter|Tab|Shift\+Tab|Escape|Backspace|Delete|Home|End|Page(?:Up|Down)|Arrow(?:Up|Down|Left|Right))$/;
+/** Keys that write nothing in any field (an arrow changes a list or a number). */
+export const BROWSER_MOVING_KEY_RE = /^(?:Enter|Tab|Shift\+Tab|Escape|Backspace|Delete)$/;
 
 /** One action on a snapshot ref. Typed text is never logged or audited. */
 export const SandboxdContextAct = z

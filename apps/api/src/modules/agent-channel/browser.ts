@@ -158,9 +158,9 @@ const ENSURE_TIMEOUT_MS = BROWSER_TIMEOUTS_MS.apiOpen;
 const OP_TIMEOUT_MS = BROWSER_TIMEOUTS_MS.apiOp;
 const DEFAULT_WAIT_MS = 30_000;
 const SNAPSHOT_TEXT_MAX = 32_000;
-/** Roles that take no text: refused before the decision, so that what the bot meant to type is on no card (ADR-0152). */
-const NO_TEXT_ROLES =
-  /^(StaticText|LabelText|InlineTextBox|button|link|heading|image|img|paragraph|checkbox|radio|switch|tab|menuitem|option|listitem)$/i;
+/** Only these take text (or a node marked `editable`): checked before the decision, so that what the bot meant to type
+ * anywhere else is on no card (ADR-0152). */
+const TEXT_ROLES = /^(textbox|searchbox|combobox|spinbutton)$/i;
 
 /** Codes only the browser has (the shared ones read as the sandbox's). */
 const BROWSER_MESSAGES: Partial<Record<ConfinedCallRefusal, string>> = {
@@ -234,6 +234,7 @@ const LooseNode = z.object({
   value: z.string().max(2000).nullable(),
   redacted: z.boolean(),
   secret: z.literal(true).optional(),
+  editable: z.literal(true).optional(),
   depth: z.number().int().min(0).max(256),
 });
 /** sandboxd's snapshot WITHOUT the contract's redaction refinement: the API decides a leaked value itself. */
@@ -1354,12 +1355,18 @@ export function registerBrowserRoutes(scope: App, core: Core, rootDeps: BrowserD
     // The element the action names, read from a fresh snapshot (only for an available call on an open context).
     let element: { role: string; name: string } | null = null;
     let pageHost: string | null = context0?.host ?? null;
+    // Only what this action uses: a text sent with a click would reach the card unchecked.
+    const said = {
+      ...(body.action === "type" && body.text !== undefined ? { text: body.text } : {}),
+      ...(body.action === "press" && body.key !== undefined ? { key: body.key } : {}),
+      ...(body.action === "select" && body.option !== undefined ? { option: body.option } : {}),
+    };
     const actInput = (host: string | null) => ({
       host,
       action: body.action,
       elementName: element?.name ?? null,
-      key: body.key ?? null,
-      option: body.option ?? null,
+      key: said.key ?? null,
+      option: said.option ?? null,
     });
     const pressesText = body.action === "press" && !BROWSER_MOVING_KEY_RE.test(body.key ?? "");
     if (b.available && context0 && (body.ref !== undefined || pressesText)) {
@@ -1385,10 +1392,11 @@ export function registerBrowserRoutes(scope: App, core: Core, rootDeps: BrowserD
       if (!node && body.ref !== undefined)
         await refuseEarly(core, b, ACT, "element_gone", actInput(pageHost));
       // ADR-0152: before the decision, so that what the bot wanted to type is on no card and in no record.
-      const writes = body.action === "type" || body.action === "select" || pressesText;
+      const picks = body.action === "click" && /option/i.test(node?.role ?? "");
+      const writes = body.action === "type" || body.action === "select" || pressesText || picks;
       if (writes && (body.ref === undefined ? snap?.keysSecret : node?.secret))
         await refuseEarly(core, b, ACT, "secret_field", { ...actInput(pageHost), key: null, option: null });
-      if (body.action === "type" && node && NO_TEXT_ROLES.test(node.role))
+      if (body.action === "type" && node && !TEXT_ROLES.test(node.role) && !node.editable)
         throw new HttpError(400, "validation_error", "That element takes no text: name the field itself");
       element = node ? { role: node.role, name: node.name } : null;
     }
@@ -1406,9 +1414,9 @@ export function registerBrowserRoutes(scope: App, core: Core, rootDeps: BrowserD
         signedIn,
         ...(context?.sessionSite ? { sessionSite: context.sessionSite } : {}),
         ...(body.ref !== undefined ? { ref: body.ref, element } : {}),
-        ...(body.text !== undefined ? { value: body.text } : {}),
-        ...(body.key !== undefined ? { key: body.key } : {}),
-        ...(body.option !== undefined ? { option: body.option } : {}),
+        ...(said.text !== undefined ? { value: said.text } : {}),
+        ...(said.key !== undefined ? { key: said.key } : {}),
+        ...(said.option !== undefined ? { option: said.option } : {}),
         ...(body.direction !== undefined ? { direction: body.direction } : {}),
       };
       const crossGrant = memberData ? await crossSiteGrant(tx, turn, ACT, base) : null;
@@ -1436,9 +1444,7 @@ export function registerBrowserRoutes(scope: App, core: Core, rootDeps: BrowserD
           contextId: d.context.id,
           action: body.action,
           ...(body.ref !== undefined ? { ref: body.ref } : {}),
-          ...(body.text !== undefined ? { text: body.text } : {}),
-          ...(body.key !== undefined ? { key: body.key } : {}),
-          ...(body.option !== undefined ? { option: body.option } : {}),
+          ...said,
           ...(body.direction !== undefined ? { direction: body.direction } : {}),
           ...(allowCrossSite && typeof d.prepared.args.navigateTo === "string"
             ? { allowCrossSite: true, crossSiteHost: d.prepared.args.navigateTo }

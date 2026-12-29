@@ -414,7 +414,8 @@ describe("what the person writes in the chat (ADR-0150)", () => {
       { action: "type", ref: "r4", text: TOLD },
     ])
       expect(codeOf(await claims("/browser/act", told, act))).toBe("validation_error");
-    await ok(claims("/browser/act", told, { action: "click", ref: "r3" }));
+    // Nor along with a click.
+    await ok(claims("/browser/act", told, { action: "click", ref: "r3", text: TOLD }));
     expect(codeOf(await claims("/browser/act", told, { action: "press", key: "O" }))).toBe("secret_field");
     await ok(claims("/browser/act", told, { action: "press", key: "Tab" }));
     const [kept] = await rows(
