@@ -1,13 +1,14 @@
 import { expect, type Page, type Route, test } from "@playwright/test";
+import { CreatePersonalBotResponse } from "../../packages/contracts/src/agent";
 import { BASE_URL, openAs, SAM } from "../support/actors";
 import { freshPersonalAgent, removePersonalAgents, reviewScreen, samApi } from "../support/agent-section";
-import { skipInterview } from "../support/skills";
 
 /**
  * Phase 33 (D-01, PON-07; UI-SPEC § 1, § 2.3): the onboarding hero on `/agent` as a person uses it, in the desktop and
  * mobile projects. With no personal agent the Agent pane is a fog stage and Today shows the hero: one tap on "Set up
  * my Alter" creates exactly one agent with no confirmation and opens its onboarding stage at `/agent/<id>/welcome`
- * with no "is ready" toast (phase 35, D-05), whose Exit lands in its first chat; "Not now" collapses
+ * with no "is ready" toast (phase 35, D-05), whose Exit goes to Team chat (`/chat`, D-17) while the interview
+ * conversation stays reachable at its own URL as "First chat"; "Not now" collapses
  * the hero and survives a reload; reduced motion stops the fog; the copy follows a Spanish browser; a refused create
  * switches to the cap sentence with the fog stopped; a network failure is an alert and the action stays usable; and
  * once the person has an agent there is no hero and no fog. The typed "Create my agent" path keeps its confirmation
@@ -67,7 +68,7 @@ async function openHero(browser: Parameters<typeof openAs>[0], project: string, 
   return { api, samId, ...sam };
 }
 
-test("one tap on Set up my Alter creates one agent with no confirmation, opens its stage, and Exit opens its chat", async ({
+test("one tap on Set up my Alter creates one agent with no confirmation, opens its stage, and Exit goes to Team chat", async ({
   browser,
 }, info) => {
   test.setTimeout(120_000);
@@ -97,15 +98,25 @@ test("one tap on Set up my Alter creates one agent with no confirmation, opens i
     page.on("request", (r) => {
       if (r.method() === "POST" && isCreate(new URL(r.url()))) creates++;
     });
+    const created = page.waitForResponse(
+      (r) => r.request().method() === "POST" && isCreate(new URL(r.url())),
+    );
     await hero.getByTestId("onboarding-start").click();
+    const createRes = await created;
+    expect(createRes.ok(), `the hero's create: ${createRes.status()}`).toBe(true);
+    const { agent, dmId } = CreatePersonalBotResponse.parse(await createRes.json());
     await expect(page).toHaveURL(STAGE_URL, { timeout: 15_000 });
+    expect(new URL(page.url()).pathname).toBe(`/agent/${agent.id}/welcome`);
     await expect(page.getByTestId("onboarding-stage")).toBeVisible();
     await expect(page.getByText(REMOVED_READY_TOAST)).toHaveCount(0);
     await expect(page.getByText(/Shall I create it/)).toHaveCount(0);
 
-    // ---- Exit: the agent's first chat
+    // ---- Exit: Team chat (D-17); the interview conversation is still the agent's first chat, at its own URL
     await page.getByTestId("stage-exit").click();
-    await expect(page).toHaveURL(/\/agent\/[0-9a-f-]{36}\/c\/[0-9a-f-]{36}$/, { timeout: 15_000 });
+    await expect(page).toHaveURL(`${BASE_URL}/chat`, { timeout: 15_000 });
+    await expect(page.getByText(REMOVED_READY_TOAST)).toHaveCount(0);
+    await page.goto(`${BASE_URL}/agent/${agent.id}/c/${dmId}`);
+    await expect(page).toHaveURL(`${BASE_URL}/agent/${agent.id}/c/${dmId}`, { timeout: 15_000 });
     await expect(page.getByTestId("agent-chat-title")).toHaveText("First chat");
     await expect(page.getByText(REMOVED_READY_TOAST)).toHaveCount(0);
     expect(creates, "one tap sends one create").toBe(1);
@@ -255,9 +266,9 @@ test("offline, the hero says so as an alert and Set up my Alter stays usable", a
 test("with an agent, /agent shows no hero and no fog", async ({ browser }, info) => {
   test.setTimeout(120_000);
   const { sam: api, samId } = await samApi();
-  const agent = await freshPersonalAgent(SAM, samId);
-  // The interview is not this test's subject: skipped, so no chat of the agent's carries the tray fog either.
-  await skipInterview(api, agent.id);
+  // The interview is not this test's subject: the shared helper returns the agent with its interview ended (D-16),
+  // so no chat of the agent's carries the tray fog either.
+  await freshPersonalAgent(SAM, samId);
   const sam = await openAs(browser, SAM, info.project.name);
   try {
     const { page } = sam;
