@@ -89,6 +89,8 @@ export const REACT_TOOL = "ocw_react";
  * `GET /cell`. Same value as the mirror's `NOTICE_TOOL` (agent-channel-protocol.ts), declared here without imports.
  */
 export const NOTICE_TOOL = "ocw_notice";
+/** ADR-0157: `ocw_watch_report`, offered only on a watch's run; never in `GET /cell`. */
+export const WATCH_REPORT_TOOL = "ocw_watch_report";
 /**
  * 07.25 (D-06, D-46): `ocw_file_send`, offered by 07.25-16 on every turn of a bot that may post in the conversation
  * (personal and team, also after outside content, never on the HR-locked turn); never in `GET /cell`. Same value as the mirror's `FILE_SEND_TOOL` (agent-channel-protocol.ts), declared here without
@@ -237,6 +239,7 @@ export function withTurnScopedTools(tools: readonly string[] | undefined): strin
     ASK_TOOL,
     REACT_TOOL,
     NOTICE_TOOL,
+    WATCH_REPORT_TOOL,
     FILE_SEND_TOOL,
     CONTEXT_READ_TOOL_NAME,
     ...BOOTSTRAP_TOOL_NAMES,

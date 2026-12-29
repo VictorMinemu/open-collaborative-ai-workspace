@@ -338,7 +338,9 @@ const AUTOMATION_PROPOSE_KEYS = [
   "schedule",
   "target",
   "maxRunsPerDay",
+  "watch",
 ] as const;
+const WATCH_REPORT_KEYS: readonly string[] = ["eventId", "agentId", "items", "summary", "unavailable"];
 const RECORD_UPDATE_KEYS = ["eventId", "agentId", "changes"] as const;
 const refusalKnob = (v: unknown): FakeAutomations["proposeRefusal"] => {
   const r = v as { status?: unknown; code?: unknown; sentence?: unknown } | null;
@@ -892,6 +894,10 @@ export type FakeAgentChannelApi = {
   reminderCreates: Array<Record<string, unknown>>;
   /** Every POST /reminders/list body, in order (07.24). */
   reminderLists: Array<Record<string, unknown>>;
+  /** Every POST /watch-reports body, in order (ADR-0157). */
+  watchReports: Array<Record<string, unknown>>;
+  /** The watch report route's knobs. */
+  watchReport: FakeAskNotice;
   /** Every POST /reminders/cancel body, in order (07.24). */
   reminderCancels: Array<Record<string, unknown>>;
   /** The reminder routes' knobs (07.24). */
@@ -1156,6 +1162,8 @@ export async function startFakeAgentChannelApi(
     questions: [] as Array<Record<string, unknown>>,
     question: {} as FakeAskNotice,
     notices: [] as Array<Record<string, unknown>>,
+    watchReports: [] as Array<Record<string, unknown>>,
+    watchReport: {} as FakeAskNotice,
     notice: {} as FakeAskNotice,
     fileSends: [] as Array<Record<string, unknown>>,
     fileSend: {} as FakeFileSend,
@@ -1436,6 +1444,7 @@ export async function startFakeAgentChannelApi(
             chatOpens: state.chatOpens,
             questions: state.questions,
             notices: state.notices,
+            watchReports: state.watchReports,
             fileSends: state.fileSends,
             reminderCreates: state.reminderCreates,
             reminderLists: state.reminderLists,
@@ -1886,6 +1895,24 @@ export async function startFakeAgentChannelApi(
           ? { ok: true, questionId: FAKE_QUESTION_ID, cardMessageId: FAKE_QUESTION_CARD }
           : { ok: true, noticeId: FAKE_NOTICE_ID, delivered: true };
         return json(res, 200, knobs.answer ?? fallback);
+      }
+      if (req.method === "POST" && route === "/watch-reports") {
+        // ADR-0157: only the turn's ids and the report; the real API decides what is told.
+        const body = ((await readJson(req)) ?? {}) as Record<string, unknown>;
+        state.watchReports.push(structuredClone(body));
+        if (!Array.isArray(body.items) || Object.keys(body).some((k) => !WATCH_REPORT_KEYS.includes(k))) {
+          return json(res, 400, { error: { code: "bad_request", message: `bad body ${FAKE_ERROR_CANARY}` } });
+        }
+        if (state.watchReport.status !== undefined) {
+          return json(res, state.watchReport.status, {
+            error: { code: "internal", message: `failed by test ${FAKE_ERROR_CANARY}` },
+          });
+        }
+        return json(
+          res,
+          200,
+          state.watchReport.answer ?? { ok: true, told: body.items.length, held: 0, known: 0 },
+        );
       }
       if (req.method === "POST" && route === "/files/send") {
         // 07.25 (D-06): only the turn's ids, the name and the content; the real API decides the turn, the tool, the caps
@@ -2664,6 +2691,15 @@ export async function startFakeAgentChannelApi(
     },
     set question(value: FakeAskNotice) {
       state.question = value;
+    },
+    get watchReports() {
+      return state.watchReports;
+    },
+    get watchReport() {
+      return state.watchReport;
+    },
+    set watchReport(value: FakeAskNotice) {
+      state.watchReport = value;
     },
     get notices() {
       return state.notices;

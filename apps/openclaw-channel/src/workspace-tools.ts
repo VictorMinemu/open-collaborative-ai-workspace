@@ -4,6 +4,7 @@ import type {
   OpenClawPluginToolContext,
 } from "openclaw/plugin-sdk/channel-core";
 import { z } from "zod";
+import { changesOnlyWatch } from "./agent-channel-protocol.js";
 import { type AgentChannelClient, AgentChannelHttpError } from "./api-client.js";
 import type { ToolGuard } from "./tool-guard.js";
 import { inToolTurn } from "./turn-auth.js";
@@ -119,10 +120,14 @@ export function registerWorkspaceTools(api: OpenClawPluginApi, deps: Deps) {
             if (signal?.aborted || !current()) return inactive();
             const args = schema.safeParse(params);
             if (!args.success) return invalid(name);
-            if (name === AUTOMATION_MANAGE_TOOL && turn.tainted)
+            if (
+              name === AUTOMATION_MANAGE_TOOL &&
+              turn.tainted &&
+              !changesOnlyWatch(args.data as Record<string, unknown>)
+            )
               return refused(
                 "tainted",
-                "Manage schedules only on a fresh owner turn, before reading outside content.",
+                "Manage schedules only on a fresh owner turn, before reading outside content. Now you may only pause a watch or change its alertsPerDay, summaryAt or quiet hours. For anything else ask them to say it in your direct chat.",
               );
             const client = deps.client();
             if (!client) return refused("unreachable", "OCW is unavailable. No request was sent.");
@@ -154,7 +159,7 @@ export function registerWorkspaceTools(api: OpenClawPluginApi, deps: Deps) {
   add(
     AUTOMATION_MANAGE_TOOL,
     "Manage scheduled work",
-    "List this owner's schedules. Use get or runs with automationId for instructions or history. For another page pass nextCursor as before. Preview a cron with when. To propose update, pause, resume or run once use automationId and expectedVersion from get. For update supply only changed fields: name, full instructions or reminderNote, when (local time and IANA zone), maxRunsPerDay. Owner approval is required.",
+    "List this owner's schedules. Use get or runs with automationId for instructions or history. For another page pass nextCursor as before. Preview a cron with when. To propose update, pause, resume or run once use automationId and expectedVersion from get. For update supply only changed fields: name, full instructions or reminderNote, when (local time and IANA zone), maxRunsPerDay. A watch has no maxRunsPerDay: its watch settings are alertsPerDay (0 = only the summary), summaryAt (null = no summary) and quiet hours (null = none). Owner approval is required.",
     managementInput,
     async (client, origin, input, signal) => {
       const reply = await client.automationManage({ ...input, ...origin }, signal);

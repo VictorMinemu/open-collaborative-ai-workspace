@@ -10,6 +10,7 @@ import {
   CONFINED_TOOL_FLAGS,
   CONNECTOR_SAFE_NAME,
   CONNECTOR_TOOL_LIMITS,
+  changesOnlyWatch,
   HR_TOOL_FLAGS,
   HR_TOOL_SENTENCES,
   type HrToolName,
@@ -69,6 +70,7 @@ import {
   TASK_FINISH_TOOL,
   TASK_START_TOOL,
   TASK_TOOL_NAMES,
+  WATCH_REPORT_TOOL,
   WORK_SESSION_DOWNLOAD_TOOL,
   WORK_SESSION_PROMPT_TOOL,
   WORK_SESSION_START_TOOL,
@@ -145,6 +147,8 @@ import { workZoneTaintedSentence } from "./work-zone-tools.js";
 export type TaskTurnOutcome = {
   /** A helper was actually launched. The task may yield without a reply or another scheduling call. */
   delegated?: true;
+  /** ADR-0157: a watch's run handed in its report, which is its whole answer. */
+  reported?: true;
   started: boolean;
   continued: boolean;
   finished: boolean;
@@ -316,6 +320,9 @@ const SELF_VALIDATED_TOOLS: ReadonlySet<string> = new Set([
   ASK_TOOL,
   REACT_TOOL,
   NOTICE_TOOL,
+  // ADR-0157: `/watch-reports` re-decides the turn, the run and the tool on it, claims the call on its own budget and
+  // audits it; never `/tool-calls`.
+  WATCH_REPORT_TOOL,
   // 07.25 (D-06, D-46): `/files/send` re-decides the turn, the tool on it, the caps (5 a turn, 50 a day, 10 files a
   // message) and the file, claims the call and audits it; never `/tool-calls` (it would count twice, and the name and
   // the content would leave the cell for a decision the route makes anyway).
@@ -389,6 +396,8 @@ const ROUTE_DECIDES_TAINT: ReadonlySet<string> = new Set([
   // its answer turn start tainted.
   ASK_TOOL,
   NOTICE_TOOL,
+  // ADR-0157: a watch always reads outside content first; its report goes to its owner's own chat, which it never names.
+  WATCH_REPORT_TOOL,
   // 07.25 (D-06): the route allows sending a file on a tainted turn (it lands in the turn's own reply, like posting a
   // message; never a target the model names) and claims with `outsideContent`.
   FILE_SEND_TOOL,
@@ -461,6 +470,7 @@ const ASK_NOTICE_FLAGS: Readonly<Record<string, TurnToolFlags>> = {
   [ASK_TOOL]: { untrustedOutput: false, sideEffecting: true },
   [REACT_TOOL]: { untrustedOutput: false, sideEffecting: true },
   [NOTICE_TOOL]: { untrustedOutput: false, sideEffecting: true },
+  [WATCH_REPORT_TOOL]: { untrustedOutput: false, sideEffecting: true },
 };
 /**
  * Contracts `FILE_SEND_FLAGS` (07.25 D-06, D-46): it posts a file into the conversation, so it is side-effecting; the
@@ -986,7 +996,9 @@ export function createToolGuard(
     const hrTool = HR_TOOLS.has(tool);
     // 07.26 (D-22): nor is a skill read; the route caps it per turn (`SKILL_LIMITS.readsPerTurn`, 10). 07.27 (D-11):
     // nor is a skill draft; the route allows one per turn (and the tool refuses a second one locally).
+    // ADR-0157: nor is a watch's report, so a check that used its calls reading can still answer.
     const separatelyCapped =
+      tool === WATCH_REPORT_TOOL ||
       tool === CONTEXT_READ_TOOL_NAME ||
       tool === SKILL_TOOL_NAME ||
       tool === SKILL_DRAFT_TOOL_NAME ||
@@ -1040,7 +1052,9 @@ export function createToolGuard(
       }
       // 07.16 (D-08): start, prompt and stop reach their routes, which decide outside content themselves; so do the
       // 07.17 open tool (D-05) and the board tool (D-06).
-      if (t.tainted && !ROUTE_DECIDES_TAINT.has(tool)) return taintedBlock();
+      // ADR-0157: a change of a watch's rhythm too (numbers and times, on a card the owner decides).
+      const rhythm = tool === AUTOMATION_MANAGE_TOOL && changesOnlyWatch(event.params);
+      if (t.tainted && !ROUTE_DECIDES_TAINT.has(tool) && !rhythm) return taintedBlock();
     }
     const selfValidated = confined || SELF_VALIDATED_TOOLS.has(tool);
     // The arguments a flagged call is decided on (the API canonicalizes them; the connector tools send their own).

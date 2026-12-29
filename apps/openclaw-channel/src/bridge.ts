@@ -64,7 +64,7 @@ import type { InPrivateLane } from "./subagent-lane.js";
 import type { SubscriptionAuth } from "./subscription-auth.js";
 import type { TaskTurnOutcome } from "./tool-guard.js";
 import type { TurnAuth, TurnAuthVerdict } from "./turn-auth.js";
-import { TASK_CONTINUE_TOOL } from "./turn-scoped-tools.js";
+import { TASK_CONTINUE_TOOL, WATCH_REPORT_TOOL } from "./turn-scoped-tools.js";
 import { turnUsage } from "./usage-hook.js";
 
 /**
@@ -355,6 +355,13 @@ export function isOpenClawAuthFailure(text: string): boolean {
   const trimmed = text.trim();
   return OPENCLAW_AUTH_FAILURES.some((re) => re.test(trimmed));
 }
+
+/** ADR-0157: a watch's run speaks only through its report; one that cannot run says so through its automation. */
+const isWatchRun = (m: MappedMention) => m.allowedTools.includes(WATCH_REPORT_TOOL);
+
+/** The turn's tools were its answer (a continued, finished or delegated task, a watch's report): silence is not a failure. */
+const answeredByTool = (t: TaskTurnOutcome | null) =>
+  t !== null && (t.continued || t.finished || t.delegated === true || t.reported === true);
 
 /** Code review WR-01: the run ended silent after its model ran (a tool call): not retried. */
 class SilentRunError extends Error {
@@ -766,6 +773,10 @@ export function createBridge(opts: BridgeOptions) {
     agent: CellAgent,
     mention: MappedMention,
   ): Promise<void> {
+    if (isWatchRun(mention)) {
+      log.info?.(`${label} ${event.eventId} for bot ${agent.id} in error; a watch stays silent`);
+      return reportDone(event, mention.ocwAgentId, label, "failed");
+    }
     const stopTyping = startTyping(mention);
     try {
       await opts.client
@@ -922,7 +933,10 @@ export function createBridge(opts: BridgeOptions) {
     }
     // 07.17.1.1.2 (PD-10, PD-17): a turn of the bot's own task (it carries the task and may continue it) holds its text
     // until the run ends, so a continue answered `quiet: true` drops it; every other turn posts as it is delivered.
-    const holdsText = mention.turn.task !== undefined && mention.allowedTools.includes(TASK_CONTINUE_TOOL);
+    // ADR-0157: a watch's run answers only through its report, so its text is held and dropped.
+    const watch = isWatchRun(mention);
+    const holdsText =
+      watch || (mention.turn.task !== undefined && mention.allowedTools.includes(TASK_CONTINUE_TOOL));
     // The turn continued or finished its task: silence is its answer, never a failure to retry (T-07.17.1.1.2-05-03).
     let taskAnswered = false;
     let index = 0;
@@ -1034,17 +1048,17 @@ export function createBridge(opts: BridgeOptions) {
             }
           }
           const task = run?.task ?? null;
-          if (task?.quiet) {
+          if (task?.quiet || watch) {
             // Ids and counts only: the dropped text never reaches the logs.
             if (held.length > 0) {
               log.info?.(
-                `${label} ${event.eventId}: quiet task turn, ${held.length} reply part(s) not posted`,
+                `${label} ${event.eventId}: quiet ${watch ? "watch" : "task"} turn, ${held.length} reply part(s) not posted`,
               );
             }
           } else {
             for (const text of held) await post(text);
           }
-          taskAnswered = task !== null && (task.continued || task.finished || task.delegated === true);
+          taskAnswered = answeredByTool(task);
           // OpenClaw can end a turn without delivering anything and without throwing (e.g. "Embedded
           // agent failed before reply"): treat silence as a failed attempt so it is retried and, if it
           // keeps failing, the asker gets a visible notice instead of nothing. A turn that continued or
@@ -1060,9 +1074,7 @@ export function createBridge(opts: BridgeOptions) {
           // check, no retry wait (whatever the run threw as it unwound).
           if (stopped()) throw error instanceof TurnStoppedError ? error : new TurnStoppedError();
           if (error instanceof TurnRanError) {
-            taskAnswered =
-              error.task !== null &&
-              (error.task.continued || error.task.finished || error.task.delegated === true);
+            taskAnswered = answeredByTool(error.task);
           }
           // 07.13.1.1.1 (D-03): OpenClaw's stale agent-database owner, recognised only from an error the dispatch threw
           // before the model ran (never from reply text, never after a tool call). The same turn is dispatched again
@@ -1162,7 +1174,8 @@ export function createBridge(opts: BridgeOptions) {
       // Code review WR-01: a turn that continued or finished its task answered (the card shows it); a task turn whose
       // model ran and went silent is nudged by the API, so neither gets the generic failure reply.
       const nudged = error instanceof SilentRunError && event.type === AgentChannelEventTypes.task;
-      if (index === 0 && !taskAnswered && !nudged) {
+      // A watch that did not report says so through its run (`no_reply`), never with a message.
+      if (index === 0 && !taskAnswered && !nudged && !watch) {
         await opts.client
           .postMessage(
             {
@@ -1241,24 +1254,26 @@ export function createBridge(opts: BridgeOptions) {
       resumeAfterHeal();
       throw new TerminalTurnError("the bots runtime could not be restarted", RUNTIME_FAILURE_REPLY);
     }
-    await opts.client
-      .postMessage(
-        {
-          agentId: mention.ocwAgentId,
-          conversationId: mention.conversationId,
-          threadRootMessageId: mention.threadRootId,
-          inReplyToMessageId: mention.messageId,
-          eventId: event.eventId,
-          text: RESTARTING_REPLY,
-          idempotencyKey: `evt:${event.eventId}:restarting`,
-        },
-        opts.signal,
-      )
-      .catch((error: unknown) => {
-        if (opts.signal.aborted) throw error;
-        const status = error instanceof AgentChannelHttpError ? String(error.status) : "unreachable";
-        log.warn?.(`${label} ${event.eventId}: restart reply not posted (${status})`);
-      });
+    if (!isWatchRun(mention)) {
+      await opts.client
+        .postMessage(
+          {
+            agentId: mention.ocwAgentId,
+            conversationId: mention.conversationId,
+            threadRootMessageId: mention.threadRootId,
+            inReplyToMessageId: mention.messageId,
+            eventId: event.eventId,
+            text: RESTARTING_REPLY,
+            idempotencyKey: `evt:${event.eventId}:restarting`,
+          },
+          opts.signal,
+        )
+        .catch((error: unknown) => {
+          if (opts.signal.aborted) throw error;
+          const status = error instanceof AgentChannelHttpError ? String(error.status) : "unreachable";
+          log.warn?.(`${label} ${event.eventId}: restart reply not posted (${status})`);
+        });
+    }
     restartTriggers.push(event);
     watchRestart();
     throw new HealRestarting(ack);

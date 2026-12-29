@@ -2459,6 +2459,103 @@ export const AgentChannelNoticeResponse = z.discriminatedUnion("ok", [
 ]);
 export type AgentChannelNoticeResponse = z.infer<typeof AgentChannelNoticeResponse>;
 
+// ---------------------------------------------------------------- watches (ADR-0157)
+
+/**
+ * Mirror of the contracts' `watch-reports.ts` and the watch settings of `automations.ts`; parity:
+ * plugin-contract.test.ts. A watch's run answers once through `ocw_watch_report`; the API decides what is told.
+ */
+export const WATCH_REPORT_LIMITS = {
+  alertsPerDayMax: 20,
+  keyMax: 200,
+  titleMax: 160,
+  reasonMax: 300,
+  itemsMax: 20,
+  summaryMax: 1500,
+  servicesMax: 5,
+  serviceMax: 80,
+} as const;
+/** Contracts `WATCH_REPORT_FLAGS`. */
+export const WATCH_REPORT_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
+/** Contracts `WATCH_REPORT_TOOL_DESCRIPTION`. */
+export const WATCH_REPORT_TOOL_DESCRIPTION =
+  "End a watch's check. Call it once, with an empty list when nothing matters: then the person hears nothing. For each item give its own id at the source as key, a short title, why it matters to them, and whether it is urgent. List the services you could not read, with how to fix each one. The platform removes what they already know.";
+
+const clock = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/u);
+/** A watch's settings, all of them (contracts `AutomationWatch`). */
+export const AutomationWatch = z.strictObject({
+  quiet: z.strictObject({ from: clock, to: clock }).nullable(),
+  alertsPerDay: z.int().min(0).max(WATCH_REPORT_LIMITS.alertsPerDayMax),
+  summaryAt: clock.nullable(),
+});
+export type AutomationWatch = z.infer<typeof AutomationWatch>;
+/** Only the settings named; a proposal's missing ones take the API's defaults, a change's keep their value. */
+export const AutomationWatchSettings = AutomationWatch.partial();
+export type AutomationWatchSettings = z.infer<typeof AutomationWatchSettings>;
+
+/** Contracts `changesOnlyWatch`: the one schedule change that may be proposed after outside content. */
+export function changesOnlyWatch(change: Record<string, unknown> | undefined): boolean {
+  const text = ["name", "instructions", "reminderNote", "when", "maxRunsPerDay"];
+  return (
+    change?.action === "pause" ||
+    (change?.action === "update" && change.watch !== undefined && text.every((k) => change[k] === undefined))
+  );
+}
+
+/** The facts of one watch run (contracts `AutomationRunWatch`). A kind from a newer API reads as a check. */
+export const AutomationRunWatch = z.object({
+  kind: z.enum(["check", "summary"]).catch("check"),
+  since: z.iso.datetime({ offset: true }),
+  alertsLeft: z.number().int().nonnegative(),
+  summary: z.boolean(),
+});
+export type AutomationRunWatch = z.infer<typeof AutomationRunWatch>;
+
+/** `POST /watch-reports`: strict, once per run, also when nothing was found. */
+export const AgentChannelWatchReport = z.strictObject({
+  eventId: Id,
+  agentId: Id,
+  items: z
+    .array(
+      z.strictObject({
+        key: z.string().trim().min(1).max(WATCH_REPORT_LIMITS.keyMax),
+        title: z.string().trim().min(1).max(WATCH_REPORT_LIMITS.titleMax),
+        reason: z.string().trim().min(1).max(WATCH_REPORT_LIMITS.reasonMax),
+        urgent: z.boolean(),
+      }),
+    )
+    .max(WATCH_REPORT_LIMITS.itemsMax),
+  summary: z.string().trim().min(1).max(WATCH_REPORT_LIMITS.summaryMax).optional(),
+  unavailable: z
+    .array(
+      z.strictObject({
+        service: z.string().trim().min(1).max(WATCH_REPORT_LIMITS.serviceMax),
+        fix: z.string().trim().min(1).max(WATCH_REPORT_LIMITS.reasonMax),
+      }),
+    )
+    .max(WATCH_REPORT_LIMITS.servicesMax),
+});
+export type AgentChannelWatchReport = z.infer<typeof AgentChannelWatchReport>;
+
+export const WatchReportRefusal = z.enum(["not_in_turn", "already_reported", "agent_off"]);
+export type WatchReportRefusal = z.infer<typeof WatchReportRefusal>;
+export const WATCH_REPORT_SENTENCES: Readonly<Record<WatchReportRefusal, string>> = {
+  not_in_turn: "This turn is not a watch, so there is nothing to report here.",
+  already_reported: "This check already has its report. End your turn.",
+  agent_off: "This agent is turned off.",
+};
+/** A refusal code from a newer API stays a string. */
+export const AgentChannelWatchReportResponse = z.discriminatedUnion("ok", [
+  z.object({
+    ok: z.literal(true),
+    told: z.number().int().nonnegative(),
+    held: z.number().int().nonnegative(),
+    known: z.number().int().nonnegative(),
+  }),
+  z.object({ ok: z.literal(false), code: OpenCode, sentence: z.string().max(300) }),
+]);
+export type AgentChannelWatchReportResponse = z.infer<typeof AgentChannelWatchReportResponse>;
+
 // ---------------------------------------------------------------- file send (Phase 07.25)
 
 /**
@@ -3664,6 +3761,9 @@ export const ReminderListItem = z.object({
   when: ReminderListedSchedule,
   /** The next run as the API stored it (an ISO instant); shown as given, never parsed here. */
   nextRunAt: z.string().max(40).nullable(),
+  /** ADR-0157: only on a watch: its settings and the version a change of them names. */
+  watch: AutomationWatch.optional(),
+  version: z.number().int().positive().optional(),
 });
 export type ReminderListItem = z.infer<typeof ReminderListItem>;
 
@@ -3718,6 +3818,8 @@ export const AgentAutomationRunEvent = AgentMentionEvent.omit({ type: true }).ex
       .optional(),
     /** 07.17 (D-08, PD-15): the people and teams to mention when the work is done or needs help. */
     escalation: z.array(EscalationTargetView).max(FAN_OUT_LIMITS.escalationMax).optional(),
+    /** ADR-0157: only on a watch's run (the turn offers `ocw_watch_report`). */
+    watch: AutomationRunWatch.optional(),
   }),
 });
 export type AgentAutomationRunEvent = z.infer<typeof AgentAutomationRunEvent>;
@@ -5212,6 +5314,8 @@ export type AgentChannelAutomationPropose = {
   /** `here`: the turn's conversation (its thread); `dm`: the person's DM with this bot. */
   target: { kind: "here" } | { kind: "dm" };
   maxRunsPerDay?: number;
+  /** ADR-0157: makes it a watch; the API fills in what is left out. */
+  watch?: AutomationWatchSettings;
 };
 
 /** The model reads `sentence` (composed by the API); `code` is the refusal code. */

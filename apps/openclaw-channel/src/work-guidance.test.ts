@@ -45,3 +45,21 @@ it("only teaches available workspace tools, including an edit after an earlier r
   expect(text).toContain("unavailable");
   expect(text).not.toContain("ok hazlo");
 });
+
+it("turns 'tell me about important mail' into one watch, never a draft line (ADR-0157)", () => {
+  const tools = ["ocw_automation_propose", "ocw_automation_manage", "ocw_connector_list"];
+  for (const [ask, draft] of [
+    ["Avísame de los correos importantes", "Propuesta: Vigila"],
+    ["Tell me about important mail", "Proposal: Watch"],
+  ] as const) {
+    const text = workGuidance(ask, true, tools);
+    expect(text).toContain("call ocw_automation_propose now with watch");
+    expect(text).toContain("which connected service holds it");
+    expect(text).toContain("watch.alertsPerDay");
+    expect(text).toContain("ocw_reminder_list");
+    expect(text).not.toContain(draft);
+    // Without the tool the written draft is still the only way.
+    expect(workGuidance(ask)).toContain(draft);
+    expect(workGuidance(ask)).not.toContain("ocw_automation_propose");
+  }
+});
