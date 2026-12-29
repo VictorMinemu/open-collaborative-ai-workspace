@@ -856,6 +856,7 @@ async function perform(ctx, action, backendNodeId, input, still) {
     await boxOf(ctx, backendNodeId);
     const ok = await callOnElement(ctx, backendNodeId, FOCUS_FOR_TYPING);
     if (ok !== true) fail("invalid_request", "the element is not editable");
+    await notSecretFocus(ctx);
     still();
     if (text === "") {
       await cdp.send("Input.dispatchKeyEvent", {
@@ -888,6 +889,7 @@ async function perform(ctx, action, backendNodeId, input, still) {
         fail("element_gone", "the element is gone; take a new snapshot");
       }
     }
+    if (writes(action, input)) await notSecretFocus(ctx);
     still();
     try {
       await ctx.page.keyboard.press(key);
@@ -916,26 +918,71 @@ async function perform(ctx, action, backendNodeId, input, still) {
 /** Keys that write nothing. */
 const MOVES =
   /^(Enter|Tab|Shift\+Tab|Escape|Backspace|Delete|Home|End|Page(Up|Down)|Arrow(Up|Down|Left|Right))$/;
+const writes = (action, input) =>
+  action === "type" || (action === "press" && !MOVES.test(String(input.key ?? "")));
+const FRAMES = new Set(["iframe", "frame", "object", "embed", "fencedframe"]);
+const SECRET_FIELD = "a password or a code is the person's to give";
 
 /**
  * ADR-0152: passwords and one-time codes reach a page from the person's card or their own hands, never from the bot,
  * whoever told it one.
  */
 async function notSecret(ctx, action, backendNodeId, input) {
-  if (action !== "type" && (action !== "press" || MOVES.test(String(input.key ?? "")))) return;
+  if (backendNodeId === null || !writes(action, input)) return;
   const contextId = await worldContextId(ctx);
   await ctx.cdp.send("Runtime.evaluate", { contextId, expression: `(${installSignInWorld})()` });
-  const secret =
-    backendNodeId !== null
-      ? await callOnElement(ctx, backendNodeId, "function () { return __ocwSignIn.secret(this); }")
-      : (
-          await ctx.cdp.send("Runtime.evaluate", {
-            contextId,
-            expression: "__ocwSignIn.secretFocus()",
-            returnByValue: true,
-          })
-        ).result?.value;
-  if (secret !== false) fail("secret_field", "a password or a code is the person's to give");
+  const secret = await callOnElement(ctx, backendNodeId, "function () { return __ocwSignIn.secret(this); }");
+  if (secret !== false) fail("secret_field", SECRET_FIELD);
+}
+
+/**
+ * The same for where the keys land now, asked right before they are sent: a page can hand the focus of one field to
+ * another. Read through the protocol, which sees into closed shadow roots. What is in a frame is not seen: refused.
+ */
+async function notSecretFocus(ctx) {
+  const { cdp } = ctx;
+  const contextId = await worldContextId(ctx);
+  const objectGroup = `ocw-${randomBytes(6).toString("hex")}`;
+  try {
+    await cdp.send("Runtime.evaluate", { contextId, expression: `(${installSignInWorld})()` });
+    let { result: focused } = await cdp.send("Runtime.evaluate", {
+      contextId,
+      expression: "document.activeElement",
+      objectGroup,
+    });
+    while (focused.objectId) {
+      const { objectId } = focused;
+      const { node } = await cdp.send("DOM.describeNode", { objectId, pierce: true });
+      if (node.frameId || node.contentDocument || FRAMES.has(node.localName))
+        fail("secret_field", SECRET_FIELD);
+      const root = (node.shadowRoots ?? []).find((r) => r.shadowRootType !== "user-agent");
+      if (root) {
+        const { object } = await cdp.send("DOM.resolveNode", {
+          backendNodeId: root.backendNodeId,
+          executionContextId: contextId,
+          objectGroup,
+        });
+        const inner = await cdp.send("Runtime.callFunctionOn", {
+          objectId: object.objectId,
+          functionDeclaration: "function () { return this.activeElement; }",
+          objectGroup,
+        });
+        if (inner.result.objectId) {
+          focused = inner.result;
+          continue;
+        }
+      }
+      const { result } = await cdp.send("Runtime.callFunctionOn", {
+        objectId,
+        functionDeclaration: "function () { return __ocwSignIn.secret(this); }",
+        returnByValue: true,
+      });
+      if (result.value !== false) fail("secret_field", SECRET_FIELD);
+      return;
+    }
+  } finally {
+    await cdp.send("Runtime.releaseObjectGroup", { objectGroup }).catch(() => {});
+  }
 }
 
 async function contextAct(input) {

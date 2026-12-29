@@ -253,7 +253,8 @@ describe("sign-in forms", { concurrency: 6 }, () => {
   test("the bot never types a password or a code, whoever told it one", async () => {
     const c = await open(`https://${APP}/fields`);
     const { nodes } = await agent.ok("contextSnapshot", { contextId: c });
-    const boxes = nodes.filter((n) => n.role === "textbox");
+    // The two that move the focus, or hide it, come after.
+    const boxes = nodes.filter((n) => n.role === "textbox" && n.name !== "Nickname" && n.name !== "");
     const answers = {};
     for (const n of boxes) {
       const typed = await agent.call("contextAct", { contextId: c, action: "type", ref: n.ref, text: "x" });
@@ -279,7 +280,25 @@ describe("sign-in forms", { concurrency: 6 }, () => {
       "Postal code": "typed",
       "Promo code": "typed",
       Notes: "typed",
+      "SMS code": no,
+      "Promo password": no,
+      "Backup code": no,
+      "Your code here": no,
     });
+    // A field that hands its focus to the password, and a password the page keeps out of sight: what counts is where
+    // the keys land.
+    const nickname = nodes.find((n) => n.role === "textbox" && n.name === "Nickname").ref;
+    for (const act of [
+      { action: "type", ref: nickname, text: "x" },
+      { action: "press", ref: nickname, key: "x" },
+    ])
+      assert.equal((await agent.call("contextAct", { contextId: c, ...act })).error?.code, "secret_field");
+    const into = nodes.find((n) => n.name === "Into the closed one").ref;
+    await agent.ok("contextAct", { contextId: c, action: "click", ref: into });
+    assert.equal(
+      (await agent.call("contextAct", { contextId: c, action: "press", key: "x" })).error?.code,
+      "secret_field",
+    );
     // Nor one key at a time where the focus is, moving around aside.
     const password = nodes.find((n) => n.name === "Password").ref;
     await agent.ok("contextAct", { contextId: c, action: "click", ref: password });

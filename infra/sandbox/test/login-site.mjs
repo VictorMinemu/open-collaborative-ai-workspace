@@ -255,7 +255,16 @@ const odd = document.createElementNS("http://www.w3.org/1999/xhtml", "x:iframe")
             `<h1>Fields</h1><form>${field("Password", 'type="password"')}${field("Clave", 'style="-webkit-text-security:disc"')}${field("Shown password", 'name="pwd"')}</form>
 <form>${field("Verification code", 'name="v"')}${field("Código de verificación", "")}${field("PIN", 'name="p"')}</form>
 <form>${[1, 2, 3, 4].map((i) => field(`Digit ${i}`, 'maxlength="1"')).join("")}</form>
-<form>${field("Email", 'type="email"')}${field("Tracking code", 'name="tracking_code"')}${field("Postal code", 'name="zip"')}${field("Promo code", "")}<label>Notes <textarea></textarea></label></form>`,
+<form>${field("Email", 'type="email"')}${field("Tracking code", 'name="tracking_code"')}${field("Postal code", 'name="zip"')}${field("Promo code", "")}<label>Notes <textarea></textarea></label></form>
+<form>${field("SMS code", 'name="s"')}${field("Promo password", "")}${field("Backup code", "")}</form>
+<form><p>We sent a text to your phone.</p>${field("Your code here", 'name="c"')}</form>
+<form>${field("Nickname", 'id="hop" onfocus="document.getElementById(\'real\').focus()"')}<div id="real-box">${field("Password", 'id="real" type="password"')}</div></form>
+<div id="closed"></div><button id="into">Into the closed one</button>
+<script>const r = document.getElementById("closed").attachShadow({ mode: "closed" });
+r.innerHTML = '<input type="password">';
+document.getElementById("into").onclick = () => r.querySelector("input").focus();
+const seen = document.createElement("p"); seen.id = "seen"; document.body.append(seen);
+document.addEventListener("input", (e) => { seen.textContent = "typed in " + (e.target.id || e.target.name || "one"); });</script>`,
           ),
         );
       }

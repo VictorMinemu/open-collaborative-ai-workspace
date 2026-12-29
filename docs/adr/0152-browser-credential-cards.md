@@ -56,7 +56,8 @@ When a bot's page needed an account, the person had to open the live view, type 
 - **The bot can't type a password or a code.** `ocw_browser_act` answers `secret_field` for `type`, and for `press` with
   anything but a moving key, in a password field, a one-time code field or anything the page masks. The API refuses it
   before the approval, so what the bot wanted to type is on no card and in no record, and the browser agent refuses it
-  again on the live page. It holds when the person wrote the password in the chat themselves: the bot is told to ask with
+  again on the live page: for the field it names, and for the one that has the focus right before the keys are sent,
+  which a page may have moved, may keep in a closed shadow root, or may hold in a frame (always refused). It holds when the person wrote the password in the chat themselves: the bot is told to ask with
   the card.
 - **Words in the chat (ADR-0150) never answer this card.** A sign-in is not an approval request, `ocw_browser_signin` takes
   no permission from a message, and `ocw_approval_answer` does not see it. A saved sign-in goes to another bot only by a tap

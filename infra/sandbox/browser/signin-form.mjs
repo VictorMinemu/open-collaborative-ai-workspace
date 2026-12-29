@@ -252,11 +252,14 @@ export function installSignInWorld() {
    * step reader (a tracking code is not one), because the bot is refused here.
    */
   const SECRET_CODE =
-    /one.?time|\botp\b|\bmfa\b|\b2fa\b|\btotp\b|verification code|(security|access|auth(entication|enticator)?|login|sign.?in) code|\bpasscode\b|c[oó]digo (de )?(verificaci[oó]n|seguridad|acceso|un solo uso)/i;
+    /one.?time|\botp\b|\bmfa\b|\b2fa\b|\btotp\b|verification code|(security|access|auth(entication|enticator)?|login|sign.?in|sms|text|phone|mobile|e-?mail|app|backup|recovery|\d.?digit) code|\bpasscode\b|c[oó]digo (de |por |del )?(verificaci[oó]n|seguridad|acceso|un solo uso|sms|correo|m[oó]vil|tel[eé]fono|respaldo|recuperaci[oó]n)/i;
   const JUST_CODE =
     /^((enter|introduce|escribe) )?((the|your|el|tu) )?(\d.?(digit|d[ií]gitos) )?(code|c[oó]digo|pin|token)( (de|of) \d (digits|d[ií]gitos))?\W*$/i;
+  /** Codes a page asks for that sign nobody in. */
+  const OTHER_CODE =
+    /track|seguimiento|order|pedido|product|sku|booking|reserva|flight|vuelo|colou?r|source|qr|bar.?code|error|status/i;
   const secret = (el) => {
-    if (!el?.isConnected || !/^(input|textarea)$/.test(el.localName)) return false;
+    if (!el?.isConnected || !(/^(input|textarea)$/.test(el.localName) || el.isContentEditable)) return false;
     if (el.type === "password" || /current-password|new-password|one-time-code/.test(autocomplete(el)))
       return true;
     const masked = styleOf(el).webkitTextSecurity;
@@ -266,16 +269,24 @@ export function installSignInWorld() {
     const words = wordsOf(el)
       .replace(/([a-z])([A-Z])/g, "$1 $2")
       .replace(/[_-]+/g, " ");
+    if (PASSWORD.test(words)) return true;
     if (NOT_CODE.test(words)) return false;
-    if (SECRET_CODE.test(words) || PASSWORD.test(words)) return true;
+    if (SECRET_CODE.test(words)) return true;
     if (JUST_CODE.test(labelOf(el)) || JUST_CODE.test(el.getAttribute("name") ?? "")) return true;
-    return el.maxLength === 1 && splitCode(Array.from(groupOf(el).querySelectorAll("input"))).includes(el);
-  };
-  /** Whether a key now lands in such a field, or in a frame, whose fields are not seen from here. */
-  const secretFocus = () => {
-    let el = document.activeElement;
-    while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
-    return el?.localName === "iframe" || secret(el);
+    const group = groupOf(el);
+    // Any other code, where the page signs someone in or says that it sent one: the step reader asks the person for it.
+    if (isCode(el) && !OTHER_CODE.test(words)) {
+      const around = clip((group === document ? document.body : group)?.innerText, 600);
+      if (
+        LOGIN_PATH.test(location.pathname) ||
+        LOGIN_HOST.test(location.hostname) ||
+        LOGIN.test(clip(document.title, 200)) ||
+        SENT.test(around) ||
+        VERIFY.test(around)
+      )
+        return true;
+    }
+    return el.maxLength === 1 && splitCode(Array.from(group.querySelectorAll("input"))).includes(el);
   };
 
   const groupOf = (el) => {
@@ -794,7 +805,6 @@ export function installSignInWorld() {
 
   globalThis.__ocwSignIn = {
     secret,
-    secretFocus,
     read,
     fill,
     choose,
