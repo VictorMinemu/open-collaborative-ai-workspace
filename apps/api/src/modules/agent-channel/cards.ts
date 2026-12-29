@@ -335,6 +335,8 @@ export async function emitCardAction(
     }
     resumed = (await core.personRequests?.resume(tx, requestId)) ?? null;
     if (!resumed) return;
+    // A note to one's own agent ("no, we let him go on Friday") must not reach a run whose answer a colleague reads.
+    a = { ...a, note: undefined };
   }
   const [card] = opts.privateReturn
     ? [

@@ -245,11 +245,20 @@ it("gives the request back when the owner refuses the write", async () => {
     f.ana.request("POST", `/api/v1/approvals/${approval?.id}/decision`, {
       outcome: "denied",
       actionHash: approval?.action_hash,
+      note: "No, lo despedimos el viernes",
     }),
   );
   const [, resumed] = await runs(id);
   expect(resumed?.eventId).toBe((await row(id)).run_event_id);
   await fails(call(resumed as Json, notes, "create_record", "Otra"), 409, "approval_denied");
+  // What the owner told their own agent reaches neither the run nor its retry.
+  const again = await call(resumed as Json, notes, "create_record", "Otra");
+  const acted = await su(
+    "select payload from app.stream_events where type='agent.card_action.v1' and payload->>'eventId'=$1",
+    [resumed?.eventId],
+  );
+  expect(acted).toHaveLength(1);
+  expect(JSON.stringify([again.body, acted, resumed])).not.toContain("despedimos");
   await finish(resumed as Json, "No se ha hecho.");
   expect(["review", "answered", "waiting"]).toContain((await row(id)).phase);
 }, 60_000);

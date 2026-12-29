@@ -1,18 +1,20 @@
 import { createHash } from "node:crypto";
 import {
+  type Addressee,
+  choosesLevel,
   effectiveTrust,
-  fromOwnWords,
-  goAhead,
   hasChatSecret,
+  isTheirAnswer,
+  isTheirMessage,
   namesPerson,
   ownWords,
   type PersonRequestPhase,
   resolveDraftRecipient,
   saysNo,
-  speaksOfAsking,
   type TeammateListItem,
   type TeammateToolInput,
   type TeammateToolResult,
+  tellsToAnswer,
   tellsToDo,
   trustStatement,
 } from "@ocw/contracts";
@@ -103,13 +105,8 @@ async function whois(tx: Tx, name: string): Promise<Person | TeammateToolResult>
 }
 const isResult = (x: Person | TeammateToolResult): x is TeammateToolResult => "status" in x;
 
-/**
- * Whether the person's own message is about this colleague: it names them, or it was written in the standing chat about
- * them. Nothing else says who they mean, so a colleague's text can never point their words at somebody else.
- */
-async function isAbout(tx: Tx, turn: Turn, own: string | null, person: Person): Promise<boolean> {
-  if (!own) return false;
-  if (namesPerson(ownWords(own), person.displayName, await othersThan(tx, person))) return true;
+/** Whether this is the person's standing chat about that colleague. */
+async function isTheirChat(tx: Tx, turn: Turn, person: Person): Promise<boolean> {
   const [chat] = await tx
     .select({ id: agentChats.conversationId })
     .from(agentChats)
@@ -123,6 +120,21 @@ async function isAbout(tx: Tx, turn: Turn, own: string | null, person: Person): 
     );
   return !!chat;
 }
+
+/**
+ * Whether the person's own message is about this colleague: it names them, or it was written in the standing chat about
+ * them. Nothing else says who they mean, so a colleague's text can never point their words at somebody else.
+ */
+const isAbout = async (tx: Tx, turn: Turn, own: string | null, person: Person): Promise<boolean> =>
+  !!own &&
+  (namesPerson(ownWords(own), person.displayName, await othersThan(tx, person)) ||
+    (await isTheirChat(tx, turn, person)));
+
+/** Whom the person's words are for. The caller has asked `isAbout`; a name two people share needs the full one. */
+const addressee = async (tx: Tx, turn: Turn, person: Person): Promise<Addressee> => ({
+  name: person.displayName,
+  here: await isTheirChat(tx, turn, person),
+});
 
 const listState = (phase: PersonRequestPhase): TeammateListItem["state"] =>
   isFinal(phase) ? (phase as "answered" | "declined" | "withdrawn" | "noted") : "open";
@@ -152,10 +164,10 @@ export function teammateTool(deps: RunDeps) {
           "say_who",
           `Ask the person to say it in the chat, naming ${person.displayName.slice(0, 120)}. Nothing was sent.`,
         );
-      if (!fromOwnWords(call.message, own))
+      if (!isTheirMessage(call.message, own, await addressee(tx, turn, person)))
         return refused(
           "say_it",
-          "Nothing was sent. This chat holds other people's words, so only what the person wrote in this message can go out: send it in their words, or show your text and ask them to write it.",
+          "Nothing was sent. This chat holds other people's words, so only what the person wrote in this message can go out: send it in their words, or offer your text as a draft message they can send themselves.",
         );
     }
     const out = await sendRequest(tx, core, {
@@ -267,14 +279,18 @@ export function teammateTool(deps: RunDeps) {
     if (!sender || !(await isAbout(tx, turn, own, sender)))
       return needsWord("Ask the person whose request they mean, by name, or point to the card.");
     if (call.outcome === "decline") {
-      if (!saysNo(own))
+      if (!saysNo(own, sender.displayName))
         return needsWord("The person has not said no in this message. Ask them, or point to the card.");
       await declineWith(tx, core, row, null);
       return { status: "declined", requestId: row.id, text: "They were told no." };
     }
+    const to = await addressee(tx, turn, sender);
     // Words that are not an order ("on Thursday at 9:30") may still be the answer: then it waits on the card for Send.
-    const told = goAhead(own);
-    if (call.outcome === "do" ? !tellsToDo(own) : !told && /[?¿]/u.test(ownWords(own)))
+    if (
+      call.outcome === "do"
+        ? !tellsToDo(own, sender.displayName)
+        : !tellsToAnswer(own, to) && /[?¿]/u.test(ownWords(own))
+    )
       return needsWord(
         "The person has not said to go ahead in this message. Ask them, or point to the card.",
       );
@@ -294,7 +310,7 @@ export function teammateTool(deps: RunDeps) {
     const answer = (call.message ?? "").trim();
     if (hasChatSecret(answer))
       return refused("secret", "The answer looks like it holds a password or key. It was not sent.");
-    if (!told || !fromOwnWords(answer, own, { whole: true })) {
+    if (!isTheirAnswer(answer, own, to)) {
       await holdForReview(tx, core, row, answer, "confirm");
       return {
         status: "returned",
@@ -321,14 +337,15 @@ export function teammateTool(deps: RunDeps) {
       return refused("org_limit", "The organization does not allow working without asking.");
     const before = effectiveTrust(await storedTrust(tx, person.userId), "always");
     // Working without asking needs the person's own plain statement about this person. Any other change needs a message
-    // about them that speaks of asking or telling, except that taking trust away in a chat nobody else wrote in is
+    // about them that chooses that level, except that taking trust away in a chat nobody else wrote in is
     // immediate, whatever the words.
     const narrows = call.level === "notify" || before === "always";
     const said =
       call.level === "always"
         ? !!own && trustStatement(own, person.displayName, await othersThan(tx, person))
         : !!own &&
-          ((narrows && !turn.tainted) || (speaksOfAsking(own) && (await isAbout(tx, turn, own, person))));
+          ((narrows && !turn.tainted) ||
+            (choosesLevel(own, call.level, narrows) && (await isAbout(tx, turn, own, person))));
     if (!said)
       return needsWord(
         call.level === "always"

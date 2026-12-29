@@ -93,10 +93,11 @@ async function ask(
   from: Who,
   to: Who,
   message = "¿A qué hora llega el tren del lunes?",
-  kind = "question",
+  kind: "question" | "request" | "notice" = "question",
   conversationId = from.dm,
 ) {
-  const ev = await say(from, `Pregúntale a ${to.name}: ${message}`, conversationId);
+  const verb = { question: "Pregúntale", request: "Pídele", notice: "Dile" }[kind];
+  const ev = await say(from, `${verb} a ${to.name}: ${message}`, conversationId);
   expect(ev.turn.tools).toContain("ocw_teammate");
   const out = await tool(from, ev, { action: "send", person: to.name, kind, message });
   expect(out.status).toBe("sent");
@@ -715,6 +716,12 @@ describe("who is who", () => {
           [posted.id],
         ),
       ).toEqual([]);
+      // With a second one waiting, "run next" works as it does wherever nothing can be steered.
+      const second = await ok(
+        alex.client.request("POST", `${path}/messages`, { body: "Y otra cosa" }) as Promise<Res>,
+      );
+      await ok(alex.client.request("POST", `${path}/bot-queue/${second.id}/run-next`, {}) as Promise<Res>);
+      await ok(alex.client.request("POST", `${path}/bot-queue/${second.id}/remove`, {}) as Promise<Res>);
       const [run] = await runs(id);
       expect(JSON.stringify(run)).not.toContain("despido");
       // It is its own turn, after the run.
@@ -802,7 +809,7 @@ describe("who is who", () => {
       [alex.agent],
     );
     const more = await say(sam, "Pregúntale a Alex otra cosa");
-    expect(await tool(sam, more, { ...call, message: "¿Otra?" })).toMatchObject({ code: "limit" });
+    expect(await tool(sam, more, { ...call, message: "¿Otra cosa?" })).toMatchObject({ code: "limit" });
     // The home desk has the same limit: the message is there, and nobody's agent works or posts because of it.
     const desk = await ok(
       sam.client.request("POST", "/api/v1/coordination", {

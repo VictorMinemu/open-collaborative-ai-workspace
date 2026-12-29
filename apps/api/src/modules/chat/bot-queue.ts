@@ -102,6 +102,10 @@ export async function publishQueueChanged(
     conversationId: p.conversationId,
   });
 }
+/** Whether a message may join the running turn: never a colleague's request, whatever the cell can do. */
+const steerableNow = async (core: Core, p: QueueKey, turn: { originKind: string } | null | undefined) =>
+  turn?.originKind !== "person_request" && (await cellSteerable(core, p.organizationId));
+
 export async function botQueueView(tx: Tx, core: Core, p: QueueKey): Promise<BotQueueView> {
   const turn = await runningTurnOf(tx, p);
   const rows = await tx
@@ -115,7 +119,7 @@ export async function botQueueView(tx: Tx, core: Core, p: QueueKey): Promise<Bot
     )
     .orderBy(desc(live), asc(queue.position), desc(queue.updatedAt));
   return {
-    steerable: turn?.originKind !== "person_request" && (await cellSteerable(core, p.organizationId)),
+    steerable: await steerableNow(core, p, turn),
     running: !!turn,
     runningEventId: turn?.eventId ?? null,
     items: rows.map(({ messageId, state, position, hasContext, intoEventId, steerRequestedAt }) => ({
@@ -333,7 +337,7 @@ export async function editQueued(
   const row = (await liveQueue(tx, p)).find((r) => r.messageId === messageId);
   if (
     row?.state !== "queued" ||
-    (action === "run-next" && !row.hasContext && (await cellSteerable(core, p.organizationId)))
+    (action === "run-next" && !row.hasContext && (await steerableNow(core, p, await runningTurnOf(tx, p))))
   )
     throw new HttpError(409, "not_queued", BOT_STEER_REFUSAL_TEXT.not_queued);
   if (action === "remove")
