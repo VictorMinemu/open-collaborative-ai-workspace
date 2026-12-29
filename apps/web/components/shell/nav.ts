@@ -165,3 +165,11 @@ export function agentNavName(label: string, unread: number, waiting: number): st
   if (waiting <= 0) return name;
   return `${name}, ${waiting > 99 ? "99+" : String(waiting)} waiting for you`;
 }
+
+/**
+ * Phase 35 (D-01): the onboarding stage at `/agent/<botId>/welcome` takes the whole screen (no rail, no top bar). Only
+ * that exact route is immersive; anything below or beside it keeps the shell.
+ */
+export function immersiveRoute(pathname: string): boolean {
+  return /^\/agent\/[^/]+\/welcome$/.test(pathname);
+}

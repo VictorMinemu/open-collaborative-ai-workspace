@@ -8,6 +8,7 @@ import {
   activeItem,
   agentNavName,
   agentUnreadLabel,
+  immersiveRoute,
   isActive,
   isVisible,
   NAV_ITEMS,
@@ -362,5 +363,18 @@ describe("visibleNavItems", () => {
 
   it("returns only Settings for the secondary group", () => {
     expect(visibleNavItems(() => true, me, { secondary: true }).map((i) => i.id)).toEqual(["settings"]);
+  });
+});
+
+/** Phase 35 (D-01): the onboarding stage is immersive only on `/agent/<id>/welcome`. */
+describe("immersiveRoute", () => {
+  const id = "0b6e4f2a-9c1d-4e7b-8a3f-5d2c1b0a9e8f";
+  it("is true only for an agent's welcome page", () => {
+    expect(immersiveRoute(`/agent/${id}/welcome`)).toBe(true);
+    expect(immersiveRoute("/agent/welcome")).toBe(false);
+    expect(immersiveRoute(`/agent/${id}/welcome/x`)).toBe(false);
+    expect(immersiveRoute(`/agent/${id}/c/${id}`)).toBe(false);
+    expect(immersiveRoute("/chat")).toBe(false);
+    expect(immersiveRoute(`/agents/${id}/welcome`)).toBe(false);
   });
 });
