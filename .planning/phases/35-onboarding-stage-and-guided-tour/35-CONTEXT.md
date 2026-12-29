@@ -88,6 +88,20 @@ Víctor, after reviewing the stage: "que no se pueda skipear la entrevista". Thi
 - **D-18:** Agents created before the interview existed keep their one-time offer, with its "decline". The no-skip rule applies to interviews that are running, and to new agents, whose interview starts at creation.
 - **Tests and fixtures:** e2e and integration fixtures that today skip the interview through the owner route to reach a normal agent must instead seed the onboarding state directly in the ephemeral test database, through one shared helper. Never through a production bypass flag.
 
+### Voice first on the stage (added 2026-12-28)
+Víctor: "y sobre todo que incite a dictar, ya que la gente da mucho más contexto hablando, siempre y cuando haya habilitado el sistema de dictado".
+
+- **D-19:** When dictation is available to this person, the stage's answer area leads with the voice option.
+  - **When it counts as available:** the organization has a dictation engine configured (ADR-0052, the same signal the composer already uses to show its mic), the person may use it, and the browser supports recording.
+  - **The voice option:**
+    - a large, primary "Responder hablando" / "Answer by voice" mic control, with a short line: "Hablando das mucho más contexto. Cuéntamelo como se lo contarías a un compañero." / "Speaking gives far more context. Tell me like you'd tell a colleague.";
+    - a visible recording state with elapsed time and a stop control;
+    - after transcription, the text lands in the answer box for review before sending. This is the existing dictation flow; never send unseen text.
+  - **Text stays one tap away:** a secondary "Prefiero escribir" / "I'd rather type" switches to the text composer and remembers the choice for the rest of the interview.
+  - **When dictation is not available:** the stage shows the normal text composer, with no mic, no voice copy and no dead button.
+  - **Voice is never required.** Audio handling is exactly ADR-0052's: in memory only, never stored, logged or audited.
+  - **Phrasing:** the onboarding skill text may add one neutral line saying long, spoken-style answers are welcome. It must not claim dictation exists, because the skill cannot know whether it is enabled.
+
 ### Claude's Discretion
 - File and component names, the exact route segment, and the animation curves within D-13.
 - Whether the stage is a route or a full-screen layer over the agent section, as long as D-01's behavior holds and the URL is shareable and restorable.
