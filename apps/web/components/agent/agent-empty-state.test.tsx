@@ -153,7 +153,7 @@ describe("AgentHome as the fog stage", () => {
 
 describe("noAgent.start", () => {
   for (const spanish of [true, false]) {
-    it(`creates once, refreshes, toasts in ${spanish ? "Spanish" : "English"} and opens the chat`, async () => {
+    it(`creates once, refreshes and opens the stage with no toast (${spanish ? "Spanish" : "English"})`, async () => {
       const { qc } = render();
       const refetch = vi.spyOn(qc, "refetchQueries").mockResolvedValue(undefined);
       const invalidate = vi.spyOn(qc, "invalidateQueries").mockResolvedValue(undefined);
@@ -164,10 +164,10 @@ describe("noAgent.start", () => {
       await options.onSuccess({ agent: { id: "agent-1", name: "Nova" }, dmId: "dm-1" });
       expect(refetch).toHaveBeenCalledWith({ queryKey: agentKeys.personal });
       expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.me });
-      expect(toast.success).toHaveBeenCalledWith(
-        spanish ? "Nova está listo. Empezamos en el chat." : "Nova is ready. Let's start in the chat.",
-      );
-      expect(h.push).toHaveBeenCalledWith("/agent/agent-1/c/dm-1");
+      // Phase 35 (D-05, UI-SPEC § 3.1): the stage itself is the confirmation, so the "is ready" toast is gone.
+      expect(toast.success).not.toHaveBeenCalled();
+      expect(h.push).toHaveBeenCalledTimes(1);
+      expect(h.push).toHaveBeenCalledWith("/agent/agent-1/welcome");
     });
   }
 

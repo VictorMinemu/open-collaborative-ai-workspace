@@ -23,6 +23,7 @@ import {
   rowTime,
   scheduledPath,
   splitPinned,
+  welcomePath,
   whatsappEntryVisible,
   whatsappPath,
   writeLastAgent,
@@ -111,6 +112,18 @@ describe("resolveAgentRoute", () => {
       kind: "whatsapp",
       botId: BOT,
     });
+  });
+
+  /** Phase 35 (D-01, UI-SPEC § 1): the onboarding stage, one per agent, outside the list and chat panes. */
+  it("/agent/<botId>/welcome → welcome with botId; welcomePath builds and encodes it", () => {
+    expect(resolveAgentRoute([BOT, "welcome"])).toEqual({ kind: "welcome", botId: BOT });
+    expect(resolveAgentRoute([encodeURIComponent(BOT), "welcome"])).toEqual({ kind: "welcome", botId: BOT });
+    expect(resolveAgentRoute([BOT, "welcome", "x"])).toEqual({ kind: "unknown" });
+    expect(resolveAgentRoute(["welcome"])).toEqual({ kind: "unknown" });
+    expect(resolveAgentRoute(["not-a-uuid", "welcome"])).toEqual({ kind: "unknown" });
+    expect(welcomePath(BOT)).toBe(`/agent/${BOT}/welcome`);
+    expect(welcomePath("a b")).toBe("/agent/a%20b/welcome");
+    expect(resolveAgentRoute(welcomePath(BOT).split("/").slice(2))).toEqual({ kind: "welcome", botId: BOT });
   });
 
   it("shows WhatsApp when the switch is on and allowed, or while a link exists (to Disconnect)", () => {
