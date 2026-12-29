@@ -1,4 +1,12 @@
-import { APP_LIMITS, AppKey, type AppRow, AppRowPage, Id } from "@ocw/contracts";
+import {
+  APP_LIMITS,
+  AppKey,
+  type AppRow,
+  AppRowPage,
+  AppServiceReply,
+  AppServiceTool,
+  Id,
+} from "@ocw/contracts";
 import { ApiRequestError } from "./api";
 
 /**
@@ -18,15 +26,23 @@ export interface AppBridgeHost {
   open(url: string): Promise<void>;
   openWork(sessionId: string): void;
   download(file: { name: string; text: string; type: string }): Promise<void>;
+  /** Asks the person whether the app may use a connected service with an account of theirs. */
+  allowService(key: string): Promise<boolean>;
+  /** Shows the person exactly what is sent. */
+  confirmCall(call: ServiceCall): Promise<boolean>;
   ready(): void;
   problem(report: { message: string; line?: number }): void;
 }
+
+export type ServiceCall = NonNullable<AppServiceReply["confirm"]>;
 
 type Port = Pick<MessagePort, "onmessage" | "postMessage" | "close">;
 
 /** Calls an app may have in flight. */
 export const MAX_WAITING = 64;
 const MAX_PROBLEMS = 10;
+/** Allow, confirm, and once more for something that changed meanwhile. */
+const MAX_ASKED = 4;
 export const CHANGES_EVERY_MS = 1000;
 const MAX_DOWNLOAD = 5 * 1024 * 1024;
 const TYPES = ["text/csv", "text/plain", "application/json"];
@@ -94,6 +110,40 @@ export function createAppBridge(port: Port, host: AppBridgeHost) {
   const send = (value: unknown) => {
     if (!closed) port.postMessage(value);
   };
+
+  /**
+   * ADR-0173: what needs the person's word is asked by this page, and only it knows the hash that says yes: the frame
+   * never hears of it, and nothing the frame sends is passed on as one.
+   */
+  async function callService({ key, tool, args }: Args) {
+    const name = AppKey.safeParse(key);
+    const called = AppServiceTool.safeParse(tool);
+    if (!name.success || !called.success) throw bad("This needs a service of the app and one of its tools.");
+    let confirm: string | undefined;
+    for (let asked = 0; asked < MAX_ASKED; asked++) {
+      const reply = AppServiceReply.parse(
+        await host.request("POST", `${base}/services/${name.data}/call`, {
+          tool: called.data,
+          arguments: args ?? {},
+          ...(confirm ? { confirm } : {}),
+        }),
+      );
+      if (reply.status === "ok") {
+        if (reply.isError)
+          throw new Refused("service_error", reply.text.slice(0, 1000) || "The service failed.");
+        return { text: reply.text, truncated: reply.truncated };
+      }
+      if (reply.status === "allow") {
+        if (await host.allowService(name.data)) continue;
+        throw new Refused("not_allowed", "You have not let this app use that service.");
+      }
+      if (reply.status !== "confirm" || !reply.confirm)
+        throw new Refused(reply.code ?? "refused", reply.message || "The service cannot be used here.");
+      if (!(await host.confirmCall(reply.confirm))) throw new Refused("cancelled", "Nothing was sent.");
+      confirm = reply.confirm.hash;
+    }
+    throw new Refused("refused", "This changed while you looked at it. Try again.");
+  }
 
   // A Map, so no inherited name is ever an operation.
   const operations = new Map<string, { writes?: true; run: (args: Args) => Promise<unknown> }>([
@@ -169,6 +219,7 @@ export function createAppBridge(port: Port, host: AppBridgeHost) {
         },
       },
     ],
+    ["service", { run: callService }],
     ["download", { run: async (args) => host.download(textFile(args)) }],
   ]);
 
