@@ -118,8 +118,36 @@ function privateMethods(file, source) {
   return names;
 }
 
+/** Table definitions of `packages/db`: building them does nothing else, and each counts with its table in the database. */
+export const definesTables = (file) => file.startsWith("packages/db/src/schema/");
+
+/** `app.projects` for `appSchema.table("projects", …)`. */
+function tableOf(init) {
+  const { callee, arguments: args } = init ?? {};
+  if (
+    init?.type !== "CallExpression" ||
+    callee.type !== "MemberExpression" ||
+    callee.property.name !== "table"
+  )
+    return;
+  const schema = /^(\w+)Schema$/.exec(callee.object.name ?? "")?.[1];
+  return schema && typeof args[0]?.value === "string" ? `${schema}.${args[0].value}` : undefined;
+}
+
+/** Where a table definition has its columns, and in them each `enum` a column admits. */
+function columnsOf(init) {
+  const enums = [];
+  const walk = (node) => {
+    if (!node || typeof node !== "object") return;
+    if (node.type === "Property" && node.key.name === "enum") enums.push([node.start, node.end, "enum"]);
+    else for (const key in node) walk(node[key]);
+  };
+  walk(init.arguments[1]);
+  return { start: init.start, end: init.arguments[1]?.end ?? init.end, enums };
+}
+
 /** The named parts of a compiled module: `{ name, start, end, text? }`, a method with `method`. */
-function partsOf(program, privates) {
+function partsOf(program, privates, tables) {
   const parts = [];
   const methods = new Set();
   const imports = new Set();
@@ -150,9 +178,11 @@ function partsOf(program, privates) {
       parts.push({ ...whole, name: d.id.name, reads: st === d ? undefined : d.id.name });
     } else if (d.type === "VariableDeclaration" && d.kind === "const" && d.declarations.length === 1) {
       const { id, init } = d.declarations[0];
-      if (id.type !== "Identifier" || GLOBALS.has(id.name) || !onlyBuilds(init, builders)) continue;
+      if (id.type !== "Identifier" || GLOBALS.has(id.name) || !(tables || onlyBuilds(init, builders)))
+        continue;
       if (isBuilder(init, builders)) builders.add(id.name);
-      parts.push({ ...whole, name: id.name, reads: st === d ? undefined : id.name });
+      const table = tables ? tableOf(init) : undefined;
+      parts.push({ ...whole, name: id.name, reads: st === d ? undefined : id.name, table, init });
     } else if (d.type === "ClassDeclaration" && d.id) {
       for (const m of d.body.body) {
         if (m.type !== "MethodDefinition" || m.kind === "constructor" || m.computed) continue;
@@ -172,7 +202,11 @@ export async function analyzeModule(file, source) {
   for (const c of [...parseSync("module.js", code).comments].reverse())
     code = code.slice(0, c.start) + code.slice(c.end);
   const { program } = parseSync("module.js", code);
-  const { parts, imports, methods, kept } = partsOf(program, privateMethods(file, source));
+  const { parts, imports, methods, kept } = partsOf(
+    program,
+    privateMethods(file, source),
+    definesTables(file),
+  );
   const spans = parts.filter((p) => p.end !== undefined);
   const fns = functionsOf(code);
   const inside = new Map([[-1, []]]);
@@ -208,6 +242,10 @@ export async function analyzeModule(file, source) {
     const siblings = part ? topLevel.filter((k) => partOf(fns[k]) === part) : loose;
     keys[i] = `${part?.name ?? ""}/${siblings.indexOf(i)}`;
   });
+  const columnTexts = ({ start, end, enums }) => ({
+    whole: text(start, end, []),
+    withoutEnums: text(start, end, enums),
+  });
   const functions = new Map(fns.map((f, i) => [keys[i], text(f.cut, f.end, marks(inside.get(i)))]));
   const named = parts
     .filter((p) => p.name !== null)
@@ -215,6 +253,8 @@ export async function analyzeModule(file, source) {
       name: p.name,
       method: p.method === true,
       reads: p.reads,
+      table: p.table,
+      columns: p.table ? columnTexts(columnsOf(p.init)) : undefined,
       text: p.text ?? text(p.start, p.end, marks(topLevel.filter((i) => partOf(fns[i]) === p))),
     }));
   const onLoad = text(0, code.length, [...spans.map((p) => [p.start, p.end, " "]), ...marks(loose)]);
@@ -243,14 +283,16 @@ export function usedFacts(module, { ran, reads }) {
     for (const w of module.words.get(id)) words.add(w);
   };
   count("load", module.onLoad);
-  for (const key of ran) {
+  const tables = new Set(module.named.filter((p) => p.table).map((p) => p.name));
+  const partOf = (key) => key.slice(0, key.indexOf("/"));
+  for (const key of ran.filter((k) => !tables.has(partOf(k)))) {
     const text = module.functions.get(key);
     facts.push(`ran ${key} ${text ?? "is gone"}`);
     if (text !== undefined) count(`f ${key}`, text);
   }
-  const ranParts = new Set(ran.map((key) => key.slice(0, key.indexOf("/"))));
+  const ranParts = new Set(ran.map(partOf));
   const read = new Set(reads);
-  const rest = new Set(module.named);
+  const rest = new Set(module.named.filter((p) => !p.table));
   for (let grew = true; grew; ) {
     grew = false;
     for (const part of rest) {
@@ -266,6 +308,24 @@ export function usedFacts(module, { ran, reads }) {
     }
   }
   return { digest: digestOf(facts.sort().join("\0")), words };
+}
+
+/**
+ * Digest of each table a module of `packages/db/src/schema/` defines, by its name in the database: its name and columns,
+ * with the helpers they use. Indexes and constraints, and the values a text column admits, are only there for the
+ * migrations and the types; `enums` counts those values too, for code that reads them (`enumValues`).
+ */
+export function tableDigests(module, { enums = false } = {}) {
+  const digests = new Map();
+  for (const { name, table, columns } of module.named) {
+    if (!table) continue;
+    // As if it were an ordinary part that was read. Tables it refers to count by themselves.
+    const text = enums ? columns.whole : columns.withoutEnums;
+    const named = module.named.map((p) => (p.name === name ? { name, reads: name, text } : p));
+    const { digest } = usedFacts({ ...module, named, words: new Map() }, { ran: [], reads: [name] });
+    digests.set(table, digestOf(`${digests.get(table) ?? ""}${digest}`));
+  }
+  return digests;
 }
 
 const EXPORT_GETTER = /__vite_ssr_exportName__\("([^"]+)", $/;

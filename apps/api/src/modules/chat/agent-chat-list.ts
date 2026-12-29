@@ -13,7 +13,7 @@ import { z } from "zod";
 import { badRequest, notFound } from "../../lib/errors";
 import type { ConversationAccess, ReadableKind } from "./access";
 import { type AgentChatRow, agentChatSummary } from "./agent-chats";
-import type { ChatDeps } from "./service";
+import { type ChatDeps, convTopic } from "./service";
 
 /**
  * The chat module's read-cursor move (`moveReadCursor` in chat/index.ts): `forward` keeps the highest cursor, clears the
@@ -279,6 +279,8 @@ export async function updateAgentChat(
   body: UpdateAgentChatRequest,
 ): Promise<AgentChatSummary> {
   const row = await ownedChat(tx, conversationId, ownerUserId);
+  // The streams before the chat's row, as a post and the titler do: the other way round deadlocks with them.
+  await deps.realtime.lockStreams(tx, [convTopic(row.conversationId), `user:${ownerUserId}`]);
   const mine = and(
     eq(agentChats.conversationId, row.conversationId),
     eq(agentChats.ownerUserId, ownerUserId),
