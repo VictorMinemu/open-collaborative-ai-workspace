@@ -55,7 +55,8 @@ function git(
       {
         cwd,
         maxBuffer: opts.maxBuffer ?? 64 * 1024 * 1024,
-        ...(opts.allocation ? { timeout: 30_000, windowsHide: true } : {}),
+        windowsHide: true,
+        ...(opts.allocation ? { timeout: 30_000 } : {}),
         env: opts.allocation
           ? {
               PATH: process.env.PATH,

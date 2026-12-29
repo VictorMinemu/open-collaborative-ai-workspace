@@ -565,6 +565,35 @@ rules:
       include:
         - /apps/desktop/
 
+  - id: ocw.windows-visible-console
+    languages: [typescript]
+    severity: ERROR
+    message: >-
+      The daemon and the desktop app have no console on Windows, so every console program they start without
+      `windowsHide: true` opens a terminal window in front of the person. Pass `windowsHide: true` in the call's own
+      options object (it does nothing on macOS and Linux).
+    patterns:
+      - pattern-either:
+          - pattern: spawn($FILE, $ARGS)
+          - pattern: spawn($FILE, $ARGS, {...})
+          - pattern: spawnFn($FILE, $ARGS, {...})
+          - pattern: spawnSync($FILE, $ARGS, {...})
+          - pattern: execFileSync($FILE, $ARGS, {...})
+          - pattern: execFile($FILE, $ARGS, {...}, $DONE)
+      - pattern-not: "$RUN($FILE, $ARGS, {..., windowsHide: true, ...})"
+      - pattern-not: "$RUN($FILE, $ARGS, {..., windowsHide: true, ...}, $DONE)"
+    paths:
+      # Fixture: .semgrep/tests/windows-visible-console.ts.
+      include:
+        - /apps/local-runtime/src/
+        - /apps/desktop/src/
+      exclude:
+        - "*.test.ts"
+        # Only ever run on Linux or macOS.
+        - /apps/local-runtime/src/local-folders/linux.ts
+        - /apps/local-runtime/src/service/linux-service-host.ts
+        - /apps/desktop/src/main/mac-swap.ts
+
   - id: ocw.notices-direct-write
     languages: [typescript]
     severity: ERROR

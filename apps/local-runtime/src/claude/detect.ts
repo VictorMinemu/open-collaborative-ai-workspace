@@ -19,12 +19,17 @@ const PROBE_DROP = new Set(["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI
 export const defaultExec: ExecFn = (file, args, timeoutMs) =>
   new Promise((resolve) => {
     const env = filterEnv(process.env, (k) => k.startsWith("OCW_") || PROBE_DROP.has(k));
-    execFile(file, args, { timeout: timeoutMs, maxBuffer: 1024 * 1024, env }, (err, stdout, stderr) => {
-      // On non-zero exit `err.code` is the exit code; on spawn failure (ENOENT) it is a string.
-      const errCode = (err as { code?: unknown } | null)?.code;
-      const code = !err ? 0 : typeof errCode === "number" ? errCode : null;
-      resolve({ stdout: String(stdout), stderr: String(stderr), code });
-    });
+    execFile(
+      file,
+      args,
+      { timeout: timeoutMs, maxBuffer: 1024 * 1024, env, windowsHide: true },
+      (err, stdout, stderr) => {
+        // On non-zero exit `err.code` is the exit code; on spawn failure (ENOENT) it is a string.
+        const errCode = (err as { code?: unknown } | null)?.code;
+        const code = !err ? 0 : typeof errCode === "number" ? errCode : null;
+        resolve({ stdout: String(stdout), stderr: String(stderr), code });
+      },
+    );
   });
 
 export function parseClaudeVersion(stdout: string): string | null {

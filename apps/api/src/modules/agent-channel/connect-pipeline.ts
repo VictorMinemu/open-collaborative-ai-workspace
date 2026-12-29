@@ -14,7 +14,9 @@ import {
   normalizeConnectorUrl,
 } from "@ocw/contracts";
 import {
+  matchToolkits,
   nameRestricted,
+  type ProviderToolkit,
   type RegistrySigninKind,
   sameServiceName,
   substituteTemplate,
@@ -400,7 +402,9 @@ export interface FindMirrorHit {
 export type FindPick =
   | { source: "catalog"; serverId: string }
   | { source: "directory"; entryId: string }
-  | { source: "registry"; name: string };
+  | { source: "registry"; name: string }
+  /** ADR-0174: a service of the company's connection provider, by its stable slug there. */
+  | { source: "provider"; slug: string };
 
 /**
  * A candidate of a service choice card: what the person reads (a name and the WHOLE host it answers at, never cut, so
@@ -416,6 +420,12 @@ export interface FindCandidate {
   version: string;
   updatedAtRegistry: string;
   pick: FindPick;
+}
+
+/** A provider service on a choice card: its name there, and its slug as the pick. */
+export interface HostedCandidate {
+  label: string;
+  pick: Extract<FindPick, { source: "provider" }>;
 }
 
 /** What a public-list option showed, kept with its server-held value: the tap installs only this exact row. */
@@ -446,7 +456,10 @@ export const CANDIDATE_HOST_MAX = 253;
 
 export type FindStop = Extract<ConnectOutcome, "has_api" | "advanced_not_yet" | "not_available_here">;
 
-export type FindOutcome = { pick: FindPick } | { choose: FindCandidate[] } | { stop: FindStop };
+export type FindOutcome =
+  | { pick: FindPick }
+  | { choose: Array<FindCandidate | HostedCandidate> }
+  | { stop: FindStop };
 
 /** Accent-free lowercase words (letters and digits), as a person's words and a row's name are compared. */
 function wordsOf(text: string): string[] {
@@ -615,6 +628,8 @@ export function findStation(p: {
   words: string;
   catalog: readonly FindCatalogServer[];
   mirror: readonly FindMirrorHit[];
+  /** ADR-0174: what the company's connection provider offers this person now; none when it is off. */
+  toolkits?: readonly ProviderToolkit[];
 }): FindOutcome {
   const key = serviceKeyOf(p.words);
   const entry = directoryByAlias(p.words);
@@ -642,6 +657,15 @@ export function findStation(p: {
       .map((s) => s.urlKey as string),
   );
 
+  // An admin's restriction of a name holds for the provider's service of that name too.
+  const hosted = matchToolkits(
+    (p.toolkits ?? []).filter((t) => !nameRestricted(p.catalog, [t.name])),
+    p.words,
+  );
+  const hostedClose = hosted.close.map(
+    (t): HostedCandidate => ({ label: t.name, pick: { source: "provider", slug: t.slug } }),
+  );
+
   if (entry) {
     const entryKey = serviceKeyOf(entry.name);
     const own = p.catalog.find(
@@ -655,7 +679,12 @@ export function findStation(p: {
       return { stop: "not_available_here" };
     if (entry.kind === "mcp") {
       if (entry.auth === "none") return { stop: "not_available_here" };
-      if (entry.route === "company_app_or_advanced") return { stop: "advanced_not_yet" };
+      if (entry.route === "company_app_or_advanced") {
+        if (composioToolkitFor(entry.id, p.words)) return { stop: "advanced_not_yet" };
+        // A suite ("Google") names no single account to sign in to: the provider's services that say it do.
+        if (hosted.exact) return { pick: { source: "provider", slug: hosted.exact.slug } };
+        return hostedClose.length > 0 ? { choose: hostedClose } : { stop: "advanced_not_yet" };
+      }
       return { pick: { source: "directory", entryId: entry.id } };
     }
   }
@@ -673,6 +702,8 @@ export function findStation(p: {
 
   // ADR-0167: a service with a reviewed way in through advanced connections, before anything from the public list.
   if (!entry && composioToolkitFor("", p.words)) return { stop: "advanced_not_yet" };
+  // ADR-0174: then whatever the company's provider offers by that name.
+  if (hosted.exact) return { pick: { source: "provider", slug: hosted.exact.slug } };
 
   const wordKey = keyOfWords(p.words);
   // A host longer than DNS allows can't be shown whole: it is never offered (cutting it could hide its real domain).
@@ -691,9 +722,8 @@ export function findStation(p: {
   // 07.41-15 review: a public-list row is never picked on its name or title, even alone. The person confirms it on a
   // choice card that shows the whole host, the verified namespace and that it was not reviewed; nothing is installed
   // before that tap.
-  if (offered.length > 0) {
-    return { choose: offered.slice(0, CONNECT_CHOICES_MAX).map((hit) => candidateOf(hit, p.words)) };
-  }
+  const choose = [...hostedClose, ...offered.map((hit) => candidateOf(hit, p.words))];
+  if (choose.length > 0) return { choose: choose.slice(0, CONNECT_CHOICES_MAX) };
   if (plausible.length > 0) return { stop: "advanced_not_yet" };
   return { stop: "has_api" };
 }

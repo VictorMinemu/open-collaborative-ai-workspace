@@ -1141,7 +1141,7 @@ async function readDaemonStatus(home: string): Promise<DaemonStatusView | null> 
 
 function gitVersion(env: NodeJS.ProcessEnv): Promise<string | null> {
   return new Promise((resolve) => {
-    execFile("git", ["--version"], { timeout: GIT_TIMEOUT_MS, env }, (err, stdout) => {
+    execFile("git", ["--version"], { timeout: GIT_TIMEOUT_MS, env, windowsHide: true }, (err, stdout) => {
       if (err) return resolve(null);
       resolve(/git version (\S+)/.exec(String(stdout))?.[1] ?? "(unknown version)");
     });

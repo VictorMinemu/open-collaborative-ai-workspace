@@ -6,6 +6,8 @@ import { egressFor } from "../../../lib/egress";
 import { createComposioProvider, lockProvider, SESSION_PREFIX } from "./composio";
 import type { ConnectionProvider, ProviderContext } from "./types";
 
+/** The copy of the provider's catalogue (`catalog.ts`), one per organization. */
+export const TOOLKITS_PREFIX = "ocw:advanced:toolkits:";
 const providers = new WeakMap<Core["env"], ConnectionProvider>();
 
 export function connectionProviderFor(core: Core): ConnectionProvider | null {
@@ -58,6 +60,7 @@ export async function markNeedsKey(core: Core, ctx: ProviderContext, attemptedAt
 /** A tenant DB transaction cannot enumerate members' private accounts. Evict only this tenant's Redis prefix. */
 export async function clearProviderSessions(core: Core, organizationId: string) {
   const redis = core.bus.pub;
+  await redis.del(`${TOOLKITS_PREFIX}${organizationId}`);
   const prefix = `${SESSION_PREFIX}${organizationId}:`;
   for await (const batch of redis.scanIterator({ MATCH: `${prefix}*`, COUNT: 100 })) {
     const keys = batch.filter((key) => key.startsWith(prefix));

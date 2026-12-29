@@ -10,6 +10,12 @@ export interface ProviderAccountRef {
   externalAccountId: string;
 }
 
+/** A service of the provider's own catalogue that a person can sign in to now. */
+export interface ProviderToolkit {
+  slug: string;
+  name: string;
+}
+
 export type ProviderStatus = "active" | "pending" | "needs_sign_in" | "gone";
 export type ProviderErrorCode =
   | "invalid_key"
@@ -34,6 +40,8 @@ export class ConnectionProviderError extends Error {
 export interface ConnectionProvider {
   readonly id: ConnectionProviderId;
   testKey(value: string): Promise<void>;
+  /** Every service that can be connected, most used first. Read from the provider, never from a list of ours. */
+  toolkits(ctx: ProviderContext): Promise<ProviderToolkit[]>;
   connectLink(
     ctx: ProviderContext,
     input: { accountId: string; toolkit: string; callbackUrl: string },

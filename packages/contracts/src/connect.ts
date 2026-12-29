@@ -2,6 +2,7 @@ import { z } from "zod";
 import { ConnectApiPreview } from "./api-connector-draft";
 import { ActionHash } from "./approvals";
 import { Id, IsoDateTime } from "./common";
+import { ConnectorLoopback } from "./connectors";
 
 /**
  * Phase 07.41 (ADR-0115 §2; D-01, D-03, D-05; CC-10, CC-12, CC-14): connect by talking. Two Agent Channel tools,
@@ -535,10 +536,19 @@ export type ConnectCardView = z.infer<typeof ConnectCardView>;
 
 // ---------------------------------------------------------------- decision routes (`/api/v1/connect/:requestId/…`)
 
-/** `POST …/sign-in`: the asker's tap; answers where to sign in. */
-export const ConnectSignInBody = z.strictObject({ actionHash: ActionHash });
+/**
+ * `POST …/sign-in`: the asker's tap; answers where to sign in. A tap from the installed app sends its loopback and also
+ * gets `flowId`, which it redeems with `POST /connectors/oauth/complete` (ADR-0169).
+ */
+export const ConnectSignInBody = z.strictObject({
+  actionHash: ActionHash,
+  loopback: ConnectorLoopback.optional(),
+});
 export type ConnectSignInBody = z.infer<typeof ConnectSignInBody>;
-export const ConnectSignInAnswer = z.strictObject({ authorizeUrl: z.string().min(1).max(16384) });
+export const ConnectSignInAnswer = z.strictObject({
+  authorizeUrl: z.string().min(1).max(16384),
+  flowId: Id.optional(),
+});
 export type ConnectSignInAnswer = z.infer<typeof ConnectSignInAnswer>;
 
 /** `POST …/choose`: one tap (single) or the multi-select's commit; ids are the card's own opaque option ids. */

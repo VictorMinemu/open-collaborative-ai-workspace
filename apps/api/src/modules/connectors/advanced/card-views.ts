@@ -71,7 +71,7 @@ export async function adminTurnOnView(
   const first = summary?.user_ids[0] ?? userId;
   const saved = request?.closedBy;
   const members = await memberNames(tx, saved ? [first, saved] : [first]);
-  const names = serviceNames(summary?.toolkits ?? []);
+  const names = await serviceNames(tx, summary?.toolkits ?? []);
   const count = summary?.waiting_count ?? 0;
   const state =
     request?.closedReason === "key_saved"
