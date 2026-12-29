@@ -21,6 +21,7 @@ import {
   browserSigninRequests,
   conversationMembers,
   conversations,
+  messageCards,
   messages,
   orgMembers,
   type Tx,
@@ -270,8 +271,8 @@ export async function proveConsent(tx: Tx, claim: ChatConsentClaim): Promise<Pro
 }
 
 /**
- * The same message never approves the same action twice, and one that answered a waiting card was about that card, not
- * about another action of its kind.
+ * The same message never approves the same action twice, and one that approved a waiting card was about that card, not
+ * about another action of its kind. A no can carry the correction ("no, send it to Luis"), so it does not count here.
  */
 export async function consentUsed(tx: Tx, messageId: string, kind: string, digest: string): Promise<boolean> {
   const [used] = await tx
@@ -281,6 +282,7 @@ export async function consentUsed(tx: Tx, messageId: string, kind: string, diges
       and(
         eq(approvalRequests.consentMessageId, messageId),
         eq(approvalRequests.kind, kind),
+        ne(approvalRequests.status, "denied"),
         or(eq(approvalRequests.consentDigest, digest), eq(approvalRequests.consentScope, "answer")),
       ),
     )
@@ -326,12 +328,16 @@ async function evidenceFor(tx: Tx, p: ConsentProof): Promise<TargetEvidence> {
   const seen = await tx
     .select({ body: messages.body })
     .from(messages)
+    .leftJoin(messageCards, eq(messageCards.messageId, messages.id))
     .where(
       and(
         eq(messages.conversationId, conversationId),
         eq(messages.authorKind, "agent"),
         eq(messages.authorId, agentId),
         isNull(messages.deletedAt),
+        // A card hides its message text, and an edit may be newer than the person's answer. A question shows its text.
+        or(isNull(messageCards.messageId), eq(messageCards.kind, "question")),
+        or(isNull(messages.editedAt), eq(messageCards.kind, "question")),
         gt(messages.seq, previous),
         lt(messages.seq, p.seq),
       ),

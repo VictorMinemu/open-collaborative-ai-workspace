@@ -23,7 +23,7 @@ A person's own message runs the action it asked for. No card appears and nothing
 | `work_project.create` in one team | Runs |
 | `automation.create`, `automation.change`, `skill.save`, `memory.profile` | Runs |
 | `memory.write` | Runs when the person is the approver and nothing sensitive was found |
-| Payments, access changes, HTTP and API connector writes, browser buttons and keys, shell after a sign-in, mail filters and webhooks, project updates, extra teams, sensitive memory | Card. A yes in the chat can answer it. After outside content, payments and access changes need the tap |
+| Payments, access changes, HTTP and API connector writes, browser buttons and keys, shell after a sign-in, mail filters and webhooks, project updates, extra teams, sensitive memory | Card. A yes in the chat can answer it. After outside content, all of these need the tap |
 | `hr.*`, `skill.publish`, `connector.add`, runtime approvals, `work_connector.call`, `agent.delegate_change`, mini-app reviews, personal keys, sign-in and secret cards, skill suggestions, external messengers | Unchanged: another reviewer, a secret, or no signed-in person behind the message |
 | Automations, wakes, webhooks | Unchanged |
 
@@ -33,7 +33,7 @@ A person's own message runs the action it asked for. No card appears and nothing
 - `tool-approvals-race` alone: 22. Plugin and contract: 1,586. Web chat components: 719. Fake cell plugin: 102.
 - Consent evaluation in Spanish: 28 of 28 with Claude and with Codex.
 - Typecheck of contracts, db, api, openclaw-channel and web. Biome on the changed files. `pnpm guard`.
-- Two independent security reviews. Their findings and those of the commit reviews are fixed, each with a test.
+- Two independent security reviews and the GSD verifier. Their findings and those of the commit reviews are fixed. The verifier's blocker was text hidden behind the agent's own card that counted as shown; its test fails without the fix.
 - Not run: `pnpm verify`, a real OpenClaw cell with real accounts, and Playwright on the merged tree.
 
 # Known limits

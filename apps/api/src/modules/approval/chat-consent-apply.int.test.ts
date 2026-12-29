@@ -227,6 +227,29 @@ describe("the message already allowed it", () => {
     });
     expect(skill).toMatchObject({ ok: true });
     expect(skill.consent).toMatch(/^applied;/u);
+    // A draft with other text under the same name is another action.
+    const draft = {
+      name: "tax-checks",
+      description: "Use when reviewing taxes for the person, in their order.",
+    };
+    const asked = await cell(
+      await says("prepárame otra"),
+      "/skills/draft",
+      { agentId: undefined, ...draft, body: "# A\n\nCheck the tax.\n" },
+      null,
+    );
+    const saved = await cell(await says("guarda esta otra versión"), "/skills/draft", {
+      agentId: undefined,
+      ...draft,
+      body: "# A\n\nCheck the date.\n",
+    });
+    expect(saved.consent).toMatch(/^applied;/u);
+    const [kept] = await rows(
+      "select status from app.approval_requests where kind = 'skill.save' and consent_message_id is null and organization_id = $1",
+      [orgId],
+    );
+    expect(kept, JSON.stringify(asked)).toEqual({ status: "pending" });
+    await clearWaiting();
     const profile = await cell(await says("sí, ese perfil está bien"), "/profile/propose", {
       agentId: undefined,
       sections: { howToTalkToYou: "Short answers." },
@@ -257,6 +280,20 @@ it("saves to the company's memory what an administrator asked for, and shows a c
   expect(plain.consent).toMatch(/^applied;/u);
   expect(await request(plain.approvalId)).toMatchObject({ status: "applied", consent_message_id: msg.id });
   expect(await rows("select 1 from app.memory_files where path = 'horario.md'")).toHaveLength(1);
+  // The same append waiting on a card closes with it: a later tap would add the line twice.
+  const file = (await rows("select version from app.memory_files where path = 'horario.md'"))[0] as Json;
+  const append = (content: string, claim?: null) =>
+    cell(
+      { eventId },
+      "/memory/propose",
+      { agentId, scope, path: "horario.md", op: "append", content, baseVersion: file.version },
+      claim,
+    );
+  const line = await append("Los viernes, a las ocho.\n", null);
+  const other = await append("Los lunes, a las diez.\n", null);
+  expect((await append("Los viernes, a las ocho.\n")).consent).toMatch(/^applied;/u);
+  expect(await request(line.approvalId)).toMatchObject({ status: "failed", card: "cancelled" });
+  expect((await request(other.approvalId)).status).toBe("pending");
   const bank = await save("banco.md", "# Banco\n\nIBAN ES91 2100 0418 4502 0005 1332\n");
   expect(bank.consent).toBe("card;action");
   expect((await request(bank.approvalId)).status).toBe("pending");

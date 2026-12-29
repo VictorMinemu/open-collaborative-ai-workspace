@@ -7,10 +7,11 @@ import {
 } from "@ocw/contracts";
 import {
   type agentTurns,
+  approvalRequests,
   mcpServers,
   mcpServerTools,
   type Tx,
-  type toolCallApprovals,
+  toolCallApprovals,
   vaultItems,
 } from "@ocw/db";
 import { and, eq } from "drizzle-orm";
@@ -160,5 +161,20 @@ export async function chatPermission(
     canonicalJson([c.tool, c.argumentsSha256, c.source.kind, c.source.id, c.connectionId]),
   );
   if (await consentUsed(tx, proof.messageId, TOOL_CALL_KIND, digest)) return refuse("used");
+  // The same words that said no to this very call.
+  const [declined] = await tx
+    .select({ id: approvalRequests.id })
+    .from(approvalRequests)
+    .innerJoin(toolCallApprovals, eq(toolCallApprovals.id, approvalRequests.resourceId))
+    .where(
+      and(
+        eq(approvalRequests.consentMessageId, proof.messageId),
+        eq(approvalRequests.status, "denied"),
+        eq(toolCallApprovals.tool, c.tool),
+        eq(toolCallApprovals.argumentsSha256, c.argumentsSha256),
+      ),
+    )
+    .limit(1);
+  if (declined) return refuse("used");
   return { proof, digest };
 }

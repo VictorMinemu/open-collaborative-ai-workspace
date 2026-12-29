@@ -15,6 +15,7 @@ import {
   type ApprovalRequestUpdatedEvent,
   type ApprovalScope,
   type ApprovalSummary,
+  canonicalJson,
   DELEGATE_KIND,
   EventTypes,
   type ShadowReason,
@@ -762,7 +763,11 @@ export function createApprovalService(
     )
       return refuse({ card: "outside_content" });
     const digest = scopeDigest(scope, row.kind);
-    if (await consentUsed(tx, proof.messageId, row.kind, digest)) return refuse({ card: "used" });
+    if (
+      (await consentUsed(tx, proof.messageId, row.kind, digest)) ||
+      (await declinedBy(tx, proof.messageId, row))
+    )
+      return refuse({ card: "used" });
     return { proof, digest };
   }
 
@@ -810,6 +815,42 @@ export function createApprovalService(
   }
 
   /**
+   * What a request does, equal for two proposals of the same action: its hash input without the ids of the proposal and
+   * its turn, and without flags, which only say how it was proposed. Null when it is gone.
+   */
+  async function actionOf(tx: Tx, kind: ApprovalKind, row: ApprovalRow): Promise<string | null> {
+    try {
+      const atoms = await kind.hashInput(tx, row);
+      return canonicalJson(
+        atoms.filter((a) => a !== row.resourceId && a !== row.eventId && typeof a !== "boolean"),
+      );
+    } catch (err) {
+      if (err instanceof HttpError) return null;
+      throw err;
+    }
+  }
+
+  /** The person's message already said no to this very action. */
+  async function declinedBy(tx: Tx, messageId: string, row: ApprovalRow): Promise<boolean> {
+    const kind = registry.get(row.kind);
+    const no = await tx
+      .select()
+      .from(approvalRequests)
+      .where(
+        and(
+          eq(approvalRequests.consentMessageId, messageId),
+          eq(approvalRequests.kind, row.kind),
+          eq(approvalRequests.status, "denied"),
+        ),
+      )
+      .limit(20);
+    if (!kind || !no.length) return false;
+    const mine = await actionOf(tx, kind, row);
+    for (const other of no) if ((await actionOf(tx, kind, other)) === mine) return true;
+    return false;
+  }
+
+  /**
    * ADR-0150: the agent asked again instead of answering its waiting card, so the same action waits twice. Once the
    * person's message approved one, the others must not run it again.
    */
@@ -833,10 +874,9 @@ export function createApprovalService(
       .orderBy(asc(approvalRequests.id))
       .limit(20);
     if (!waiting.length) return [];
-    const shown = async (r: ApprovalRow) => JSON.stringify(await kind.view(tx, r, viewer));
-    const mine = await shown(row);
+    const mine = await actionOf(tx, kind, row);
     const same: string[] = [];
-    for (const other of waiting) if ((await shown(other)) === mine) same.push(other.id);
+    for (const other of waiting) if (mine && (await actionOf(tx, kind, other)) === mine) same.push(other.id);
     return same;
   }
 

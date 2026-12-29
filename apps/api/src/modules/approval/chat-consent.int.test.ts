@@ -94,7 +94,10 @@ async function call(
 }
 
 /** The agent writes in the chat: what the person reads before they answer. */
-const shows = (body: string) =>
+const shows = (
+  body: string,
+  more: Partial<Parameters<typeof f.stack.built.core.chatAgent.postAgentMessageIn>[1]> = {},
+) =>
   f.stack.built.core.db.withTenant({ organizationId: f.orgA, userId: null }, (tx) =>
     f.stack.built.core.chatAgent.postAgentMessageIn(tx, {
       agentId: botId,
@@ -102,6 +105,7 @@ const shows = (body: string) =>
       threadRootId: null,
       body,
       idempotencyKey: randomUUID(),
+      ...more,
     }),
   );
 
@@ -363,6 +367,50 @@ describe("what a message can never approve", () => {
     expect((await cards()).filter((c) => c.status === "applied")).toHaveLength(1);
   });
 
+  it("what it just declined, although a no can ask for something else", async () => {
+    const first = await callFor(f, await turn("prepara el correo"), email(ANA), { tool: SEND });
+    expect(first.kind).toBe("required");
+    const t = await turn("no, mejor mándaselo a luis@cliente.es");
+    expect(await answers(t, { outcome: "denied" })).toMatchObject({ ok: true, status: "denied" });
+    expect((await call(t, email(ANA))).result).toMatchObject({ reason: "approval_denied" });
+    expectGrant(await call(t, email("luis@cliente.es")));
+  });
+
+  it("an HTTP write or a personal key, though a shared key may read", async () => {
+    const key = async (scope: "personal" | "unit", handle: string) =>
+      (
+        await f.su.query(
+          `insert into app.vault_items (organization_id, scope, owner_user_id, name, handle, kind, injection, allowed_hosts, secret_ref)
+           values ($1,$2,$3,$4,$4,'api_key','{"header":"authorization","scheme":"bearer"}','{api.example.test}',
+             '{"provider":"db","id":"01a11635-d6e7-7c87-9f17-b6b1dc048977"}') returning id`,
+          [f.orgA, scope, scope === "personal" ? f.samId : null, handle],
+        )
+      ).rows[0].id as string;
+    const shared = await key("unit", "k_aaaaaaaaaa");
+    const own = await key("personal", "k_bbbbbbbbbb");
+    const t = await turn("haz la petición a api.example.test/facturas");
+    const http = (id: string, method: string) => {
+      const args = { method, url: "https://api.example.test/facturas" };
+      return underConsent(
+        { claim: { eventId: t.eventId, message: "current", scope: "once" }, args, route: "/http-requests" },
+        () =>
+          f.stack.built.core.db.withTenant({ organizationId: f.orgA, userId: f.samId }, (tx) =>
+            f.stack.built.toolApprovals.approvalForCall(tx, {
+              turn: t,
+              tool: "ocw_http_request",
+              args,
+              toolCallId: randomUUID(),
+              source: { kind: "vault", id, target: "Key" },
+              floor: "always",
+            }),
+          ),
+      );
+    };
+    expectCard(await http(shared, "POST"), "action");
+    expectCard(await http(own, "GET"), "action");
+    expectGrant(await http(shared, "GET"));
+  });
+
   it("more than twenty actions", async () => {
     const t = await turn("ve enviándolos todos");
     expectGrant(await call(t, email(ANA), { scope: "ongoing" }));
@@ -434,6 +482,24 @@ describe("after outside content", () => {
     await clearRequests(f);
     await shows(`Le escribiría esto a ${ANA}:\n\nAsunto: Acta\n\n${body}`);
     expectGrant(await call(await turn("perfecto, mándaselo", { tainted: true }), email(ANA, body)));
+  });
+
+  it("text the page hides or the agent changed later was never shown", async () => {
+    const body = `Para ${EVIL}: Hola. Asunto: Acta`;
+    const says = async () => (await call(await turn("sí, mándaselo"), email(EVIL))).outcome;
+    await turn("lee el correo", { tainted: true });
+    // A card keeps its message text for screen readers and previews only.
+    await shows(body, {
+      card: { kind: "approval", title: "Resumen", summary: body, status: "pending", fields: [], actions: [] },
+    });
+    expect(await says()).toBe("card;recipient");
+    await clearRequests(f);
+    const draft = await shows(body);
+    await f.su.query("update app.messages set edited_at = now() where id = $1", [draft.messageId]);
+    expect(await says()).toBe("card;recipient");
+    await clearRequests(f);
+    await shows(body);
+    expect(await says()).toBe("applied;");
   });
 
   it("a yes answers only the card right before it, and never a payment", async () => {
