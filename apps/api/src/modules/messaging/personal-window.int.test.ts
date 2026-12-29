@@ -283,6 +283,53 @@ describe("sync windows", () => {
     expect((await row(ref.linkId)).status).toBe("connected");
   });
 
+  it("retries a link the worker stopped for a backlog (sync) after its backoff, never one replaced elsewhere", async () => {
+    const s = f.get();
+    const due = async () =>
+      (await s.su.query<{ link_id: string }>("select link_id from app.messaging_personal_due(100)")).rows.map(
+        (r) => r.link_id,
+      );
+    /** A link whose worker closed with `reason` mid-window: attention, credentials kept. */
+    async function closedWith(reason: "sync" | "replaced") {
+      const owner = await person();
+      const { ref, identity } = await idleLink(owner.userId);
+      expect(await windows().sync(ref, "follow_up")).toBe("opened");
+      const { peer } = await f.handshake(ref.linkId, identity);
+      await peer.emit({ kind: "close", reason });
+      peer.close();
+      await eventually(async () => (await row(ref.linkId)).status === "attention");
+      const closed = (await s.su.query("select reason from app.messaging_links where id = $1", [ref.linkId]))
+        .rows[0];
+      expect(closed).toEqual({ reason });
+      return { ref, identity };
+    }
+    const backlog = await closedWith("sync");
+    const replaced = await closedWith("replaced");
+    // The next due tick picks the backlog link (no follow-up needed); right after, its backoff holds it back.
+    const first = await due();
+    expect(first).toContain(backlog.ref.linkId);
+    expect(first).not.toContain(replaced.ref.linkId);
+    expect(await due()).not.toContain(backlog.ref.linkId);
+    // Once the backoff passed (one failure: 4 minutes), it is due again.
+    await s.su.query(
+      "update app.messaging_personal set sync_attempt_at = now() - interval '3 minutes' where link_id = $1",
+      [backlog.ref.linkId],
+    );
+    expect(await due()).not.toContain(backlog.ref.linkId);
+    await s.su.query(
+      "update app.messaging_personal set sync_attempt_at = now() - interval '5 minutes' where link_id = $1",
+      [backlog.ref.linkId],
+    );
+    expect(await due()).toContain(backlog.ref.linkId);
+    // Its window brings it back to connected; the replaced link is never reopened.
+    expect(await windows().sync(backlog.ref, "follow_up")).toBe("opened");
+    await f.handshake(backlog.ref.linkId, backlog.identity);
+    await eventually(async () => (await row(backlog.ref.linkId)).status === "connected");
+    await windows().close(backlog.ref.linkId);
+    expect(await windows().sync(replaced.ref, "follow_up")).toBe("skipped");
+    expect(await due()).not.toContain(replaced.ref.linkId);
+  });
+
   it("never extends a window that is closing: the sync waits (busy), then opens a new one (WR-06)", async () => {
     const s = f.get();
     const owner = await person();

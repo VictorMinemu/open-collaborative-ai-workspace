@@ -13045,9 +13045,10 @@ BEGIN
         AND (p.sync_attempt_at IS NULL
              OR p.sync_attempt_at < now()-make_interval(mins => least(2 << least(p.sync_failures, 5), 60)))
         AND (
-          -- CR-01: a verified link in attention after a transient failure (`lost`, `unavailable`: credentials kept)
-          -- is retried on its own, with the backoff above, until a window drains and it is connected again.
-          (l.status='attention' AND l.reason IN ('lost','unavailable') AND l.verified_at IS NOT NULL
+          -- CR-01: a verified link in attention after a transient failure (`lost`, `unavailable`, or `sync`: the worker
+          -- stopped with too many events pending; credentials kept) is retried on its own, with the backoff above,
+          -- until a window drains and it is connected again. The API's TRANSIENT set (personal-window.ts) matches.
+          (l.status='attention' AND l.reason IN ('lost','unavailable','sync') AND l.verified_at IS NOT NULL
            AND l.key_revision > 0 AND l.claimed AND l.fingerprint IS NOT NULL)
           -- CR-02: a paused link (switch toggled, access withdrawn once) is synced like a connected one; the API re-checks
           -- the grain at the window and resumes it to connected once a window drains.

@@ -99,9 +99,10 @@ function verified(l: Link) {
 }
 /**
  * Phase 34 review CR-01: the attention reasons of a transient failure (the worker's wire closed, sandboxd or Docker
- * refused once, a renew failed). Credentials are kept for them, so a later window may resume the same device.
+ * refused once, a renew failed, or the worker stopped itself with more than 256 events pending: `sync`). Credentials
+ * are kept for them, so a later window may resume the same device. Keep in step with `app.messaging_personal_due`.
  */
-const TRANSIENT = new Set(["lost", "unavailable"]);
+const TRANSIENT = new Set(["lost", "unavailable", "sync"]);
 /** A verified link in attention after a transient failure: the sweep retries it with backoff (CR-01). */
 export function resumable(l: Link) {
   return l.status === "attention" && TRANSIENT.has(l.reason ?? "") && verified(l);
