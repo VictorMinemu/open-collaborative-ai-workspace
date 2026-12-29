@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import type { LiveActivityRow } from "@/components/browser/bot-activity";
+import { chatNames } from "@/lib/appearance";
 import { WidgetAnswer } from "../agent/widgets/answer";
 import { WidgetInbox } from "../agent/widgets/inbox";
 import { feedbackOptions } from "./message-actions";
@@ -76,6 +77,17 @@ it("aligns only the viewer's prompts to the right and keeps private answers anon
   expect(out).not.toContain("/thread:pl-10");
   expect(out).toContain("Jo");
   expect(out).toContain("message-more");
+});
+
+it("the one-column styles name who speaks, once per group; the others never do (ADR-0163)", () => {
+  const named = (column: boolean) => {
+    const use = vi.spyOn(chatNames, "use").mockReturnValue(column);
+    const out = render([prompt, answer], true);
+    use.mockRestore();
+    return [...out.matchAll(/data-chat-name=""[^>]*>([^<]*)</g)].map((m) => m[1]);
+  };
+  expect(named(true)).toEqual(["You", "Nova"]);
+  expect(named(false)).toEqual([]);
 });
 
 it("keeps the same side for a first send and an unsuccessful retry", () => {

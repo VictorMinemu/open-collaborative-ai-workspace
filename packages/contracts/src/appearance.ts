@@ -25,8 +25,12 @@ export const APPEARANCE_CLOCKS = ["auto", "h12", "h24"] as const;
 export const ACCENT_PATTERN = /^#[0-9a-f]{6}$/;
 export const AccentColor = z.string().toLowerCase().regex(ACCENT_PATTERN, "Use a color such as #2563eb");
 
+/** The app's own accent as a colour a person can pick back when their company chose another. */
+export const APP_ACCENT = "#524ce3";
+
 /** Colours offered as they are; any other `#rrggbb` is welcome too. */
 export const ACCENT_PRESETS = [
+  { id: "violet", label: "Violet", value: APP_ACCENT },
   { id: "blue", label: "Blue", value: "#2563eb" },
   { id: "teal", label: "Teal", value: "#0f766e" },
   { id: "green", label: "Green", value: "#15803d" },

@@ -1,5 +1,6 @@
 import { createRoot } from "react-dom/client";
 import "@/app/globals.css";
+import { paintCachedAppearance } from "@/lib/appearance";
 import { WorkspaceLogin } from "./client";
 
 import { detachedRoute } from "./router";
@@ -8,6 +9,8 @@ const origin = "ocw-app://workspace";
 const root = document.getElementById("workspace");
 if (!root || window.location.href !== `${origin}/login`) throw new Error("Invalid workspace document");
 
+// ADR-0163: the look painted last in this window, before the first frame.
+paintCachedAppearance();
 const container = createRoot(root);
 async function launch() {
   const value = await window.ocwRoutes?.initial?.();
