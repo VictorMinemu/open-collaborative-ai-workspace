@@ -1013,6 +1013,8 @@ export const BUILTIN_TOOLS = {
   workZoneSessions: "ocw_work_zone_read",
   /** ADR-0129: one change to one of those sessions. The owner approves everything but stopping their own turn. */
   workZoneControl: "ocw_work_zone_control",
+  /** ADR-0161: the settings the owner may change by asking. A closed list, and each change is approved on a card. */
+  settings: "ocw_settings",
   /**
    * 07.17.1.1.2 (D-02, ADR-0042): the bot's long tasks. `ocw_task_start` starts one in the turn's thread (one active
    * task per bot per thread), `ocw_task_continue` schedules this bot's own next turn there for the same person,
@@ -1249,7 +1251,7 @@ export const BOOTSTRAP_TOOL_NAMES = [
   BUILTIN_TOOLS.connect,
   BUILTIN_TOOLS.connections,
   BUILTIN_TOOLS.apiDraft,
-  // Phase 07.45 (D-23, D-36): the catalog skill find keeps its own slot (reserve 69, catalog maximum 59).
+  // Phase 07.45 (D-23, D-36): the catalog skill find keeps its own slot (reserve 70, catalog maximum 58 since ADR-0161).
   BUILTIN_TOOLS.skillFind,
 ] as const;
 export type BootstrapToolName = (typeof BOOTSTRAP_TOOL_NAMES)[number];
@@ -1318,9 +1320,12 @@ export const PERSONAL_WORK_TOOL_NAMES = [
   BUILTIN_TOOLS.workStatus,
   BUILTIN_TOOLS.workZoneSessions,
   BUILTIN_TOOLS.workZoneControl,
+  BUILTIN_TOOLS.settings,
 ] as const;
 /** Proposal and read share a tool, so the whole tool is gated after outside content. */
 export const AUTOMATION_MANAGE_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
+/** Outside content never starts a settings change (ADR-0161). */
+export const SETTINGS_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
 export const WORK_STATUS_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: false };
 /** Reading a session marks the turn (`session_output_read`) instead of tainting it, as `ocw_work_session_read` does. */
 export const WORK_ZONE_SESSIONS_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: false };
