@@ -262,6 +262,8 @@ const PERSONAL_WHATSAPP_NAME_SOURCE = "20270122090000_personal_whatsapp_name_sou
 const PERSONAL_WHATSAPP_PREVIOUS_NAME = "20270122091000_personal_whatsapp_previous_name";
 /** ADR-0168: whether a device's standing permission came from its owner or from sharing the server. */
 const SHARED_HOST_GRANTS = "20270123090000_shared_host_grants";
+/** ADR-0169: new tables only. */
+const MADE_APPS = "20270124090000_mini_apps_made_by_talking";
 const POST_MIGRATE = join(
   dirname(fileURLToPath(import.meta.url)),
   "../../../packages/db/sql/post-migrate.sql",
@@ -419,6 +421,7 @@ const HEAD_ONLY = [
   PERSONAL_WHATSAPP_NAME_SOURCE,
   PERSONAL_WHATSAPP_PREVIOUS_NAME,
   SHARED_HOST_GRANTS,
+  MADE_APPS,
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -2698,6 +2701,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         PERSONAL_WHATSAPP_NAME_SOURCE,
         PERSONAL_WHATSAPP_PREVIOUS_NAME,
         SHARED_HOST_GRANTS,
+        MADE_APPS,
       ]);
       const client = new pg.Client({ connectionString: urls.migrator });
       await client.connect();

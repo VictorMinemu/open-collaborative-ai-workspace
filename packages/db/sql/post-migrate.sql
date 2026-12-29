@@ -13623,3 +13623,201 @@ BEGIN
   GRANT EXECUTE ON FUNCTION app.ensure_shared_host_grants(uuid) TO ocw_app;
 END
 $shared_host$;
+
+-- Mini apps made by talking (ADR-0169). Every policy is RESTRICTIVE and ANDs with tenant_isolation.
+DO $made_apps$
+DECLARE
+  spec record;
+  fn regprocedure;
+BEGIN
+  -- An older schema replays this file in the upgrade tests.
+  IF to_regclass('app.apps') IS NULL THEN RETURN; END IF;
+  REVOKE UPDATE, DELETE, TRUNCATE ON app.app_versions FROM ocw_app;
+  REVOKE DELETE, TRUNCATE ON app.apps, app.app_collections, app.app_rows FROM ocw_app;
+  REVOKE UPDATE, TRUNCATE ON app.app_shares FROM ocw_app;
+  REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON app.app_usage FROM ocw_app;
+
+  -- Apps the current member may open, with their strongest right. An administrator gets nothing by being one.
+  CREATE OR REPLACE FUNCTION app.app_roles()
+  RETURNS TABLE(app_id uuid, role text)
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+    WITH me AS (SELECT app.mini_app_actor() actor, nullif(current_setting('app.organization_id',true),'')::uuid org)
+    SELECT a.id, 'owner' FROM me JOIN app.apps a ON a.organization_id=me.org AND a.owner_id=me.actor
+    UNION ALL
+    SELECT s.app_id, CASE max(CASE s.role WHEN 'edit' THEN 3 WHEN 'use' THEN 2 ELSE 1 END)
+                       WHEN 3 THEN 'edit' WHEN 2 THEN 'use' ELSE 'view' END
+      FROM me JOIN app.app_shares s ON s.organization_id=me.org
+      JOIN app.apps a ON a.organization_id=me.org AND a.id=s.app_id AND a.archived_at IS NULL AND a.owner_id<>me.actor
+     WHERE me.actor IS NOT NULL AND (
+       (s.target_kind='person' AND s.target_id=me.actor)
+       OR s.target_kind='organization'
+       OR (s.target_kind='team' AND EXISTS (SELECT FROM app.unit_memberships m
+             WHERE m.organization_id=me.org AND m.unit_id=s.target_id AND m.user_id=me.actor)))
+     GROUP BY s.app_id
+  $fn$;
+
+  CREATE OR REPLACE FUNCTION app.app_role(p_app uuid)
+  RETURNS text LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+    SELECT r.role FROM app.app_roles() r WHERE r.app_id=p_app
+  $fn$;
+
+  -- The collections the current member reads: every row, or only their own (all_rows false). One evaluation per query.
+  CREATE OR REPLACE FUNCTION app.app_readable()
+  RETURNS TABLE(app_id uuid, collection text, all_rows boolean)
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+    SELECT c.app_id, c.key, c.sees='everyone' OR (c.sees='author_and_editors' AND r.role IN ('owner','edit'))
+      FROM app.app_roles() r JOIN app.app_collections c
+        ON c.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid AND c.app_id=r.app_id
+  $fn$;
+
+  CREATE OR REPLACE FUNCTION app.app_can_write(p_app uuid, p_collection text, p_author uuid, p_new boolean)
+  RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+    SELECT coalesce((
+      SELECT CASE
+        WHEN p_new THEN p_author=app.mini_app_actor() AND c.active AND (c.adds='everyone' OR r.role IN ('owner','edit'))
+        -- Whoever cannot see a row cannot change it either.
+        WHEN NOT (c.sees='everyone' OR p_author=app.mini_app_actor()
+                  OR (c.sees='author_and_editors' AND r.role IN ('owner','edit'))) THEN false
+        ELSE CASE c.changes
+          WHEN 'everyone' THEN true
+          WHEN 'author' THEN p_author=app.mini_app_actor()
+          WHEN 'editors' THEN r.role IN ('owner','edit')
+          ELSE p_author=app.mini_app_actor() OR r.role IN ('owner','edit') END
+      END
+      FROM app.app_collections c JOIN app.apps a ON a.organization_id=c.organization_id AND a.id=c.app_id
+      CROSS JOIN LATERAL (SELECT app.app_role(p_app) AS role) r
+      WHERE c.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid AND c.app_id=p_app
+        AND c.key=p_collection AND a.archived_at IS NULL AND r.role IN ('owner','edit','use')
+    ), false)
+  $fn$;
+
+  -- Anyone who opens the app may report what broke, about the version everyone has now.
+  CREATE OR REPLACE FUNCTION app.report_app_problem(p_app uuid, p_version uuid, p_message text, p_line integer)
+  RETURNS void LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+    UPDATE app.apps a SET problems=(
+        SELECT coalesce(jsonb_agg(x.item ORDER BY x.at),'[]'::jsonb) FROM (
+          SELECT jsonb_build_object('message',left(p_message,500),'line',p_line) AS item, 0 AS at
+          UNION ALL
+          SELECT e.value, e.ordinality FROM jsonb_array_elements(a.problems) WITH ORDINALITY e
+            WHERE e.value->>'message'<>left(p_message,500) AND e.ordinality<10) x)
+      WHERE a.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid AND a.id=p_app
+        AND a.version_id=p_version AND app.app_role(p_app) IS NOT NULL
+  $fn$;
+
+  FOR fn IN SELECT p.oid::regprocedure FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+    WHERE n.nspname='app' AND p.proname IN ('app_roles','app_role','app_readable','app_can_write','report_app_problem')
+  LOOP
+    EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC',fn);
+    EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO ocw_app',fn);
+  END LOOP;
+
+  FOR spec IN SELECT * FROM (VALUES
+    -- An administrator sees that an app exists. The API gives them its name, owner and reach only.
+    ('apps','read','SELECT','owner_id=app.mini_app_actor() OR id IN (SELECT app_id FROM app.app_roles()) OR app.mini_app_actor(true) IS NOT NULL',NULL),
+    ('apps','add','INSERT',NULL,'owner_id=app.mini_app_actor() AND archived_at IS NULL'),
+    ('apps','change','UPDATE','app.app_role(id) IN (''owner'',''edit'')','app.app_role(id) IN (''owner'',''edit'')'),
+    ('app_versions','read','SELECT','app_id IN (SELECT app_id FROM app.app_roles())',NULL),
+    ('app_versions','add','INSERT',NULL,'author_id=app.mini_app_actor() AND app.app_role(app_id) IN (''owner'',''edit'')'),
+    ('app_collections','read','SELECT','app_id IN (SELECT app_id FROM app.app_roles())',NULL),
+    ('app_collections','add','INSERT',NULL,'app.app_role(app_id) IN (''owner'',''edit'')'),
+    ('app_collections','change','UPDATE','app.app_role(app_id) IN (''owner'',''edit'')','app.app_role(app_id) IN (''owner'',''edit'')'),
+    ('app_shares','read','SELECT','app_id IN (SELECT app_id FROM app.app_roles()) OR app.mini_app_actor(true) IS NOT NULL',NULL),
+    -- Only the owner shares, with people and with teams they belong to. The company needs an administrator too.
+    ('app_shares','add','INSERT',NULL,'granted_by=app.mini_app_actor() AND app.app_role(app_id)=''owner'' AND (target_kind=''person'' OR (target_kind=''team'' AND EXISTS (SELECT FROM app.unit_memberships m WHERE m.unit_id=target_id AND m.user_id=app.mini_app_actor())) OR (target_kind=''organization'' AND app.mini_app_actor(true) IS NOT NULL))'),
+    ('app_shares','remove','DELETE','app.app_role(app_id)=''owner'' OR app.mini_app_actor(true) IS NOT NULL',NULL),
+    ('app_rows','read','SELECT','(app_id,collection) IN (SELECT app_id,collection FROM app.app_readable() WHERE all_rows) OR (author_id=app.mini_app_actor() AND (app_id,collection) IN (SELECT app_id,collection FROM app.app_readable()))',NULL),
+    ('app_rows','add','INSERT',NULL,'version=1 AND deleted_at IS NULL AND updated_by=author_id AND app.app_can_write(app_id,collection,author_id,true)'),
+    ('app_rows','change','UPDATE','app.app_can_write(app_id,collection,author_id,false)','updated_by=app.mini_app_actor() AND app.app_can_write(app_id,collection,author_id,false)'),
+    ('app_usage','read','SELECT','app_id IN (SELECT app_id FROM app.app_roles())',NULL)
+  ) AS p(tbl,name,command,using_sql,check_sql)
+  LOOP
+    EXECUTE format('DROP POLICY IF EXISTS %I ON app.%I','made_app_'||spec.name,spec.tbl);
+    EXECUTE format('CREATE POLICY %I ON app.%I AS RESTRICTIVE FOR %s%s%s','made_app_'||spec.name,spec.tbl,spec.command,
+      coalesce(' USING ('||spec.using_sql||')',''),coalesce(' WITH CHECK ('||spec.check_sql||')',''));
+  END LOOP;
+
+  -- Limits, numbering and identity hold whatever the caller sends.
+  CREATE OR REPLACE FUNCTION app.made_app_guard()
+  RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+  DECLARE last integer;
+  BEGIN
+    IF TG_TABLE_NAME='apps' THEN
+      IF TG_OP='INSERT' THEN
+        PERFORM pg_advisory_xact_lock(hashtextextended('made-apps:'||NEW.organization_id,0));
+        IF (SELECT count(*) FROM app.apps a WHERE a.organization_id=NEW.organization_id AND a.archived_at IS NULL)>=1000 THEN
+          RAISE EXCEPTION 'app_limit' USING ERRCODE='23514',CONSTRAINT='app_limit_apps';
+        END IF;
+      ELSE
+        IF (NEW.id,NEW.organization_id,NEW.owner_id,NEW.created_at) IS DISTINCT FROM
+           (OLD.id,OLD.organization_id,OLD.owner_id,OLD.created_at) THEN
+          RAISE EXCEPTION 'app_identity' USING ERRCODE='23514';
+        END IF;
+        IF NEW.archived_at IS DISTINCT FROM OLD.archived_at AND session_user='ocw_app'
+           AND NEW.owner_id IS DISTINCT FROM app.mini_app_actor() THEN
+          RAISE EXCEPTION 'app_owner_only' USING ERRCODE='42501';
+        END IF;
+        IF NEW.version_id IS DISTINCT FROM OLD.version_id AND NOT EXISTS (SELECT FROM app.app_versions v
+             WHERE v.organization_id=NEW.organization_id AND v.app_id=NEW.id AND v.id=NEW.version_id) THEN
+          RAISE EXCEPTION 'app_version' USING ERRCODE='23514';
+        END IF;
+      END IF;
+    ELSIF TG_TABLE_NAME='app_versions' THEN
+      PERFORM 1 FROM app.apps a WHERE a.organization_id=NEW.organization_id AND a.id=NEW.app_id FOR UPDATE;
+      SELECT coalesce(max(v.number),0) INTO last FROM app.app_versions v
+        WHERE v.organization_id=NEW.organization_id AND v.app_id=NEW.app_id;
+      NEW.number:=last+1;
+      DELETE FROM app.app_versions v WHERE v.organization_id=NEW.organization_id AND v.app_id=NEW.app_id
+        AND v.number<=last-199;
+    ELSIF TG_TABLE_NAME='app_collections' THEN
+      IF (NEW.app_id,NEW.organization_id,NEW.key) IS DISTINCT FROM (OLD.app_id,OLD.organization_id,OLD.key) THEN
+        RAISE EXCEPTION 'app_identity' USING ERRCODE='23514';
+      END IF;
+      -- What somebody wrote for fewer readers is never opened to more.
+      IF (CASE NEW.sees WHEN 'author' THEN 0 WHEN 'author_and_editors' THEN 1 ELSE 2 END)
+         > (CASE OLD.sees WHEN 'author' THEN 0 WHEN 'author_and_editors' THEN 1 ELSE 2 END) THEN
+        RAISE EXCEPTION 'app_private_collection' USING ERRCODE='23514',CONSTRAINT='app_private_collection';
+      END IF;
+    ELSIF TG_TABLE_NAME='app_rows' THEN
+      IF TG_OP='UPDATE' THEN
+        IF (NEW.id,NEW.organization_id,NEW.app_id,NEW.collection,NEW.author_id,NEW.agent_id,NEW.created_at) IS DISTINCT FROM
+           (OLD.id,OLD.organization_id,OLD.app_id,OLD.collection,OLD.author_id,OLD.agent_id,OLD.created_at)
+           OR NEW.version<>OLD.version+1 THEN
+          RAISE EXCEPTION 'app_identity' USING ERRCODE='23514';
+        END IF;
+      END IF;
+      NEW.bytes:=octet_length(NEW."values"::text);
+    END IF;
+    RETURN NEW;
+  END
+  $fn$;
+  REVOKE ALL ON FUNCTION app.made_app_guard() FROM PUBLIC;
+  CREATE OR REPLACE TRIGGER made_app_guard BEFORE INSERT OR UPDATE ON app.apps FOR EACH ROW EXECUTE FUNCTION app.made_app_guard();
+  CREATE OR REPLACE TRIGGER made_app_guard BEFORE INSERT ON app.app_versions FOR EACH ROW EXECUTE FUNCTION app.made_app_guard();
+  CREATE OR REPLACE TRIGGER made_app_guard BEFORE UPDATE ON app.app_collections FOR EACH ROW EXECUTE FUNCTION app.made_app_guard();
+  CREATE OR REPLACE TRIGGER made_app_guard BEFORE INSERT OR UPDATE ON app.app_rows FOR EACH ROW EXECUTE FUNCTION app.made_app_guard();
+
+  -- Live rows and all stored bytes. The locked counter row makes two last places impossible.
+  CREATE OR REPLACE FUNCTION app.made_app_count()
+  RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+  DECLARE item app.app_rows%ROWTYPE; row_delta integer:=0; byte_delta bigint:=0;
+  BEGIN
+    IF TG_TABLE_NAME='apps' THEN
+      INSERT INTO app.app_usage(organization_id,app_id) VALUES(NEW.organization_id,NEW.id);
+      RETURN NULL;
+    END IF;
+    IF TG_OP<>'INSERT' THEN
+      item:=OLD; byte_delta:=-OLD.bytes; row_delta:=-(OLD.deleted_at IS NULL)::int;
+    END IF;
+    IF TG_OP<>'DELETE' THEN
+      item:=NEW; byte_delta:=byte_delta+NEW.bytes; row_delta:=row_delta+(NEW.deleted_at IS NULL)::int;
+    END IF;
+    UPDATE app.app_usage u SET rows=u.rows+row_delta,bytes=greatest(0,u.bytes+byte_delta)
+      WHERE u.organization_id=item.organization_id AND u.app_id=item.app_id;
+    RETURN NULL;
+  END
+  $fn$;
+  REVOKE ALL ON FUNCTION app.made_app_count() FROM PUBLIC;
+  CREATE OR REPLACE TRIGGER made_app_count AFTER INSERT ON app.apps FOR EACH ROW EXECUTE FUNCTION app.made_app_count();
+  CREATE OR REPLACE TRIGGER made_app_count AFTER INSERT OR UPDATE OR DELETE ON app.app_rows FOR EACH ROW EXECUTE FUNCTION app.made_app_count();
+END
+$made_apps$;

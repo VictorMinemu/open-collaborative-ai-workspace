@@ -144,6 +144,31 @@ async function seedSessionArtifact(
   return artifact;
 }
 
+/** ADR-0169: one app with a version, a collection, a share and a row; the counter row comes from its trigger. */
+async function seedMadeApp(c: pg.Client, org: string, user: string) {
+  const app = randomUUID();
+  await c.query(
+    "insert into app.apps(id,organization_id,owner_id,name,icon) values($1,$2,$3,'Trucks','🚚')",
+    [app, org, user],
+  );
+  await c.query(
+    "insert into app.app_versions(organization_id,app_id,number,author_id,made_by,source,collections) values($1,$2,1,$3,'person','<p>x</p>','[]')",
+    [org, app, user],
+  );
+  await c.query(
+    "insert into app.app_collections(organization_id,app_id,key,sees,changes,adds) values($1,$2,'trucks','everyone','everyone','everyone')",
+    [org, app],
+  );
+  await c.query(
+    "insert into app.app_shares(organization_id,app_id,target_kind,target_id,role,granted_by) values($1,$2,'person',$3,'use',$3)",
+    [org, app, user],
+  );
+  await c.query(
+    "insert into app.app_rows(organization_id,app_id,collection,author_id,updated_by,values) values($1,$2,'trucks',$3,$3,'{}')",
+    [org, app, user],
+  );
+}
+
 async function seedOrg(c: pg.Client, org: string) {
   const user = randomUUID();
   const conv = randomUUID();
@@ -1830,6 +1855,7 @@ async function seedOrg(c: pg.Client, org: string) {
     [...generation, handoff],
   );
   await seedMiniAppTables(c, org, user, msg);
+  await seedMadeApp(c, org, user);
 }
 
 /**
@@ -2259,6 +2285,7 @@ describe("tenant isolation (RLS)", () => {
       "app.work_result_cards",
     ]);
     const noDirectInsert = new Set([
+      "app.app_usage",
       ...artifactTables,
       ...launchTables,
       "app.work_session_follows", // The app may name only the owner and session.
@@ -2533,6 +2560,7 @@ describe("tenant isolation (RLS)", () => {
                   tbl.startsWith("app.local_folder") ||
                   BACKGROUND_TABLES.includes(tbl) ||
                   tbl.startsWith("app.mini_app") ||
+                  /^app\.(apps$|app_)/.test(tbl) ||
                   scoped ||
                   privateTables.includes(tbl) ||
                   SKILL_STRICT_TABLES.includes(tbl)
