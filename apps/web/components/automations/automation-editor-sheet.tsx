@@ -12,6 +12,7 @@ import {
   type AutomationTargetOptions,
   type AutomationTriggerInput,
   type AutomationTriggerKind,
+  type AutomationWatch,
   BOARD_DATE_CARDS_PER_RUN,
   type CreateAutomationRequest,
   type CreateAutomationResponse,
@@ -133,6 +134,7 @@ import type { ScheduleErrors } from "./schedule-builder";
 import { ScheduledTools } from "./scheduled-tool-options";
 import { EMPTY_TARGET, type TargetErrors, TargetPicker, type TargetValue } from "./target-picker";
 import { TriggerStep } from "./trigger-step";
+import { WatchFields, type WatchValue, watchOf, watchValueOf } from "./watch-fields";
 import type { WhenKindValue } from "./when-kind";
 
 interface Values {
@@ -166,6 +168,8 @@ interface Values {
   escalation: EscalationTargetView[];
   /** 07.24 (D-15, D-24): the automation's own model from the bot catalog; null = the agent's (the bot's) model. */
   model: AutomationModel | null;
+  /** ADR-0157: a watch's settings. The form never turns an automation into one, or one into something else. */
+  watch: WatchValue | null;
   /**
    * 07.26 (D-18, § 4.11): an imported routine's schedule as its source wrote it, shown under When when the form could
    * not carry it over as a cron. Never sent; the person sets the schedule.
@@ -174,7 +178,10 @@ interface Values {
 }
 
 type Errors = Partial<
-  Record<"name" | "agent" | "instructions" | "reminderNote" | "maxRunsPerDay" | "endsOn" | "model", string>
+  Record<
+    "name" | "agent" | "instructions" | "reminderNote" | "maxRunsPerDay" | "endsOn" | "model" | "watch",
+    string
+  >
 > & {
   schedule?: ScheduleErrors;
   once?: OnceErrors;
@@ -255,12 +262,14 @@ function valuesOf(a: Automation): Values {
     fanOut: fanOutValueOf(a.fanOut),
     escalation: a.escalation ?? [],
     model: a.model ?? null,
+    watch: a.watch ? watchValueOf(a.watch) : null,
   };
 }
 
 function valuesOfDraft(d: AutomationDraftDefaults): Values {
   return {
     ...d,
+    watch: d.watch ? watchValueOf(d.watch) : null,
     once: d.once ?? defaultOnce(d.schedule.timeZone),
     boardDate: d.boardDate ?? defaultBoardDate(d.schedule.timeZone),
     dmDelivery: dmDeliveryOf(null),
@@ -334,6 +343,7 @@ export function blank(p: BlankPresets = { zone: browserTimeZone() }): Values {
     fanOut: FAN_OUT_DEFAULT,
     escalation: [],
     model: null,
+    watch: null,
   };
 }
 
@@ -511,6 +521,7 @@ export type EditorSection =
   | "escalation"
   | "run_as"
   | "reminder_line"
+  | "watch"
   | "limits";
 
 /**
@@ -529,7 +540,17 @@ export function editorSectionsOf(i: {
   targetKind?: string | undefined;
   /** `GET /automations/options`' `modelPerAutomation` (absent = off). */
   modelPerAutomation?: boolean | undefined;
+  /** ADR-0157: a watch has its own settings and one place to write, so nothing else is offered. */
+  watch?: boolean | undefined;
 }): EditorSection[] {
+  if (i.watch)
+    return [
+      "basics",
+      "when",
+      "watch",
+      ...(modelAllowed({ ...i, boardDate: false }) ? ["model" as const] : []),
+      "run_as",
+    ];
   const sections: EditorSection[] = [];
   if (i.personal && i.action !== "digest") sections.push("action");
   sections.push("basics", "when");
@@ -602,6 +623,8 @@ export interface CreateRequestInput {
   model?: AutomationModel | null | undefined;
   /** `GET /automations/options`' `modelPerAutomation`: without it no body carries a model. */
   modelPerAutomation?: boolean | undefined;
+  /** ADR-0157: a watch's settings; its run limit follows its schedule. */
+  watch?: AutomationWatch | undefined;
 }
 
 /**
@@ -645,6 +668,7 @@ export function createRequestOf(i: CreateRequestInput): CreateAutomationRequest 
       : {}),
     ...(i.fanOut ? { fanOut: i.fanOut } : {}),
     ...(i.escalation ? { escalation: i.escalation } : {}),
+    ...(i.watch ? { watch: i.watch } : {}),
   };
   const dmDelivery = dmDeliveryForSave({
     personal: i.personal,
@@ -849,6 +873,7 @@ export function AutomationEditorSheet({
     whenKind: values.whenKind,
     targetKind: values.target.kind,
     modelPerAutomation,
+    watch: !!values.watch,
   });
   const has = (s: EditorSection) => sections.includes(s);
   const catalog = useModels().data?.models;
@@ -949,6 +974,7 @@ export function AutomationEditorSheet({
     runs: number;
     fanOut: AutomationFanOutInput | undefined;
     escalation: EscalationTarget[] | undefined;
+    watch: AutomationWatch | undefined;
   } | null {
     const e: Errors = {};
     const name = values.name.trim();
@@ -1023,6 +1049,8 @@ export function AutomationEditorSheet({
       initial: mode === "new" ? null : initial.fanOut,
     });
     if (!fan.ok) e.fanOut = fan.errors;
+    const watch = values.watch ? watchOf(values.watch) : undefined;
+    if (typeof watch === "string") e.watch = watch;
     setErrors(e);
     if (Object.keys(e).length > 0) return null;
     // A schedule the preview refused (too frequent) is refused by the save the same way: say it before asking.
@@ -1042,10 +1070,18 @@ export function AutomationEditorSheet({
       setFormError("Couldn't save the automation. Try again.");
       return null;
     }
-    const escalation = agentTurn
-      ? escalationForSave({ value: values.escalation, initial: mode === "new" ? null : initial.escalation })
-      : undefined;
-    return { trigger, target, runs, fanOut: fan.ok ? fan.fanOut : undefined, escalation };
+    const escalation =
+      agentTurn && !values.watch
+        ? escalationForSave({ value: values.escalation, initial: mode === "new" ? null : initial.escalation })
+        : undefined;
+    return {
+      trigger,
+      target,
+      runs,
+      fanOut: fan.ok ? fan.fanOut : undefined,
+      escalation,
+      watch: typeof watch === "string" ? undefined : watch,
+    };
   }
 
   const errorCtx = () => ({
@@ -1100,6 +1136,7 @@ export function AutomationEditorSheet({
           dmDelivery: values.dmDelivery,
           model: formModel,
           modelPerAutomation,
+          watch: ok.watch,
         });
         const res = await save.mutateAsync({ body });
         // A webhook's secret leaves the mutation cache at once (07.6-18): it lives only in this sheet's state.
@@ -1165,6 +1202,7 @@ export function AutomationEditorSheet({
       } else if (body.trigger || body.target || !same(values.inbound, initial.inbound)) {
         body.inbound = inboundOf(values.inbound, ok.target.kind);
       }
+      if (ok.watch && !same(values.watch, initial.watch)) body.watch = ok.watch;
       if (values.maxRunsPerDay.trim() !== initial.maxRunsPerDay.trim()) body.maxRunsPerDay = ok.runs;
       if (ok.fanOut) body.fanOut = ok.fanOut;
       if (ok.escalation) body.escalation = ok.escalation;
@@ -1202,6 +1240,10 @@ export function AutomationEditorSheet({
       // Someone chosen can't read the target or left (PD-15): said under the picker, not as a form notice.
       if (isApiError(err, 400) && err.code === "escalation_not_allowed") {
         setErrors({ escalation: automationErrorText(err, errorCtx()) });
+        return;
+      }
+      if (isApiError(err, 400) && err.code === "watch_never_runs") {
+        setErrors({ watch: automationErrorText(err, errorCtx()) });
         return;
       }
       // 07.24 (D-13, D-14): the server's clock decides the time limits; say it under the field it is about.
@@ -1564,7 +1606,11 @@ export function AutomationEditorSheet({
                       setSchedule: (schedule) => {
                         // Picking an interval pre-fills runs a day (PD-04); loading or other edits never do.
                         const runs = runsPerDayPrefill(values.schedule, schedule, maxRuns);
-                        set(runs === null ? { schedule } : { schedule, maxRunsPerDay: String(runs) });
+                        set(
+                          runs === null || values.watch
+                            ? { schedule }
+                            : { schedule, maxRunsPerDay: String(runs) },
+                        );
                       },
                       scheduleErrors: errors.schedule ?? {},
                       preview,
@@ -1589,6 +1635,7 @@ export function AutomationEditorSheet({
                       setEndsOn: (endsOn) => set({ endsOn }),
                       endsOnError: errors.endsOn,
                       reminder,
+                      watch: !!values.watch,
                       boardDate: values.boardDate,
                       setBoardDate: (boardDate) => set({ boardDate }),
                       boardDateErrors: errors.boardDate ?? {},
@@ -1608,6 +1655,20 @@ export function AutomationEditorSheet({
                     </p>
                   ) : null}
                 </SheetSection>
+
+                {has("watch") && values.watch ? (
+                  <SheetSection title="Alerts">
+                    <div className="grid gap-2">
+                      <WatchFields
+                        value={values.watch}
+                        onChange={(watch) => set({ watch })}
+                        error={errors.watch}
+                        disabled={readonly}
+                      />
+                      <DailyLimitWarning botName={botName} dailyLimit={dailyLimit} expected={expectedTurns} />
+                    </div>
+                  </SheetSection>
+                ) : null}
 
                 {has("reminder_line") ? (
                   <p className="text-[13px] text-muted-foreground" data-testid="automation-reminder-line">
@@ -1658,7 +1719,12 @@ export function AutomationEditorSheet({
                   </SheetSection>
                 ) : null}
 
-                {!readonly && !draftId && agentTurn && values.triggerKind === "schedule" && values.agentId ? (
+                {!readonly &&
+                !draftId &&
+                agentTurn &&
+                !values.watch &&
+                values.triggerKind === "schedule" &&
+                values.agentId ? (
                   <ScheduledTools
                     key={values.agentId}
                     agentId={values.agentId}

@@ -15,6 +15,7 @@ import {
   Automation as AutomationSchema,
   AutomationTargetOptions,
   type AutomationTargetView,
+  type AutomationWatch,
   type CreateAutomationRequest,
   CreateAutomationResponse,
   CronSchedule,
@@ -804,6 +805,11 @@ export function automationErrorText(
       // The editor shows it under "When it needs people" (07.17, PD-15); the API names no one.
       return `Someone here can't read ${ctx.conversation} or left the workspace.`;
     // 07.24 (D-13, D-14, D-16, D-23, D-26; UI-SPEC § 7.5, § 8.2). The editor shows the time ones under their field.
+    // ADR-0157: a watch is a repeating schedule of the person's own agent, in its own chat.
+    case "watch_not_allowed":
+      return "This kind of automation repeats in your own agent's chat. Pick your agent and a repeating schedule.";
+    case "watch_never_runs":
+      return "Its quiet hours cover every check. Change them or the schedule.";
     case "once_too_soon":
       return `Pick a time at least ${ONCE_MIN_LEAD_MINUTES} minutes from now.`;
     case "once_too_far":
@@ -860,6 +866,8 @@ export interface AutomationDraftDefaults {
     label: string;
   };
   maxRunsPerDay: string;
+  /** ADR-0157: a proposed watch's settings; null = an ordinary automation. */
+  watch: AutomationWatch | null;
 }
 
 export type AutomationDraft =
@@ -925,6 +933,7 @@ export function automationDraftOf(detail: ApprovalDetail): Exclude<AutomationDra
         label: t.label,
       },
       maxRunsPerDay: String(d.maxRunsPerDay),
+      watch: d.watch ?? null,
     },
     bot: { id: d.agent.id, displayName: d.agent.displayName },
     botName: d.agent.displayName,
