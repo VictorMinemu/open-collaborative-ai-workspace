@@ -124,6 +124,9 @@
   --fog-subtle: 0.2;
   /* Phase 34: the link card band's cloud opacity (34 UI-SPEC § 1.2); decorative, never under text. */
   --fog-band: 0.55;
+  /* Phase 35: the stage's completion glow (35 UI-SPEC § 2.3) and the tour's scrim (§ 4.2); decorative, never text. */
+  --fog-glow: color-mix(in oklch, oklch(1 0 0) 55%, transparent);
+  --tour-scrim: oklch(0.21 0.006 285.885 / 0.5);
 }
 
 .dark {
@@ -205,6 +208,8 @@
   --fog-panel: color-mix(in oklch, var(--background) 80%, transparent);
   --fog-subtle: 0.3;
   --fog-band: 0.6;
+  --fog-glow: color-mix(in oklch, oklch(0.72 0.12 280) 18%, transparent);
+  --tour-scrim: oklch(0 0 0 / 0.6);
 }
 
 @theme inline {
@@ -592,3 +597,58 @@
 .ocw-markdown [data-streamdown="code-block-body"] pre {
   font-family: var(--font-mono, ui-monospace, monospace);
 }
+
+/*
+ * Phase 35 (35 UI-SPEC § 2.1): the onboarding stage's step and completion motion, apart from the fog block (at its
+ * budget). Transform and opacity only; stage-motion.test.ts proves it and the 1.2 KB budget.
+ */
+/* ocw-stage:start */
+@keyframes ocw-stage-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+@keyframes ocw-stage-glow {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.6);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+}
+.ocw-stage__glow {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: max(90%, 40rem);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  pointer-events: none;
+  z-index: -1;
+  opacity: 0;
+  background: radial-gradient(closest-side, var(--fog-glow), transparent);
+}
+.ocw-stage[data-phase="settle"] .ocw-fog__layer {
+  animation-play-state: paused;
+}
+.ocw-stage[data-phase="settle"] .ocw-stage__glow {
+  animation: ocw-stage-glow 500ms ease-out both;
+}
+.ocw-stage[data-leaving] {
+  animation: ocw-fog-out 600ms ease-out 300ms both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ocw-stage[data-leaving],
+  .ocw-stage[data-phase="settle"] .ocw-stage__glow {
+    animation: none;
+  }
+}
+@media print, (forced-colors: active) {
+  .ocw-stage__glow {
+    display: none;
+  }
+}
+/* ocw-stage:end */

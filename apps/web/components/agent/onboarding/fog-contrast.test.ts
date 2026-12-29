@@ -175,3 +175,70 @@ describe("text straight on the fog (UI-SPEC § 2.5, § 3)", () => {
     expect(Math.min(...measured.map((m) => m.r)), `muted on hero fog: ${label}`).toBeLessThan(4.5);
   });
 });
+
+// ---------------------------------------------------------------- Phase 35 (35 UI-SPEC § Color, D-15)
+
+describe("the stage and tour tokens (35 UI-SPEC § Color)", () => {
+  it("declares --fog-glow and --tour-scrim with the UI-SPEC values in both themes", () => {
+    expect(THEMES.light["fog-glow"]).toBe("color-mix(in oklch, oklch(1 0 0) 55%, transparent)");
+    expect(THEMES.dark["fog-glow"]).toBe("color-mix(in oklch, oklch(0.72 0.12 280) 18%, transparent)");
+    expect(THEMES.light["tour-scrim"]).toBe("oklch(0.21 0.006 285.885 / 0.5)");
+    expect(THEMES.dark["tour-scrim"]).toBe("oklch(0 0 0 / 0.6)");
+  });
+});
+
+/**
+ * The stage's surfaces: the 80 % panel over every hero fog, without the completion glow and with it at its centre
+ * (full `--fog-glow`, the most it ever adds). The top bar uses the same panel.
+ */
+function stagePanels(theme: Theme): Rgba[] {
+  const fogs = fogComposites(theme, HERO, 1);
+  const glowed = fogs.map((fog) => over(token(theme, "fog-glow"), fog));
+  return [...fogs, ...glowed].map((fog) => over(token(theme, "fog-panel"), fog));
+}
+/** The progress track: `bg-foreground/10` over each stage panel. */
+const tracks = (theme: Theme) =>
+  stagePanels(theme).map((panel) => over(withAlpha(token(theme, "foreground"), 0.1), panel));
+
+describe("the onboarding stage on the fog, with and without the glow (35 UI-SPEC § Contrast)", () => {
+  for (const theme of ["light", "dark"] as const) {
+    for (const text of ["foreground", "muted-foreground", "primary-text"]) {
+      it(`keeps --${text} at least 4.5:1 on the stage panel (${theme})`, () => {
+        const r = worst(token(theme, text), stagePanels(theme));
+        expect(r, `--${text} on the stage panel, ${theme}: ${fmt(r)}`).toBeGreaterThanOrEqual(4.5);
+      });
+    }
+
+    it(`keeps the progress fill --primary-text at least 3:1 against its track (${theme})`, () => {
+      const r = worst(token(theme, "primary-text"), tracks(theme));
+      expect(r, `progress fill vs track, ${theme}: ${fmt(r)}`).toBeGreaterThanOrEqual(3);
+    });
+  }
+
+  it("measures dark --primary below 3:1 on the track (why the fill uses --primary-text)", () => {
+    const r = worst(token("dark", "primary"), tracks("dark"));
+    expect(r, `dark --primary vs track: ${fmt(r)}`).toBeLessThan(3);
+  });
+});
+
+describe("the guided tour (35 UI-SPEC § Contrast)", () => {
+  for (const theme of ["light", "dark"] as const) {
+    for (const text of ["foreground", "muted-foreground"]) {
+      it(`keeps --${text} at least 4.5:1 on the coachmark's --popover (${theme})`, () => {
+        const r = ratio(token(theme, text), token(theme, "popover"));
+        expect(r, `--${text} on popover, ${theme}: ${fmt(r)}`).toBeGreaterThanOrEqual(4.5);
+      });
+    }
+
+    it(`keeps the spotlight ring at least 3:1 against its --background offset (${theme})`, () => {
+      const r = ratio(token(theme, "ring"), token(theme, "background"));
+      expect(r, `ring vs background, ${theme}: ${fmt(r)}`).toBeGreaterThanOrEqual(3);
+    });
+  }
+
+  it("measures the light ring below 3:1 on the scrim alone (why the ring has an offset)", () => {
+    const scrimmed = over(token("light", "tour-scrim"), token("light", "background"));
+    const r = ratio(token("light", "ring"), scrimmed);
+    expect(r, `light ring vs scrim: ${fmt(r)}`).toBeLessThan(3);
+  });
+});
