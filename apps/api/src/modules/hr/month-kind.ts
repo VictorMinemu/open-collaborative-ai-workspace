@@ -34,7 +34,7 @@ import {
   actionHash,
 } from "../approval";
 import type { PermissionService } from "../organization";
-import { decideHr, listHrManagers, withHrLens } from "./access";
+import { decideHr, listHrManagers, openInHr, withHrLens } from "./access";
 import { loadEngineInput } from "./load";
 import { openPayouts } from "./payouts";
 import { rebuildStaleMonth } from "./stale";
@@ -65,7 +65,11 @@ import { rebuildStaleMonth } from "./stale";
 export const HR_MONTH_CONFIRM_KIND = "hr.month_confirm";
 const RESOURCE_TYPE = "hr_month";
 const TTL_MS = 30 * 24 * 60 * 60 * 1000;
-const GONE_TITLE = "This pay run is no longer available";
+const GONE_TITLE = "These payments are no longer available";
+/** What the request is, for someone who has never seen one (a headline's context: at most 120 characters). */
+const WHAT_IT_DOES =
+  "Check who gets paid and how much. Confirming tells the payers what to send. No money moves.";
+const panelTarget = (month: Pick<MonthRow, "period">) => `/hr/month?period=${month.period}`;
 
 export type MonthRow = typeof hrMonths.$inferSelect;
 
@@ -287,6 +291,8 @@ interface MonthSummary {
   fields: AgentCardField[];
   summary: string;
   attention: boolean;
+  /** The month in the HR panel. */
+  target: string;
 }
 
 const clip = (v: string, max: number) => (v.length <= max ? v : `${v.slice(0, max - 1)}…`);
@@ -322,7 +328,7 @@ export async function summarizeMonth(
   month: MonthRow,
   audience: SummaryAudience,
 ): Promise<MonthSummary> {
-  const title = `Pay run · ${periodLabel(month.period)}`;
+  const title = `${month.status === "proposed" ? "Payments to confirm" : "Payments"} · ${periodLabel(month.period)}`;
   const output = HrEngineOutput.parse(month.output);
   const routeIds = output.routes.map((r) => r.routeId);
   const routeRows = routeIds.length
@@ -359,11 +365,17 @@ export async function summarizeMonth(
 
   const routeCount = output.routes.length;
   const summary =
-    `The pay run for ${periodLabel(month.period)} is ready: ${people} ${people === 1 ? "person" : "people"} on ` +
+    `The payments for ${periodLabel(month.period)} are ready: ${people} ${people === 1 ? "person" : "people"} on ` +
     `${routeCount} ${routeCount === 1 ? "route" : "routes"}` +
     (attention ? `; needs attention: ${attention}` : "") +
     ". Confirm it here or open it in the panel.";
-  return { title, fields, summary: clip(summary, 2_000), attention: attention !== null };
+  return {
+    title,
+    fields,
+    summary: clip(summary, 2_000),
+    attention: attention !== null,
+    target: panelTarget(month),
+  };
 }
 
 // ---------------------------------------------------------------- the kind
@@ -460,14 +472,15 @@ export function monthConfirmKind(deps: {
       return { type: "fields", title: s.title, fields: s.fields };
     },
 
-    async headline(tx, row): Promise<ApprovalHeadline> {
+    async headline(tx, row, viewerUserId): Promise<ApprovalHeadline> {
       const s = await summaryOf(tx, row.resourceId, "inbox");
       if (!s) return { title: GONE_TITLE, context: null, requester: "HR", tags: [] };
       return {
         title: s.title,
-        context: "HR",
+        context: WHAT_IT_DOES,
         requester: "HR",
         tags: s.attention ? [{ label: "Needs attention", tone: "warning" }] : [],
+        ...(await openInHr(tx, perms, viewerUserId, "hr.manage", s.target, "Open the month")),
       };
     },
 
@@ -482,7 +495,7 @@ export function monthConfirmKind(deps: {
           title: s.title,
           fields: s.fields,
           status: "pending",
-          actions: [{ kind: "open", label: "Open in panel", target: `/hr/month?period=${month.period}` }],
+          actions: [{ kind: "open", label: "Open in panel", target: panelTarget(month) }],
           summary: s.summary,
         },
         labels: { approve: "Confirm month", deny: "Not now", open: "Open in panel" },

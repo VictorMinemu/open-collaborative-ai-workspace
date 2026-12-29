@@ -23,7 +23,7 @@ import {
   rangeOf,
   teamOverlapOf,
 } from "./absences";
-import { decideHr, listHrManagers, withHrLens } from "./access";
+import { decideHr, listHrManagers, openInHr, withHrLens } from "./access";
 import { TAINTED_WARNING } from "./change-kind";
 import { loadTimePerson, type TimePerson } from "./corrections";
 import {
@@ -53,6 +53,9 @@ export { HR_ABSENCE_DECIDE_KIND, HR_ABSENCE_REQUEST_KIND } from "./absences";
 const DECIDE_RESOURCE = "hr_absence";
 const DECIDE_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 const GONE_TITLE = "This time-off request is no longer available";
+/** Where a manager decides an absence, and where the person sees their own. */
+const reviewTarget = (row: { id: string }) => `/hr/absences?absence=${row.id}`;
+const OWN_TARGET = "/hr/me/time-off";
 
 const clip = (v: string, max: number) => (v.length <= max ? v : `${v.slice(0, max - 1)}…`);
 
@@ -225,7 +228,7 @@ export function absenceDecideKind(deps: {
       return { type: "fields", title: w.title, fields: w.fields };
     },
 
-    async headline(tx, req): Promise<ApprovalHeadline> {
+    async headline(tx, req, viewerUserId): Promise<ApprovalHeadline> {
       const w = await wordsOf(tx, req);
       if (!w) return { title: GONE_TITLE, context: null, requester: "HR", tags: [] };
       return {
@@ -233,6 +236,7 @@ export function absenceDecideKind(deps: {
         context: "HR",
         requester: "HR",
         tags: w.read.row.tainted ? [{ label: "Outside content", tone: "warning" }] : [],
+        ...(await openInHr(tx, perms, viewerUserId, "hr.manage", reviewTarget(w.read.row))),
       };
     },
 
@@ -246,9 +250,7 @@ export function absenceDecideKind(deps: {
           title: w.title,
           fields: w.fields,
           status: "pending",
-          actions: [
-            { kind: "open", label: "Open in panel", target: `/hr/absences?absence=${w.read.row.id}` },
-          ],
+          actions: [{ kind: "open", label: "Open in panel", target: reviewTarget(w.read.row) }],
           summary: ABSENCE_REVIEW_SUMMARY,
         },
         ...(w.read.row.tainted ? { warnings: [TAINTED_WARNING] } : {}),
@@ -379,7 +381,7 @@ export function absenceRequestKind(deps: {
           title: w.title,
           fields: w.fields,
           status: "pending",
-          actions: [{ kind: "open", label: "Open in panel", target: "/hr/me/time-off" }],
+          actions: [{ kind: "open", label: "Open in panel", target: OWN_TARGET }],
           summary: ABSENCE_CONFIRM_SUMMARY,
         },
         ...(w.read.row.tainted ? { warnings: [TAINTED_WARNING] } : {}),

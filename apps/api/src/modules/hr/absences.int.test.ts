@@ -231,6 +231,14 @@ describe("Ana asks for three days off and a manager approves them with one press
     expect((await decide(ana.client, approvalId, "approved")).status).toBe(404);
   });
 
+  it("the manager's review links the request in Absences, where it is decided", async () => {
+    const res = await admin.request("GET", `/api/v1/approvals/${approvalId}`);
+    expect((res.body as Json).headline.open).toEqual({
+      label: "Open in HR",
+      target: `/hr/absences?absence=${absenceId}`,
+    });
+  });
+
   it("the manager approves: approved, decided by the manager, the month queued, the decision audited", async () => {
     const res = await decide(admin, approvalId, "approved");
     expect(res.status, JSON.stringify(res.body)).toBe(200);
@@ -637,6 +645,10 @@ describe("the HR agent's request: a proposal the person confirms (D-07, PD-11)",
     });
     const [req] = await requestsFor(proposedId, "hr.absence_request");
     expect(req).toMatchObject({ requested_for_user_id: ana.userId, card_warnings: [TAINTED_WARNING] });
+    // Her time off page can only cancel it, so her inbox never sends her there to confirm.
+    const review = await ana.client.request("GET", `/api/v1/approvals/${opened.approvalId}`);
+    expect(review.status, JSON.stringify(review.body)).toBe(200);
+    expect((review.body as Json).headline).not.toHaveProperty("open");
     const card = await cardOf(opened.cardMessageId!);
     expect(card.conversation_id).toBe(await agentDmOf(ana.userId));
     expect(card.fields).toEqual([

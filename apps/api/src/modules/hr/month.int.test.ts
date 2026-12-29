@@ -138,7 +138,7 @@ describe("Build now → one Confirm card → a frozen month", () => {
     expect(card.card_kind).toBe("hr");
     expect(card.card_status).toBe("pending");
     expect(card.platform_owned).toBe(true);
-    expect(card.title).toBe("Pay run · December 2026");
+    expect(card.title).toBe("Payments to confirm · December 2026");
     expect(card.fields).toEqual(
       expect.arrayContaining([
         { label: "Period", value: "December 2026" },
@@ -166,8 +166,28 @@ describe("Build now → one Confirm card → a frozen month", () => {
     });
   });
 
+  it("the manager's inbox says what confirming does and links to the month; nothing is decided there", async () => {
+    const m = await monthRow(monthId);
+    const listed = await get(admin, "/approvals-inbox");
+    const item = (listed.body as Json).items.find((i: Json) => i.approval?.id === m.approval_request_id);
+    expect(item.decision).toBe("open");
+    const headline = {
+      title: "Payments to confirm · December 2026",
+      context: "Check who gets paid and how much. Confirming tells the payers what to send. No money moves.",
+      open: { label: "Open the month", target: `/hr/month?period=${PERIOD}` },
+    };
+    expect(item.approval.headline).toMatchObject(headline);
+    const detail = await get(admin, `/approvals/${m.approval_request_id}`);
+    expect((detail.body as Json).headline).toMatchObject(headline);
+  });
+
   it("a member without hr.manage can neither see nor decide the confirm", async () => {
     const m = await monthRow(monthId);
+    expect((await get(member, `/approvals/${m.approval_request_id}`)).status).toBe(404);
+    const inbox = JSON.stringify((await get(member, "/approvals-inbox")).body);
+    for (const hidden of [m.approval_request_id, "/hr/month", "Payments to confirm"]) {
+      expect(inbox).not.toContain(hidden);
+    }
     const [approval] = await rows("select action_hash from app.approval_requests where id = $1", [
       m.approval_request_id,
     ]);
