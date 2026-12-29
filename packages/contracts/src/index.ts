@@ -129,6 +129,7 @@ export * from "./session-artifacts";
 export * from "./session-events";
 export * from "./session-settings";
 export * from "./session-title";
+export * from "./sidebar";
 export * from "./signin-profile";
 export * from "./skill-format";
 export * from "./skill-scan";
