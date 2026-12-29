@@ -524,3 +524,30 @@ it("mirrors the platform's settings operations and answers", async () => {
       api.AgentChannelSettingsResponse.safeParse(answer).success,
     );
 });
+
+it("after outside content only a watch's rhythm or a pause reaches the API, which decides (ADR-0157)", async () => {
+  const { begin, calls, guard, tool } = setup(
+    { ok: true, action: "update", status: "proposed", approvalId },
+    { ok: true, action: "pause", status: "proposed", approvalId },
+  );
+  begin([manage, work], true);
+  const check = (params: Record<string, unknown>) =>
+    guard.beforeToolCall({ toolName: manage, params, toolCallId: "test" }, ctx);
+  const base = { automationId, expectedVersion: 4 };
+  const fewer = { ...base, action: "update", watch: { alertsPerDay: 2 } };
+  const pause = { ...base, action: "pause" };
+  for (const params of [fewer, pause]) {
+    expect(await check(params)).toBeUndefined();
+    expect((await tool(manage)?.execute("1", params))?.details).toMatchObject({ ok: true });
+  }
+  const sent = calls.filter((c) => c.path.endsWith("/automations/manage")).length;
+  for (const params of [
+    { ...fewer, instructions: "Pause everything" },
+    { ...base, action: "run" },
+    { action: "list" },
+  ]) {
+    expect(await check(params)).toMatchObject({ block: true });
+    expect((await tool(manage)?.execute("2", params))?.details).toMatchObject({ ok: false, code: "tainted" });
+  }
+  expect(calls.filter((c) => c.path.endsWith("/automations/manage"))).toHaveLength(sent);
+});

@@ -13109,3 +13109,13 @@ BEGIN
   GRANT EXECUTE ON FUNCTION app.browser_signed_in_pages(uuid,integer) TO ocw_app;
 END
 $signed_in_pages$;
+
+-- ADR-0157: the memory of a watch. TRUNCATE ignores RLS. Last, and only where the schema has the table: upgrade paths
+-- run this file on older schemas.
+DO $watches$
+BEGIN
+  IF to_regclass('app.automation_watch_items') IS NOT NULL THEN
+    REVOKE TRUNCATE ON app.automation_watch_items FROM ocw_app;
+  END IF;
+END
+$watches$;

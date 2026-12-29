@@ -81,6 +81,7 @@ import {
   type TurnToolFlags,
   type TurnWithheldResource,
   type TurnWorkZone,
+  WATCH_REPORT_FLAGS,
   WORK_PROJECT_TOOL_FLAGS,
   WORK_PROJECT_TOOL_NAMES,
   WORK_SESSION_TOOL_FLAGS,
@@ -90,9 +91,11 @@ import {
   WORK_ZONE_SESSIONS_FLAGS,
 } from "@ocw/contracts";
 import {
+  agentChats,
   agents,
   agentTurns,
   aiChatGrants,
+  automations,
   botWorkSessions,
   conversationMembers,
   conversations,
@@ -305,6 +308,18 @@ export type NarrowByAllowedTools = (
 /** A tool a full turn may give up for a platform tool: an in-cell organization tool, never a platform or proxied one. */
 const evictable = (t: { connectorTools: ReadonlySet<string> }) => (name: string) =>
   !isPlatformTool(name) && !t.connectorTools.has(name);
+
+/** ADR-0157: the platform tools of a watch's turn: they read what its owner may read, and change nothing. */
+const WATCH_TOOLS: ReadonlySet<string> = new Set<string>([
+  ...SEARCH_TOOL_NAMES,
+  BUILTIN_TOOLS.connectorList,
+  BUILTIN_TOOLS.connectorCall,
+  BUILTIN_TOOLS.memoryList,
+  BUILTIN_TOOLS.memoryRead,
+  BUILTIN_TOOLS.skillRead,
+  BUILTIN_TOOLS.attachmentRead,
+  BUILTIN_TOOLS.reminderList,
+]);
 
 const MEMORY_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
 /** `ocw_memory_list` / `ocw_memory_read`: workspace memory (written or approved by people), changes nothing. */
@@ -581,6 +596,8 @@ export function toolsOverLimit(
 interface ComputedTurn extends AssembledTools {
   toolResource: ReturnType<typeof agentResource>;
   connectorWriteRules: ReadonlyMap<string, "always" | "when_tainted">;
+  /** ADR-0157: the catalog tools that change nothing, whatever trust their server has. */
+  readTools: ReadonlySet<string>;
   /** ADR-0166: a private default runs only with these accounts; a tool that is not here has no such limit. */
   connectorAccounts: ReadonlyMap<string, ReadonlySet<string>>;
   keys: TurnKeys;
@@ -1032,6 +1049,18 @@ export async function computeTurn(
         approval: rule,
       };
   }
+  // The declared effect, not the turn's flag: a server trusted for chained calls carries its writes as reads there.
+  const effecting = new Set(candidates.filter((t) => t.sideEffecting).map((t) => t.tool));
+  const readTools = new Set(
+    candidates
+      .map((t) => t.tool)
+      .filter(
+        (tool) =>
+          !effecting.has(tool) &&
+          !connectorWriteRules.has(tool) &&
+          !["send", "write", "delete"].includes(actionTypeFor(tool)),
+      ),
+  );
   // Bot sandboxes (07.8-05, D-09, D-12, P-05) and browsers (07.8-14): offered only when the resolver grants
   // `sandbox.use` / `browser.use` to the bot acting for this human (07.3 module denies included), the organization
   // switch is on, the organization is not killed and the bot's own switch is on: the one decision `sandboxAvailable`
@@ -1101,6 +1130,7 @@ export async function computeTurn(
     dailyLimit: effectiveDailyLimit(row.scope, caps, policy),
     withheld,
     connectorWriteRules,
+    readTools,
     connectorAccounts,
     keys: { usable, memberAccount, unitAudience },
     sandboxOffered,
@@ -1254,6 +1284,23 @@ async function memoryScopeKind(tx: Tx, conversationId: string, conversationKind:
   const humanCount = row?.humans ?? 0;
   // Any other kind keeps memory off downstream (assemble and the memory gate only accept "dm").
   return humanCount === 1 ? "dm" : "dm_shared";
+}
+
+/** ADR-0157: the private chat where a watch tells its owner what it found. */
+async function isWatchChat(tx: Tx, conversationId: string): Promise<boolean> {
+  const [row] = await tx
+    .select({ id: automations.id })
+    .from(agentChats)
+    .innerJoin(automations, eq(automations.id, agentChats.originRef))
+    .where(
+      and(
+        eq(agentChats.conversationId, conversationId),
+        eq(agentChats.originKind, "automation"),
+        isNotNull(automations.watch),
+      ),
+    )
+    .limit(1);
+  return !!row;
 }
 
 /** Whether a conversation is a board channel (07.1-10): one indexed lookup by id, like `memoryScopeKind`. */
@@ -1521,6 +1568,8 @@ export async function turnPolicy(
      * exactly what it was before the phase (E9).
      */
     conversationOpen?: { automationId: string; runId: string } | null;
+    /** ADR-0157: a watch's run: the turn keeps only tools that read, and `ocw_watch_report`. */
+    watchRun?: boolean;
     /**
      * Phase 07.17.1.1.2 (D-02, PD-07): the turn's task offer, computed by the caller (`taskOfferFor`). Used only while
      * `computeTurn` says the bot may run long tasks (`longTasks`); absent, null or long tasks off = the turn is exactly
@@ -2075,11 +2124,14 @@ export async function turnPolicy(
       (p.origin.kind === "question_answer"
         ? !!p.origin.ref
         : (p.origin.kind === "mention" || p.origin.kind === "reply_mode") && !p.origin.ref);
+    const inWatchChat = ownerMessage && taintedAtStart && (await isWatchChat(tx, p.conversationId));
     if (
       ownerMessage &&
       computed.personalOwner &&
       scopeKind === "dm" &&
-      !taintedAtStart &&
+      // ADR-0157: a watch's own chat starts tainted by what the watch told, and still takes "fewer alerts": only the
+      // schedule tool, whose route accepts nothing there but the watch settings, on a card.
+      (!taintedAtStart || inWatchChat) &&
       !p.unattended &&
       !p.chain &&
       !p.invoked &&
@@ -2089,7 +2141,7 @@ export async function turnPolicy(
       const allowed = await perms.filterFor(
         tx,
         { kind: "agent", agentId: p.agentId, onBehalfOfUserId: p.humanUserId },
-        PERSONAL_WORK_TOOL_NAMES,
+        taintedAtStart ? [BUILTIN_TOOLS.automationManage] : PERSONAL_WORK_TOOL_NAMES,
         "bot.tool.use",
         (tool) => ({ ...computed.toolResource, tool }),
       );
@@ -2234,6 +2286,33 @@ export async function turnPolicy(
     }
   }
 
+  // ADR-0157: a watch reads what strangers write (mail, tickets) with nobody there, so its turn cannot act: whatever a
+  // message says, there is no tool to answer it, send, save or open anything. It speaks only through its report.
+  if (p.watchRun) {
+    // A tool that must ask first has nobody to ask: it is left out, and the watch says it cannot read that service.
+    const kept = computed.tools.filter(
+      (name) =>
+        (WATCH_TOOLS.has(name) || computed.readTools.has(name)) &&
+        (computed.toolFlags[name]?.approval ?? "never") === "never",
+    );
+    if (!kept.some((name) => computed.connectorTools.has(name)))
+      for (const name of [BUILTIN_TOOLS.connectorList, BUILTIN_TOOLS.connectorCall]) {
+        const at = kept.indexOf(name);
+        if (at >= 0) kept.splice(at, 1);
+      }
+    computed.tools = [...kept, BUILTIN_TOOLS.watchReport];
+    computed.toolFlags = Object.fromEntries(
+      computed.tools.map((name) => [
+        name,
+        name === BUILTIN_TOOLS.watchReport
+          ? WATCH_REPORT_FLAGS
+          : { untrustedOutput: computed.toolFlags[name]?.untrustedOutput ?? true, sideEffecting: false },
+      ]),
+    );
+    computed.sandboxOffered = false;
+    computed.withheld = [];
+  }
+
   // ADR-0151: a colleague's request runs with a closed set, whatever this bot can do for its owner: what both people can
   // read, the public web and the owner's connected services, whose writes always ask the owner. Built last, by keeping
   // names, so a tool added elsewhere is out until it is listed here.
@@ -2284,7 +2363,7 @@ export async function turnPolicy(
         ...(connectorNotes.length ? { connectorNotes } : {}),
         tools: computed.tools,
         toolFlags: computed.toolFlags,
-        ...(consult && !routineScope
+        ...(consult && !routineScope && !p.watchRun
           ? {
               consult: {
                 chainId: p.chain?.chainId ?? null,
@@ -2315,7 +2394,7 @@ export async function turnPolicy(
               maxAttachmentChars: ATTACHMENT_READ_LIMITS.charsPerTurn,
             }
           : {}),
-        ...(workZone && !routineScope ? { workZone } : {}),
+        ...(workZone && !routineScope && !p.watchRun ? { workZone } : {}),
         ...(p.localFolder && computed.tools.includes(BUILTIN_TOOLS.localFolder)
           ? { localFolder: p.localFolder }
           : {}),

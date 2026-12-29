@@ -934,6 +934,7 @@ export async function buildApp(
       storage: artifactModule.storage, // 07.17.1.1 review IN-04: the one storage instance the file moves use
       automations: automation.proposals, // 07.6-12: natural-language automation proposals (AUTO-03)
       fanOut: automation.fanOut, // 07.17-16: a fan-out run opens one conversation per new item (AFO-02)
+      watches: automation.watches, // ADR-0157: what a watch's check found
       // 07.24-31: the reminder tools (AGS2-05): reminders created for the owner, the owner's Scheduled list and Cancel
       reminders: {
         manage: automation.manage,

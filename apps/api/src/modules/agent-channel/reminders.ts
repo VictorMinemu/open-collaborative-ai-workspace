@@ -21,6 +21,7 @@ import {
   APPROVAL_ANSWER_SENTENCES,
   AUTOMATION_MANAGE_FLAGS,
   BUILTIN_TOOLS,
+  changesOnlyWatch,
   REMINDER_CANCEL_FLAGS,
   REMINDER_CAP_PER_BOT,
   REMINDER_CREATE_FLAGS,
@@ -109,6 +110,15 @@ const LISTED_ACTIONS = ["agent_turn", "reminder"] as const;
 
 type Refused = { ok: false; code: ReminderRefusal; sentence: string };
 
+const isWatch = async (tx: Tx, automationId: string): Promise<boolean> => {
+  const [row] = await tx
+    .select({ watch: automations.watch })
+    .from(automations)
+    .where(eq(automations.id, automationId))
+    .limit(1);
+  return !!row?.watch;
+};
+
 const refusal = (code: ReminderRefusal): Refused => ({
   ok: false,
   code,
@@ -175,6 +185,9 @@ const PROPOSAL_REFUSALS: Readonly<Record<ProposalRefusal, ReminderRefusal>> = {
   ends_before_first_run: "ends_before_first_run",
   board_not_readable: "board_not_readable",
   board_date_field_unknown: "board_date_field_unknown",
+  // The reminder tools never carry a watch.
+  watch_not_allowed: "not_personal",
+  watch_never_runs: "invalid_cron",
 };
 
 const proposalRefusal = (code: string): ReminderRefusal =>
@@ -374,7 +387,13 @@ export function registerReminderRoutes(scope: App, core: Core, deps: ReminderDep
         BUILTIN_TOOLS.automationManage,
         AUTOMATION_MANAGE_FLAGS,
         async (t) => {
-          const claimed = await claimPrivate(t);
+          // ADR-0157: a watch's rhythm or pause may be proposed after outside content; everything else stays refused.
+          const afterOutside =
+            changesOnlyWatch(body) &&
+            "automationId" in body &&
+            (await taintedNow(t)) &&
+            (await isWatch(t.tx, body.automationId));
+          const claimed = await claimPrivate(t, afterOutside ? { outsideContent: true } : {});
           if (claimed) return claimed;
           return deps.reminders.manage(t.tx, t.turn, body);
         },
@@ -640,6 +659,7 @@ export function registerReminderRoutes(scope: App, core: Core, deps: ReminderDep
           name: item.name,
           when: item.schedule,
           nextRunAt: item.nextRunAt,
+          ...(item.watch ? { watch: item.watch, version: item.version } : {}),
         }));
         return { ok: true, items };
       });

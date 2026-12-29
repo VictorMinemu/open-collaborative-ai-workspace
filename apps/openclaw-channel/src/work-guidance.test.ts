@@ -88,3 +88,20 @@ it("does the work itself, researches first and sets OCW up, only with what this 
   expect(settings).toContain("You have OCW's settings (ocw_settings).");
   expect(settings).not.toContain("research first");
 });
+
+it("turns 'tell me about important mail' into one watch, never a draft line (ADR-0157)", () => {
+  const tools = ["ocw_automation_propose", "ocw_automation_manage", "ocw_connector_list"];
+  for (const [ask, draft] of [
+    ["Avísame de los correos importantes", "Propuesta: Vigila"],
+    ["Tell me about important mail", "Proposal: Watch"],
+  ] as const) {
+    const text = workGuidance(ask, true, tools);
+    expect(text).toContain("call ocw_automation_propose now with watch");
+    expect(text).toContain("which connected service holds it");
+    expect(text).toContain("watch.alertsPerDay");
+    expect(text).not.toContain(draft);
+    // Without the tool the written draft is still the only way.
+    expect(workGuidance(ask)).toContain(draft);
+    expect(workGuidance(ask)).not.toContain("ocw_automation_propose");
+  }
+});

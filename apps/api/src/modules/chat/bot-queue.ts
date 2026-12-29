@@ -71,7 +71,12 @@ export async function lockBotQueue(tx: Tx, p: QueueKey) {
  */
 export async function runningTurnOf(tx: Tx, p: QueueKey, o: { ownOnly?: boolean } = {}) {
   const [turn] = await tx
-    .select({ eventId: agentTurns.eventId, userId: agentTurns.userId, originKind: agentTurns.originKind })
+    .select({
+      eventId: agentTurns.eventId,
+      userId: agentTurns.userId,
+      originKind: agentTurns.originKind,
+      tools: agentTurns.tools,
+    })
     .from(agentTurns)
     .where(
       and(

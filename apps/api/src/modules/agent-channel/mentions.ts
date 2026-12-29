@@ -178,7 +178,9 @@ export async function buildMentionEvents(
   // 07.17 code review CR-01: a fan-out run anchors in its automation's long-lived run log thread (D-10), whose earlier
   // replies may echo outside content from earlier runs. The log is for people; the run turn reads no history, so its
   // clean start (ADR-0039 § 7) never carries another run's text.
-  const fanOutRun = mention.trigger === "automation" && mention.conversationOpen != null;
+  // ADR-0157: a watch's runs share one chat, so neither does a check read what earlier ones found.
+  const fanOutRun =
+    mention.trigger === "automation" && (mention.conversationOpen != null || mention.watchRun === true);
   // ADR-0151: a run about a colleague's request reads that request and nothing else of its owner's chat; the latest
   // exchanges between the two people travel in its own block.
   const requestRun = mention.origin?.kind === "person_request";
@@ -611,6 +613,7 @@ export async function buildMentionEvents(
         workZone,
         // Phase 07.17 (D-02, PD-07): only a run delivery carries the fan-out offer; every other trigger ignores it.
         conversationOpen: mention.trigger === "automation" ? (mention.conversationOpen ?? null) : null,
+        watchRun: mention.trigger === "automation" && mention.watchRun === true,
         task,
         hr,
         origin: { kind: originKind, ref: originRef },

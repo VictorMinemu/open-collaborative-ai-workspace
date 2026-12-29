@@ -56,6 +56,8 @@ const REFUSAL_STATUS: Record<string, Status> = {
   invalid_time_zone: 400,
   schedule_too_frequent: 400,
   runs_per_day: 400,
+  watch_not_allowed: 403,
+  watch_never_runs: 400,
   automation_cap: 409,
   routine_exists: 409,
 };

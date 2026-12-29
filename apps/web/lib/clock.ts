@@ -1,6 +1,6 @@
 "use client";
 
-import { type ResolvedAppearance, scheduleSummary } from "@ocw/contracts";
+import { type AutomationWatch, type ResolvedAppearance, scheduleSummary, watchWords } from "@ocw/contracts";
 import { pageValue } from "./page-value";
 
 /**
@@ -66,6 +66,11 @@ export function wallTimeText(time: string): string {
 
 /** The contracts' words for a cron ("Weekdays at 9:00 AM"), in the person's clock. */
 export const cronText = (cron: string): string =>
-  currentClock() === "h24"
-    ? scheduleSummary(cron, (hour, minute) => wallTimeText(`${hour}:${String(minute).padStart(2, "0")}`))
-    : scheduleSummary(cron);
+  currentClock() === "h24" ? scheduleSummary(cron, time24) : scheduleSummary(cron);
+
+/** The contracts' words for a watch's settings ("summary at 8:30 AM"), in the person's clock. */
+export const watchText = (watch: AutomationWatch): string =>
+  currentClock() === "h24" ? watchWords(watch, time24) : watchWords(watch);
+
+const time24 = (hour: number, minute: number): string =>
+  wallTimeText(`${hour}:${String(minute).padStart(2, "0")}`);

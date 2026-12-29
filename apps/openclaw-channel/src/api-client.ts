@@ -134,6 +134,8 @@ import {
   type AgentChannelTurnDone,
   type AgentChannelTurnSteerReport,
   type AgentChannelTyping,
+  type AgentChannelWatchReport,
+  AgentChannelWatchReportResponse,
   type AgentChannelWebRead,
   type AgentChannelWebSearch,
   type AgentChannelWorkSessionDownload,
@@ -1484,6 +1486,17 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
     async notice(body: AgentChannelNotice, signal?: AbortSignal): Promise<AgentChannelNoticeResponse> {
       const raw = await request("POST", "/notices", body, signal, 1, NOTICE_REQUEST_TIMEOUT_MS);
       return AgentChannelNoticeResponse.parse(raw);
+    },
+    /**
+     * `ocw_watch_report` (ADR-0157): what a watch's run found. The API decides what is told, posts at most one message and
+     * one notice, and takes one report per run. Refusals are a 200; an ended turn throws (404 `unknown_turn`).
+     */
+    async watchReport(
+      body: AgentChannelWatchReport,
+      signal?: AbortSignal,
+    ): Promise<AgentChannelWatchReportResponse> {
+      const raw = await request("POST", "/watch-reports", body, signal, 1, NOTICE_REQUEST_TIMEOUT_MS);
+      return AgentChannelWatchReportResponse.parse(raw);
     },
     /**
      * `ocw_file_send` (07.25 D-06, D-46): the turn's ids, the file's name and its text; the API re-decides the turn, the

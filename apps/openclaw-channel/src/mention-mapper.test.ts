@@ -3654,6 +3654,21 @@ describe("agent-written workplace drafts", () => {
     expect(mapped(0).personaPrompt).not.toContain("expectedVersion");
   });
 
+  it("in the chat where a watch reports, tells the agent how to turn it down or pause it (ADR-0157)", () => {
+    const event = personal("menos avisos");
+    const said = (tools: string[]) =>
+      mapMention(mention({ ...event, turn: { ...event.turn!, tools, tainted: true, maxToolCalls: 8 } }), {
+        ...BOT,
+        capabilities: { tools: ["ocw_agent_card"] },
+      }).personaPrompt;
+    const text = said(["ocw_automation_manage", "ocw_reminder_list"]);
+    expect(text).toContain("watch.alertsPerDay");
+    expect(text).toContain("automationId and version from ocw_reminder_list");
+    expect(text).toContain("direct chat");
+    expect(text).not.toContain("ocw_automation_propose");
+    expect(said(["ocw_reminder_list"])).not.toContain("watch.alertsPerDay");
+  });
+
   it("sends a message to a colleague with ocw_teammate instead of drafting it for a button (ADR-0151)", () => {
     const event = personal("Pregúntale a Guille si viene el lunes");
     const mapped = (over: Partial<NonNullable<typeof event.turn>> = {}) =>

@@ -230,6 +230,8 @@ const CHAT_TITLES_LOST_TURNS = "20270113090000_chat_titles_and_lost_turns";
 const TAKEOVER_LEASE_ID = "20270114090000_takeover_lease_id";
 /** ADR-0154: a proposal's request to the owner of the device, and the notice they get. */
 const PROPOSAL_HOST_REQUESTS = "20270115090000_proposal_host_requests";
+/** ADR-0157: watch settings on automations and proposals, and what a watch already told its owner. */
+const AUTOMATION_WATCH = "20270117090000_automation_watch";
 /** ADR-0158: a session's waiting switch to another runtime and its parent session. */
 const RUNTIME_SWITCH = "20270118090000_work_zone_runtime_switch";
 /** ADR-0159: a person's open sidebar sections and groups of chats (three new tables). */
@@ -381,6 +383,7 @@ const HEAD_ONLY = [
   CHAT_TITLES_LOST_TURNS,
   TAKEOVER_LEASE_ID,
   PROPOSAL_HOST_REQUESTS,
+  AUTOMATION_WATCH,
   RUNTIME_SWITCH,
   SIDEBAR_STATE,
   APPEARANCE,
@@ -2650,6 +2653,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         CHAT_TITLES_LOST_TURNS,
         TAKEOVER_LEASE_ID,
         PROPOSAL_HOST_REQUESTS,
+        AUTOMATION_WATCH,
         RUNTIME_SWITCH,
         SIDEBAR_STATE,
         APPEARANCE,

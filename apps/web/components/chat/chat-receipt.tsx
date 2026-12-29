@@ -7,7 +7,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 
 export const RECEIPT_ACTION =
-  "inline-flex min-h-6 items-center gap-1 rounded-sm underline-offset-4 outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring max-lg:min-h-11";
+  "inline-flex min-h-6 items-center gap-1 rounded-sm underline-offset-4 outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring max-lg:min-h-11 max-lg:min-w-11";
 
 /** Links the message that gave the permission, when this surface can. */
 export function AllowedByMessage({ href }: { href?: string | undefined }) {

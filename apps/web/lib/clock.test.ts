@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { clockFormat, cronText, dateTimeText, setClock, timeText, wallTimeText } from "./clock";
+import { clockFormat, cronText, dateTimeText, setClock, timeText, wallTimeText, watchText } from "./clock";
 
 /** ADR-0163: one place decides how a time of day is written, and nothing in the web writes one by itself. */
 
@@ -42,6 +42,10 @@ describe("the person's clock", () => {
     expect(plain(dateTimeText(at, "en-US"))).toBe("12/28/2026, 17:05:09");
     expect(wallTimeText("9:00")).toBe("09:00");
     expect(cronText("30 17 * * 1-5")).toBe("Weekdays at 17:30");
+    expect(cronText("0 9-18 * * *")).toBe("Every hour from 09:00 to 18:00");
+    expect(watchText({ alertsPerDay: 5, summaryAt: "08:30", quiet: { from: "21:00", to: "08:00" } })).toBe(
+      "Up to 5 alerts a day · summary at 08:30 · quiet 21:00 to 08:00",
+    );
     setClock("h12");
     expect([channel, workZone, full].map((f) => plain(f.format(at)))).toEqual([
       "5:05 PM",

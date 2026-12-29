@@ -1,4 +1,5 @@
 import type {
+  AutomationWatch,
   BrowserSignInStep,
   CheckoutAdmission,
   RuntimeUsageCapability,
@@ -7433,8 +7434,20 @@ export const automations = appSchema.table(
     modelId: text("model_id"),
     /** Phase 07.24 (D-16, D-25): a reminder's own words (plain text, ≤ 500), shown as the notice body. */
     reminderNote: text("reminder_note"),
+    /**
+     * ADR-0157: a watch looks at its owner's sources and speaks only when it matters. Null = an ordinary automation. Its
+     * standing card, in its own agent chat, is `run_log_message_id`.
+     */
+    watch: jsonb("watch").$type<AutomationWatch>(),
   },
   (t) => [
+    // ADR-0157: a watch repeats in the owner's own agent chat.
+    check(
+      "automations_watch_check",
+      sql`${t.watch} is null or (jsonb_typeof(${t.watch}) = 'object' and ${t.actionKind} = 'agent_turn'
+          and ${t.triggerKind} = 'schedule' and ${t.scheduleKind} = 'cron' and ${t.targetKind} = 'dm'
+          and ${t.dmDelivery} = 'new_chat')`,
+    ),
     unique("automations_org_id_uq").on(t.organizationId, t.id),
     unique("automations_background_uq").on(t.organizationId, t.id, t.agentId, t.runAsUserId),
     /** Phase 07.17 (D-10): the run log root is a message of the target conversation. */
@@ -7988,8 +8001,15 @@ export const automationDrafts = appSchema.table(
       .notNull()
       .default("agent_turn"),
     reminderNote: text("reminder_note"),
+    /** ADR-0157: the proposed watch settings; null = an ordinary automation. */
+    watch: jsonb("watch").$type<AutomationWatch>(),
   },
   (t) => [
+    check(
+      "automation_drafts_watch_check",
+      sql`${t.watch} is null or (jsonb_typeof(${t.watch}) = 'object' and ${t.actionKind} = 'agent_turn'
+          and ${t.scheduleKind} = 'cron' and ${t.targetKind} = 'dm')`,
+    ),
     check("automation_drafts_origin_ck", sql`num_nonnulls(${t.eventId}, ${t.growthSuggestionId})=1`),
     foreignKey({
       name: "automation_drafts_growth_fk",
