@@ -91,10 +91,10 @@ import {
   deviceStateOf,
   failedStartText,
   liveStartBlock,
-  proposalStartText,
   runtimeAccountOf,
   startBlockedText,
   WorkZoneProposalView,
+  waitingForOwnerText,
 } from "./work-zone-proposal-view";
 
 export { approvalWho } from "./tool-call-view";
@@ -195,7 +195,7 @@ const TONE = {
 } as const;
 
 /**
- * The pill of a request (UI-SPEC "States", R6): Work Zone proposals read Proposed · Starting… · Started · Dismissed ·
+ * The pill of a request (UI-SPEC "States", R6): Work Zone proposals read Proposed · Waiting for owner · Started · Dismissed ·
  * Failed · Expired; actions Pending · Approved · Used · Not used (an approved grant past its use window) · Denied ·
  * Expired; any other kind the 07.2 labels.
  */
@@ -211,7 +211,8 @@ export function pillOf(
     case "pending":
       return { label: wz ? "Proposed" : "Pending", tone: TONE.pending, icon: "dot" };
     case "approved":
-      if (wz) return { label: "Starting…", tone: TONE.running, icon: "spinner" };
+      // ADR-0154: an approved start is one the owner of the device still has to allow.
+      if (wz) return { label: "Waiting for owner", tone: TONE.pending, icon: "dot" };
       if (action && useBy && new Date(useBy).getTime() < now)
         return { label: "Not used", tone: TONE.closed, icon: Hourglass };
       return {
@@ -801,11 +802,12 @@ function WorkZoneReview({
   const decide = useDecideApproval();
   const headingRef = useRef<HTMLHeadingElement>(null);
   const openRef = useRef<HTMLAnchorElement>(null);
-  const [asking, setAsking] = useState<"approved" | "denied" | null>(null);
+  const [asking, setAsking] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   const decidedHere = useRef(false);
   const status = detail.status;
   const bot = view.agent.displayName;
+  const owner = view.waiting?.ownerName ?? "its owner";
   const canDecide = detail.viewerCan.includes("decide");
 
   const live = devices.data?.find((d) => d.id === view.device.id) ?? null;
@@ -829,11 +831,12 @@ function WorkZoneReview({
     lastStatus.current = status;
     if (decidedHere.current || was !== "pending") return;
     const by = detail.decidedBy ? (detail.decidedBy.id === me ? "you" : detail.decidedBy.displayName) : null;
-    if (status === "applied" || status === "approved") announce(by ? `Started by ${by}.` : "Started.");
+    if (status === "applied") announce(by ? `Started by ${by}.` : "Started.");
+    else if (status === "approved") announce(waitingForOwnerText(owner, view.device.name));
     else if (status === "denied") announce(by ? `Dismissed by ${by}.` : "Dismissed.");
     else if (status === "failed") announce(failedStartText(detail.resultCode, view));
     else if (status === "expired") announce("No one started it within 24 hours.");
-  }, [status, detail.decidedBy, detail.resultCode, me, view, announce]);
+  }, [status, detail.decidedBy, detail.resultCode, me, view, owner, announce]);
 
   // A pending proposal turns Expired by the clock, not by an event.
   useEffect(() => {
@@ -853,12 +856,15 @@ function WorkZoneReview({
         actionHash: detail.actionHash,
         ...(note.trim() ? { note: note.trim() } : {}),
       });
-      setAsking(null);
+      setAsking(false);
       setNotice(null);
       let said: string;
-      if (result.status === "applied" || result.status === "approved") {
+      if (result.status === "applied") {
         said = `Session started on ${view.device.name}`;
         toast.success(said);
+      } else if (result.status === "approved") {
+        said = `Asked the owner of ${view.device.name} to allow it`;
+        toast(said);
       } else if (result.status === "denied") {
         said = "Proposal dismissed";
         toast(said);
@@ -871,7 +877,7 @@ function WorkZoneReview({
       // After Start the next step is the session: focus Open session; otherwise the heading.
       window.setTimeout(() => (openRef.current ?? headingRef.current)?.focus(), 0);
     } catch (err) {
-      setAsking(null);
+      setAsking(false);
       decidedHere.current = false;
       if (isApiError(err, 409) && err.code === "approval_action_changed") {
         setNotice({ kind: "changed" });
@@ -935,18 +941,21 @@ function WorkZoneReview({
             device={device}
             meId={me}
             openRef={openRef}
-            onAsk={setAsking}
+            busy={decide.isPending}
+            // One press starts it: this page already says what runs where, as whom and in which mode (ADR-0154).
+            onStart={() => void confirm("approved", "")}
+            onDismiss={() => setAsking(true)}
           />
         }
       >
         <WorkZoneProposalView view={view} device={device} account={runtimeAccountOf(view, live)} />
       </ReviewFrame>
-      <ConfirmWorkZone
-        outcome={asking}
+      <ConfirmDismiss
+        open={asking}
         view={view}
         busy={decide.isPending}
-        onCancel={() => setAsking(null)}
-        onConfirm={(o, note) => void confirm(o, note)}
+        onCancel={() => setAsking(false)}
+        onConfirm={(note) => void confirm("denied", note)}
       />
     </>
   );
@@ -961,7 +970,9 @@ function WorkZoneFooter({
   device,
   meId,
   openRef,
-  onAsk,
+  busy,
+  onStart,
+  onDismiss,
 }: {
   detail: ApprovalDetail;
   view: WorkZoneProposal;
@@ -971,7 +982,9 @@ function WorkZoneFooter({
   device: DeviceStateKind;
   meId: string | null;
   openRef: React.Ref<HTMLAnchorElement>;
-  onAsk: (o: "approved" | "denied") => void;
+  busy: boolean;
+  onStart: () => void;
+  onDismiss: () => void;
 }) {
   const reasonId = useId();
   const status = detail.status;
@@ -994,8 +1007,8 @@ function WorkZoneFooter({
           variant="outline"
           data-testid="work-zone-dismiss"
           className={cn("max-lg:h-11", stacked && "flex-1")}
-          disabled={!canDecide}
-          onClick={() => onAsk("denied")}
+          disabled={!canDecide || busy}
+          onClick={onDismiss}
         >
           <X /> Dismiss…
         </Button>
@@ -1008,9 +1021,10 @@ function WorkZoneFooter({
           )}
           aria-disabled={blocked ? true : undefined}
           aria-describedby={blocked ? reasonId : undefined}
-          onClick={() => !blocked && onAsk("approved")}
+          disabled={busy}
+          onClick={() => !blocked && onStart()}
         >
-          <Play /> Start session…
+          {busy ? <Spinner /> : <Play />} Start session
         </Button>
       </>
     );
@@ -1040,8 +1054,11 @@ function WorkZoneFooter({
     );
   } else if (status === "approved") {
     body = (
-      <p className="flex items-center gap-2 text-sm">
-        <Spinner /> Starting…
+      <p data-testid="work-zone-waiting" className="flex items-start gap-2 text-sm">
+        <Hourglass aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+        <span className="min-w-0">
+          {waitingForOwnerText(view.waiting?.ownerName ?? "its owner", view.device.name)}
+        </span>
       </p>
     );
   } else if (status === "applied") {
@@ -1156,73 +1173,55 @@ function DecisionText({
   );
 }
 
-function ConfirmWorkZone({
-  outcome,
+function ConfirmDismiss({
+  open,
   view,
   busy,
   onCancel,
   onConfirm,
 }: {
-  outcome: "approved" | "denied" | null;
+  open: boolean;
   view: WorkZoneProposal;
   busy: boolean;
   onCancel: () => void;
-  onConfirm: (outcome: "approved" | "denied", note: string) => void;
+  onConfirm: (note: string) => void;
 }) {
   const noteId = useId();
   const cancelRef = useRef<HTMLButtonElement>(null);
   const [note, setNote] = useState("");
-  const [shown, setShown] = useState<"approved" | "denied">("approved");
   useEffect(() => {
-    if (outcome) {
-      setShown(outcome);
-      setNote("");
-    }
-  }, [outcome]);
-  const starting = shown === "approved";
-  const bot = view.agent.displayName;
+    if (open) setNote("");
+  }, [open]);
   const counted = note.length >= 200;
   return (
-    <Dialog open={outcome !== null} onOpenChange={(o) => !busy && !o && onCancel()}>
-      <DialogContent data-testid="approval-confirm" data-outcome={shown} initialFocus={cancelRef}>
+    <Dialog open={open} onOpenChange={(o) => !busy && !o && onCancel()}>
+      <DialogContent data-testid="approval-confirm" data-outcome="denied" initialFocus={cancelRef}>
         <DialogHeader>
-          <DialogTitle>{starting ? "Start this session?" : "Dismiss this proposal?"}</DialogTitle>
+          <DialogTitle>Dismiss this proposal?</DialogTitle>
           <DialogDescription>
-            {starting
-              ? proposalStartText({
-                  runtime: view.runtime.label,
-                  bot,
-                  project: view.project.name,
-                  device: view.device.name,
-                })
-              : `No session starts. ${bot} is told you dismissed it.`}
+            No session starts. {view.agent.displayName} is told you dismissed it.
           </DialogDescription>
         </DialogHeader>
-        {starting ? null : (
-          <div className="grid gap-2">
-            <Label htmlFor={noteId}>Note (optional)</Label>
-            <Textarea
-              id={noteId}
-              data-testid="approval-note-input"
-              value={note}
-              maxLength={APPROVAL_NOTE_MAX}
-              rows={3}
-              className="min-h-20"
-              placeholder="Tell them why"
-              aria-describedby={counted ? `${noteId}-count` : undefined}
-              disabled={busy}
-              onChange={(e) => setNote(e.target.value)}
-            />
-            {counted ? (
-              <p
-                id={`${noteId}-count`}
-                className="justify-self-end text-muted-foreground text-xs tabular-nums"
-              >
-                {note.length}/{APPROVAL_NOTE_MAX}
-              </p>
-            ) : null}
-          </div>
-        )}
+        <div className="grid gap-2">
+          <Label htmlFor={noteId}>Note (optional)</Label>
+          <Textarea
+            id={noteId}
+            data-testid="approval-note-input"
+            value={note}
+            maxLength={APPROVAL_NOTE_MAX}
+            rows={3}
+            className="min-h-20"
+            placeholder="Tell them why"
+            aria-describedby={counted ? `${noteId}-count` : undefined}
+            disabled={busy}
+            onChange={(e) => setNote(e.target.value)}
+          />
+          {counted ? (
+            <p id={`${noteId}-count`} className="justify-self-end text-muted-foreground text-xs tabular-nums">
+              {note.length}/{APPROVAL_NOTE_MAX}
+            </p>
+          ) : null}
+        </div>
         <DialogFooter>
           <Button
             ref={cancelRef}
@@ -1234,14 +1233,14 @@ function ConfirmWorkZone({
             Cancel
           </Button>
           <Button
-            variant={starting ? "default" : "destructive"}
+            variant="destructive"
             className="max-lg:h-11"
             disabled={busy}
             data-testid="approval-confirm-submit"
-            onClick={() => onConfirm(shown, note)}
+            onClick={() => onConfirm(note)}
           >
-            {busy ? <Spinner /> : starting ? <Play /> : <X />}
-            {starting ? "Start session" : "Dismiss"}
+            {busy ? <Spinner /> : <X />}
+            Dismiss
           </Button>
         </DialogFooter>
       </DialogContent>
