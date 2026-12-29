@@ -465,7 +465,11 @@ test("onboarding → pairing → main window, hardened and supervised", async ()
   await page.fill("#api-url", apiUrl);
   await page.click("#server-submit");
   await expect(page.locator('[data-step="pair"]')).toBeVisible();
-  await expect(page.locator("#device-name")).toBeFocused({ timeout: 15000 });
+  // The field the keyboard is on, read from the page: toBeFocused also needs the window in front, which would take
+  // the screen from whoever is using this computer.
+  await expect
+    .poll(() => page.evaluate(() => document.activeElement?.id), { timeout: 15000 })
+    .toBe("device-name");
   await page.fill("#device-name", "Demo MacBook");
   await expect(page.locator("#device-name")).toHaveValue("Demo MacBook");
   if (!protectedRun) await page.screenshot({ path: join(shots, "desktop-onboarding-pair.png") });
@@ -531,10 +535,13 @@ test("onboarding → pairing → main window, hardened and supervised", async ()
     };
   });
   expect(bridge.isDesktop).toBe(true);
-  // Only the primary top frame receives the complete folder and session editor preload.
+  // Only the primary top frame receives the complete folder and session editor preload, and the title bar's calls
+  // (ADR-0162): the app update everywhere, the OCW menu and the buttons' colours on Windows and Linux.
   expect(bridge.keys).toEqual(
     [
       ...chatWindowKeys,
+      "appUpdate",
+      "appUpdateAction",
       "applyFolderSelection",
       "chooseLocalFolder",
       "compareFolderFile",
@@ -543,10 +550,12 @@ test("onboarding → pairing → main window, hardened and supervised", async ()
       "listFolderRecovery",
       "localFolderDevice",
       "manageLocalFolder",
+      "onAppUpdate",
       "previewFolderExport",
       "saveFolderRecovery",
       "sessionEditor",
       "stopFolderSelection",
+      ...(process.platform === "darwin" ? [] : ["setTitleBarTheme", "showAppMenu"]),
     ].sort(),
   );
 
