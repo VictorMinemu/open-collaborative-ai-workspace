@@ -26,15 +26,21 @@ export function AllowedByMessage({ href }: { href?: string | undefined }) {
  */
 export function ChatReceipt({
   title,
+  note,
   running,
   messageHref,
   openHref,
+  undo,
   children,
 }: {
   title: string;
+  /** What changed, in one line. */
+  note?: ReactNode;
   running: boolean;
   messageHref?: string | undefined;
   openHref?: string | undefined;
+  /** ADR-0160: takes it back while nothing else happened to it. */
+  undo?: { busy: boolean; run: () => void } | undefined;
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
@@ -55,12 +61,25 @@ export function ChatReceipt({
             <span className="sr-only">{running ? "Running: " : "Done: "}</span>
             {title}
           </p>
+          {note}
           <div className="flex flex-wrap items-center gap-x-3">
             <AllowedByMessage href={messageHref} />
             {openHref ? (
               <Link href={openHref} data-testid="chat-receipt-open" className={ACTION}>
                 Open
               </Link>
+            ) : null}
+            {undo ? (
+              <button
+                type="button"
+                disabled={undo.busy}
+                data-testid="chat-receipt-undo"
+                className={cn(ACTION, "disabled:opacity-60")}
+                onClick={undo.run}
+              >
+                {undo.busy ? <Spinner className="size-3.5" /> : null}
+                Undo
+              </button>
             ) : null}
             <button
               type="button"
