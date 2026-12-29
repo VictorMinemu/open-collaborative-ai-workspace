@@ -34,6 +34,7 @@ const OURS = [
   "20270124090000_mini_apps_made_by_talking",
   "20270126090000_mini_apps_sharing",
   "20270128090000_mini_apps_night_review",
+  "20270129090000_mini_apps_services",
 ];
 const INTEGRATION_HEAD = "20270121090000_settings_proposals";
 

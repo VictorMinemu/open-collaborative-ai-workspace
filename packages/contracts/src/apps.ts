@@ -594,8 +594,8 @@ export const AppServiceView = z.object({
   accounts: z.array(AppServiceAccount),
   /** The account they allowed. */
   allowed: z.object({ accountId: Id, label: z.string() }).nullable(),
-  /** They allowed less than the app asks for now. The rest waits for them. */
-  asksMore: z.boolean().default(false),
+  /** The app asks for more than they allowed, or somebody else changed its page since. It waits for them. */
+  asksAgain: z.boolean().default(false),
 });
 export type AppServiceView = z.infer<typeof AppServiceView>;
 export const AppServiceViews = z.object({ services: z.array(AppServiceView) });

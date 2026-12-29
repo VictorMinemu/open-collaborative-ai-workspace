@@ -3790,7 +3790,7 @@ Plans:
 - [x] 36-02-PLAN.md — Sharing, live data, photos and files
 - [x] 36-03-PLAN.md — The same from Work Zone
 - [x] 36-04-PLAN.md — The night loop and the morning list
-- [ ] 36-05-PLAN.md — Connectors inside apps
+- [x] 36-05-PLAN.md — Connectors inside apps
 
 ## Agent-first operations
 

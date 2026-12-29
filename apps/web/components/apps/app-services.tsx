@@ -107,7 +107,7 @@ export function AllowServiceDialog({
               ? service.tools.length
                 ? `“${title}” shows things from ${name} with your own account, and you have none connected.`
                 : `You cannot use ${name} here. An administrator of your company can change that.`
-              : "It uses your account and sees what you can see there. It never gets your password."}
+              : `${service?.asksAgain ? "The app changed since you allowed it. " : ""}It uses your account and sees what you can see there. It never gets your password.`}
           </DialogDescription>
         </DialogHeader>
         <DialogBody className="grid content-start gap-4">
@@ -255,7 +255,7 @@ export function AppServicesDialog({
                 <p className="truncate text-muted-foreground text-sm">
                   {s.allowed ? s.allowed.label : s.tools.length ? "Not allowed" : "Not available to you"}
                 </p>
-                {s.asksMore ? <p className="text-sm">The app asks for more now.</p> : null}
+                {s.asksAgain ? <p className="text-sm">The app changed. Allow it again.</p> : null}
               </div>
               {s.allowed ? (
                 <Button
@@ -269,7 +269,7 @@ export function AppServicesDialog({
                   Stop
                 </Button>
               ) : null}
-              {s.tools.length && (!s.allowed || s.asksMore) ? (
+              {s.tools.length && (!s.allowed || s.asksAgain) ? (
                 <Button
                   variant="outline"
                   size="sm"

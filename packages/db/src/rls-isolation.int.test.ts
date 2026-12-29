@@ -181,7 +181,7 @@ async function seedMadeApp(
     [org, app, user],
   );
   await c.query(
-    "insert into app.app_service_grants(organization_id,app_id,user_id,server_id,account_id,tools) values($1,$2,$3,$4,$5,'{read}')",
+    "insert into app.app_service_grants(organization_id,app_id,user_id,server_id,account_id,tools,author_id) values($1,$2,$3,$4,$5,'{read}',$3)",
     [org, app, user, service.server, service.account],
   );
   await c.query(

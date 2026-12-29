@@ -35,6 +35,7 @@ import {
   isReadOnly,
   responseOf,
   sharedRuleAsking,
+  showable,
   type UsableTool,
   usableTools,
   verdictsFor,
@@ -69,6 +70,13 @@ const own = (actor: AppActor, appId: string, serverId: string) =>
 
 /** For people. A name such as `create_ticket` reads as words. */
 const titleOf = ({ tool }: UsableTool) => tool.title || humanizeKey(tool.name);
+/** For these tools, and for a page by its author then or by themselves: anybody else may have changed what it does. */
+const covers = (
+  grant: typeof appServiceGrants.$inferSelect,
+  { version }: OpenApp,
+  { userId }: AppActor,
+  tool: string,
+) => grant.tools.includes(tool) && (version.authorId === grant.authorId || version.authorId === userId);
 const kindOf = ({ audienceKind }: AccountCandidate) =>
   audienceKind === "owner" ? "own" : audienceKind === "company" ? "company" : "shared";
 
@@ -93,7 +101,7 @@ async function viewOf(
     ({ tool }) => service.tools.includes(tool.name),
   );
   const [first] = rows;
-  if (!first) return { key: service.key, name, tools: [], accounts: [], allowed: null, asksMore: false };
+  if (!first) return { key: service.key, name, tools: [], accounts: [], allowed: null, asksAgain: false };
   const { kept } = await calls.candidatesFor(tx, {
     principal: principalOf(actor, open.app.id),
     server: first.server,
@@ -119,7 +127,7 @@ async function viewOf(
       usable: a.status === "connected",
     })),
     allowed: account ? { accountId: account.accountId, label: account.label } : null,
-    asksMore: Boolean(account) && rows.some(({ tool }) => !grant?.tools.includes(tool.name)),
+    asksAgain: Boolean(grant && account && !rows.every(({ tool }) => covers(grant, open, actor, tool.name))),
   };
 }
 
@@ -158,6 +166,7 @@ export async function allowService(
       serverId: service.serverId,
       accountId,
       tools,
+      authorId: open.version.authorId,
     })
     .onConflictDoUpdate({
       target: [
@@ -166,7 +175,7 @@ export async function allowService(
         appServiceGrants.userId,
         appServiceGrants.serverId,
       ],
-      set: { accountId, tools, createdAt: sql`now()` },
+      set: { accountId, tools, authorId: open.version.authorId, createdAt: sql`now()` },
     });
   await ctx.core.audit.record(tx, {
     action: "app.service_allowed",
@@ -199,6 +208,7 @@ const REFUSALS = {
   approval_needed:
     "Your company wants somebody else to approve this, and an app cannot ask them. Ask your own agent to do it.",
   invalid: "The app asked the service for something it does not understand.",
+  too_long: "The app tries to send more than Tandem can show you whole, so nothing was sent.",
   unknown: "The service did not answer in time, and may have done it. Look there before you try again.",
 } as const;
 const refused = (code: keyof typeof REFUSALS) => reply({ status: "refused", code, message: REFUSALS[code] });
@@ -261,7 +271,7 @@ export async function callService(
       .select()
       .from(appServiceGrants)
       .where(own(actor, appId, service.serverId));
-    if (!grant?.tools.includes(tool.name)) return reply({ status: "allow" });
+    if (!grant || !covers(grant, open, actor, tool.name)) return reply({ status: "allow" });
     const pick = await calls.resolveCallAccount(tx, {
       principal,
       server,
@@ -302,6 +312,7 @@ export async function callService(
       const rule = await sharedRuleAsking(tx, people, tool.openclawName, tainted);
       if (rule && (rule.approverKind !== "requester" || rule.quorumRules?.length))
         return deny("approval_needed", account);
+      if (!showable(call.arguments)) return deny("too_long", account);
       let hash: string;
       try {
         hash = canonicalHash({

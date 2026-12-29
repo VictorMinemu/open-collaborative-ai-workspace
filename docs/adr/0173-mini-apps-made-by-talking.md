@@ -156,8 +156,8 @@ its content, and cannot give it to themselves.
   saves the version must be able to use them, or keep what the version before had. The page reaches nothing else.
 - **Each person uses an account of theirs.** The first call waits until the person allows it in Tandem's own dialog,
   which names the service, the account and the tools, and which of them change something. The grant is that person's row
-  alone, bound to the account id and the tools they saw. A version that asks for more asks again; what was allowed
-  goes on. A missing account is never replaced by another one. They take it back from the app's menu.
+  alone, bound to the account id, the tools they saw and the author of the page they saw. A version that asks for more
+  asks again for the rest, and one written by anybody but that author or the person themselves asks again for all. A missing account is never replaced by another one. They take it back from the app's menu.
 - **A call goes through `ConnectorCallService`** like every other one (ADR-0062, ADR-0117), as the principal
   `mini_app`: module access, the server's audience, the account's audience and the organization's rules per tool, with
   outside content assumed when somebody else wrote the page or its rows. A rule that wants somebody else's approval
@@ -165,7 +165,8 @@ its content, and cannot give it to themselves.
 - **What may change something is shown before it is sent.** Only a tool the catalog marks as reading, and whose name does
   not say otherwise, runs without asking. For the rest the API answers with the exact call and its hash. The host page
   shows it and sends the hash back. The frame never receives the hash and has no operation that carries one, so its code
-  cannot answer for the person. The hash covers the app, person, account, tool, arguments and API version.
+  cannot answer for the person. The hash covers the app, person, account, tool, arguments and API version. What a screen
+  cannot show whole is refused.
 - The page receives the answer as text, cut at 32 KiB, or an error. It never sees a key, a token, the address of the
   service or the name of the account.
 - An answer read this way marks the app's data as outside content, because the page may store it.

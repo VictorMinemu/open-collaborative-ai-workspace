@@ -1,7 +1,7 @@
 {
   "version": "8",
   "dialect": "postgres",
-  "id": "d5470414-37b6-4b09-8958-c2c802281286",
+  "id": "3cc83ba7-94b3-452b-b55a-726b71d56b27",
   "prevIds": [
     "2ad589d0-b58f-4257-940e-ea8ccdce5f48"
   ],
@@ -10355,6 +10355,19 @@
       "generated": null,
       "identity": null,
       "name": "tools",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "app_service_grants"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "author_id",
       "entityType": "columns",
       "schema": "app",
       "table": "app_service_grants"

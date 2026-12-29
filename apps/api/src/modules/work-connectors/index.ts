@@ -13,7 +13,7 @@ import { closeLostCalls } from "./ledger";
 import { registerWorkConnectorRoutes } from "./routes";
 
 export { sharedRuleAsking, verdictsFor } from "./approval-hold";
-export { whatIsSent } from "./approval-kind";
+export { showable, whatIsSent } from "./approval-kind";
 export { responseOf } from "./call";
 export type { DeviceConnectorsFactory, DeviceConnectorsRelay } from "./device-calls";
 export { isReadOnly, type OfferedTool, offeredTools, type UsableTool, usableTools } from "./grant";

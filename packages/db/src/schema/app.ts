@@ -18543,6 +18543,8 @@ export const appServiceGrants = appSchema.table(
     serverId: uuid("server_id").notNull(),
     accountId: uuid("account_id").notNull(),
     tools: text("tools").array().notNull(),
+    /** Who had written the version they allowed. A page of anybody else asks again. */
+    authorId: uuid("author_id").notNull(),
     createdAt: createdAt(),
   },
   (t) => [

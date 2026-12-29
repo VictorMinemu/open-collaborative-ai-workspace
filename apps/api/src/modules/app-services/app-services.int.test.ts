@@ -181,6 +181,14 @@ describe("a call", () => {
     ).toMatchObject({ status: "ok" });
     expect(await upstream()).toBe(before + 1);
     expect((await called(appId))[0]!.metadata).toMatchObject({ confirmed: true });
+    // What no screen can show whole is never asked about: a yes would cover words they did not see.
+    expect(
+      await call(ben, appId, "create_record", { title: "x", note: "\u200b".repeat(9_000) }),
+    ).toMatchObject({
+      status: "refused",
+      code: "too_long",
+    });
+    expect(await upstream()).toBe(before + 1);
   });
 
   it("is refused for what the app never declared, or for more than was allowed", async () => {
@@ -190,7 +198,7 @@ describe("a call", () => {
     await fails(ben.request("POST", path(appId, "/mail/call"), { tool: "whoami" }), 422, "app_invalid");
     // The app asks for more now: what was allowed goes on, and the rest is asked about.
     await ok(ana.request("POST", `/api/v1/apps/${appId}/versions`, { ...example(), services: uses() }));
-    expect(await view(ben, appId)).toMatchObject({ allowed: { label: expect.any(String) }, asksMore: true });
+    expect(await view(ben, appId)).toMatchObject({ allowed: { label: expect.any(String) }, asksAgain: true });
     expect((await call(ben, appId, "whoami")).status).toBe("ok");
     expect((await call(ben, appId, "create_record", { title: "x" })).status).toBe("allow");
     // Nobody allows something they were not shown.
@@ -200,6 +208,36 @@ describe("a call", () => {
       409,
       "app_changed",
     );
+  });
+
+  it("asks again when somebody else rewrites the page, and not when its author goes on with it", async () => {
+    const appId = await make();
+    await allow(ben, appId);
+    const save = (who: TestClient) =>
+      ok(who.request("POST", `/api/v1/apps/${appId}/versions`, { ...example(), services: uses() }));
+    await save(ana);
+    expect((await call(ben, appId, "whoami")).status).toBe("ok");
+    await ok(
+      ana.request("POST", `/api/v1/apps/${appId}/shares`, {
+        shares: [{ kind: "person", id: cleoId, role: "edit" }],
+      }),
+    );
+    await save(cleo);
+    const before = await upstream();
+    expect((await call(ben, appId, "whoami")).status).toBe("allow");
+    expect(await view(ben, appId)).toMatchObject({ allowed: { label: expect.any(String) }, asksAgain: true });
+    expect(await upstream()).toBe(before);
+    await allow(ben, appId);
+    expect((await call(ben, appId, "whoami")).status).toBe("ok");
+    // A page of their own is their own word.
+    await ok(
+      ana.request("POST", `/api/v1/apps/${appId}/shares`, {
+        shares: [{ kind: "person", id: benId, role: "edit" }],
+      }),
+    );
+    await save(ben);
+    expect(await view(ben, appId)).toMatchObject({ asksAgain: false });
+    expect((await call(ben, appId, "whoami")).status).toBe("ok");
   });
 
   it("never uses an account of somebody else, or another one of theirs", async () => {
