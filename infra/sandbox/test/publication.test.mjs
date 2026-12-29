@@ -24,20 +24,22 @@ test("a field holds the whole approved text, after the name of who is answered o
   // Where a word ends is part of the text, and so is what nobody approved.
   assert.equal(holds("thanks @analopez", "thanks @ana lopez"), false);
   assert.equal(holds("thanks @ana\u200blopez", "thanks @analopez"), false);
-  assert.equal(holds("\ufeffthanks  @analopez\u200b\n", "thanks @analopez"), true);
+  assert.equal(holds("\ufeffthanks @analopez\n\u200b", "thanks @analopez"), true);
   assert.equal(holds("thanks 🖕", "thanks"), false);
   assert.equal(holds("thanks 🖕", "thanks 🎉"), false);
   assert.equal(holds("we came 👨‍👩‍👧 today", "we came 👨‍👩‍👧 today"), true);
   // Emoji: whole, in their order, only ever fewer.
   const party = "we 🎉 open ❤️ 1️⃣ now 👨‍👩‍👧";
-  for (const ok of [party, "we  open   now ", "we 🎉 open ❤ 1️⃣ now 👨‍👩‍👧", "we open ❤️ now"])
+  for (const ok of [party, "we  open  1️⃣ now ", "we 🎉 open ❤ 1️⃣ now 👨‍👩‍👧", "we open ❤️ 1️⃣ now"])
     assert.equal(holds(ok, party), true, ok);
   for (const no of [
     "we ❤️ open 🎉 1️⃣ now 👨‍👩‍👧",
     "we 🎉🎉 open ❤️ 1️⃣ now 👨‍👩‍👧",
     "we 🎉 open ❤️ 1️⃣ now 👨‍👩",
     "we 🎉 open ❤️ 1️⃣ now 👨👩👧",
-    "we open now 🎉",
+    "we open 1️⃣ now 🎉",
+    // Without a figure it is another text.
+    "we 🎉 open ❤️ now 👨‍👩‍👧",
     "weopen now",
   ])
     assert.equal(holds(no, party), false, no);
@@ -57,6 +59,11 @@ test("a field holds the whole approved text, after the name of who is answered o
   ])
     for (const at of [`we 🎉${more} open`, `we${more} 🎉 open`, `we 🎉 open${more}`, `${more}we 🎉 open`])
       assert.equal(holds(at, "we 🎉 open"), false, JSON.stringify(at));
+  for (const no of ["w\ufe0fe 🎉 open", "we \ufe0f🎉 open", "we  🎉 open", "we\n🎉 open", "we 🎉 open\n\n\n"])
+    assert.equal(holds(no, "we 🎉 open"), false, JSON.stringify(no));
+  assert.equal(holds("at 9\ufe0f", "at 9"), false);
+  assert.equal(holds("one\n\ntwo", "one\ntwo"), true);
+  assert.equal(holds("one\n\n\ntwo", "one\ntwo"), false);
   assert.equal(unwritten(`\u200b\n`), true);
   assert.equal(unwritten(tags), false);
 });

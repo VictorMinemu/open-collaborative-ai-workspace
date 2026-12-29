@@ -75,50 +75,62 @@ export function buttonNow() {
 
 /** The spaces a page lays its text out with. Any other kind, and any invisible character, counts as text. */
 const SPACE = /[ \u00a0\t\r\n]/;
-/** An editor keeps one of these at the edge of a line, for its cursor. */
-const CURSOR = /^[\u200b\ufeff]|[\u200b\ufeff]$/gm;
+/** An editor keeps one of these for its cursor: on an empty line, or at an end of the text. */
+const CURSOR = /^[\u200b\ufeff]$/gm;
+const CURSOR_AT_END = /^[\u200b\ufeff]|[\u200b\ufeff]$/g;
 const clean = (s) =>
   s
     .normalize("NFC")
     .replace(CURSOR, "")
-    // Asks for the drawing of an emoji: a site adds it and drops it.
-    .replace(/(?<!\ufe0f)\ufe0f(?!\ufe0f)/g, "");
+    .replace(CURSOR_AT_END, "")
+    // Asks for the drawing of the emoji before it: a site adds it and drops it. Anywhere else it is hidden text.
+    .replace(/(?<=\p{Extended_Pictographic})\ufe0f(?!\ufe0f)|(?<=[0-9#*])\ufe0f(?=\u20e3)/gu, "");
 
 const graphemes = new Intl.Segmenter("en", { granularity: "grapheme" });
-/** The characters as a person sees them, and whether a space stands before each. An emoji is whole, with all it holds. */
+/**
+ * The characters as a person sees them, each with the space before it, and the space that is left (`end`). An emoji is
+ * whole, with all it holds. A figure in a box is a figure: without it the text says something else.
+ */
 const signs = (s) => {
-  const out = [];
-  let gap = false;
+  const list = [];
+  let gap = "";
   for (const { segment } of graphemes.segment(s)) {
-    if ([...segment].every((c) => SPACE.test(c))) gap = true;
+    if ([...segment].every((c) => SPACE.test(c))) gap += segment;
     else {
-      out.push({
+      list.push({
         is: segment,
         gap,
-        emoji: /\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20e3/u.test(segment),
+        emoji: /\p{Extended_Pictographic}|\p{Regional_Indicator}/u.test(segment),
       });
-      gap = false;
+      gap = "";
     }
   }
-  return out;
+  return { list, end: gap };
 };
-const spaces = (s) => [...s].filter((c) => SPACE.test(c)).length;
+/** The same space: a line break may be drawn as two, or as a space in a field of one line. Nothing else may grow. */
+const sameGap = (has, want) =>
+  want === ""
+    ? has === ""
+    : has !== "" &&
+      (want.includes("\n")
+        ? has.length <= 2 * want.length
+        : has.length <= want.length && !/[\t\r\n]/.test(has));
 
 /** The approved text in its order, from which a site may only have lost whole emoji: it can draw them as pictures. */
 function matches(value, approved) {
-  const want = signs(approved);
-  const have = signs(value);
-  // A page doubles the line breaks at most: the number of spaces must not say anything either.
-  if (want.length === 0 || spaces(value) > 2 * spaces(approved) + 2) return false;
+  const { list: want } = signs(approved);
+  const { list: have, end } = signs(value);
+  // An editor ends its text with a line break or two.
+  if (want.length === 0 || end.length > 2 || (have[0]?.gap.length ?? 0) > 2) return false;
   const mayLose = want.some((w) => !w.emoji);
   let at = 0;
-  let gap = false;
+  let gap = "";
   for (const w of want) {
-    gap ||= w.gap;
+    gap += w.gap;
     const h = have[at];
-    if (h?.is === w.is && (at === 0 || h.gap === gap)) {
+    if (h?.is === w.is && (at === 0 || sameGap(h.gap, gap))) {
       at += 1;
-      gap = false;
+      gap = "";
     } else if (!w.emoji || !mayLose) return false;
   }
   return at === have.length;
@@ -131,7 +143,7 @@ function matches(value, approved) {
 const MENTION = /^[ \u00a0\n]*@[\p{L}\p{N}._]{1,60}(?:[ \u00a0\n]|$)/u;
 /** Nothing in it but, at most, that name. */
 export const unwritten = (s, named = true) =>
-  signs(named ? clean(s).replace(MENTION, "") : clean(s)).length === 0;
+  signs(named ? clean(s).replace(MENTION, "") : clean(s)).list.length === 0;
 
 /** Whether a field holds the whole approved text, after that name or not. */
 export function holds(value, approved, named = true) {
