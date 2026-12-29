@@ -656,6 +656,43 @@ describe("the person's own words are the approval (ADR-0150)", () => {
     expect(names).not.toContain("Taller");
   });
 
+  it("the calendar that counts for the company is named, whichever operation sets it", async () => {
+    await cancelWaiting();
+    const add = async (name: string) =>
+      (await ok(ada.client.request("POST", "/api/v1/hr/calendars", { name }))).id as string;
+    const north = await add("Norte");
+    const south = await add("Sur");
+    for (const change of [
+      { op: "hr.calendar.update", id: north, values: { companyDefault: true } },
+      { op: "hr.settings", values: { calendarId: north } },
+      { op: "hr.calendar.update", id: north, values: { archived: true } },
+    ]) {
+      expect(await asks(ada, "deja bien los festivos", change), JSON.stringify(change)).toMatchObject(
+        waits("values"),
+      );
+      await cancelWaiting();
+    }
+    expect(
+      await asks(ada, "usa el calendario Norte para todos", {
+        op: "hr.calendar.update",
+        id: north,
+        values: { companyDefault: true },
+      }),
+    ).toMatchObject(APPLIED);
+    expect(await settings()).toMatchObject({ calendarId: north });
+    // Without a calendar no holiday counts, and this one they never named.
+    await ok(ada.client.request("PATCH", "/api/v1/hr/settings", { calendarId: south }));
+    expect(
+      await asks(ada, "déjalo sin nada", { op: "hr.settings", values: { calendarId: null } }),
+    ).toMatchObject(waits("values"));
+  });
+
+  it("zero days is a figure they must have written", async () => {
+    const none = { op: "hr.time_off", values: { daysPerYear: 0 } };
+    expect(await asks(ada, "arregla las vacaciones", none)).toMatchObject(waits("values"));
+    expect(await vacation()).not.toMatchObject({ daysPerYear: 0 });
+  });
+
   it("company settings follow the same rule", async () => {
     const { webEnabled } = (await read(ada, "company")).current;
     expect(

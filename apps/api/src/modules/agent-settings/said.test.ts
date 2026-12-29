@@ -12,8 +12,14 @@ describe("values the person wrote (ADR-0161)", () => {
     expect(said(saidNumber(23), "pon 230 días")).toBe(false);
     expect(said(saidNumber(23), "pon más días de vacaciones")).toBe(false);
     expect(said(saidNumber(2.5), "que arrastren 2,5 días")).toBe(true);
-    // "They don't carry over" has no figure to look for: whether it was asked is the model's judgement.
-    expect(saidNumber(0)).toEqual([]);
+    // Nor a part of a decimal, a date, a time or a range.
+    for (const text of ["que arrastren 2,5 días", "el 5/3", "a las 9:05", "entre 5-8 días"])
+      expect(said(saidNumber(5), text), text).toBe(false);
+    for (const text of ["**5** días", "(5)", "son 5, vale", "5,0"])
+      expect(said(saidNumber(5), text), text).toBe(true);
+    // Zero is a figure like any other. "None" is a choice, which no text proves.
+    expect(said(saidNumber(0), "ponlo a 0")).toBe(true);
+    expect(said(saidNumber(0), "ponlo como veas")).toBe(false);
     expect(saidNumber(null)).toEqual([]);
   });
 
@@ -22,6 +28,7 @@ describe("values the person wrote (ADR-0161)", () => {
       expect(said(saidTime("09:00"), text), text).toBe(true);
     for (const text of ["a las 17:30", "a las 5:30"]) expect(said(saidTime("17:30"), text), text).toBe(true);
     expect(said(saidTime("17:30"), "a las 5")).toBe(false);
+    expect(said(saidTime("09:00"), "a las 9:30")).toBe(false);
     for (const text of ["10 horas", "10h", "600 minutos"])
       expect(said(saidMinutes(600), text), text).toBe(true);
     expect(said(saidMinutes(90), "1,5 horas")).toBe(true);
@@ -38,7 +45,8 @@ describe("values the person wrote (ADR-0161)", () => {
       expect(said(reyes, text), text).toBe(true);
     expect(said(reyes, "el 7 de enero")).toBe(false);
     expect(said(saidDate("2029-01-06", NOW), "el 6 de enero")).toBe(false);
-    expect(said(saidDate("2029-01-06", NOW), "el 6 de enero de 2029")).toBe(true);
+    for (const text of ["el 6 de enero de 2029", "el 06/01/2029", "6/1/29", "2029-01-06"])
+      expect(said(saidDate("2029-01-06", NOW), text), text).toBe(true);
     expect(said(saidDate("2026-01-06", NOW), "el 6 de enero")).toBe(false);
   });
 

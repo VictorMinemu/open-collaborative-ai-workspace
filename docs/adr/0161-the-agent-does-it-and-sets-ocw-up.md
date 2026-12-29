@@ -59,9 +59,10 @@ ADR-0150: the model judges what they meant, and the server proves the message is
 - **Their own settings (`me`).** Asking is enough.
 - **Human resources and the company.** Each figure, date, time, name and text the change sets must appear in what the
   person wrote, or in a draft the agent showed them and they answered. Otherwise the card waits and says so (`values`).
-  The comparison is with ways of writing one value ("6 January", "06/01"), never with phrases. A choice such as on or
-  off, and which existing group or calendar they meant, leave no text to compare. Those stay with the model's judgement,
-  and the receipt shows them.
+  The comparison is with ways of writing one value ("6 January", "06/01"), never with phrases. A figure must stand
+  whole: the 5 of "2.5" or of a date is not a 5. A calendar that starts or stops counting must be named,
+  unless it is the only one. A choice such as on or off, no carry over, and which existing group or calendar an edit is
+  about, leave no text to compare. Those stay with the model's judgement, and the receipt shows them.
 - **Who is paid and how.** The card is always shown, even when they wrote every value: payment routes and commissions; a
   group's currency, route, working week, time policy and ladder; a new group; the exchange rate alert; when clock data
   starts to count; the minimum day; and leave that reduces the month. The starting structure (`preset A`) creates routes

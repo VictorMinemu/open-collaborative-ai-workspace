@@ -25,9 +25,8 @@ const monthNames = (month: number): string[] => [
   ),
 ];
 
-/** Zero and "none" are usually said without a figure ("they don't carry over"), so nothing can be looked for. */
-export const saidNumber = (value: number | string | null): Said =>
-  value === null || Number(value) === 0 ? [] : [[String(value)]];
+/** "None" is a choice, so nothing can be looked for. Zero is a figure. */
+export const saidNumber = (value: number | string | null): Said => (value === null ? [] : [[String(value)]]);
 
 export const saidMonth = (month: number): Said => [[String(month), ...monthNames(month)]];
 
@@ -45,7 +44,15 @@ function clock(hour: number, minute: number): string[] {
   const twelve = hour % 12 || 12;
   const half = hour < 12 ? "am" : "pm";
   return minute === 0
-    ? [`${hour}`, `${pad(hour)}:00`, `${hour}h`, `${twelve}`, `${twelve}${half}`]
+    ? [
+        `${hour}`,
+        `${hour}:00`,
+        `${pad(hour)}:00`,
+        `${hour}h`,
+        `${twelve}`,
+        `${twelve}:00`,
+        `${twelve}${half}`,
+      ]
     : [`${hour}:${pad(minute)}`, `${pad(hour)}:${pad(minute)}`, `${twelve}:${pad(minute)}`];
 }
 
@@ -56,7 +63,6 @@ export function saidTime(time: string): Said {
 }
 
 export function saidMinutes(minutes: number): Said {
-  if (minutes === 0) return [];
   const hours = Math.floor(minutes / 60);
   const rest = minutes % 60;
   return [
@@ -80,6 +86,17 @@ export function saidDate(date: string, now = new Date()): Said {
       `${pad(day)}/${pad(month)}`,
       ...monthNames(month).flatMap((name) => [`${day} ${name}`, `${day} de ${name}`, `${name} ${day}`]),
     ],
-    ...(ahead >= 0 && ahead <= YEAR_AHEAD_MS ? [] : [[String(year)]]),
+    ...(ahead >= 0 && ahead <= YEAR_AHEAD_MS
+      ? []
+      : [
+          [
+            String(year),
+            date,
+            ...[year, pad(year % 100)].flatMap((y) => [
+              `${day}/${month}/${y}`,
+              `${pad(day)}/${pad(month)}/${y}`,
+            ]),
+          ],
+        ]),
   ];
 }

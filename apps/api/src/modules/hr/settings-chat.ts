@@ -405,18 +405,23 @@ export function hrSettingsArea(core: Core, perms: PermissionService): SettingsAr
   }
 
   /**
-   * The values of a change the person must have written or seen. Which group, calendar or holiday list it is about is
-   * the model's reading of their request, and the receipt names it.
+   * The values of a change the person must have written or seen. Which group or calendar it edits is the model's
+   * reading of their request, and the receipt names it. Which calendar counts for people must be named.
    */
   async function saidOf(tx: Tx, userId: string, change: SettingsChange): Promise<Said> {
     // The only calendar there is needs no name.
     const calendar = async (id: string | null | undefined): Promise<Said> => {
       if (!id) return [];
-      const live = (await listCalendars(tx)).filter((c) => !c.archivedAt);
+      const all = await listCalendars(tx);
+      const live = all.filter((c) => !c.archivedAt);
       return live.length === 1 && live[0]?.id === id
         ? []
-        : [live.filter((c) => c.id === id).map((c) => c.name)];
+        : [all.filter((c) => c.id === id).map((c) => c.name)];
     };
+    const calendarOf = async (groupId: string | undefined) =>
+      groupId
+        ? (await tx.select({ id: hrGroups.calendarId }).from(hrGroups).where(eq(hrGroups.id, groupId)))[0]?.id
+        : null;
     const channel = async (id: string | null | undefined): Promise<Said> =>
       id ? [[await channelName(tx, userId, id)]] : [];
     const holiday = (h: { date: string; name: string }): Said => [...saidDate(h.date), ...saidText(h.name)];
@@ -437,7 +442,8 @@ export function hrSettingsArea(core: Core, perms: PermissionService): SettingsAr
           ...[v.longDayMinutes, v.longBreakMinutes].flatMap((m) => (m ? saidMinutes(m) : [])),
           ...(await channel(v.managersConversationId)),
           ...(await channel(v.workersConversationId)),
-          ...(await calendar(v.calendarId)),
+          // Without a calendar no holiday counts: the one that goes is named too.
+          ...(await calendar(v.calendarId === null ? now.calendarId : v.calendarId)),
           // Whole lists: only what is added, changed or dropped.
           ...(v.breakTypes ?? []).filter((b) => !breaks.includes(b)).flatMap(saidText),
           ...(v.breakTypes ? breaks.filter((b) => !v.breakTypes?.includes(b)) : []).flatMap(saidText),
@@ -448,14 +454,27 @@ export function hrSettingsArea(core: Core, perms: PermissionService): SettingsAr
         ];
       }
       case "hr.group.update":
-        return [...saidText(change.values.name ?? null), ...(await calendar(change.values.calendarId))];
+        return [
+          ...saidText(change.values.name ?? null),
+          ...(await calendar(
+            change.values.calendarId === null ? await calendarOf(change.id) : change.values.calendarId,
+          )),
+        ];
       case "hr.calendar.create":
         return [...saidText(change.values.name), ...(change.values.holidays ?? []).flatMap(holiday)];
       case "hr.calendar.update": {
-        const { name, addHolidays: added = [], removeHolidayIds: removed = [] } = change.values;
+        const {
+          name,
+          archived,
+          companyDefault,
+          addHolidays: added = [],
+          removeHolidayIds: removed = [],
+        } = change.values;
         const gone = (await holidaysOf(tx)).filter((h) => removed.includes(h.id));
         return [
           ...saidText(name ?? null),
+          // The same choice as `calendarId` in the settings, and an archived one stops counting.
+          ...(companyDefault || archived !== undefined ? await calendar(change.id) : []),
           ...added.flatMap(holiday),
           // Its name or its day says which one.
           ...gone.map((h) => [h.name, ...(saidDate(h.date)[0] ?? [])]),
@@ -465,7 +484,8 @@ export function hrSettingsArea(core: Core, perms: PermissionService): SettingsAr
         const v = change.values;
         return [
           ...saidNumber(v.daysPerYear ?? null),
-          ...saidNumber(v.carryOverDays ?? null),
+          // "They don't carry over" and "no limit" are choices.
+          ...saidNumber(v.carryOverDays || null),
           ...(v.yearStartMonth ? saidMonth(v.yearStartMonth) : []),
         ];
       }

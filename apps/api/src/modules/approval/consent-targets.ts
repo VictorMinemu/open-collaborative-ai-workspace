@@ -257,13 +257,25 @@ export function contentShown(args: unknown, evidence: TargetEvidence): boolean {
 /** Values an action sets, each as the ways a person may write it. All of them must be found. */
 export type Said = readonly (readonly string[])[];
 
-/** ADR-0161: whether each value stands, word for word, in what the person wrote or was shown. */
+const FIGURE = /^\d+(?:[.,]\d+)?$/;
+const figure = (s: string) => Number(s.replace(",", "."));
+
+/**
+ * ADR-0161: whether each value stands, word for word, in what the person wrote or was shown. A figure is compared as a
+ * whole number: the 5 of "2,5", "5/3" or "9:05" is not a 5.
+ */
 export function valuesShown(said: Said, evidence: TargetEvidence): boolean {
-  const lines = knownText(evidence)
-    .flatMap((text) => straight(text).split(/[\r\n]+/))
-    .map((line) => ` ${wordsOf(line).join(" ")} `);
+  const texts = knownText(evidence).map(straight);
+  const lines = texts.flatMap((text) => text.split(/[\r\n]+/)).map((line) => ` ${wordsOf(line).join(" ")} `);
+  const figures = new Set(
+    texts
+      .flatMap((text) => text.match(/[\p{L}\p{N}]+(?:[.,:/-][\p{L}\p{N}]+)*/gu) ?? [])
+      .filter((word) => FIGURE.test(word))
+      .map(figure),
+  );
   return said.every((ways) =>
     ways.some((way) => {
+      if (FIGURE.test(way)) return figures.has(figure(way));
       const words = wordsOf(straight(way)).join(" ");
       return words !== "" && lines.some((line) => line.includes(` ${words} `));
     }),
