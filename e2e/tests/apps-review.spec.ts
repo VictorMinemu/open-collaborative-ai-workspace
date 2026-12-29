@@ -74,6 +74,7 @@ test("people report, the night looks into it, and the owner only starts or disca
   const page = nia.page;
   page.setDefaultTimeout(20_000);
   sam.page.setDefaultTimeout(20_000);
+  let mine = "";
   try {
     const made = await api.post("/api/v1/apps", {
       data: {
@@ -82,6 +83,7 @@ test("people report, the night looks into it, and the owner only starts or disca
       },
     });
     const { appId } = (await made.json()) as { appId: string };
+    mine = appId;
     const shared = await api.post(`/api/v1/apps/${appId}/shares`, {
       data: { shares: [{ kind: "person", id: samId, role: "use" }] },
     });
@@ -259,6 +261,8 @@ test("people report, the night looks into it, and the owner only starts or disca
     await page.goto(`${BASE_URL}/agent/${bot.id}/c/${chats[0]!.id}`);
     await expect(page.getByTestId("agent-card")).toHaveCount(2);
   } finally {
+    // The people of the next journeys look at their lists of apps.
+    if (mine) await api.post(`/api/v1/apps/${mine}/delete`, { data: {} });
     await nia.context.close();
     await sam.context.close();
     await device.stop().catch(() => undefined);
