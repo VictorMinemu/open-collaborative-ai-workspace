@@ -23,7 +23,7 @@ import {
   releaseIdleHold,
   requestIdleHold,
 } from "./control-client";
-import { prepareDesktopLaunch } from "./daemon-launch";
+import { daemonStdio, prepareDesktopLaunch } from "./daemon-launch";
 import { DesktopOwnership, type DesktopScope, hasLaunchReceipt, pidfilePath, readPidfile } from "./pidfile";
 import { DaemonSupervisor } from "./supervisor";
 
@@ -119,7 +119,8 @@ function launchDaemon(id: string, appVersion: string, children: ChildProcess[], 
         TEMP: tmpdir(),
         TMP: tmpdir(),
       },
-      stdio: ["pipe", "ignore", "ignore", "ignore", "pipe"],
+      // Standard input only keeps this fixture alive.
+      stdio: ["pipe", ...daemonStdio("ignore", false).slice(1)],
     },
   );
   children.push(child);

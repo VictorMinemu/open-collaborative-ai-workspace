@@ -92,13 +92,15 @@ import { matchesPrivateReview, QuorumProgress } from "@/components/approvals/quo
 import { sessionChangeFailed } from "@/components/approvals/session-change";
 import { UntrustedText } from "@/components/approvals/untrusted-text";
 import {
+  askAgainText,
   DeviceState,
   deviceStateOf,
   failedStartText,
+  fixedInDeviceSettings,
   liveStartBlock,
   PROPOSAL_MODE,
-  proposalStartText,
   startBlockedText,
+  waitingForOwnerText,
 } from "@/components/approvals/work-zone-proposal-view";
 import { HostChip } from "@/components/browser/host-chip";
 import type { LiveBot } from "@/components/browser/live-store";
@@ -1209,7 +1211,8 @@ function CardDecision({
   link: AgentCardApprovalLink;
   approve: { label: string; icon: LucideIcon; testId: string; disabledBy?: string | null } | null;
   deny: { label: string; testId: string };
-  copy: Record<"approved" | "denied", DialogCopy>;
+  /** Without `approved`, approving takes one press: the card already says everything the dialog would (ADR-0154). */
+  copy: { approved?: DialogCopy; denied: DialogCopy };
   onDecided: (outcome: "approved" | "denied", decided: AgentCard, scope: ApprovalScope) => void;
 }) {
   const qc = useQueryClient();
@@ -1219,22 +1222,24 @@ function CardDecision({
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [scope, setScope] = useState<ApprovalScope>("once");
-  const c = asking ? copy[asking] : null;
+  const c = asking ? (copy[asking] ?? null) : null;
   const ask = (outcome: "approved" | "denied") => {
+    if (!copy[outcome]) {
+      void confirm(outcome);
+      return;
+    }
     setNote("");
     setScope("once");
     setAsking(outcome);
   };
-  const confirm = async () => {
-    if (!asking) return;
-    const outcome = asking;
+  const confirm = async (outcome: "approved" | "denied") => {
     setBusy(true);
     try {
       const decided = await decideCard(qc, messageId, {
         outcome,
         actionHash: link.actionHash,
         ...scopeRequest(outcome, scope),
-        note: copy[outcome].note ? note.trim() || undefined : undefined,
+        note: copy[outcome]?.note ? note.trim() || undefined : undefined,
       });
       setAsking(null);
       onDecided(outcome, decided, scope);
@@ -1260,12 +1265,13 @@ function CardDecision({
           size="sm"
           className="max-lg:h-11 max-sm:flex-1 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
           data-testid={approve.testId}
+          disabled={busy}
           onFocus={revealAction}
           aria-disabled={approve.disabledBy ? true : undefined}
           aria-describedby={approve.disabledBy ?? undefined}
           onClick={() => (approve.disabledBy ? undefined : ask("approved"))}
         >
-          <ApproveIcon />
+          {busy && !asking ? <Spinner /> : <ApproveIcon />}
           {approve.label}
         </Button>
       ) : null}
@@ -1274,6 +1280,7 @@ function CardDecision({
         variant="outline"
         className="max-lg:h-11 max-sm:flex-1"
         data-testid={deny.testId}
+        disabled={busy}
         onFocus={revealAction}
         onClick={() => ask("denied")}
       >
@@ -1346,7 +1353,7 @@ function CardDecision({
               disabled={busy}
               data-testid="agent-card-confirm-submit"
               onFocus={revealAction}
-              onClick={() => void confirm()}
+              onClick={() => (asking ? void confirm(asking) : undefined)}
             >
               {busy ? <Spinner /> : asking === "approved" ? <ApproveIcon /> : <X />}
               {c?.confirm}
@@ -1826,7 +1833,7 @@ function WorkZoneProposalCard({
   bot: string;
 }) {
   const me = useMe({ enabled: false }).data?.user.id ?? null;
-  const now = useNow(link.expiresAt);
+  const now = useNow(link.status === "approved" ? link.useBy : link.expiresAt);
   const after = useFocusAfterDecision(!!card.decision);
   const reasonId = useId();
   const devices = useDevices().data;
@@ -1836,6 +1843,9 @@ function WorkZoneProposalCard({
   const mayDecide = (card.viewerCan ?? []).includes("decide");
   const requester = me !== null && link.requestedForUserId === me;
   const pending = link.status === "pending" && !card.decision;
+
+  // ADR-0154: Start was pressed and the owner of the device has to allow it.
+  const waiting = link.status === "approved" && !!link.waitingFor;
 
   const project = fieldOf(card, "Project") ?? "";
   const deviceField = fieldOf(card, "Device");
@@ -1888,7 +1898,9 @@ function WorkZoneProposalCard({
   const onDecided = (outcome: "approved" | "denied", decided: AgentCard) => {
     const status = decided.approval?.status;
     if (outcome === "denied") toast("Proposal dismissed");
-    else if (status === "applied" || status === "approved") toast.success(`Session started on ${deviceName}`);
+    else if (status === "applied") toast.success(`Session started on ${deviceName}`);
+    else if (status === "approved")
+      toast(waitingForOwnerText(decided.approval?.waitingFor ?? "the owner", deviceName));
     else toast.error(failedStartText(decided.approval?.resultCode, proposal));
     after.arm();
   };
@@ -1943,18 +1955,30 @@ function WorkZoneProposalCard({
               data-testid="agent-card-wz-prompt"
               className="min-w-0 rounded-lg bg-muted/50 px-3 py-2 text-sm dark:bg-white/[0.03]"
             >
-              <UntrustedText text={prompt} clampLines={4} />
+              {/* Open while someone has to read it to decide (ADR-0154); a decided card folds a long prompt. */}
+              <UntrustedText text={prompt} {...(pending ? {} : { clampLines: 4 })} />
             </div>
           </div>
         ) : null}
         {link.status === "pending" || link.status === "approved" ? (
           <p data-testid="agent-card-wz-mode-line" className="text-muted-foreground text-xs leading-4">
+            {requester ? "It runs as you. " : ""}
             {PROPOSAL_MODE.hint} Bots never choose Full access.
           </p>
         ) : null}
         {showButtons && block ? (
           <CardLine testId="agent-card-wz-blocked" id={reasonId} icon={Info}>
             {startBlockedText(block, proposal, deviceState)}
+          </CardLine>
+        ) : null}
+        {waiting ? (
+          <CardLine testId="agent-card-wz-waiting" icon={Hourglass}>
+            {waitingForOwnerText(link.waitingFor ?? "the owner", deviceName)}{" "}
+            {link.useBy ? (
+              <time dateTime={link.useBy} title={fullFmt.format(new Date(link.useBy))}>
+                {cardExpiresIn(link.useBy, now)}
+              </time>
+            ) : null}
           </CardLine>
         ) : null}
         {link.status === "expired" ? (
@@ -1995,17 +2019,6 @@ function WorkZoneProposalCard({
                 }}
                 deny={{ label: "Dismiss", testId: "agent-card-dismiss" }}
                 copy={{
-                  approved: {
-                    title: "Start this session?",
-                    body: proposalStartText({
-                      runtime: runtimeLabel || "The runtime",
-                      bot,
-                      project,
-                      device: deviceName,
-                    }),
-                    confirm: "Start session",
-                    note: false,
-                  },
                   denied: {
                     title: "Dismiss this proposal?",
                     body: `No session starts. ${bot} is told you dismissed it.`,
@@ -2029,7 +2042,7 @@ function WorkZoneProposalCard({
             <DecidedBlock
               decision={card.decision}
               display={link.display}
-              verbs={{ approved: "Started", denied: "Dismissed" }}
+              verbs={{ approved: waiting ? "Requested" : "Started", denied: "Dismissed" }}
               focusRef={after.ref}
             />
           ) : null}
@@ -2038,8 +2051,18 @@ function WorkZoneProposalCard({
               data-testid="agent-card-wz-followup"
               className="min-w-0 text-muted-foreground text-xs leading-4"
             >
-              Ask {bot} again when it's fixed.
+              {askAgainText(bot, link.resultCode)}
             </p>
+          ) : null}
+          {fixedInDeviceSettings(block ?? link.resultCode, !!live && live.ownerUserId === me) && requester ? (
+            <Link
+              href="/settings/devices"
+              data-testid="agent-card-wz-devices"
+              className={cn(buttonVariants({ size: "sm", variant: "outline" }), "max-lg:h-11 max-sm:w-full")}
+            >
+              Open devices
+              <ArrowRight />
+            </Link>
           ) : null}
           {resultRoute ? (
             <Link

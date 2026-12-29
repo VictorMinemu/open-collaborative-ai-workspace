@@ -8,7 +8,7 @@ import { Duplex, duplexPair } from "node:stream";
 import { afterEach, describe, expect, it } from "vitest";
 import { receiveDesktopLaunch } from "../../../local-runtime/src/desktop-identity.js";
 import { ConfigStore, type TokenCipher } from "./config-store";
-import { buildDaemonEnv, prepareDesktopLaunch } from "./daemon-launch";
+import { buildDaemonEnv, daemonStdio, prepareDesktopLaunch } from "./daemon-launch";
 import { signedLaunchFixture } from "./testing-signed-launch.js";
 
 const dirs: string[] = [];
@@ -309,7 +309,7 @@ describe("optional private management handoff", () => {
     const child = spawn(process.execPath, args, {
       env,
       cwd: dir,
-      stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"],
+      stdio: daemonStdio("ignore", true),
       timeout: 12_000,
     });
     const closed = new Promise<number | null>((resolve, reject) =>

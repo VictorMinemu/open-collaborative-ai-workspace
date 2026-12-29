@@ -14,7 +14,6 @@ import {
   DELEGATE_KIND,
   EventTypes,
   type ShadowReason,
-  WORK_ZONE_START_KIND,
 } from "@ocw/contracts";
 import { approvalRequests, messages, type Tx, tenantOf, withSavepoint } from "@ocw/db";
 import { and, asc, desc, eq, inArray, isNull, lt, type SQL, sql } from "drizzle-orm";
@@ -30,6 +29,7 @@ import {
   loadDirectory,
   mirrorCardClosed,
   mirrorCardDecision,
+  mirrorCardSettled,
   mirrorCardUsed,
 } from "../chat";
 import { actionHash } from "./hash";
@@ -140,6 +140,17 @@ export interface ApprovalService {
     input: { id: string; kind: string; userId: string; edited?: boolean },
     act: (row: ApprovalRow) => Promise<T>,
   ): Promise<T>;
+  /**
+   * ADR-0154: ends an approved request whose `apply` answered `waiting`, in its requester's tenant: `applied`, or `failed`
+   * with a code. Audited, mirrored on its card, announced, and told to the bot (`toldAs`: the code it hears on success).
+   * Once: false when the request is not waiting any more.
+   */
+  settleWaiting(
+    tx: Tx,
+    input: { id: string; result: { ok: true; toldAs: string } | { ok: false; code: string } },
+  ): Promise<boolean>;
+  /** Locks a waiting request and the streams its end appends to, before the caller's own writes (the decision's order). */
+  lockWaiting(tx: Tx, id: string): Promise<boolean>;
   get(tx: Tx, id: string, viewerUserId: string): Promise<ApprovalDetail>;
   isWaitingFor(tx: Tx, id: string, userId: string): Promise<boolean>;
   /** An owner-only link to a live request. Full review and decision recheck their own projections. */
@@ -758,11 +769,13 @@ export function createApprovalService(
       });
 
       let final: ApprovalRow = decided;
+      // ADR-0154: the approved action waits for someone else; the card stays in progress and the bot hears the code.
+      let waiting: string | undefined;
       if (input.outcome === "approved" && kind.mode === "server_apply") {
         // Stream lock order (#224): the card's conversation, then every `user:` stream this decision appends to
         // (what `apply` announces and who `announce` tells), ascending, before `apply` writes its own events.
         await lockDecisionStreams(tx, kind, decided, input.deciderUserId);
-        final = await applyApproved(tx, kind, decided, recomputed, input.deciderUserId);
+        ({ final, waiting } = await applyApproved(tx, kind, decided, recomputed, input.deciderUserId));
       }
       if (kind.settled && (final.status === "denied" || final.status === "failed")) {
         await kind.settled(tx, final, { deciderUserId: input.deciderUserId });
@@ -779,7 +792,7 @@ export function createApprovalService(
           deciderUserId: input.deciderUserId,
           // WINDOWS 135: an approved grant is not done until the bot uses it (`consumeGrant` → succeeded).
           status:
-            kind.mode === "grant" && final.status === "approved"
+            final.status === "approved" && (kind.mode === "grant" || waiting)
               ? "running"
               : (CARD_STATUS[status] ?? "succeeded"),
           note,
@@ -787,6 +800,7 @@ export function createApprovalService(
           ...(part ? { decidedBy: undefined } : {}),
           // 07.5-11: an approved request that failed to apply tells the bot why (the card already shows it).
           ...(final.status === "failed" && final.resultCode ? { resultCode: final.resultCode } : {}),
+          ...(waiting ? { resultCode: waiting } : {}),
           beforeCardAction: announced,
         });
       }
@@ -893,6 +907,41 @@ export function createApprovalService(
         });
       }
       return out;
+    },
+
+    async lockWaiting(tx, id) {
+      const row = await lockRow(tx, id);
+      const kind = row ? registry.get(row.kind) : undefined;
+      if (!row || !kind || !isWaiting(row)) return false;
+      await lockDecisionStreams(tx, kind, row, row.decidedBy);
+      return true;
+    },
+
+    async settleWaiting(tx, input) {
+      const row = await lockRow(tx, input.id);
+      const kind = row ? registry.get(row.kind) : undefined;
+      if (!row || !kind || !isWaiting(row)) return false;
+      await lockDecisionStreams(tx, kind, row, row.decidedBy);
+      const { result } = input;
+      const final = await recordResult(tx, row, result);
+      if (kind.settled && !result.ok) await kind.settled(tx, final, { deciderUserId: row.decidedBy });
+      const announced = () => announce(tx, kind, final, [row.decidedBy]);
+      if (!final.cardMessageId) await announced();
+      else {
+        const dir = await loadDirectory(tx);
+        await mirrorCardSettled(tx, core, {
+          messageId: final.cardMessageId,
+          status: result.ok ? "succeeded" : "failed",
+          deciderUserId: row.decidedBy,
+          decidedBy: {
+            id: row.decidedBy,
+            displayName: authorOf(dir, "user", row.decidedBy).displayName,
+          },
+          resultCode: result.ok ? result.toldAs : result.code,
+          beforeCardAction: announced,
+        });
+      }
+      return true;
     },
 
     async closeGone(tx, which) {
@@ -1180,7 +1229,7 @@ export function createApprovalService(
     row: ApprovalRow,
     recomputed: string,
     deciderUserId: string,
-  ): Promise<ApprovalRow> {
+  ): Promise<{ final: ApprovalRow; waiting?: string | undefined }> {
     const [consumed] = await tx
       .update(approvalRequests)
       .set({ consumedAt: sql`now()` })
@@ -1202,10 +1251,30 @@ export function createApprovalService(
       (sp) => apply(sp, consumed, { deciderUserId }),
       (r) => r.ok,
     );
-    // Consumption and any review vote predate the apply savepoint. Losing this race
-    // must undo the outer decision too, so the same person can retry the same hash.
-    if (row.kind === WORK_ZONE_START_KIND && !result.ok && result.code === "host_consent_required")
-      throw conflict("Host consent is required.", "host_consent_required");
+    if (result.ok && result.waiting) {
+      await core.audit.record(tx, {
+        action: "approval.waiting",
+        resourceType: "approval_request",
+        resourceId: consumed.id,
+        metadata: { ...auditIds(consumed), reason: result.waiting },
+      });
+      return { final: consumed, waiting: result.waiting };
+    }
+    return { final: await recordResult(tx, row, result) };
+  }
+
+  /** An approved `server_apply` request that was used and whose outcome is still open (ADR-0154). */
+  function isWaiting(row: ApprovalRow): row is ApprovalRow & { decidedBy: string } {
+    return (
+      row.mode === "server_apply" &&
+      row.status === "approved" &&
+      row.consumedAt !== null &&
+      row.decidedBy !== null
+    );
+  }
+
+  /** The end of an approved action: `applied`, or `failed` with its code; audited either way. */
+  async function recordResult(tx: Tx, row: ApprovalRow, result: ApplyResult): Promise<ApprovalRow> {
     const [final] = await tx
       .update(approvalRequests)
       .set(

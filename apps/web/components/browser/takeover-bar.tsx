@@ -4,12 +4,13 @@ import { Keyboard, MousePointerClick } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { type LiveView, leaseWarning, livePrivateLink } from "./live-store";
+import { type LiveView, leaseWarning, livePrivateLink, timeLeft } from "./live-store";
 import { useOptionalLiveView } from "./live-view-provider";
 
 /**
  * The bar under the large view's header while the person controls the page (07.8-22; UI-SPEC §1.3 `TakeoverBar`):
- * who is paused and where typing goes, or, in the lease's last minute without input, "Still there?" with Keep control.
+ * who is paused and where typing goes, or, in the last minutes before control ends without input, "Still there?" with
+ * Keep control.
  * Warning notice tones (amber, AA in both themes). On a phone (07.8-26, `phone`) the keyboard hint is left out: the sheet
  * says how to type there ("Tap to click. Pinch to zoom. Paste works.").
  */
@@ -44,7 +45,7 @@ export function TakeoverBar({
           <p className="flex min-w-0 items-center gap-2 font-semibold text-sm" role="status">
             <MousePointerClick aria-hidden className="size-3.5 shrink-0" />
             <span>
-              Still there? Control goes back to {bot} in {left} s.
+              Still there? Control goes back to {bot} in {timeLeft(left)}.
             </span>
           </p>
           <Button

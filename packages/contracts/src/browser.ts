@@ -18,6 +18,8 @@ import { BrowserSandboxMode } from "./sandbox";
 export const BROWSER_LIMITS = {
   /** Live-view screencast ceiling (frames per second, drop-on-slow). */
   fps: 8,
+  /** The ceiling while a person controls the page (ADR-0153): a click or a key shows within one 50 ms window. */
+  controlFps: 20,
   frameWidth: 960,
   frameHeight: 600,
   expandedWidth: 1280,
@@ -29,9 +31,16 @@ export const BROWSER_LIMITS = {
   holdMinutes: 15,
   /** A browser-action approval expires with the held page (R8). */
   approvalPendingMinutes: 15,
-  takeoverWarnMinutes: 9,
-  /** A takeover lease ends after this unless the person keeps it. */
+  /**
+   * How far ahead the row of a takeover lease is written. ADR-0153: the live view that holds it writes it again while
+   * its holder's socket is connected, so this bounds a lease whose API instance died, not a person who is watching.
+   */
   takeoverMinutes: 10,
+  /** ADR-0153: with the view open, control ends after this without input. The view warns from the next value on. */
+  openViewIdleMinutes: 60,
+  openViewWarnMinutes: 55,
+  /** ADR-0153: a holder whose connection dropped may come back to the same lease this long; the page stays private. */
+  resumeGraceSeconds: 120,
   /** Characters of one pasted `text` input frame. */
   pasteMaxChars: 1000,
   /** Characters of the bot's sign-in reason. */
@@ -437,6 +446,11 @@ export const LiveStateFrame = z
     secure: z.boolean().nullable(),
     controller: z.enum(["self", "other_device", "other"]).nullable(),
     privateReason: BrowserPrivateReason.optional(),
+    /**
+     * ADR-0153: the page waits for this very viewer, whose controlling connection dropped: a `take` here continues that
+     * control. Said only to them, only while it waits.
+     */
+    resumable: z.literal(true).optional(),
     /** The member whose session or lease makes the view private ("Private browsing for {member}"). */
     memberName: z.string().max(NAME_MAX).optional(),
     /** The pending approval's permalink (the `Review` link of the paused state). */
@@ -460,7 +474,16 @@ export type LiveStateFrame = z.infer<typeof LiveStateFrame>;
 export const LiveServerFrame = z.union([
   LiveStateFrame,
   z.strictObject({ type: z.literal("viewerCan"), watch: z.boolean(), control: z.boolean() }),
-  z.strictObject({ type: z.literal("lease"), expiresAt: IsoDateTime, privateId: Id.optional() }),
+  /**
+   * `expiresAt`: when control ends without input. `resume` (ADR-0153): the key that brings this holder back to the same
+   * lease after a dropped connection; sent only to the holder's socket, and only when its `take` asked for one.
+   */
+  z.strictObject({
+    type: z.literal("lease"),
+    expiresAt: IsoDateTime,
+    privateId: Id.optional(),
+    resume: z.uuid().optional(),
+  }),
   /** The focused field is password-like: the client shows the masking hint (never the value). */
   z.strictObject({ type: z.literal("focus"), sensitive: z.boolean() }),
   /**
@@ -532,9 +555,37 @@ const LiveResizeFrame = z
     message: "phone mode names the frame area",
   });
 
-/** Client → server JSON text frames: the lease (take, release, keep), resize (R10) and input. A closed union. */
+/**
+ * ADR-0153. `resume` on a take: `null` asks for a key, a key comes back to the lease it names (never takes a new one).
+ * Without it the lease ends with the socket, as before.
+ */
+export const LiveResume = z.uuid().nullable().optional();
+
+/**
+ * ADR-0153: the client got one frame. From the first one on, the server keeps at most two frames in flight to that
+ * socket, so a slow link shows the newest frame instead of working through a queue of old ones.
+ */
+export const LiveAckFrame = z.strictObject({ type: z.literal("ack") });
+
+/**
+ * Close code of a client that gave a silent connection up (ADR-0153). The server treats it like a dropped connection;
+ * 1000 is a person closing the view.
+ */
+export const LIVE_LOST_CLOSE = 4000;
+
+/** The live socket of one bot page. */
+export function browserLivePath(contextId: string): string {
+  return `/api/v1/live/browser/${contextId}`;
+}
+
+/** Client → server JSON text frames: the lease (take, release, keep), resize (R10), acks and input. A closed union. */
 export const LiveClientFrame = z.discriminatedUnion("type", [
-  z.strictObject({ type: z.literal("take"), privateVersion: z.literal(1).optional() }),
+  z.strictObject({
+    type: z.literal("take"),
+    privateVersion: z.literal(1).optional(),
+    resume: LiveResume,
+  }),
+  LiveAckFrame,
   z.strictObject({ type: z.literal("release") }),
   z.strictObject({ type: z.literal("keep") }),
   LiveResizeFrame,

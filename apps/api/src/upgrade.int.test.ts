@@ -220,6 +220,14 @@ const SANDBOX_LIMITS_WIDER = "20270101095000_sandbox_limits";
 const GRANDFATHERED_ADMISSIONS = "20270101095500_grandfathered_admissions";
 /** ADR-0151: messages between people through their agents, and trust per person. */
 const PERSON_REQUESTS = "20270111090000_person_requests";
+/** ADR-0156: owed chat titles and lost turns (three columns, two indexes, and the marks for recent chats). */
+const CHAT_TITLES_LOST_TURNS = "20270113090000_chat_titles_and_lost_turns";
+/** ADR-0153: the id of a browser takeover lease (one nullable column). */
+const TAKEOVER_LEASE_ID = "20270114090000_takeover_lease_id";
+/** ADR-0154: a proposal's request to the owner of the device, and the notice they get. */
+const PROPOSAL_HOST_REQUESTS = "20270115090000_proposal_host_requests";
+/** ADR-0158: a session's waiting switch to another runtime and its parent session. */
+const RUNTIME_SWITCH = "20270118090000_work_zone_runtime_switch";
 const POST_MIGRATE = join(
   dirname(fileURLToPath(import.meta.url)),
   "../../../packages/db/sql/post-migrate.sql",
@@ -358,6 +366,10 @@ const HEAD_ONLY = [
   SANDBOX_LIMITS_WIDER,
   GRANDFATHERED_ADMISSIONS,
   PERSON_REQUESTS,
+  CHAT_TITLES_LOST_TURNS,
+  TAKEOVER_LEASE_ID,
+  PROPOSAL_HOST_REQUESTS,
+  RUNTIME_SWITCH,
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -641,7 +653,15 @@ type CheckoutTenant = Awaited<ReturnType<typeof checkoutTenant>>;
 // Hash on the server so a failed comparison never prints participant content.
 async function checkoutFacts(prior: pg.Pool, org: string) {
   const existing = {
-    work_sessions: ["offline_since", "completed_at", "queue_revision", "connector_generation"],
+    work_sessions: [
+      "offline_since",
+      "completed_at",
+      "queue_revision",
+      "connector_generation",
+      // ADR-0158: null on every upgraded row.
+      "pending_runtime",
+      "parent_session_id",
+    ],
     work_zone_policies: [
       "completed_archive_days",
       "artifact_storage_mode",
@@ -660,6 +680,8 @@ async function checkoutFacts(prior: pg.Pool, org: string) {
       "version",
       "priority",
       "run_next",
+      // ADR-0158: null on every upgraded row.
+      "source_session_id",
     ],
     work_approvals: [
       "attempt_id",
@@ -2608,6 +2630,10 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         SANDBOX_LIMITS_WIDER,
         GRANDFATHERED_ADMISSIONS,
         PERSON_REQUESTS,
+        CHAT_TITLES_LOST_TURNS,
+        TAKEOVER_LEASE_ID,
+        PROPOSAL_HOST_REQUESTS,
+        RUNTIME_SWITCH,
       ]);
       const client = new pg.Client({ connectionString: urls.migrator });
       await client.connect();

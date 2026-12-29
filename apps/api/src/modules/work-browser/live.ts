@@ -3,6 +3,7 @@ import {
   type BrowserEndReason,
   type BrowserFocusFrame,
   BrowserHost,
+  INSTALLED_WORKSPACE_ORIGIN,
   type LiveInputFrame,
   type LiveServerFrame,
   type LiveStateFrame,
@@ -17,7 +18,16 @@ import type { FastifyRequest } from "fastify";
 import type { RawData, WebSocket } from "ws";
 import { markDecided } from "../../authz";
 import type { App, AuthContext, Core } from "../../core";
-import { FrameSlot, LIVE_CLOSE } from "../browser";
+import {
+  coalesceInput,
+  connectionLost,
+  FrameSlot,
+  LEASE_RENEW_MS,
+  LIVE_CLOSE,
+  RESUME_GRACE_MS,
+  VIEW_IDLE_MS,
+  VIEW_WARN_MS,
+} from "../browser";
 import {
   assertCurrentDeviceAuthority,
   currentDeviceRelay,
@@ -32,13 +42,13 @@ import { sessionFacts } from "../work-session";
 import {
   announceLease,
   askerOf,
+  detachWorkLease,
   endWorkLease,
   keepWorkLease,
   markWorkLeaseInput,
   pageTakeableBy,
   parseLeaseAnnouncement,
-  TAKEOVER_MS,
-  TAKEOVER_WARN_MS,
+  resumeWorkLease,
   takeWorkLease,
   tellDeviceEnded,
   WORK_LEASE_CHANNEL,
@@ -63,9 +73,11 @@ import type { LiveRelay } from "./live-relay";
  * { expiresAt }`; from then on only that socket gets frames. Its input frames are batched (≤ 64 events, 20 ms) and
  * forwarded as `browser.input` through `hub.sendBrowserFrame` (directly, or across instances on the device's control
  * channel: Redis transit only, D-33), the first one that may leave something in the page only after `lease_input` is on
- * the row; input from any other socket is dropped. The lease lives 10 minutes after the latest input (`lease` again at
- * 9: the warning) and ends on `release { save }` (the hand back; `save` mints the device's upload), the socket closing,
- * lost access, or the page's end; an end without hand back after input abandons the page. Lease changes are announced
+ * the row; input from any other socket is dropped. With the socket connected the lease lives an hour after the latest
+ * input (`lease` again five minutes before: the warning), the row's expiry written again every 30 s (ADR-0153). It ends
+ * on `release { save }` (the hand back; `save` mints the device's upload), the person closing the view, lost access, or
+ * the page's end; an end without hand back after input abandons the page. A dropped connection ends it only after the
+ * grace: until then the holder comes back with `take { resume }`, on any instance. Lease changes are announced
  * on `WORK_LEASE_CHANNEL` (ids only) so every instance re-reads the row at once; the device's focus hint
  * (`browser.focus`) reaches the holder's socket only, wherever it is.
  *
@@ -107,6 +119,10 @@ export interface WorkLiveDeps {
   allowedOrigins: Set<string>;
   /** Frames to and from the other API instances (D-33); closed with the hub. */
   relay: LiveRelay;
+  /** ADR-0153: how long a holder whose connection dropped may come back (default `RESUME_GRACE_MS`). */
+  graceMs?: number;
+  /** ADR-0153: this API is shutting down, so the sockets it closes are dropped connections. */
+  stopping?(): boolean;
   /** The session's row poll while watched (default 1 s). */
   pollMs?: number;
   /** Session and membership recheck of an open socket (default `SESSION_RECHECK_MS`). */
@@ -137,9 +153,9 @@ export interface WorkLiveHub {
    * but that member goes private at once, before the device receives the state; the row is then read again.
    */
   onSignInLoaded(organizationId: string, sessionId: string, userId: string): void;
-  /** 07.13-18: ends idle leases (10 minutes without input) and warns their holder at 9 (tests pass a clock). */
+  /** Ends idle leases (an hour without input), warns their holder five minutes before, renews the others. */
   sweep(nowMs?: number): Promise<void>;
-  /** Sends every open viewer its current state frame again (the client's liveness signal). */
+  /** Sends every open viewer its current state frame again and a ping (each side's liveness signal). */
   heartbeat(): void;
   stats(): WorkLiveStats;
   close(): Promise<void>;
@@ -197,6 +213,9 @@ interface Viewer {
   deciding: boolean;
   again: boolean;
   recheck: NodeJS.Timeout | null;
+  /** Pings sent since the last answer, and when the last one went out. */
+  missedPings: number;
+  pingedAt: number;
 }
 
 interface Entry {
@@ -229,12 +248,18 @@ interface Entry {
 interface LocalLease {
   leaseId: string;
   viewer: Viewer;
+  /** The holder's client asked for the key (the lease id): a dropped connection leaves the lease waiting for them. */
+  resumable: boolean;
+  /** The holder's connection dropped: ends the lease when nobody came back. */
+  grace: NodeJS.Timeout | null;
   /** The session's device (input, lease and hand back frames go there); null when unknown. */
   deviceId: string | null;
   /** The row showed this lease (take wrote it, or a read found it): a row without it now means it ended elsewhere. */
   seen: boolean;
-  /** 10 minutes after the latest input (this instance's clock; the row's expiry is written at most every 30 s). */
+  /** When control ends without input (this instance's clock). */
   expiresAtMs: number;
+  /** The row's expiry was last written then. */
+  renewedAtMs: number;
   lastKeepMs: number;
   warned: boolean;
   /** The end is being written: no input, keep or second end is taken; frames stay the holder's until it committed. */
@@ -251,8 +276,12 @@ interface LocalLease {
   flushing: boolean;
 }
 
-/** The holder's lease is written again after this much input (the sweep's view of it stays fresh). */
+/** The holder's screen learns their new idle deadline at most this often while they send input. */
 const KEEP_EVERY_MS = 30_000;
+/** Pings (one per heartbeat) a socket may leave unanswered before it counts as dropped. */
+const MISSED_PINGS_MAX = 3;
+/** The row outlives the grace by this much, so this instance ends the lease and the shared sweep is only the backstop. */
+const GRACE_MARGIN_MS = 5_000;
 /** Input events queued per page at most (a stalled link drops the newest instead of growing). */
 const INPUT_QUEUE_MAX = 256;
 /** At most this many input events per `browser.input` frame, gathered for at most `INPUT_BATCH_MS`. */
@@ -315,6 +344,7 @@ export function registerWorkLiveView(app: App, deps: WorkLiveDeps): WorkLiveHub 
   const pollMs = deps.pollMs ?? 1_000;
   const recheckMs = deps.sessionRecheckMs ?? SESSION_RECHECK_MS;
   const pingMs = deps.pingMs ?? WORK_BROWSER_LIMITS.watchPingMs;
+  const graceMs = deps.graceMs ?? RESUME_GRACE_MS;
   const entries = new Map<string, Entry>();
   let stopped = false;
   const keyOf = (orgId: string, sessionId: string) => `${orgId}:${sessionId.toLowerCase()}`;
@@ -408,6 +438,8 @@ export function registerWorkLiveView(app: App, deps: WorkLiveDeps): WorkLiveHub 
         if (e.refreshAgain) {
           e.refreshAgain = false;
           refresh(e);
+        } else {
+          dropIfUnused(e);
         }
       }
     })();
@@ -532,6 +564,7 @@ export function registerWorkLiveView(app: App, deps: WorkLiveDeps): WorkLiveHub 
           privateReason: "takeover",
           controller:
             (page.controllerUserId ?? local?.viewer.auth.userId) === v.auth.userId ? "other_device" : "other",
+          ...(waitsFor(v) ? { resumable: true as const } : {}),
           ...(view.controllerName ? { memberName: view.controllerName.slice(0, 200) } : {}),
         },
         frames: false,
@@ -539,6 +572,12 @@ export function registerWorkLiveView(app: App, deps: WorkLiveDeps): WorkLiveHub 
       };
     }
     return { frame: { ...base, ...hostOf(page.origin), state: "live" }, frames: true, close: null };
+  }
+
+  /** ADR-0153: the lease whose holder's connection dropped, when `v` is that same person. */
+  function waitsFor(v: Viewer): LocalLease | null {
+    const l = v.entry.lease;
+    return l?.grace && !l.ending && l.viewer.auth.userId === v.auth.userId ? l : null;
   }
 
   function sendJson(v: Viewer, frame: LiveServerFrame): void {
@@ -747,18 +786,26 @@ export function registerWorkLiveView(app: App, deps: WorkLiveDeps): WorkLiveHub 
 
   // ---------------------------------------------------------------- the lease (07.13-18: take, keep, input, end)
 
-  function newLease(viewer: Viewer, leaseId: string, deviceId: string | null, seen: boolean): LocalLease {
+  function newLease(
+    viewer: Viewer,
+    leaseId: string,
+    deviceId: string | null,
+    o: { resumable: boolean; input: boolean },
+  ): LocalLease {
     const now = Date.now();
     return {
       leaseId: leaseId.toLowerCase(),
       viewer,
+      resumable: o.resumable,
+      grace: null,
       deviceId,
-      seen,
-      expiresAtMs: now + TAKEOVER_MS,
+      seen: true,
+      expiresAtMs: now + VIEW_IDLE_MS,
+      renewedAtMs: now,
       lastKeepMs: now,
       warned: false,
       ending: false,
-      inputMarked: false,
+      inputMarked: o.input,
       readsBefore: viewer.entry.reads,
       inputs: [],
       flush: null,
@@ -771,6 +818,8 @@ export function registerWorkLiveView(app: App, deps: WorkLiveDeps): WorkLiveHub 
     l.inputs = [];
     if (l.flush) clearTimeout(l.flush);
     l.flush = null;
+    if (l.grace) clearTimeout(l.grace);
+    l.grace = null;
     if (e.lease === l) e.lease = null;
   }
 
@@ -794,17 +843,84 @@ export function registerWorkLiveView(app: App, deps: WorkLiveDeps): WorkLiveHub 
     type: "lease",
     expiresAt: new Date(l.expiresAtMs).toISOString(),
   });
+  /** The answer to a take: also the holder's key, which no other frame repeats. */
+  const takenFrame = (l: LocalLease): LiveServerFrame => ({
+    ...(leaseFrame(l) as Extract<LiveServerFrame, { type: "lease" }>),
+    ...(l.resumable ? { resume: l.leaseId } : {}),
+  });
 
-  async function onTake(v: Viewer): Promise<void> {
+  /** The device pauses its agent's browser tools for lease `l` (again: the same lease changes nothing there). */
+  const tellHeld = (e: Entry, l: LocalLease, deviceId: string) =>
+    hub
+      .sendBrowserFrame(deviceId, {
+        type: "browser.lease",
+        sessionId: e.sessionId,
+        leaseId: l.leaseId,
+        state: "held",
+        // HI-03: the device checks the holder against a loaded sign-in itself (defence in depth behind the take).
+        holderUserId: l.viewer.auth.userId,
+      })
+      .catch(() => "closed" as const);
+
+  /**
+   * ADR-0153: the holder is back after a dropped connection. The row decides (the same person, the same lease, still
+   * live, no other member's sign-in), so it works on any instance and after a restart. Nothing is taken: the page never
+   * stopped being theirs. A holder who may no longer prompt the session does not get it back.
+   */
+  async function onResume(v: Viewer, id: string, resumable: boolean): Promise<void> {
+    const e = v.entry;
+    const { auth } = v;
+    const refuse = (reason: "expired" | "not_allowed") => {
+      sendJson(v, { type: "refused", op: "take", reason });
+      refresh(e);
+    };
+    if (!v.decision?.watch || !v.decision.prompt) return refuse("not_allowed");
+    const mine = () => (e.lease?.leaseId === id && !e.lease.ending ? e.lease : null);
+    if (e.lease?.leaseId === id && !mine()) return refuse("expired");
+    const back = await core.db.withTenant(
+      { organizationId: auth.organizationId, userId: auth.userId, sessionId: auth.sessionId },
+      (tx) => resumeWorkLease(tx, { sessionId: e.sessionId, leaseId: id, userId: auth.userId }),
+    );
+    if (!back || v.closed) return refuse("expired");
+    const local = mine();
+    const deviceId = local?.deviceId ?? e.view?.deviceId ?? null;
+    if (local) {
+      const before = local.viewer;
+      if (local.grace) clearTimeout(local.grace);
+      local.grace = null;
+      local.viewer = v;
+      local.resumable = resumable;
+      local.renewedAtMs = Date.now();
+      // The old socket may not know yet that it is dead.
+      if (before !== v && !before.closed) {
+        before.slot.clear();
+        before.socket.terminate();
+      }
+    } else {
+      if (e.lease) dropLease(e, e.lease);
+      e.lease = newLease(v, id, deviceId, { resumable, input: back.input });
+    }
+    const l = e.lease as LocalLease;
+    if (deviceId) await tellHeld(e, l, deviceId);
+    if (e.lease !== l || l.viewer !== v || l.ending || v.closed) return;
+    sendJson(v, takenFrame(l));
+    await announceLease(core.bus, e.orgId, e.sessionId);
+    refresh(e);
+  }
+
+  async function onTake(v: Viewer, resume?: string | null): Promise<void> {
     const e = v.entry;
     const mine = e.lease;
     if (mine?.viewer === v && !mine.ending) {
-      sendJson(v, leaseFrame(mine));
+      sendJson(v, takenFrame(mine));
       return;
     }
     const d = await decide(v);
     if (v.closed) return;
     v.decision = d;
+    // Back with the key, or the same person without it while the page still waits for them (a reloaded page, a phone).
+    const id = resume?.toLowerCase() ?? waitsFor(v)?.leaseId;
+    if (id) return onResume(v, id, resume !== undefined);
     if (!d.watch || !d.control) {
       sendJson(v, { type: "refused", op: "take", reason: "not_allowed" });
       pushState(v);
@@ -835,8 +951,10 @@ export function registerWorkLiveView(app: App, deps: WorkLiveDeps): WorkLiveHub 
       refresh(e);
       return;
     }
-    const l = newLease(v, taken.lease.leaseId, taken.lease.deviceId, true);
-    l.expiresAtMs = Date.parse(taken.lease.expiresAt);
+    const l = newLease(v, taken.lease.leaseId, taken.lease.deviceId, {
+      resumable: resume !== undefined,
+      input: false,
+    });
     e.lease = l;
     // MD-02: every viewer here goes private now, before the device or the holder hears of the lease (the row says so
     // from the commit on; this instance's copy of it is patched instead of waiting for the next read).
@@ -850,16 +968,7 @@ export function registerWorkLiveView(app: App, deps: WorkLiveDeps): WorkLiveHub 
       return;
     }
     // The device pauses its agent's browser tools first; a device this instance cannot reach ends the lease again.
-    const sent = await hub
-      .sendBrowserFrame(taken.lease.deviceId, {
-        type: "browser.lease",
-        sessionId: e.sessionId,
-        leaseId: l.leaseId,
-        state: "held",
-        // HI-03: the device checks the holder against a loaded sign-in itself (defence in depth behind the take).
-        holderUserId: auth.userId,
-      })
-      .catch(() => "closed" as const);
+    const sent = await tellHeld(e, l, taken.lease.deviceId);
     if (sent === "closed" || sent === "too_large" || sent === "unsupported") {
       await endLease(e, "upstream_failed");
       sendJson(v, { type: "refused", op: "take", reason: "expired" });
@@ -867,30 +976,85 @@ export function registerWorkLiveView(app: App, deps: WorkLiveDeps): WorkLiveHub 
     }
     // The other instances re-read the row before the holder may type (MD-02; the poll stays the backstop).
     await announceLease(core.bus, e.orgId, e.sessionId);
-    sendJson(v, { type: "lease", expiresAt: taken.lease.expiresAt });
+    sendJson(v, takenFrame(l));
     refresh(e);
   }
 
-  async function onKeep(v: Viewer, nowMs = Date.now()): Promise<void> {
+  /** The holder is active: control ends an hour from now. */
+  async function onKeep(v: Viewer): Promise<void> {
     const e = v.entry;
     const l = e.lease;
     if (!l || l.viewer !== v || l.ending) return;
-    const { auth } = v;
+    active(l);
+    await renew(e, l);
+  }
+
+  function active(l: LocalLease, now = Date.now()): void {
+    l.expiresAtMs = now + VIEW_IDLE_MS;
+    l.lastKeepMs = now;
+    l.warned = false;
+    sendJson(l.viewer, leaseFrame(l));
+  }
+
+  /** Writes the row's expiry 10 minutes ahead again; a row that is no longer this lease's drops it here. */
+  async function renew(e: Entry, l: LocalLease): Promise<void> {
+    const { auth } = l.viewer;
+    l.renewedAtMs = Date.now();
     const kept = await core.db
       .withTenant({ organizationId: auth.organizationId, userId: auth.userId }, (tx) =>
-        keepWorkLease(tx, { sessionId: e.sessionId, leaseId: l.leaseId, userId: auth.userId, nowMs }),
+        keepWorkLease(tx, { sessionId: e.sessionId, leaseId: l.leaseId, userId: auth.userId }),
       )
       .catch(() => undefined);
-    if (kept === undefined || e.lease !== l || l.ending) return;
-    if (kept === null) {
+    if (kept !== null || e.lease !== l || l.ending) return;
+    dropLease(e, l);
+    refresh(e);
+  }
+
+  /**
+   * ADR-0153: the holder's connection dropped. Their lease waits for them: the page stays private and the agent's
+   * browser tools paused, no longer than the grace, whatever happens to this instance (the row says so too).
+   */
+  async function onLost(e: Entry, l: LocalLease): Promise<void> {
+    const { auth } = l.viewer;
+    l.grace = setTimeout(() => void onGraceOver(e, l), graceMs);
+    l.grace.unref();
+    for (const viewer of e.viewers) pushState(viewer);
+    await core.db
+      .withTenant({ organizationId: auth.organizationId, userId: auth.userId }, (tx) =>
+        detachWorkLease(tx, {
+          sessionId: e.sessionId,
+          leaseId: l.leaseId,
+          userId: auth.userId,
+          forMs: graceMs + GRACE_MARGIN_MS,
+        }),
+      )
+      .catch((err: unknown) =>
+        log.warn({ sessionId: e.sessionId, error: name(err) }, "work live view lease grace not recorded"),
+      );
+  }
+
+  /** Nobody came back in time: the lease ends as abandoned, unless the holder came back through another instance. */
+  async function onGraceOver(e: Entry, l: LocalLease): Promise<void> {
+    l.grace = null;
+    if (e.lease !== l || l.ending) return;
+    const elsewhere = await core.db
+      .withTenant({ organizationId: e.orgId, userId: null }, async (tx) => {
+        const [row] = await tx
+          .select({ leaseId: workBrowsers.leaseId, expiresAt: workBrowsers.leaseExpiresAt })
+          .from(workBrowsers)
+          .where(eq(workBrowsers.workSessionId, e.sessionId))
+          .limit(1);
+        // Written well ahead again: the holder is on another instance now, which renews it.
+        return row?.leaseId === l.leaseId && Date.parse(String(row.expiresAt)) > Date.now() + 60_000;
+      })
+      .catch(() => false);
+    if (e.lease !== l || l.ending || l.grace !== null || !l.viewer.closed) return;
+    if (elsewhere) {
       dropLease(e, l);
-      refresh(e);
-      return;
+      dropIfUnused(e);
+    } else {
+      await endLease(e, "closed");
     }
-    l.expiresAtMs = Math.max(l.expiresAtMs, Date.parse(kept.expiresAt));
-    l.lastKeepMs = nowMs;
-    l.warned = false;
-    sendJson(v, leaseFrame(l));
   }
 
   /** Input from the holder's socket only: queued, batched and forwarded in order; anyone else's is dropped. */
@@ -899,17 +1063,12 @@ export function registerWorkLiveView(app: App, deps: WorkLiveDeps): WorkLiveHub 
     const l = e.lease;
     if (!l || l.viewer !== v || l.ending || !l.seen) return;
     if (l.inputs.length >= INPUT_QUEUE_MAX) return;
-    l.inputs.push(event);
+    coalesceInput(l.inputs, event);
     const now = Date.now();
-    // 10 minutes after the latest input; the row learns it at most every 30 s (the sweep's grace covers the gap). Any
-    // input counts, pointer moves and scrolls included (LO-01): a holder who only looks around is still active, and
-    // the shared sweep reads the row, not this instance's clock.
-    l.expiresAtMs = now + TAKEOVER_MS;
-    l.warned = false;
-    if (now - l.lastKeepMs >= KEEP_EVERY_MS) {
-      l.lastKeepMs = now;
-      void onKeep(v, now).catch(() => {});
-    }
+    // An hour after the latest input. Any input counts, pointer moves and scrolls included (LO-01): a holder who only
+    // looks around is still active. The row is renewed by the sweep, whatever the input.
+    l.expiresAtMs = now + VIEW_IDLE_MS;
+    if (l.warned || now - l.lastKeepMs >= KEEP_EVERY_MS) active(l, now);
     if (!l.flush && !l.flushing) {
       l.flush = setTimeout(() => void flushInputs(e, l), INPUT_BATCH_MS);
       l.flush.unref();
@@ -939,9 +1098,7 @@ export function registerWorkLiveView(app: App, deps: WorkLiveDeps): WorkLiveHub 
             return;
           }
           l.inputMarked = true;
-          l.lastKeepMs = Date.now();
-          l.expiresAtMs = Math.max(l.expiresAtMs, Date.parse(marked.expiresAt));
-          sendJson(l.viewer, leaseFrame(l));
+          l.renewedAtMs = Date.now();
         }
         if (!l.deviceId) {
           l.inputs = [];
@@ -978,6 +1135,8 @@ export function registerWorkLiveView(app: App, deps: WorkLiveDeps): WorkLiveHub 
     const l = e.lease;
     if (!l || l.ending) return;
     l.ending = true;
+    if (l.grace) clearTimeout(l.grace);
+    l.grace = null;
     l.inputs = [];
     if (l.flush) clearTimeout(l.flush);
     l.flush = null;
@@ -996,17 +1155,21 @@ export function registerWorkLiveView(app: App, deps: WorkLiveDeps): WorkLiveHub 
     if (entries.get(keyOf(e.orgId, e.sessionId)) === e) refresh(e);
   }
 
-  /** The idle end and the 9-minute warning of this instance's leases. */
+  /** The idle end and its warning, and the row's renewal, of this instance's leases. */
   async function sweep(nowMs = Date.now()): Promise<void> {
     for (const e of [...entries.values()]) {
       const l = e.lease;
-      if (!l || l.ending) continue;
+      // A lease waiting for its holder has its own timer.
+      if (!l || l.ending || l.grace) continue;
       if (nowMs >= l.expiresAtMs) {
         await endLease(e, "idle");
-      } else if (!l.warned && nowMs >= l.expiresAtMs - (TAKEOVER_MS - TAKEOVER_WARN_MS)) {
+        continue;
+      }
+      if (!l.warned && nowMs >= l.expiresAtMs - (VIEW_IDLE_MS - VIEW_WARN_MS)) {
         l.warned = true;
         sendJson(l.viewer, leaseFrame(l));
       }
+      if (nowMs - l.renewedAtMs >= LEASE_RENEW_MS) await renew(e, l);
     }
   }
   const sweeper = setInterval(() => void sweep().catch(() => {}), 15_000);
@@ -1046,7 +1209,10 @@ export function registerWorkLiveView(app: App, deps: WorkLiveDeps): WorkLiveHub 
     }
     switch (frame.type) {
       case "take":
-        return onTake(v);
+        return onTake(v, frame.resume);
+      case "ack":
+        v.slot.ack();
+        return;
       case "keep":
         return onKeep(v);
       case "release":
@@ -1102,12 +1268,23 @@ export function registerWorkLiveView(app: App, deps: WorkLiveDeps): WorkLiveHub 
     return shared;
   };
 
-  /** The liveness signal: the last state each viewer was sent, again (no new decision, nothing else). */
+  function pingViewer(v: Viewer): void {
+    v.missedPings++;
+    v.pingedAt = performance.now();
+    v.socket.ping();
+  }
+
+  /** The liveness signal: the last state each viewer was sent, again (no new decision, nothing else), and a ping. */
   function heartbeat(): void {
     for (const e of entries.values()) {
       for (const v of e.viewers) {
-        if (v.closed || !v.last.state || v.socket.readyState !== v.socket.OPEN) continue;
-        v.socket.send(v.last.state);
+        if (v.closed || v.socket.readyState !== v.socket.OPEN) continue;
+        if (v.missedPings >= MISSED_PINGS_MAX) {
+          v.socket.terminate();
+          continue;
+        }
+        pingViewer(v);
+        if (v.last.state) v.socket.send(v.last.state);
       }
     }
   }
@@ -1151,6 +1328,11 @@ export function registerWorkLiveView(app: App, deps: WorkLiveDeps): WorkLiveHub 
     return e;
   }
 
+  /** Forgets a session nobody watches, once no lease waits for its holder. */
+  function dropIfUnused(e: Entry): void {
+    if (e.viewers.size === 0 && !e.lease && entries.get(keyOf(e.orgId, e.sessionId)) === e) dropEntry(e);
+  }
+
   function dropEntry(e: Entry): void {
     clearInterval(e.poll);
     stopPing(e);
@@ -1159,19 +1341,23 @@ export function registerWorkLiveView(app: App, deps: WorkLiveDeps): WorkLiveHub 
     entries.delete(keyOf(e.orgId, e.sessionId));
   }
 
-  function leave(v: Viewer): void {
+  function leave(v: Viewer, code: number): void {
+    // The server closed it (no access, session over): that is no dropped connection.
+    const refused = v.closed;
     v.closed = true;
     if (v.recheck) clearInterval(v.recheck);
     v.slot.clear();
     const e = v.entry;
     e.viewers.delete(v);
-    // D-20: the holder's socket closed without a hand back (abandoned after input).
-    if (e.lease?.viewer === v) void endLease(e, "closed");
-    if (e.viewers.size === 0) {
-      dropEntry(e);
-    } else {
-      syncPing(e);
+    const l = e.lease;
+    if (l?.viewer === v && !l.ending) {
+      const lost = !refused && (connectionLost(code) || deps.stopping?.() === true);
+      if (lost && l.resumable) void onLost(e, l);
+      // D-20: the holder left without a hand back (abandoned after input).
+      else void endLease(e, "closed");
     }
+    syncPing(e);
+    dropIfUnused(e);
   }
 
   app.get<{ Params: { sessionId: string } }>(
@@ -1200,6 +1386,7 @@ export function registerWorkLiveView(app: App, deps: WorkLiveDeps): WorkLiveHub 
     },
     (socket: WebSocket, req: FastifyRequest<{ Params: { sessionId: string } }>) => {
       const auth = req.auth as AuthContext;
+      const installed = req.headers.origin === INSTALLED_WORKSPACE_ORIGIN;
       markDecided(req);
       const e = entryFor(auth.organizationId, req.params.sessionId);
       const v: Viewer = {
@@ -1223,6 +1410,8 @@ export function registerWorkLiveView(app: App, deps: WorkLiveDeps): WorkLiveHub 
         deciding: false,
         again: false,
         recheck: null,
+        missedPings: 0,
+        pingedAt: 0,
       };
       e.viewers.add(v);
       // Attached synchronously so early frames are not lost; handled in order once the first decision is known.
@@ -1234,10 +1423,17 @@ export function registerWorkLiveView(app: App, deps: WorkLiveDeps): WorkLiveHub 
             log.warn({ sessionId: e.sessionId, error: name(err) }, "work live view message failed"),
           );
       });
-      socket.on("close", () => leave(v));
+      socket.on("pong", () => {
+        // With an older ping still out, this answer may be that one's.
+        if (v.missedPings === 1) v.slot.answered(performance.now() - v.pingedAt);
+        v.missedPings = 0;
+      });
+      // The link's delay is known before the first frame (ADR-0153).
+      pingViewer(v);
+      socket.on("close", (code) => leave(v, code));
       v.recheck = setInterval(async () => {
         const still = await Promise.all([
-          core.identity.isSessionActive(auth.sessionId),
+          core.identity.isSessionActive(auth.sessionId, installed ? auth : undefined),
           core.identity.isMemberActive(auth.organizationId, auth.userId),
         ]).then(
           ([session, member]) => session && member,
@@ -1335,6 +1531,7 @@ export function registerWorkLiveView(app: App, deps: WorkLiveDeps): WorkLiveHub 
       clearInterval(sweeper);
       for (const e of [...entries.values()]) {
         for (const v of e.viewers) if (v.recheck) clearInterval(v.recheck);
+        if (e.lease?.grace) clearTimeout(e.lease.grace);
         dropEntry(e);
       }
       await relay.close();

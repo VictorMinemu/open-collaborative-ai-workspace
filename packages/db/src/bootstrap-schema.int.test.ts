@@ -727,11 +727,13 @@ describe("bootstrap schema (07.26 D-02, D-20, D-27, D-29, D-38)", () => {
         "digest.daily",
         "follow_up.due",
         "approval.waiting",
+        // ADR-0154: a kind nobody can mute, so it is not in the mutes check below.
+        "work_session.host_request",
         ...newNoticeKinds,
         ...skillNoticeKinds,
       ].sort(),
     );
-    expect(await checkLiterals("app.notices", "notices_kind_check")).toHaveLength(30);
+    expect(await checkLiterals("app.notices", "notices_kind_check")).toHaveLength(31);
     expect(await checkLiterals("app.notice_mutes", "notice_mutes_kind_check")).toEqual(
       [
         "agent.notice",

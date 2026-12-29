@@ -53,7 +53,7 @@ import {
 } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { ApiRequestError, api, isApiError, type Schema } from "./api";
+import { ApiRequestError, api, bareResponseError, isApiError, type Schema } from "./api";
 import { getRuntimeConfig } from "./config";
 import type { FileItem } from "./file-actions";
 import { type SkillFileLocator, skillFileRef } from "./file-refs";
@@ -731,14 +731,15 @@ async function downloadFrom(path: string, init: RequestInit, fallback: string): 
     throw new ApiRequestError(0, "network_error", "Can't reach the server");
   }
   if (!res.ok) {
-    let code = `http_${res.status}`;
+    let code: string | undefined;
     try {
       const body = (await res.json()) as { error?: { code?: unknown } } | null;
       if (typeof body?.error?.code === "string") code = body.error.code;
     } catch {
       // no JSON body
     }
-    throw new ApiRequestError(res.status, code, res.statusText || "Request failed");
+    const bare = bareResponseError(res.status);
+    throw code ? new ApiRequestError(res.status, code, bare.message) : bare;
   }
   saveBlob(await res.blob(), dispositionName(res.headers.get("content-disposition"), fallback));
 }

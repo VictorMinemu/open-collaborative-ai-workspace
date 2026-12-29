@@ -236,9 +236,12 @@ export async function resolveMcpPrincipal(
   const decider = await perms.usersDecider(tx, audience);
   const facts = await sessionFactsForUsers(tx, s, audience);
   if (facts.size !== audience.length) return null;
-  // ADR-0117 §6: only the words of the person in the turn connect or manage accounts, and never in plan mode.
+  // ADR-0117 §6: only the words of the person in the turn connect or manage accounts, and never in plan mode. Another
+  // session's agent wrote a prompt with a source (ADR-0158).
   const mayConnect =
-    !sponsored && p.permissionMode !== "plan" && participating.every((x) => !x.proposedByAgentId);
+    !sponsored &&
+    p.permissionMode !== "plan" &&
+    participating.every((x) => !x.proposedByAgentId && !x.sourceSessionId);
   const scopes: OcwMcpScope[] = [];
   for (const name of OcwMcpName.options) {
     if (!mayConnect && WORKSPACE_ONLY_MCP_SCOPES.some((s) => s === OCW_MCP_TOOLS[name].scopes[0])) continue;

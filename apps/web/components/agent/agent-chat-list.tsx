@@ -1,9 +1,9 @@
 "use client";
 
 import type { AgentChatSummary, PersonalAgent } from "@ocw/contracts";
-import { ArrowLeft } from "lucide-react";
+import { Archive, ArrowLeft, ChevronRight } from "lucide-react";
 import Link from "next/link";
-import { type FocusEvent, type RefObject, useId, useLayoutEffect, useMemo, useRef } from "react";
+import { type FocusEvent, type RefObject, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useMinuteClock } from "@/components/chat/views/all-view";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -11,6 +11,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { useAgentChatRows } from "@/lib/agent-queries";
 import { type AiChatGroupKey, groupAiChats } from "@/lib/ai-chat-groups";
 import { useInbox } from "@/lib/inbox-queries";
+import { cn } from "@/lib/utils";
 import { AgentChatRow } from "./agent-chat-row";
 import {
   AgentChatSearch,
@@ -67,8 +68,8 @@ export function agentChatSections(
  * pages), and the focused row keeps focus when it moves group. The row menu is plan 28.
  *
  * Search (UI-SPEC § 4.5, U-4): the search row opens below the persistent header; a settled query replaces the groups with
- * the results; an empty query with Include archived on adds a final Archived group with every archived chat (the way to
- * browse the archive). `/` with focus in the column opens search.
+ * the results; an empty query with Include archived on adds a final Archived group with every archived chat. With search
+ * closed, the list ends with the way to the archived chats (`ArchivedChats`). `/` with focus in the column opens search.
  */
 export function AgentChatList({
   agent,
@@ -229,10 +230,95 @@ export function AgentChatList({
                 </Button>
               </div>
             ) : null}
+            {search.open || pendingOnly ? null : (
+              <ArchivedChats key={agent.id} agent={agent} activeChatId={activeChatId} now={now} />
+            )}
           </>
         )}
       </div>
     </div>
+  );
+}
+
+/** The agent whose archive was left open: a phone unmounts the list while a chat is on screen. */
+let archiveOpenFor: string | null = null;
+
+/** The way to the archived chats at the end of the list (ADR-0156): one press shows them, one tap restores each. */
+export function ArchivedChats({
+  agent,
+  activeChatId,
+  now,
+  defaultOpen = archiveOpenFor === agent.id,
+}: {
+  agent: PersonalAgent;
+  activeChatId: string | null;
+  now: number;
+  defaultOpen?: boolean;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  const { query, pinned, chats } = useAgentChatRows(agent.id, { archived: true, enabled: open });
+  const rows = archivedSection(pinned, chats)?.chats ?? [];
+  const listId = useId();
+  const ref = useRef<HTMLElement>(null);
+  return (
+    <section ref={ref} aria-label="Archived chats" className="mt-3 border-border/60 border-t pt-1">
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={listId}
+        data-testid="agent-archived-toggle"
+        className="flex min-h-9 w-full items-center gap-2 rounded-lg px-2.5 text-[13px] text-muted-foreground outline-none hover:bg-sidebar-accent/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring max-lg:min-h-11"
+        onClick={() => {
+          archiveOpenFor = open ? null : agent.id;
+          setOpen(!open);
+          if (!open) requestAnimationFrame(() => ref.current?.scrollIntoView({ block: "start" }));
+        }}
+      >
+        <Archive aria-hidden className="size-4 shrink-0" />
+        Archived
+        <ChevronRight
+          aria-hidden
+          className={cn(
+            "ml-auto size-3.5 transition-transform motion-reduce:transition-none",
+            open && "rotate-90",
+          )}
+        />
+      </button>
+      <div id={listId} hidden={!open} data-testid="agent-archived-list" className="pt-1">
+        {!open ? null : query.isPending ? (
+          <Skeleton className="h-12 max-md:h-14" />
+        ) : query.isError ? (
+          <div className="flex items-center justify-between gap-3 px-2.5 py-1">
+            <span className="text-[13px] text-muted-foreground">Couldn't load your archived chats.</span>
+            <Button size="sm" variant="outline" className="max-lg:h-11" onClick={() => void query.refetch()}>
+              Try again
+            </Button>
+          </div>
+        ) : rows.length === 0 ? (
+          <p className="px-2.5 py-2 text-[13px] text-muted-foreground">No archived chats.</p>
+        ) : (
+          <div className="grid grid-cols-1 gap-px">
+            {rows.map((c) => (
+              <AgentChatRow key={c.id} row={c} agent={agent} active={c.id === activeChatId} now={now} />
+            ))}
+          </div>
+        )}
+        {open && query.hasNextPage ? (
+          <div className="flex justify-center pt-2">
+            <Button
+              variant="outline"
+              size="sm"
+              className="max-lg:h-11"
+              disabled={query.isFetchingNextPage}
+              onClick={() => void query.fetchNextPage()}
+            >
+              {query.isFetchingNextPage ? <Spinner /> : null}
+              Load more
+            </Button>
+          </div>
+        ) : null}
+      </div>
+    </section>
   );
 }
 

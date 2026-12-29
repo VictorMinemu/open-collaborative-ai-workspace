@@ -10,10 +10,10 @@ import {
 import { agentChats, agents, conversationMembers, type Tx } from "@ocw/db";
 import { and, desc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
-import { badRequest, notFound } from "../../lib/errors";
+import { badRequest, conflict, notFound } from "../../lib/errors";
 import type { ConversationAccess, ReadableKind } from "./access";
 import { type AgentChatRow, agentChatSummary } from "./agent-chats";
-import type { ChatDeps } from "./service";
+import { type ChatDeps, convTopic } from "./service";
 
 /**
  * The chat module's read-cursor move (`moveReadCursor` in chat/index.ts): `forward` keeps the highest cursor, clears the
@@ -104,7 +104,7 @@ export async function agentChatSummaries(
     select distinct t.conversation_id as id
     from app.agent_turns t
     where t.agent_id in (${agentIds}) and t.conversation_id in (${ids})
-      and t.done_at is null and t.stopped_at is null
+      and t.done_at is null and t.stopped_at is null and t.lost_at is null
       and t.created_at > now() - interval '30 minutes'`);
   const running = new Set((live.rows as Array<{ id: string }>).map((r) => r.id));
   return rows.map((row) => {
@@ -279,10 +279,15 @@ export async function updateAgentChat(
   body: UpdateAgentChatRequest,
 ): Promise<AgentChatSummary> {
   const row = await ownedChat(tx, conversationId, ownerUserId);
+  // The streams before the chat's row, as a post and the titler do: the other way round deadlocks with them.
+  await deps.realtime.lockStreams(tx, [convTopic(row.conversationId), `user:${ownerUserId}`]);
   const mine = and(
     eq(agentChats.conversationId, row.conversationId),
     eq(agentChats.ownerUserId, ownerUserId),
   );
+  // ADR-0156: notices, wake-ups and reminders land in the agent's first chat; it always stays in the list.
+  if (body.archived && row.originKind === "dm")
+    throw conflict("The first chat with an agent can't be archived", "first_chat");
   if (body.title !== undefined) {
     const title = body.title.replace(/\s+/gu, " ").trim();
     if (!title) throw badRequest("A chat needs a title", "invalid_title");

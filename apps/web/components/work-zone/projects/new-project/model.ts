@@ -106,11 +106,12 @@ const byName = (a: WorkProjectCreationTarget, b: WorkProjectCreationTarget) =>
 /**
  * The Where list: servers shared with the viewer that can create now (team projects only), then every device of the
  * viewer's own by name, each with whether it can create now and, when not, why (disabled). Another member's desktop
- * never appears (U-9); a personal project lists only the viewer's own devices (ADR-0106).
+ * never appears (U-9); a personal project lists only the viewer's own devices (ADR-0106). In the desktop app the computer
+ * it runs on comes first among them and says so: names alone don't tell two computers apart.
  */
 export function whereRows(
   targets: readonly WorkProjectCreationTarget[],
-  opts: { personal?: boolean } = {},
+  opts: { personal?: boolean; thisDeviceId?: string | null } = {},
 ): WhereRow[] {
   const servers = opts.personal
     ? []
@@ -126,16 +127,18 @@ export function whereRows(
           deviceName: t.name,
           disabled: false,
         }));
+  const isThis = (t: WorkProjectCreationTarget) => t.deviceId === opts.thisDeviceId;
   const mine = targets
     .filter((t) => t.mine)
-    .sort(byName)
+    .sort((a, b) => Number(isThis(b)) - Number(isThis(a)) || byName(a, b))
     .map<WhereRow>((t) => {
       const reason = reasonOf(t);
       return {
         deviceId: t.deviceId,
         label: t.name,
-        caption:
-          reason === null
+        caption: isThis(t)
+          ? `This computer · ${reason === null ? "Online" : reason === "offline" ? "Not connected" : notReadyCaption(reason, t.hostKind)}`
+          : reason === null
             ? `${t.hostKind === "service" ? "Your server" : "Your computer"} · Online`
             : notReadyCaption(reason, t.hostKind),
         kind: "mine",
@@ -147,14 +150,18 @@ export function whereRows(
   return [...servers, ...mine];
 }
 
-/** The device Where opens on: the remembered one when listed and enabled, else the first enabled row. */
+/**
+ * The device Where opens on: for a personal project in the desktop app, the computer the person is at; else the
+ * remembered one when listed and enabled, else the first enabled row.
+ */
 export function defaultWhere(
   targets: readonly WorkProjectCreationTarget[],
   stored: string | null | undefined,
-  opts: { personal?: boolean } = {},
+  opts: { personal?: boolean; thisDeviceId?: string | null } = {},
 ): string | null {
   const rows = whereRows(targets, opts).filter((r) => !r.disabled);
-  return (rows.find((r) => r.deviceId === stored) ?? rows[0])?.deviceId ?? null;
+  const here = opts.personal ? rows.find((r) => r.deviceId === opts.thisDeviceId) : undefined;
+  return (here ?? rows.find((r) => r.deviceId === stored) ?? rows[0])?.deviceId ?? null;
 }
 
 // ---------------------------------------------------------------- Name and preview (R5)

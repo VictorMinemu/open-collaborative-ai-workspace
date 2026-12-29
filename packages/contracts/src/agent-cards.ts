@@ -217,11 +217,14 @@ export const AgentCardApprovalLink = z.object({
   display: z.enum(["exact", "summary", "review_only"]).optional(),
   /** When a pending request expires (the card's timer). */
   expiresAt: IsoDateTime.optional(),
-  /** A grant's use window end (`decided_at + 15 min`); "Not used" is derived from `approved` and `useBy < now`. */
+  /**
+   * A grant's use window end (`decided_at + 15 min`); "Not used" is derived from `approved` and `useBy < now`. A Work
+   * Zone start waiting for the device's owner (ADR-0154): until when they can allow it.
+   */
   useBy: IsoDateTime.nullable().optional(),
   /** When the grant was consumed at dispatch ("Used"). */
   usedAt: IsoDateTime.nullable().optional(),
-  /** The approver label ("Waiting for a lead of Sales"). */
+  /** The approver label ("Waiting for a lead of Sales"); the device's owner while a Work Zone start waits for them. */
   waitingFor: z.string().max(200).nullable().optional(),
   /** How many of the card's leading fields are the ACTION section (the rest are the values). */
   actionFields: z.number().int().min(0).max(3).optional(),

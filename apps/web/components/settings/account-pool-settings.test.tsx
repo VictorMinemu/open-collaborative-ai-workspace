@@ -1,6 +1,7 @@
 import {
   type AccountPoolView,
   BOTS_WEIGHTED_NOTE,
+  CHATS_UNNAMED_TEXT,
   CLAUDE_POOL_TERMS_NOTE,
   type PoolAccount,
   type PoolPolicy,
@@ -148,6 +149,16 @@ beforeEach(() => {
   vi.mocked(api.patch).mockReset();
   vi.mocked(api.put).mockReset();
   vi.mocked(api.del).mockReset();
+});
+
+describe("ADR-0156: chats that nothing can name", () => {
+  it("warns the admin only when the server says so", () => {
+    const shown = (names: { namesChats?: boolean }) =>
+      text(render(<PoolSections view={{ ...view(), ...names }} />));
+    expect(shown({ namesChats: false })).toContain(CHATS_UNNAMED_TEXT);
+    expect(shown({ namesChats: true })).not.toContain(CHATS_UNNAMED_TEXT);
+    expect(shown({})).not.toContain(CHATS_UNNAMED_TEXT);
+  });
 });
 
 describe("Settings › Account pool in the nav (Task 1)", () => {
@@ -603,7 +614,7 @@ describe("the Claude terms sentence and the Work Zone line (07.18.1-15, D-14, D-
 
   it("the ChatGPT section says what an account for the Work Zone does, in one line", () => {
     const html = render(<PoolSections view={view()} />);
-    const line = "Accounts for the Work Zone serve Codex on every device through the server.";
+    const line = "Accounts for the Work Zone serve Codex on every device through the server and name chats.";
     expect(text(sectionOf(html, "chatgpt"))).toContain(line);
     expect(text(sectionOf(html, "claude"))).not.toContain(line);
   });

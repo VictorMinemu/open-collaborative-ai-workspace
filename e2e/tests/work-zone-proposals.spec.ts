@@ -27,7 +27,7 @@ import { ADMIN, API_URL } from "./env";
  * 07.5-12 (APPROVE-02, APPROVE-03, D-03, D-04, UI-SPEC Surface 2, R1, R8, R9, R11): the `/approvals` inbox and the Work
  * Zone proposal review, end to end with the fake cell (no model, no provider) and a REAL local-runtime daemon in
  * fake-runtime mode. Sam asks his bot to fix a bug; the bot proposes a session; the Approvals badge shows 1; Sam opens
- * the review, presses Start session, confirms, and lands on the running session with the bot's prompt. Then: tabs and
+ * the review, presses Start session and lands on the running session with the bot's prompt. Then: tabs and
  * the kind filter as URL state, disjoint badges and inboxes (the memory inbox never lists a Work Zone proposal), live
  * updates in a second tab, offline and failed starts, the shared not-found state, the empty inbox, phone, dark, axe and
  * the reviewed screenshots (work-zone-proposal-*, approvals-inbox-empty-390, approval-review-notfound-1440).
@@ -296,16 +296,9 @@ test("a bot proposes a session and Sam starts it from the Approvals inbox", asyn
     );
     await captureReview(sam.page, `work-zone-proposal-review-${w}`);
 
-    // ---- Start session: confirm first, Cancel focused
+    // ---- Start session: one press, no confirmation (ADR-0154)
     await view.getByTestId("work-zone-start").click();
-    const dialog = sam.page.getByTestId("approval-confirm");
-    await expect(dialog).toBeVisible();
-    await expect(dialog).toContainText("Start this session?");
-    await expect(dialog).toContainText(
-      `Claude Code runs ${bot.name}'s prompt in ${PROJECT} on ${DEVICE}, as you. It starts on Ask first: it asks before it changes files or runs commands.`,
-    );
-    await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
-    await dialog.getByTestId("approval-confirm-submit").click();
+    await expect(sam.page.getByTestId("approval-confirm")).toHaveCount(0);
     await expect(toast(sam.page, `Session started on ${DEVICE}`)).toBeVisible({ timeout: 30_000 });
     await expect(view.getByTestId("approval-status")).toHaveText("Started");
     await expect(view.getByTestId("approval-decision-line")).toContainText("Started by you");
@@ -518,7 +511,6 @@ test("a second tab updates live when the proposal is started elsewhere", async (
     const view = one.page.getByTestId("work-zone-proposal-view");
     await expect(view.getByTestId("work-zone-start")).toBeVisible({ timeout: 15_000 });
     await view.getByTestId("work-zone-start").click();
-    await one.page.getByTestId("approval-confirm-submit").click();
     await expect(view.getByTestId("approval-status")).toHaveText("Started", { timeout: 30_000 });
 
     // The other tab, without a reload: the row leaves To review, the count drops, and it is said politely.
@@ -682,11 +674,17 @@ test("Start fails when the project was removed: the reason, the Failed pill and 
     await expect(view.getByTestId("work-zone-start")).not.toHaveAttribute("aria-disabled", "true", {
       timeout: 15_000,
     });
-    // Ask to start, then the project disappears from the device before the confirmation.
+    // The project disappears from the device between the press and the server's decision.
+    const gone = device;
+    await sam.page.route(
+      `**/api/v1/approvals/${id}/decision`,
+      async (route) => {
+        await gone.removeProject();
+        await route.continue();
+      },
+      { times: 1 },
+    );
     await view.getByTestId("work-zone-start").click();
-    await expect(sam.page.getByTestId("approval-confirm")).toBeVisible();
-    await device.removeProject();
-    await sam.page.getByTestId("approval-confirm-submit").click();
 
     await expect(view.getByTestId("approval-status")).toHaveText("Failed", { timeout: 30_000 });
     await expect(view.getByTestId("approval-failed-reason")).toHaveText("This project was removed.");
