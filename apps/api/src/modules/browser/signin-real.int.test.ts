@@ -10,7 +10,8 @@ import {
   PASSWORD,
   startLoginSite,
 } from "../../../../../infra/sandbox/test/login-site.mjs";
-import { headlessShell, NativeAgent } from "../../../../../infra/sandbox/test/native-agent.mjs";
+import { NativeAgent } from "../../../../../infra/sandbox/test/native-agent.mjs";
+import { TEST_BROWSER_HINT, testBrowser } from "../../../../local-runtime/src/browser/test-browser";
 import {
   type FakeSandboxdServer,
   type Json,
@@ -27,7 +28,8 @@ import {
  * browser is killed the way a container restart kills it. Only the Docker layer is not here: a small bridge gives the
  * agent sandboxd's page routes and leaves the rest to the in-memory one.
  *
- * Skipped where Playwright's headless shell is not installed.
+ * It drives the pinned headless shell of the Work Zone browser's tests, which CI installs by itself. Without it this
+ * fails instead of skipping: a skipped proof proves nothing.
  */
 
 const PAGE_OPS: Record<string, string> = {
@@ -98,7 +100,7 @@ function bridge(agent: () => NativeAgent, inner: FakeSandboxdServer): Promise<Se
   return new Promise((done) => server.listen(0, "127.0.0.1", () => done(server)));
 }
 
-describe.skipIf(!headlessShell())("a real browser signs in, is killed, and is still signed in", () => {
+describe("a real browser signs in, is killed, and is still signed in", () => {
   let s: SandboxStack;
   let site: Awaited<ReturnType<typeof startLoginSite>>;
   let agent: NativeAgent;
@@ -107,8 +109,10 @@ describe.skipIf(!headlessShell())("a real browser signs in, is killed, and is st
   const seen: string[] = [];
 
   beforeAll(async () => {
+    const executable = await testBrowser();
+    if (!executable) throw new Error(TEST_BROWSER_HINT.replace(/^.*skipped: /, ""));
     site = await startLoginSite();
-    agent = new NativeAgent({ sitePort: site.port });
+    agent = new NativeAgent({ sitePort: site.port, executable });
     inner = await startFakeSandboxd();
     proxy = await bridge(() => agent, inner);
     s = await startSandboxStack({
