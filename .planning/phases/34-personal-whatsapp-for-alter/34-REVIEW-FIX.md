@@ -3,8 +3,8 @@ phase: 34-personal-whatsapp-for-alter
 fixed_at: 2026-12-28T21:10:00Z
 review_path: .planning/phases/34-personal-whatsapp-for-alter/34-REVIEW.md
 iteration: 1
-findings_in_scope: 16
-fixed: 11
+findings_in_scope: 17
+fixed: 12
 skipped: 5
 status: partial
 ---
@@ -193,6 +193,18 @@ untouched.
 **Files modified:** `apps/api/src/modules/messaging/personal-ingest.ts`, `personal-ingest.int.test.ts`
 **Commit:** d8077fbad
 **Applied fix:** A history item older than `history_days` is dropped at ingest. Live items are unaffected.
+
+### Verifier follow-up: a link stopped for a backlog (`attention` / `sync`) was never retried
+
+**Files modified:** `apps/api/src/modules/messaging/personal-window.ts`, `packages/db/sql/post-migrate.sql` (guarded
+Phase 34 block), `personal-window.int.test.ts`
+**Commit:** c5edfa604
+**Applied fix:** `sync` is now a transient reason, in `TRANSIENT` and in `messaging_personal_due`. It gets the same
+2 to 60 minute backoff as `lost` and `unavailable` until a window drains it back to `connected`. A link in attention for
+another reason (tested with `replaced`) is still never retried. The window and retention suites, the schema suite and
+`upgrade.int.test.ts` pass.
+
+**Status:** fixed: requires human verification (state-machine logic)
 
 ## Skipped Issues
 
