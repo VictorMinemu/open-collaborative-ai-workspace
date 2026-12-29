@@ -32,32 +32,48 @@ to bound.
 
 - `person_trust` holds one level per owner and person: `always` (work on it when it arrives), `ask` (default: show a
   card) or `notify` (only tell me). Nobody can store trust for somebody else or for themselves (RLS and a CHECK).
-- It is set in three places: the card, Settings, or by chat. By chat, lowering the level is immediate. Raising it to
-  `always` needs a message of the owner that is, as a whole, one standing permission for that person ("whatever Nacho
-  asks me, go ahead"). The API reads the whole message against a short closed list. One word outside it, a quote, a
-  question, a limit or a condition, and nothing is stored: the card and Settings remain. What the model claims never
-  counts. A first name that is part of another member's name names nobody.
-- The same closed lists decide what chat words may do about a request: a plain yes starts the work, a plain no declines
-  it, and an answer leaves by itself only when it is letter by letter what the owner said after "tell them that". In
-  every other case the card waits for a tap. We tried looser rules first; two security reviews turned a "no" into a
-  "yes" and a reply into a standing permission. These lists are never widened into "contains".
-- A chat that holds a colleague's words is tainted, and its owner still answers there. In such a chat a new message to
-  a colleague is the owner's own text, taken by the API from their message ("ask Ana if she comes on Monday" sends "If
-  she comes on Monday"), never a text of the agent. It has to be the whole message and one clause: what follows an
-  "and", a comma or a full stop may be meant for the agent. Otherwise the agent offers a draft that the owner sends.
-- Words are for a person only when that person is named right after the verb ("tell Nacho that…"), or in the standing
-  chat about them. "Tell Marta that… Nacho…" is never for Nacho. A first name two people share needs the full one, and
-  a display name made of words for anybody ("Her", "Mi jefe") names nobody.
-  Nor does one that reads as part of a sentence ("Mi Abogado", "Ana If"): everybody chooses their own. A surname counts only where the person wrote it as a name, with
-  capitals, so "whatever Ana asks this month" is never about somebody called "Ana This Month".
-- A yes or a no in the chat counts only when one request can be meant: its card was there before the person wrote, and
-  since then the same sender had no other one open, sent or answered nothing and took nothing back. A bare "yes, do it"
-  answers whatever was said last, so nobody else, their own agent included, may have written in that chat after the
-  card; "tell Nacho yes" says by name whom it is for, "tell them yes" does not. Otherwise the person uses the card, and an answer waits there for Send.
-- One plain sentence is letters, figures and the marks a figure needs, on one line. Anything else may separate two
-  things, so it becomes a draft.
+- It is set in three places: the card, Settings, or by chat, in any words. Lowering it is immediate. Every change by
+  chat leaves one line in that chat ("I'll do what Nacho asks without asking you") with **Undo**, which brings back the
+  level there was.
 - The organization's bot policy has a maximum, `personMessages`: `always`, `ask`, `notify` or `off`. The effective
   level is the stricter of the two and is read again when the run starts.
+
+### What a person says in the chat: the model judges, the server proves
+
+People dictate: long, without marks or capitals. The agent's model decides what they meant, as in
+[ADR-0150](0150-permission-given-in-the-chat.md), and no list of accepted phrases exists. The API proves what the model
+cannot be trusted with, on the same mechanism (`proveConsent`, `exchangeOf`, `approvalMeant`):
+
+| The model says | The API proves |
+| --- | --- |
+| "They accept" or "they refuse" a request | The message is the person's own, current and in their private chat. It can only be about this request: the card was there before they wrote, that colleague has no other one in between, and if nobody is named, no other card, approval or question of the agent stands in between either. A yes carries no "no", condition or question. |
+| "They trust X from now on" | The same proof of the message. No outside content was read in this turn. X is named in it (no matter the capitals or accents, "guille" is enough, a name that fits two members is not), or the chat is the standing one about X. |
+| "Send this to X" | In a chat without outside words, nothing else: the agent writes it and it leaves. After outside words, the text is the person's own, taken by the API as they typed it, or a whole draft they just read under X's name and answered without a doubt. |
+
+- In a chat that holds a colleague's words the model may have been led by them. There, standing trust also needs words
+  that speak of every request to come, in the message or in the agent's last question that it answers, and for nobody
+  else. So one yes never becomes a permanent permission.
+- What a colleague wrote, an answer the agent wrote for one, and a message from another agent prove nothing: not a yes,
+  not trust, not a draft the person read. The same exclusion now holds in ADR-0150's evidence.
+- When a check fails the agent asks one short question that names the colleague, or the card waits. The person is never
+  told to use certain words.
+- The small word lists left in the API only find a reason to ask: a "no", a condition, "wait", somebody else to tell.
+  None of them gives a permission.
+
+We first built this on closed lists of accepted phrases. They were safe and failed people: "ok and whatever nacho asks
+just do it" ended in a card, which was the complaint. A mistake of the model is bounded by the rest of this decision:
+a closed tool set, only what both people can read, one card per write, the line with Undo, and Stop.
+
+What the server cannot tell, and accepts:
+
+- In a colleague's chat, a model led by their text may take a neutral message ("summarize what Sam wants") for a yes to
+  that one request. It starts one run with the limits below.
+- A wrong "no" is not checked: the colleague is told no, and the person sees it on the card.
+- "Yes, and send Nacho the report", said to another question of the agent, names Nacho, so it can start their request.
+
+`apps/openclaw-channel/src/eval/person-requests` measures the judgement with 28 dictated Spanish chats: standing trust,
+one-off yes and no, conditions, "wait", thinking aloud, quoted colleagues, sending and not sending. It is opt-in and
+uses a signed-in CLI. On 2026-12-29 the default models of Claude Code and Codex both got 28 of 28.
 
 ### What an accepted request may do
 
@@ -99,8 +115,12 @@ recipient's bot daily limit. Every request, decision, run, answer and trust chan
 
 ### Meeting point with approvals by chat (ADR-0150)
 
-This ADR adds no approval mechanism. A write inside a run is an ordinary tool approval of the recipient. If ADR-0150
-lets a person answer such a card by chat, it applies here without changes. A trust level is never an approval scope.
+- A trust level is never an approval scope. A write inside a run is an ordinary exact-action approval of the recipient,
+  and a run can neither prove consent nor answer a card.
+- A message the person asked to send needs no approval card and no second question.
+- When a colleague's request and an approval card both wait, a yes that names neither decides neither: the agent asks
+  which one. ADR-0150's answer gains the refusal `colleague_waits` for it.
+- `ocw_teammate` makes the platform reserve 71 tools and leaves 57 for the catalog (ADR-0150 says 70 and 58).
 
 ## Consequences
 
