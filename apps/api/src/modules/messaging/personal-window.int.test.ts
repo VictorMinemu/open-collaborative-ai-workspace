@@ -182,6 +182,28 @@ describe("sync windows", () => {
     for (const l of links) expect((await row(l.ref.linkId)).writer).toBeNull();
   });
 
+  it("counts pairings against the same cap: a pairing beyond it is busy, and a reserved pairing holds its slot (WR-03)", async () => {
+    const [a, b, c] = [await person(), await person(), await person()];
+    const links = [await idleLink(a.userId), await idleLink(b.userId), await idleLink(c.userId)];
+    await eventually(async () => windows().live() === 0);
+    const [first, second, third] = links as [(typeof links)[0], (typeof links)[0], (typeof links)[0]];
+    const release = windows().reservePairing(first.ref.linkId);
+    expect(windows().live()).toBe(1);
+    // Reserving the same link again does not take a second slot.
+    windows().reservePairing(first.ref.linkId);
+    expect(windows().live()).toBe(1);
+    expect(await windows().sync(second.ref, "follow_up")).toBe("opened");
+    expect(() => windows().reservePairing(third.ref.linkId)).toThrow(PersonalBusy);
+    await expect(windows().sync(third.ref, "follow_up")).rejects.toBeInstanceOf(PersonalBusy);
+    release();
+    expect(windows().live()).toBe(1);
+    const later = windows().reservePairing(third.ref.linkId);
+    expect(windows().live()).toBe(2);
+    later();
+    await windows().close(second.ref.linkId);
+    expect(windows().live()).toBe(0);
+  });
+
   it("starts nothing and ends a running window when the grain is denied, the switch is off or the owner left", async () => {
     const s = f.get();
     const [denied, switched, gone] = [await person(), await person(), await person()];

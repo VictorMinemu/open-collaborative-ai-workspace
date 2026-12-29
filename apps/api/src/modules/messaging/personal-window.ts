@@ -144,6 +144,8 @@ export async function expirePersonalLease(d: Deps, tx: Tx, l: Link, now = Date.n
 export class PersonalWindows {
   readonly #wins = new Map<string, Win>();
   readonly #opening = new Set<string>();
+  /** Pairings whose worker is starting (WR-03): they count against the cap like an opening window. */
+  readonly #pairing = new Set<string>();
   readonly #opts: WindowOptions;
   readonly #d: Deps;
   readonly #hooks: WindowHooks;
@@ -160,9 +162,21 @@ export class PersonalWindows {
     };
   }
 
-  /** Running personal workers plus windows being opened. */
+  /** Running personal workers plus windows being opened and pairings being started. */
   live() {
-    return new Set([...this.#hooks.personalIds(), ...this.#opening]).size;
+    return new Set([...this.#hooks.personalIds(), ...this.#opening, ...this.#pairing]).size;
+  }
+  /**
+   * Phase 34 review WR-03: a pairing starts a worker too, so it takes a slot under the same cap, checked and reserved
+   * with no await in between. Throws `PersonalBusy` at the cap. The caller releases the reservation once the worker
+   * started (it then counts as running) or the pairing was refused.
+   */
+  reservePairing(linkId: string): () => void {
+    if (!this.#pairing.has(linkId) && this.live() >= this.#opts.maxLive) throw new PersonalBusy();
+    this.#pairing.add(linkId);
+    return () => {
+      this.#pairing.delete(linkId);
+    };
   }
   /** A history request is running on this link (the controller then leaves `history_state` to it). */
   fetching(linkId: string) {

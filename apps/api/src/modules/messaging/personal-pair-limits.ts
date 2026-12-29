@@ -30,6 +30,11 @@ export const PAIR_CODE_LIMITS = {
   /** Accepted pairing-code requests per organization per window. */
   perOrg: 30,
 } as const;
+/**
+ * Phase 34 review WR-03: QR pairing (`POST /me/whatsapp/pair`) sends nothing to a number, but each request starts a
+ * worker container: a per-member route limit keeps a pair → cancel loop from churning sandboxd.
+ */
+export const PAIR_QR_LIMITS = { perUser: 10, windowSeconds: 600 } as const;
 const DAY_SECONDS = 86_400;
 
 export function pairLimitKeys(organizationId: string, userId: string) {

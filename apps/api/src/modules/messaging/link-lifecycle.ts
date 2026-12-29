@@ -39,6 +39,8 @@ export interface Connections {
   fetchHistory?(link: PersonalRef, chatIds: string[]): Promise<PersonalHistoryResult>;
   /** Resolves once a window's worker has drained (opening one if needed); rejects after `timeoutMs`. */
   ready?(link: PersonalRef, timeoutMs: number): Promise<void>;
+  /** WR-03: reserves a personal worker slot for a pairing (throws `PersonalBusy` at the cap); returns its release. */
+  reservePairing?(linkId: string): () => void;
 }
 export function trustedOrigin(d: Deps, req: FastifyRequest) {
   const { OCW_PUBLIC_WEB_URL: web, OCW_PUBLIC_API_URL: api } = d.core.env;

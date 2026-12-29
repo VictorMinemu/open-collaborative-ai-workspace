@@ -28,9 +28,10 @@ import { clearCredentials } from "./credentials";
 import { invalidate } from "./invalidate";
 import { acquireLease, fence, type Link } from "./leases";
 import { type Connections, requireRetention, trustedOrigin } from "./link-lifecycle";
-import { admitPairCode, PAIR_CODE_LIMITS } from "./personal-pair-limits";
+import { admitPairCode, PAIR_CODE_LIMITS, PAIR_QR_LIMITS } from "./personal-pair-limits";
 import { listChats, saveScope, saveSettings } from "./personal-scope";
 import { loadPersonalLink, personalAccess, personalStatus } from "./personal-state";
+import { PersonalBusy } from "./personal-window";
 import type { PairingMethod } from "./qr";
 
 // Phase 34 (D-01, D-02, D-06, PWA-01, PWA-02): the member's own WhatsApp. Every route resolves the link from the
@@ -116,8 +117,41 @@ export function registerPersonalRoutes(app: App, d: Deps, c: Connections) {
       );
       await admitPairCode(core, organizationId, authOf(req).userId, how.phone);
     }
-    return ownerTx(req, revision, async (tx, found, userId) => {
+    // WR-03: the pairing's worker takes a slot under OCW_MESSAGING_PERSONAL_MAX_LIVE until it has started.
+    let release: (() => void) | undefined;
+    const reserve = (id: string) => {
+      try {
+        release = c.reservePairing?.(id);
+      } catch (error) {
+        if (error instanceof PersonalBusy)
+          throw new HttpError(
+            503,
+            "busy",
+            "Too many WhatsApp connections are starting. Try again in a minute.",
+          );
+        throw error;
+      }
+    };
+    try {
+      return await pairTx(req, revision, how, reserve, () => {
+        release?.();
+        release = undefined;
+      });
+    } catch (error) {
+      release?.();
+      throw error;
+    }
+  };
+  const pairTx = (
+    req: FastifyRequest,
+    revision: number,
+    how: PairingMethod,
+    reserve: (id: string) => void,
+    started: () => void,
+  ) =>
+    ownerTx(req, revision, async (tx, found, userId) => {
       const worker = await pairable(tx, found, userId);
+      reserve(found.id);
       let l = found;
       if (l.keyRevision > 0) {
         // Linking again from attention: the old device's credentials go (as `pair/cancel` does), the chats stay.
@@ -143,11 +177,12 @@ export function registerPersonalRoutes(app: App, d: Deps, c: Connections) {
           await worker.start(lease, l.revision);
         } catch {
           c.frames.cancel(l.id);
+        } finally {
+          started();
         }
       });
       return { ...challenge, method: how.method };
     });
-  };
 
   app.get(base, { ...auth, schema: { response: { 200: PersonalWhatsAppStatus } } }, async (req) =>
     core.db.withTenant(tenant(req), async (tx) => {
@@ -235,7 +270,20 @@ export function registerPersonalRoutes(app: App, d: Deps, c: Connections) {
 
   app.post(
     `${base}/pair`,
-    { ...auth, schema: { body: PersonalPairRequest, response: { 200: PersonalPairChallenge } } },
+    {
+      // A fresh config and onRequest array for this route (WR-03), like `pair-code`'s.
+      config: {
+        authz: "user" as const,
+        rateLimit: {
+          max: PAIR_QR_LIMITS.perUser,
+          timeWindow: PAIR_QR_LIMITS.windowSeconds * 1000,
+          hook: "preHandler" as const,
+          keyGenerator: (r: FastifyRequest) => `whatsapp-pair-qr:${r.auth?.userId ?? r.ip}`,
+        },
+      },
+      onRequest: [core.identity.requireUser],
+      schema: { body: PersonalPairRequest, response: { 200: PersonalPairChallenge } },
+    },
     async (req) => {
       trustedOrigin(d, req);
       return pair(req, req.body.expectedRevision, { method: "qr" });

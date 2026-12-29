@@ -5,7 +5,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { TestClient } from "../../testing";
 import { addMember } from "../../testing-hr";
 import { opaque } from "./credentials";
-import { PAIR_CODE_LIMITS, pairLimitKeys, pairTargetKey } from "./personal-pair-limits";
+import { PAIR_CODE_LIMITS, PAIR_QR_LIMITS, pairLimitKeys, pairTargetKey } from "./personal-pair-limits";
 import { PairingFrames } from "./qr";
 import { messagingTest, seedBot } from "./testing";
 import { eventually } from "./testing-telegram";
@@ -502,6 +502,19 @@ describe("disconnect and access", () => {
     });
     // CR-02: the switch back on resumes the paused link (no worker needed until the next sync window).
     await eventually(async () => (await view(p.client))?.status === "connected");
+  });
+});
+
+describe("QR pairing limits (WR-03)", () => {
+  it("limits one member's QR pairings per 10 minutes, counted whatever the answer", async () => {
+    const p = await person();
+    await linkFor(p);
+    const other = await person();
+    for (let i = 0; i < PAIR_QR_LIMITS.perUser; i++)
+      expect((await call(p.client, "POST", `${me}/pair`, { expectedRevision: 999 })).status).toBe(409);
+    expect((await call(p.client, "POST", `${me}/pair`, { expectedRevision: 999 })).status).toBe(429);
+    // Another member is not affected.
+    expect((await call(other.client, "POST", `${me}/pair`, { expectedRevision: 999 })).status).toBe(404);
   });
 });
 

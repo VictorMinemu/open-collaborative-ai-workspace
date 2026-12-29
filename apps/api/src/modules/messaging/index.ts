@@ -81,6 +81,7 @@ export function createMessagingModule(
       if (!whatsapp) throw offline();
       await whatsapp.windows.ready(link, timeoutMs);
     },
+    reservePairing: (linkId) => (whatsapp ? whatsapp.windows.reservePairing(linkId) : () => {}),
   };
   return {
     name: "messaging",
