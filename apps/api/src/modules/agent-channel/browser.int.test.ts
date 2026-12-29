@@ -518,28 +518,18 @@ describe("a member's session loaded: every action needs the requester's approval
       opened.contextId,
       await seedSession(s.samId, bot.id, "panel.fake.test"),
     ]);
-    const r = await browser(
-      "act",
-      ev,
-      { action: "type", ref: "r3", text: "sam@example.test" },
-      { agentId: bot.id },
-    );
+    const r = await browser("act", ev, { action: "click", ref: "r4" }, { agentId: bot.id });
     expect(codeOf(r)).toBe("approval_required");
     const id = r.body?.error.details.approval.id as string;
     const v = await view(s.sam, id);
-    expect(v.view.title).toBe("Type into “Password” on panel.fake.test");
-    expect(v.view.browser).toMatchObject({ action: "type", value: "sam@example.test" });
+    expect(v.view.title).toBe("Click “Sign in” on panel.fake.test");
+    expect(v.view.browser).toMatchObject({ action: "click" });
     await decideApproval(s.sam, id, "approved");
-    // The page changed meanwhile (signed in): the field is gone.
+    // The page changed meanwhile (signed in): the button is gone.
     await control("/browser/signed-in", { contextId: opened.contextId });
     const rerun = await rerunOf(id);
     const actsBefore = s.sandboxd.stats().calls.contextAct ?? 0;
-    const gone = await browser(
-      "act",
-      rerun,
-      { action: "type", ref: "r3", text: "sam@example.test" },
-      { agentId: bot.id },
-    );
+    const gone = await browser("act", rerun, { action: "click", ref: "r4" }, { agentId: bot.id });
     expect(gone.status).toBe(409);
     expect(codeOf(gone)).toBe("element_gone");
     expect(s.sandboxd.stats().calls.contextAct ?? 0).toBe(actsBefore);

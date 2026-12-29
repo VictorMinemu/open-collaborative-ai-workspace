@@ -162,6 +162,7 @@ const AGENT_CODES: Record<string, { code: SandboxdErrorCode; status: number }> =
   exists: { code: "exists", status: 409 },
   limit_reached: { code: "limit_reached", status: 409 },
   element_gone: { code: "element_gone", status: 409 },
+  secret_field: { code: "secret_field", status: 409 },
   navigation_refused: { code: "navigation_refused", status: 422 },
   timeout: { code: "timeout", status: 504 },
   invalid_request: { code: "invalid_request", status: 400 },

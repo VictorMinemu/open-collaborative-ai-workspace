@@ -5670,6 +5670,7 @@ export const BROWSER_REFUSALS = [
   "signin_not_allowed",
   "signin_pending",
   "element_gone",
+  "secret_field",
   "navigation_refused",
   "screenshot_unavailable",
 ] as const;

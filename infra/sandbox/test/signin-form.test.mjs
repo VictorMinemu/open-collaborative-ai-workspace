@@ -250,6 +250,47 @@ describe("sign-in forms", { concurrency: 6 }, () => {
     await close(c);
   });
 
+  test("the bot never types a password or a code, whoever told it one", async () => {
+    const c = await open(`https://${APP}/fields`);
+    const { nodes } = await agent.ok("contextSnapshot", { contextId: c });
+    const boxes = nodes.filter((n) => n.role === "textbox");
+    const answers = {};
+    for (const n of boxes) {
+      const typed = await agent.call("contextAct", { contextId: c, action: "type", ref: n.ref, text: "x" });
+      const pressed = await agent.call("contextAct", { contextId: c, action: "press", ref: n.ref, key: "x" });
+      assert.equal(typed.error?.code, pressed.error?.code, n.name);
+      assert.equal(n.secret === true, typed.error?.code === "secret_field", n.name);
+      answers[n.name] = typed.error?.code ?? "typed";
+    }
+    const no = "secret_field";
+    assert.deepEqual(answers, {
+      Password: no,
+      Clave: no,
+      "Shown password": no,
+      "Verification code": no,
+      "Código de verificación": no,
+      PIN: no,
+      "Digit 1": no,
+      "Digit 2": no,
+      "Digit 3": no,
+      "Digit 4": no,
+      Email: "typed",
+      "Tracking code": "typed",
+      "Postal code": "typed",
+      "Promo code": "typed",
+      Notes: "typed",
+    });
+    // Nor one key at a time where the focus is, moving around aside.
+    const password = nodes.find((n) => n.name === "Password").ref;
+    await agent.ok("contextAct", { contextId: c, action: "click", ref: password });
+    assert.equal(
+      (await agent.call("contextAct", { contextId: c, action: "press", key: "x" })).error?.code,
+      "secret_field",
+    );
+    await agent.ok("contextAct", { contextId: c, action: "press", key: "Tab" });
+    await close(c);
+  });
+
   test("the bot can't find out a password or a number by putting its guesses on the page", async () => {
     const c = await open(`https://${ID}/login`);
     await fill(c, { username: "ana", password: PASSWORD });

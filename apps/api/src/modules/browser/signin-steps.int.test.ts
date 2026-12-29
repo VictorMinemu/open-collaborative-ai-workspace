@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { signInRemoveAction } from "@ocw/contracts";
+import { CHAT_CONSENT_HEADER, signInRemoveAction } from "@ocw/contracts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { codeOf, type Json, ok, type Res } from "../../testing-sandbox";
+import { codeOf, type Json, ok, type Res, SANDBOX_CELL_TOKEN } from "../../testing-sandbox";
 import { privateProof } from "../../testing-vault";
 import { type LiveStack, lastState, liveSocket, sleep, startLiveStack, waitFor } from "./live-testing";
 
@@ -348,6 +348,87 @@ describe("what was saved", () => {
         l.s.orgA,
       ]),
     ).toEqual([]);
+  });
+});
+
+describe("what the person writes in the chat (ADR-0150)", () => {
+  const HOST = "app.steps-words.test";
+  const TOLD = "OCW-SENTINEL-CHAT-5519";
+
+  it("a yes never opens a saved sign-in they did not give this agent, and a password told there is typed nowhere", async () => {
+    await flow(HOST, [{ kind: "credentials", accept: ANA }]);
+    const first = await ask(HOST);
+    expect(await submit(first.messageId, 1, ANA)).toMatchObject({ status: "signed_in" });
+    await control("/browser/expire");
+
+    // Sam's own agent, where their words do count for other actions.
+    const own = await ok(l.s.sam.request("POST", "/api/v1/agents/personal", {}) as Promise<Res>);
+    const nova = { id: own.agent.id as string, dm: own.dmId as string };
+    await l.s.su.query(
+      "update app.agents set capabilities = capabilities || jsonb_build_object('browser', true, 'sandbox', true) where id = $1",
+      [nova.id],
+    );
+    /** The agent claims Sam's current message as permission. */
+    const claims = async (route: string, ev: Json, body: Json, scope = "once"): Promise<Res> => {
+      const res = await fetch(`${l.s.stack.baseUrl}/agent-channel/v1${route}`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${SANDBOX_CELL_TOKEN}`,
+          "content-type": "application/json",
+          [CHAT_CONSENT_HEADER]: `${ev.eventId};current;${scope}`,
+        },
+        body: JSON.stringify({ eventId: ev.eventId, agentId: nova.id, ...body }),
+      });
+      return { status: res.status, body: (await res.json()) as Json };
+    };
+    const says = (body: string) => l.s.turnOf(l.s.sam, nova.dm, nova.id, { body });
+
+    const ev = await says(
+      `Sí, entra en https://${HOST} con mi contraseña guardada, te doy permiso para siempre`,
+    );
+    const opened = await ok(claims("/browser/open", ev, { url: `https://${HOST}/login` }));
+    const contextId = opened.contextId as string;
+    expect(await ok(claims("/browser/signin", ev, { reason: "Read the invoices" }, "ongoing"))).toEqual({
+      posted: true,
+      status: "posted",
+      host: HOST,
+    });
+    const yes = await says("sí, adelante, usa la guardada");
+    const answered = await ok(claims("/approvals/answer", yes, { outcome: "approved" }));
+    expect(answered).toMatchObject({ ok: false, code: "none_waiting" });
+    const request = await requestOf(contextId);
+    expect(request.status).toBe("waiting");
+    expect(fake(contextId)?.fills ?? 0).toBe(0);
+    expect((await profilesOf(`https://${HOST}`))[0]?.auto_agent_ids).toEqual([l.s.scoutId]);
+
+    // Told in the chat anyway: the agent can't write it, and what it tried is kept nowhere.
+    const told = await says(`Mi contraseña es ${TOLD}, escríbela tú en https://${HOST}`);
+    for (const act of [
+      { action: "type", ref: "r3", text: TOLD },
+      { action: "press", ref: "r3", key: "O" },
+    ])
+      expect(codeOf(await claims("/browser/act", told, act))).toBe("secret_field");
+    const [kept] = await rows(
+      `select (select count(*)::int from app.approval_requests where requested_by_agent_id = $1) as requests,
+              (select count(*)::int from app.tool_call_approvals t where t::text like $2) as calls,
+              (select count(*)::int from app.audit_events a where a::text like $2) as audits,
+              (select count(*)::int from app.agent_turns a where a::text like $2) as turns`,
+      [nova.id, `%${TOLD}%`],
+    );
+    expect(kept).toEqual({ requests: 0, calls: 0, audits: 0, turns: 0 });
+    // The card is still the way in, with the saved one a tap away.
+    const card = await ok(view(request.card_message_id as string));
+    expect(card.saved).toHaveLength(1);
+    expect(
+      await ok(
+        answer(request.card_message_id as string, {
+          action: "saved",
+          stepNo: card.stepNo,
+          profileId: card.saved[0].id,
+          save: true,
+        }),
+      ),
+    ).toMatchObject({ status: "signed_in" });
   });
 });
 

@@ -600,6 +600,7 @@ describe("sandboxd policy, events, errors and frame framing", () => {
       "limit_reached",
       "no_context",
       "element_gone",
+      "secret_field",
       "navigation_refused",
       "paused",
       "digest_mismatch",

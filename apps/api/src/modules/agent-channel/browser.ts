@@ -169,6 +169,7 @@ const BROWSER_MESSAGES: Partial<Record<ConfinedCallRefusal, string>> = {
   paused: "A person is in control of this browser",
   no_context: "There is no open page: open one first",
   element_gone: "That element is no longer on the page: take a new snapshot",
+  secret_field: "Only the person's sign-in card fills a password or a code",
   navigation_refused: "That page is outside what this browser may open",
   screenshot_unavailable: "Screenshots are not available for this bot",
   signin_not_allowed: "Sign-in is not available here",
@@ -200,6 +201,7 @@ function refusalOfSandboxd(code: SandboxdErrorCode): ConfinedCallRefusal {
     case "paused":
     case "no_context":
     case "element_gone":
+    case "secret_field":
     case "navigation_refused":
     case "killed":
     case "timeout":
@@ -228,6 +230,7 @@ const LooseNode = z.object({
   name: z.string().max(200),
   value: z.string().max(2000).nullable(),
   redacted: z.boolean(),
+  secret: z.literal(true).optional(),
   depth: z.number().int().min(0).max(256),
 });
 /** sandboxd's snapshot WITHOUT the contract's redaction refinement: the API decides a leaked value itself. */
@@ -1365,6 +1368,9 @@ export function registerBrowserRoutes(scope: App, core: Core, rootDeps: BrowserD
       pageHost = validHost(snap?.host) ?? pageHost;
       const node = snap?.nodes.find((n) => n.ref === body.ref);
       if (!node) await refuseEarly(core, b, ACT, "element_gone", actInput(pageHost));
+      // ADR-0152: before the decision, so that what the bot wanted to type is on no card and in no record.
+      if (node?.secret && (body.action === "type" || body.action === "press"))
+        await refuseEarly(core, b, ACT, "secret_field", { ...actInput(pageHost), key: null });
       element = node ? { role: node.role, name: node.name } : null;
     }
     const d = await decide(core, deps, b, ACT, async (tx, turn) => {

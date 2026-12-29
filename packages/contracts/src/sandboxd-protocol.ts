@@ -463,6 +463,8 @@ export const SandboxdErrorCode = z.enum([
   "limit_reached",
   "no_context",
   "element_gone",
+  /** The bot may not write in a field that asks for a password or a code (ADR-0152). */
+  "secret_field",
   "navigation_refused",
   /** A person holds the takeover lease: the bot's page ops wait (the brw agent's code; additive, 07.8-08). */
   "paused",
@@ -532,6 +534,8 @@ export const SnapshotNode = z
     name: z.string().max(200),
     value: z.string().max(2000).nullable(),
     redacted: z.boolean(),
+    /** Asks for a password or a code: only the person's sign-in card fills it (ADR-0152). */
+    secret: z.literal(true).optional(),
     depth: z.number().int().min(0).max(256),
   })
   .refine((n) => !n.redacted || n.value === REDACTED_VALUE, {

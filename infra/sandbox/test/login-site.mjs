@@ -247,6 +247,18 @@ const odd = document.createElementNS("http://www.w3.org/1999/xhtml", "x:iframe")
           ),
         );
       // A page of the provider's in it sends itself on to a file kept elsewhere.
+      if (route === "GET /fields") {
+        const field = (label, attrs) => `<label>${label} <input ${attrs}></label>`;
+        return html(
+          page(
+            "Fields",
+            `<h1>Fields</h1><form>${field("Password", 'type="password"')}${field("Clave", 'style="-webkit-text-security:disc"')}${field("Shown password", 'name="pwd"')}</form>
+<form>${field("Verification code", 'name="v"')}${field("Código de verificación", "")}${field("PIN", 'name="p"')}</form>
+<form>${[1, 2, 3, 4].map((i) => field(`Digit ${i}`, 'maxlength="1"')).join("")}</form>
+<form>${field("Email", 'type="email"')}${field("Tracking code", 'name="tracking_code"')}${field("Postal code", 'name="zip"')}${field("Promo code", "")}<label>Notes <textarea></textarea></label></form>`,
+          ),
+        );
+      }
       if (route === "GET /inside")
         return html(
           page(

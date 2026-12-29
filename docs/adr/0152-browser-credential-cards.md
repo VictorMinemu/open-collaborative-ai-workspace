@@ -51,6 +51,17 @@ When a bot's page needed an account, the person had to open the live view, type 
   or one where the person typed. If the page ends anywhere else, nothing is sealed and the card asks the person to look at
   it in the live view. A page with no form and no sign of being signed in is `unknown`, never a success.
 
+### Not through the chat
+
+- **The bot can't type a password or a code.** `ocw_browser_act` answers `secret_field` for `type`, and for `press` with
+  anything but a moving key, in a password field, a one-time code field or anything the page masks. The API refuses it
+  before the approval, so what the bot wanted to type is on no card and in no record, and the browser agent refuses it
+  again on the live page. It holds when the person wrote the password in the chat themselves: the bot is told to ask with
+  the card.
+- **Words in the chat (ADR-0150) never answer this card.** A sign-in is not an approval request, `ocw_browser_signin` takes
+  no permission from a message, and `ocw_approval_answer` does not see it. A saved sign-in goes to another bot only by a tap
+  on it.
+
 ### Saved sign-ins
 
 - With **Save it for next time** on (the default, visible on the card), an accepted username and password go to that

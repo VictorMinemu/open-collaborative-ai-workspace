@@ -169,6 +169,7 @@ export const BrowserRefusal = z.enum([
   "signin_not_allowed",
   "signin_pending",
   "element_gone",
+  "secret_field",
   "navigation_refused",
   "screenshot_unavailable",
 ]);
@@ -206,6 +207,7 @@ export const BROWSER_REFUSAL_STATUS: Readonly<Record<BrowserRefusal, 403 | 404 |
   signin_not_allowed: 403,
   signin_pending: 409,
   element_gone: 409,
+  secret_field: 409,
   navigation_refused: 403,
   screenshot_unavailable: 404,
 };

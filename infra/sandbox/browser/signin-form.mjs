@@ -247,6 +247,37 @@ export function installSignInWorld() {
     return best.length >= 4 ? best : [];
   };
 
+  /**
+   * A field only the person's card fills: a password, a one-time code or anything the page masks. Stricter than the
+   * step reader (a tracking code is not one), because the bot is refused here.
+   */
+  const SECRET_CODE =
+    /one.?time|\botp\b|\bmfa\b|\b2fa\b|\btotp\b|verification code|(security|access|auth(entication|enticator)?|login|sign.?in) code|\bpasscode\b|c[oó]digo (de )?(verificaci[oó]n|seguridad|acceso|un solo uso)/i;
+  const JUST_CODE =
+    /^((enter|introduce|escribe) )?((the|your|el|tu) )?(\d.?(digit|d[ií]gitos) )?(code|c[oó]digo|pin|token)( (de|of) \d (digits|d[ií]gitos))?\W*$/i;
+  const secret = (el) => {
+    if (!el?.isConnected || !/^(input|textarea)$/.test(el.localName)) return false;
+    if (el.type === "password" || /current-password|new-password|one-time-code/.test(autocomplete(el)))
+      return true;
+    const masked = styleOf(el).webkitTextSecurity;
+    if (masked && masked !== "none") return true;
+    if (el.localName === "input" && !TEXT_TYPES.has((el.getAttribute("type") ?? "").toLowerCase()))
+      return false;
+    const words = wordsOf(el)
+      .replace(/([a-z])([A-Z])/g, "$1 $2")
+      .replace(/[_-]+/g, " ");
+    if (NOT_CODE.test(words)) return false;
+    if (SECRET_CODE.test(words) || PASSWORD.test(words)) return true;
+    if (JUST_CODE.test(labelOf(el)) || JUST_CODE.test(el.getAttribute("name") ?? "")) return true;
+    return el.maxLength === 1 && splitCode(Array.from(groupOf(el).querySelectorAll("input"))).includes(el);
+  };
+  /** Whether a key now lands in such a field, or in a frame, whose fields are not seen from here. */
+  const secretFocus = () => {
+    let el = document.activeElement;
+    while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+    return el?.localName === "iframe" || secret(el);
+  };
+
   const groupOf = (el) => {
     if (el.form) return el.form;
     for (let n = el.parentElement; n; n = n.parentElement) {
@@ -761,7 +792,17 @@ export function installSignInWorld() {
     return el.getRootNode().activeElement === el;
   };
 
-  globalThis.__ocwSignIn = { read, fill, choose, target, press, focusLast, doc: () => doc };
+  globalThis.__ocwSignIn = {
+    secret,
+    secretFocus,
+    read,
+    fill,
+    choose,
+    target,
+    press,
+    focusLast,
+    doc: () => doc,
+  };
 }
 /* c8 ignore stop */
 

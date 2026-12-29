@@ -80,6 +80,8 @@ export const BROWSER_REFUSAL_SENTENCE: Record<BrowserRefusal, string> = {
   signin_not_allowed: SIGNIN_SENTENCES.notAllowed,
   signin_pending: "A sign-in card is already waiting for {requester}. Don't post another one; wait for them.",
   element_gone: "That element is gone. Take a new snapshot with ocw_browser_snapshot and use its refs.",
+  secret_field:
+    "That field asks for a password or a code, and I can't type those, not even one {requester} wrote in the chat. Call ocw_browser_signin: a card asks {requester} for it and fills it in.",
   navigation_refused: "The workspace refused to open that address.",
   screenshot_unavailable: "Screenshots aren't available to me. Use ocw_browser_snapshot to read the page.",
 };

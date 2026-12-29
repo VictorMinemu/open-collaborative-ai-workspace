@@ -760,7 +760,15 @@ export function createFakeSandboxd(opts = {}) {
       nodes: [
         { ref: "r1", role: "heading", name: "Sign in", value: null, redacted: false, depth: 0 },
         { ref: "r2", role: "textbox", name: "Email", value: "", redacted: false, depth: 1 },
-        { ref: "r3", role: "textbox", name: "Password", value: REDACTED, redacted: true, depth: 1 },
+        {
+          ref: "r3",
+          role: "textbox",
+          name: "Password",
+          value: REDACTED,
+          redacted: true,
+          secret: true,
+          depth: 1,
+        },
         { ref: "r4", role: "button", name: "Sign in", value: null, redacted: false, depth: 1 },
         { ref: "export-link", role: "link", name: "Export", value: null, redacted: false, depth: 1 },
         {

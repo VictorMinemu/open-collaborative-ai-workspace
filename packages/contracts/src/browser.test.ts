@@ -126,7 +126,8 @@ describe("browser limits and refusals (07.8-30, D-05…D-08, D-11)", () => {
     expect(BROWSER_REFUSAL_STATUS.element_gone).toBe(409);
     expect(BROWSER_REFUSAL_STATUS.too_large).toBe(413);
     expect(BROWSER_REFUSAL_STATUS.service_unavailable).toBe(503);
-    expect(BrowserRefusal.options).toHaveLength(28);
+    expect(BROWSER_REFUSAL_STATUS.secret_field).toBe(409);
+    expect(BrowserRefusal.options).toHaveLength(29);
   });
 
   it("the enums are exactly the agreed values", () => {

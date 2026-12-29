@@ -31,7 +31,7 @@ import { chromium } from "playwright-core";
 import { maskedScreenshot, startScreencast } from "./capture.mjs";
 import { allowPublicOutput, privateStep } from "./private-signin.mjs";
 import { backendIdFromRef, isSensitive, isSensitiveField, serializeSnapshot } from "./redact.mjs";
-import { createSignInDriver, knownFrom, scrubTyped } from "./signin-form.mjs";
+import { createSignInDriver, installSignInWorld, knownFrom, scrubTyped } from "./signin-form.mjs";
 import { domainMatch, filterStateForScope, hostInSite, parseStorageState } from "./site.mjs";
 import { createWorld, replaceWorldScript } from "./world.mjs";
 
@@ -138,7 +138,7 @@ async function backendIds(cdp, arrayObjectId) {
   return ids;
 }
 
-/** `{ facts: Map<backendId, facts>, marks: Set<backendId> }` of the main frame's current document. */
+/** `{ facts: Map<backendId, facts>, marks, secrets: Set<backendId> }` of the main frame's current document. */
 async function readFieldState(ctx) {
   const contextId = await worldContextId(ctx);
   const cdp = ctx.cdp;
@@ -150,6 +150,7 @@ async function readFieldState(ctx) {
       objectGroup: group,
     });
     const facts = new Map();
+    const secrets = new Set();
     if (fields.result?.objectId) {
       const ids = await backendIds(cdp, fields.result.objectId);
       const { result } = await cdp.send("Runtime.callFunctionOn", {
@@ -161,6 +162,15 @@ async function readFieldState(ctx) {
       ids.forEach((id, i) => {
         if (list[i]) facts.set(id, list[i]);
       });
+      await cdp.send("Runtime.evaluate", { contextId, expression: `(${installSignInWorld})()` });
+      const own = await cdp.send("Runtime.callFunctionOn", {
+        objectId: fields.result.objectId,
+        functionDeclaration: "function () { return Array.from(this, (el) => __ocwSignIn.secret(el)); }",
+        returnByValue: true,
+      });
+      ids.forEach((id, i) => {
+        if (own.result?.value?.[i]) secrets.add(id);
+      });
     }
     const marked = await cdp.send("Runtime.evaluate", {
       contextId,
@@ -168,7 +178,7 @@ async function readFieldState(ctx) {
       objectGroup: group,
     });
     const marks = new Set(marked.result?.objectId ? await backendIds(cdp, marked.result.objectId) : []);
-    return { facts, marks, contextId };
+    return { facts, marks, secrets, contextId };
   } finally {
     await cdp.send("Runtime.releaseObjectGroup", { objectGroup: group }).catch(() => {});
   }
@@ -598,16 +608,23 @@ async function redactedSnapshot(ctx) {
     return { ...state, ...(await ctx.cdp.send("Accessibility.getFullAXTree")) };
   });
   if (!read) return CLOSED_PAGE;
-  const { facts, marks, nodes } = read;
-  if (ctx.typed.size === 0) return serializeSnapshot(nodes, marks, facts);
+  const { facts, marks, secrets, nodes } = read;
+  // ADR-0152: which fields only the person's card fills, so that the platform refuses to type there.
+  const named = (snap) => ({
+    ...snap,
+    nodes: snap.nodes.map((n) => (secrets.has(backendIdFromRef(n.ref)) ? { ...n, secret: true } : n)),
+  });
+  if (ctx.typed.size === 0) return named(serializeSnapshot(nodes, marks, facts));
   // ADR-0152: a page that repeats a password or a code it was given never shows it to the bot. On the raw names and
   // values, before the serializer collapses, cuts or quotes them. A number field's value is a number here.
   const hidden = hiddenFrom(ctx);
   const scrubbed = (v) => (v?.value == null ? v : { ...v, value: scrubTyped(v.value, hidden) });
-  return serializeSnapshot(
-    nodes.map((n) => ({ ...n, name: scrubbed(n.name), value: scrubbed(n.value) })),
-    marks,
-    facts,
+  return named(
+    serializeSnapshot(
+      nodes.map((n) => ({ ...n, name: scrubbed(n.name), value: scrubbed(n.value) })),
+      marks,
+      facts,
+    ),
   );
 }
 
@@ -896,6 +913,31 @@ async function perform(ctx, action, backendNodeId, input, still) {
   } else fail("invalid_request", "unknown action");
 }
 
+/** Keys that write nothing. */
+const MOVES =
+  /^(Enter|Tab|Shift\+Tab|Escape|Backspace|Delete|Home|End|Page(Up|Down)|Arrow(Up|Down|Left|Right))$/;
+
+/**
+ * ADR-0152: passwords and one-time codes reach a page from the person's card or their own hands, never from the bot,
+ * whoever told it one.
+ */
+async function notSecret(ctx, action, backendNodeId, input) {
+  if (action !== "type" && (action !== "press" || MOVES.test(String(input.key ?? "")))) return;
+  const contextId = await worldContextId(ctx);
+  await ctx.cdp.send("Runtime.evaluate", { contextId, expression: `(${installSignInWorld})()` });
+  const secret =
+    backendNodeId !== null
+      ? await callOnElement(ctx, backendNodeId, "function () { return __ocwSignIn.secret(this); }")
+      : (
+          await ctx.cdp.send("Runtime.evaluate", {
+            contextId,
+            expression: "__ocwSignIn.secretFocus()",
+            returnByValue: true,
+          })
+        ).result?.value;
+  if (secret !== false) fail("secret_field", "a password or a code is the person's to give");
+}
+
 async function contextAct(input) {
   const ctx = getContext(input);
   return serialize(ctx, async () => {
@@ -920,6 +962,7 @@ async function contextAct(input) {
             fail("element_gone", "the page is moving; take a new snapshot");
         };
         still();
+        await notSecret(ctx, action, backendNodeId, input);
         await perform(ctx, action, backendNodeId, input, still);
         await settle(ctx);
       } finally {
