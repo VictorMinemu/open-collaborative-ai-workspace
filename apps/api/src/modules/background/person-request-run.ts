@@ -23,6 +23,7 @@ import {
 } from "@ocw/db";
 import { and, desc, eq, inArray, isNull, notExists } from "drizzle-orm";
 import type { AgentMention } from "../../lib/chat-agent-bridge";
+import { HttpError } from "../../lib/errors";
 import { type JobContext, type JobData, lastAttempt } from "../../lib/jobs";
 import type { PersonRequestPort } from "../../lib/person-requests";
 import { buildMentionEvents } from "../agent-channel";
@@ -299,7 +300,6 @@ async function lastText(tx: Tx, row: PersonRequestRow, eventId: string): Promise
   return message?.body ?? "";
 }
 
-/** A run turn ended (or was lost): its answer leaves, waits for its owner, or the request goes back to them. */
 /** Whether the person who asked could use this very account of this service themselves. */
 const shared = async (
   tx: Tx,
@@ -310,6 +310,7 @@ const shared = async (
   (await mcpServerUsable(tx, a.serverId, senderId)) &&
   (await accountInAudience(tx, { accountId: a.accountId, userId: senderId }));
 
+/** A run turn ended (or was lost): its answer leaves, waits for its owner, or the request goes back to them. */
 async function settle(
   tx: Tx,
   { core }: RunDeps,
@@ -324,7 +325,15 @@ async function settle(
   else if (await approvalPending(tx, id))
     await tellWaiting(tx, core, await move(tx, core, row, { phase: "approval" }));
   else if (outcome === "failed") await giveBack(tx, core, row, "failed");
-  else await agentAnswer(tx, core, row, await lastText(tx, row, eventId));
+  else
+    try {
+      await agentAnswer(tx, core, row, await lastText(tx, row, eventId));
+    } catch (err) {
+      // Its owner made another offer on the home desk meanwhile: this answer is not theirs any more, and nothing stays
+      // "working" with nobody at it.
+      if (!(err instanceof HttpError)) throw err;
+      await giveBack(tx, core, row, "needs_person");
+    }
 }
 
 /** The safety net of a run nobody reported: the cell died, or its report was lost. */
@@ -517,17 +526,20 @@ export function requestRuns(deps: RunDeps): Omit<PersonRequestPort, "call"> {
     },
     async mayReach(tx, p) {
       const [row] = await tx
-        .select({ senderId: R.senderId, privateSource: R.privateSource })
+        .select({ privateSource: R.privateSource, privateAccountId: R.privateAccountId })
         .from(R)
         .where(eq(R.id, p.requestId))
         .limit(1);
       if (!row) return false;
-      return !row.privateSource || (!!p.account && !(await shared(tx, p.account, row.senderId)));
+      return !row.privateSource || (!!p.accountId && p.accountId === row.privateAccountId);
     },
     async usesAccount(tx, p) {
       const [row] = await tx.select({ senderId: R.senderId }).from(R).where(eq(R.id, p.requestId)).limit(1);
       if (row && (await shared(tx, p, row.senderId))) return;
-      await tx.update(R).set({ privateSource: true }).where(eq(R.id, p.requestId));
+      await tx
+        .update(R)
+        .set({ privateSource: true, privateAccountId: p.accountId })
+        .where(and(eq(R.id, p.requestId), eq(R.privateSource, false)));
     },
     async runDone(p) {
       await core.db.withTenant({ organizationId: p.organizationId, userId: p.userId }, (tx) =>

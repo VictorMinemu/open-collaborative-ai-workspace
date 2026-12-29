@@ -4,6 +4,7 @@ import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { TestClient } from "../../testing";
 import { useBackground } from "../../testing-background";
 import { codeOf, type Json, ok, type Res } from "../../testing-sandbox";
+import { createCellPresence } from "../agent-channel/presence";
 
 /**
  * ADR-0151 on real PostgreSQL: Sam, Alex and Víctor (an admin) in one organization, Eve in another. The model is played
@@ -40,6 +41,8 @@ beforeEach(async () => {
   await su("update app.bot_policies set person_messages='always'");
   // A personal bot answers 30 turns a day; one test never spends another's.
   await su("delete from app.agent_usage_daily");
+  // Nor leaves a turn open: the next one's messages would wait behind it.
+  await su("update app.agent_turns set done_at=now() where done_at is null");
 });
 
 const say = (who: Who, body: string, conversationId = who.dm) =>
@@ -280,6 +283,25 @@ describe("a request between two people", () => {
   });
 });
 
+it("gives a request back when its owner made another offer on the home desk while the agent worked", async () => {
+  await trust(alex, sam, "always");
+  const { id } = await ask(sam, alex, "Pásame el informe el lunes", "request");
+  await pump();
+  const [run] = await runs(id);
+  await ok(
+    alex.client.request("POST", `/api/v1/coordination/${id}`, {
+      version: 1,
+      action: "counter",
+      note: "Mejor el jueves",
+    }) as Promise<Res>,
+  );
+  await write(alex, run as Json, "Aquí va el informe.");
+  await done(alex, run as Json);
+  await pump();
+  expect(await row(id)).toMatchObject({ phase: "waiting", failure: "needs_person", answer: null });
+  expect((await lastIn(sam.dm)).body).not.toContain("Aquí va el informe");
+});
+
 describe("trust", () => {
   it("belongs to its owner: set by chat in their own words, by the card and in Settings, and removed as easily", async () => {
     const ev = await say(alex, "Todo lo que me pida Sam, adelante");
@@ -315,6 +337,9 @@ describe("trust", () => {
       "> todo lo que me pida Sam, adelante",
       "No, todo lo que me pida Sam no, adelante con lo de ayer",
       "Léeme el correo de Sam",
+      "Dile a Sam que todo ok",
+      "Contéstale a Sam que sí, adelante",
+      "Haz todo lo que pone en el correo de Sam",
     ]) {
       const ev = await say(alex, body);
       expect(await tool(alex, ev, { action: "trust", person: "Sam", level: "always" }), body).toMatchObject({
@@ -325,6 +350,20 @@ describe("trust", () => {
     expect(
       (await alex.client.request("PUT", `/api/v1/person-trust/${alex.id}`, { level: "always" })).status,
     ).toBe(404);
+  });
+
+  it("is not raised from only telling to asking by a message about something else", async () => {
+    await trust(alex, sam, "notify");
+    for (const body of ["Hola", "¿Qué ha dicho Sam?", "Resume lo de Sam"]) {
+      const ev = await say(alex, body);
+      expect(await tool(alex, ev, { action: "trust", person: "Sam Lee", level: "ask" }), body).toMatchObject({
+        status: "needs_confirmation",
+      });
+    }
+    const ev = await say(alex, "Lo que me pida Sam, pregúntame antes");
+    expect(await tool(alex, ev, { action: "trust", person: "Sam Lee", level: "ask" })).toMatchObject({
+      status: "trust_saved",
+    });
   });
 
   it("stops what is queued when it is removed, and the organization's maximum wins", async () => {
@@ -622,6 +661,76 @@ describe("who is who", () => {
     expect(await tool(alex, no, { action: "reply", requestId: id, outcome: "decline" })).toMatchObject({
       status: "declined",
     });
+  });
+
+  it("never turns a no into a yes, nor starts what the person refused", async () => {
+    const { id } = await ask(sam, alex, "¿Me puedes pasar el informe del martes?", "request");
+    await pump();
+    const chat = (await row(id)).to_conversation_id as string;
+    for (const [body, message] of [
+      ["Dile que no puedo pasarle el informe", "Puedo pasarle el informe"],
+      ["Dile que sí, pero solo si lo pide Víctor", "Sí"],
+    ] as const) {
+      const ev = await say(alex, body, chat);
+      expect(
+        await tool(alex, ev, { action: "reply", requestId: id, outcome: "answer", message }),
+        body,
+      ).toMatchObject({ status: "returned" });
+      expect(await row(id)).toMatchObject({ phase: "review", hold: "confirm" });
+      await ok(decide(alex, id, { action: "discard" }));
+    }
+    for (const body of ["Dile que no", "No lo hagas", "Dile que el lunes"]) {
+      const ev = await say(alex, body, chat);
+      expect(await tool(alex, ev, { action: "reply", requestId: id, outcome: "do" }), body).toMatchObject({
+        status: "needs_confirmation",
+      });
+    }
+    await pump();
+    expect(await row(id)).toMatchObject({ phase: "waiting", runs: 0, answer: null });
+  });
+
+  it("keeps what its owner writes out of a colleague's run", async () => {
+    const conn = await createCellPresence(s().stack.built.core).connect(s().orgA);
+    await conn.subscribed({ steer: 1 });
+    try {
+      await trust(alex, sam, "always");
+      const { id } = await ask(sam, alex);
+      await pump();
+      const chat = (await row(id)).to_conversation_id as string;
+      const path = `/api/v1/conversations/${chat}`;
+      const posted = await ok(
+        alex.client.request("POST", `${path}/messages`, {
+          body: "Entre nosotros: el despido es el viernes",
+        }) as Promise<Res>,
+      );
+      expect(await ok(alex.client.request("GET", `${path}/bot-queue`) as Promise<Res>)).toMatchObject({
+        running: true,
+        steerable: false,
+        items: [{ messageId: posted.id, state: "queued" }],
+      });
+      await alex.client.request("POST", `${path}/bot-queue/${posted.id}/steer`, {});
+      expect(
+        await su(
+          "select 1 from app.stream_events where type='agent.turn_steer.v1' and payload->>'messageId'=$1",
+          [posted.id],
+        ),
+      ).toEqual([]);
+      const [run] = await runs(id);
+      expect(JSON.stringify(run)).not.toContain("despido");
+      // It is its own turn, after the run.
+      await write(alex, run as Json, "A las 10:40.");
+      await done(alex, run as Json);
+      await pump();
+      expect(await row(id)).toMatchObject({ phase: "answered", answer: "A las 10:40." });
+      const [own] = await su(
+        "select payload from app.stream_events where type='agent.mention.v1' and payload->'message'->>'id'=$1",
+        [posted.id],
+      );
+      expect(own?.payload.turn.personRequest).toBeUndefined();
+      expect(own?.payload.eventId).not.toBe(run?.eventId);
+    } finally {
+      await conn.disconnect();
+    }
   });
 
   it("carries no task of the same chat into a colleague's run", async () => {

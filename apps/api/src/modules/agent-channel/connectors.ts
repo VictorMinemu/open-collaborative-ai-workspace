@@ -209,21 +209,16 @@ const MESSAGES: Record<Refusal | Failure, string> = {
 };
 
 const REQUEST_CLOSED =
-  "This request already read something only the person you work for has, so services the asker also uses are closed for it. Answer with what you have.";
-/** ADR-0151: what a colleague's request may still read, once it used something only its owner has. */
+  "This request already read something only the person you work for has, so this service is closed for it. Answer with what you have.";
+/** ADR-0151: whether a colleague's request may read this account by itself. Every other turn may. */
 const requestMayReach = async (
   tx: Tx,
   core: Core,
   turn: Pick<AgentTurnRow, "originKind" | "originRef">,
-  serverId: string,
   accountId: string | null,
 ): Promise<boolean> =>
   turn.originKind !== "person_request" ||
-  (!!turn.originRef &&
-    !!(await core.personRequests?.mayReach(tx, {
-      requestId: turn.originRef,
-      account: { serverId, accountId },
-    })));
+  (!!turn.originRef && !!(await core.personRequests?.mayReach(tx, { requestId: turn.originRef, accountId })));
 
 type ServerRow = typeof mcpServers.$inferSelect;
 type ToolRow = typeof mcpServerTools.$inferSelect;
@@ -785,11 +780,16 @@ export function registerConnectorRoutes(
             now.tools.filter((t) => offeredOnTurn.has(t)),
             { connector: body.connector, query: body.query, tool: body.tool, offset: body.offset },
           );
-          const keys = now.keys.usable.slice(0, CONNECTOR_TOOL_LIMITS.keys).map((k) => ({
-            handle: k.handle,
-            name: k.name,
-            allowedHosts: k.allowedHosts,
-          }));
+          // ADR-0151: what this run says goes to a colleague, so it never learns its owner's keys or account labels.
+          const forColleague = turn.originKind === "person_request";
+          if (forColleague) for (const c of listing.connectors) delete c.accounts;
+          const keys = (forColleague ? [] : now.keys.usable)
+            .slice(0, CONNECTOR_TOOL_LIMITS.keys)
+            .map((k) => ({
+              handle: k.handle,
+              name: k.name,
+              allowedHosts: k.allowedHosts,
+            }));
           await finishToolCall(tx, core, {
             cell,
             callId: claim.callId,
@@ -945,7 +945,7 @@ export async function callConnector(
         )
           return refuse("policy_changed", flags);
         if (await turnAtCap(tx, turn.eventId, false)) return refuse("cap_reached", flags);
-        if (!(await requestMayReach(tx, core, turn, server.id, null))) {
+        if (!(await requestMayReach(tx, core, turn, null))) {
           await refuse("tainted", flags);
           return { refused: "tainted", message: REQUEST_CLOSED };
         }
@@ -1043,7 +1043,10 @@ export async function callConnector(
             accountChoice: { turn, server, tie, plan },
           };
         }
-        return { refused: pick.refused, details: { accounts: pick.accounts } };
+        return {
+          refused: pick.refused,
+          details: { accounts: turn.originKind === "person_request" ? [] : pick.accounts },
+        };
       }
       if ("none" in pick) {
         // Accounts exist but none may answer here: never another one instead.
@@ -1091,11 +1094,6 @@ export async function callConnector(
       const api = mapping?.prepared;
       if (api)
         flags = { ...flags, untrustedOutput: true, sideEffecting: flags.sideEffecting || !api.tool.readOnly };
-      // ADR-0151: a write shows its owner the exact text; a read in a service the asker also uses would not.
-      if (!flags.sideEffecting && !(await requestMayReach(tx, core, turn, server.id, chosen.accountId))) {
-        await refuse("tainted", flags);
-        return { refused: "tainted", message: REQUEST_CLOSED };
-      }
       // 07.5-11 (D-04, APPROVE-01): the approval decision on the logical tool and these arguments, before any token
       // or outbound call. With a rule, the caps first (a failed claim does not consume the grant).
       if (
@@ -1120,7 +1118,9 @@ export async function callConnector(
         api?.floor ||
         rule === "always" ||
         (rule === "when_tainted" && !direct) ||
-        (turn.originKind === "person_request" && flags.sideEffecting);
+        (turn.originKind === "person_request" && flags.sideEffecting) ||
+        // Once the run read an account only its owner has, they also see what goes to any other service.
+        !(await requestMayReach(tx, core, turn, chosen.accountId));
       const prepared = await toolApproval.prepareApprovalForCall(tx, {
         turn: { eventId: turn.eventId, agentId: turn.agentId },
         tool: logical,

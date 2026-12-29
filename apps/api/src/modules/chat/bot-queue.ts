@@ -21,7 +21,7 @@ import {
   type Tx,
   tenantOf,
 } from "@ocw/db";
-import { and, asc, desc, eq, gte, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import type { Core } from "../../core";
 import { cellSteerable } from "../../lib/cell-caps";
@@ -70,15 +70,20 @@ export async function lockBotQueue(tx: Tx, p: QueueKey) {
   return next - 1;
 }
 
-export async function runningTurnOf(tx: Tx, p: QueueKey) {
+/**
+ * The turn this chat is waiting for. `ownOnly` (steering) leaves out a run about a colleague's request (ADR-0151): what
+ * its owner writes would end in the answer that colleague gets.
+ */
+export async function runningTurnOf(tx: Tx, p: QueueKey, o: { ownOnly?: boolean } = {}) {
   const [turn] = await tx
-    .select({ eventId: agentTurns.eventId, userId: agentTurns.userId })
+    .select({ eventId: agentTurns.eventId, userId: agentTurns.userId, originKind: agentTurns.originKind })
     .from(agentTurns)
     .where(
       and(
         eq(agentTurns.conversationId, p.conversationId),
         eq(agentTurns.agentId, p.agentId),
         isNull(agentTurns.privateKind),
+        o.ownOnly ? ne(agentTurns.originKind, "person_request") : undefined,
         isNull(agentTurns.doneAt),
         isNull(agentTurns.stoppedAt),
         sql`${agentTurns.createdAt}>now()-make_interval(mins=>${TURN_RUNNING_MINUTES})`,
@@ -110,7 +115,7 @@ export async function botQueueView(tx: Tx, core: Core, p: QueueKey): Promise<Bot
     )
     .orderBy(desc(live), asc(queue.position), desc(queue.updatedAt));
   return {
-    steerable: await cellSteerable(core, p.organizationId),
+    steerable: turn?.originKind !== "person_request" && (await cellSteerable(core, p.organizationId)),
     running: !!turn,
     runningEventId: turn?.eventId ?? null,
     items: rows.map(({ messageId, state, position, hasContext, intoEventId, steerRequestedAt }) => ({

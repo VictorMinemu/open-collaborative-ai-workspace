@@ -832,7 +832,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
       const ns = await c.query("select to_regnamespace('pgboss') is not null as installed");
       if (!ns.rows[0].installed) return null;
       const { rows } = await c.query<{ name: string }>(
-        "select name from pgboss.queue where name not like '\\_\\_pgboss%' order by name",
+        `select name from pgboss.queue where name not like '\\_\\_pgboss%' order by name collate "C"`,
       );
       return rows.map((r) => r.name);
     } finally {

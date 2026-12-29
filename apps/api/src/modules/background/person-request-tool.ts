@@ -9,9 +9,11 @@ import {
   type PersonRequestPhase,
   resolveDraftRecipient,
   saysNo,
+  speaksOfAsking,
   type TeammateListItem,
   type TeammateToolInput,
   type TeammateToolResult,
+  tellsToDo,
   trustStatement,
 } from "@ocw/contracts";
 import {
@@ -272,7 +274,7 @@ export function teammateTool(deps: RunDeps) {
     }
     // Words that are not an order ("on Thursday at 9:30") may still be the answer: then it waits on the card for Send.
     const told = goAhead(own);
-    if (!told && (call.outcome === "do" || /[?¿]/u.test(ownWords(own))))
+    if (call.outcome === "do" ? !tellsToDo(own) : !told && /[?¿]/u.test(ownWords(own)))
       return needsWord(
         "The person has not said to go ahead in this message. Ask them, or point to the card.",
       );
@@ -292,7 +294,7 @@ export function teammateTool(deps: RunDeps) {
     const answer = (call.message ?? "").trim();
     if (hasChatSecret(answer))
       return refused("secret", "The answer looks like it holds a password or key. It was not sent.");
-    if (!told || !fromOwnWords(answer, own)) {
+    if (!told || !fromOwnWords(answer, own, { whole: true })) {
       await holdForReview(tx, core, row, answer, "confirm");
       return {
         status: "returned",
@@ -318,13 +320,15 @@ export function teammateTool(deps: RunDeps) {
     if (call.level === "always" && maximum !== "always")
       return refused("org_limit", "The organization does not allow working without asking.");
     const before = effectiveTrust(await storedTrust(tx, person.userId), "always");
-    // Working without asking needs the person's own plain statement about this person. Less than that needs their message
-    // to be about them, except that taking trust away in a chat nobody else wrote in is immediate, whatever the words.
+    // Working without asking needs the person's own plain statement about this person. Any other change needs a message
+    // about them that speaks of asking or telling, except that taking trust away in a chat nobody else wrote in is
+    // immediate, whatever the words.
     const narrows = call.level === "notify" || before === "always";
     const said =
       call.level === "always"
         ? !!own && trustStatement(own, person.displayName, await othersThan(tx, person))
-        : (!!own && narrows && !turn.tainted) || (await isAbout(tx, turn, own, person));
+        : !!own &&
+          ((narrows && !turn.tainted) || (speaksOfAsking(own) && (await isAbout(tx, turn, own, person))));
     if (!said)
       return needsWord(
         call.level === "always"

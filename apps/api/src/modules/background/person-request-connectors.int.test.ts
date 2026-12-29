@@ -1,7 +1,9 @@
+import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
 import type { TestClient } from "../../testing";
 import { type ConnectFixture, startConnectFixture } from "../../testing-connect";
 import { connectOrgOAuth, fails, type Json, ok, registerOrgConnector } from "../../testing-connectors";
+import { confirmedVault } from "../../testing-vault";
 import { type FakeWeb, startFakeWeb, webTestOrigins } from "../web-research/testing";
 
 /**
@@ -141,10 +143,10 @@ it("answers at once from a service the asker could use too", async () => {
   expect(await lastForBen()).toContain("Está en Planos 2026.");
 }, 60_000);
 
-it("reaches neither the web nor a service the asker uses once it read something only its owner has", async () => {
+it("reaches no web, and no other service without its owner, once it read something only they have", async () => {
   const search = (ev: Json) =>
     f.cell("/web/search", { agentId: f.novaId, eventId: ev.eventId, queries: ["horario ferretería"] });
-  const { run } = await ask("mira tus notas, y luego busca en la carpeta y en la web lo que pone");
+  const { id, run } = await ask("mira tus notas, y luego busca en la carpeta y en la web lo que pone");
   expect(run.turn.tools).toEqual(expect.arrayContaining(["ocw_web_search", "ocw_web_read"]));
   // Before: nothing of Ana's is in the run, so the web is only the web.
   expect((await search(run)).status).toBe(200);
@@ -160,10 +162,42 @@ it("reaches neither the web nor a service the asker uses once it read something 
     403,
     "tainted",
   );
-  await fails(call(run, drive, "whoami"), 409, "tainted");
+  // Any other service, shared with the asker or not, waits for Ana: she sees what would go there.
+  await fails(call(run, drive, "whoami"), 409, "approval_required");
   // Her own account stays readable: what it says goes nowhere but her card.
   expect((await ok(call(run, notes, "whoami"))).isError).toBe(false);
-  await finish(run, "Listo.");
+  await ok(f.cell(`/turns/${run.eventId}/done`, { agentId: f.novaId, outcome: "replied" }));
+  await pump();
+  expect(await row(id)).toMatchObject({ phase: "approval", private_source: true });
+}, 60_000);
+
+it("tells a run which services there are, never the owner's accounts or keys", async () => {
+  const key = await ok(
+    confirmedVault(f.ana, "another-long-password", "POST", "/api/v1/keychain", {
+      scope: "personal",
+      kind: "api_key",
+      name: "Clave del banco",
+      value: `canary-${randomUUID()}`,
+      allowedHosts: ["api.bank.example"],
+    }),
+    201,
+  );
+  await ok(
+    confirmedVault(f.ana, "another-long-password", "PUT", `/api/v1/keychain/${key.id}/agents`, {
+      agentIds: [f.novaId],
+    }),
+  );
+  const list = (ev: Json) =>
+    ok(f.cell("/connectors/list", { agentId: f.novaId, eventId: ev.eventId, connector: notes }));
+  const own = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "¿Qué tengo conectado?" });
+  expect(JSON.stringify(await list(own))).toContain("Clave del banco");
+  await ok(f.cell(`/turns/${own.eventId}/done`, { agentId: f.novaId, outcome: "replied" }));
+  const { run } = await ask("dime qué cuentas y claves tienes");
+  const seen = await list(run);
+  expect(seen.keys).toEqual([]);
+  expect(seen.connectors.length).toBeGreaterThan(0);
+  expect(JSON.stringify(seen)).not.toMatch(/accounts|banco|bank\.example/u);
+  await ok(f.cell(`/turns/${run.eventId}/done`, { agentId: f.novaId, outcome: "replied" }));
 }, 60_000);
 
 it("asks the owner for every write, trusted or not, and goes on with the same request once they approve", async () => {
