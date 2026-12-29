@@ -270,10 +270,10 @@ function expectOwnKeyRefused(r: { body: string; call: { status: number; body: un
 /** The G3 sheet for Holded, from the bot's Tools settings (Details on the Holded source). */
 async function openHoldedSheet(page: Page): Promise<Locator> {
   const settings = await openTeamBotSheet(page, BOT);
-  const source = settings
-    .getByTestId("tool-source")
-    .filter({ has: page.getByText("Holded", { exact: true }) });
-  await source.getByTestId("tool-source-details").click();
+  // The source by its name attribute: since 676090a01 its visible name shares a span with the sr-only "MCP server", so
+  // no element's text is exactly "Holded". Bounded, so a missing source fails here instead of at the test timeout.
+  const source = settings.locator('[data-testid="tool-source"][data-source="Holded"]');
+  await source.getByTestId("tool-source-details").click(WAIT);
   const sheet = page.locator(SHEET);
   await expect(sheet).toBeVisible();
   await expect(sheet.getByTestId("setup-account")).toBeVisible(WAIT);
@@ -292,11 +292,14 @@ async function setupOf(s: Seed): Promise<{
   return res.json();
 }
 
-/** Finanzas's stored fixed account (superuser read of `app.connector_bot_connections`). */
+/**
+ * Finanzas's stored fixed account: a superuser read of its `app.connector_accounts` row with custody `bot` (07.40:
+ * migration 20261222190000 dropped `app.connector_bot_connections` and moved a bot's fixed account there).
+ */
 async function botRows(agentId: string) {
   return (
     await asSuperuser<{ status: string; secret_id: string | null }>(
-      "select status, secret_id from app.connector_bot_connections where agent_id = $1",
+      "select status, secret_id from app.connector_accounts where custody = 'bot' and agent_id = $1",
       [agentId],
     )
   ).rows;
@@ -562,10 +565,10 @@ test("Sam's Disconnect returns Finanzas to each person's account; deleting Holde
     const deleted = await seeded.sam.delete(`/api/v1/mcp-servers/${seeded.holded.id}?clearConnections=true`);
     expect(deleted.ok(), `delete Holded: ${deleted.status()}`).toBe(true);
     const rows = await asSuperuser<{ n: number }>(
-      "select count(*)::int as n from app.connector_bot_connections where agent_id = $1",
+      "select count(*)::int as n from app.connector_accounts where custody = 'bot' and agent_id = $1",
       [seeded.finanzasId],
     );
-    expect(rows.rows[0]?.n, "no connector_bot_connections row for Finanzas").toBe(0);
+    expect(rows.rows[0]?.n, "no bot account row for Finanzas").toBe(0);
     const secrets = await asSuperuser<{ n: number }>(
       "select count(*)::int as n from app.secrets where id = $1",
       [secretId],
