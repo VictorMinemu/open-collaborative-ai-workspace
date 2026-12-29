@@ -22,6 +22,7 @@ import { ApprovalConsent } from "./chat-consent";
 import { Id, IsoDateTime, PrincipalKind } from "./common";
 import { ConnectCardView } from "./connect";
 import { ProfileSectionKey, ProfileSections } from "./memory";
+import { PersonRequestCardView, PersonTrustCardView } from "./person-requests";
 import { WorkProjectCardView, WorkProjectUpdateCardView } from "./project-tools";
 import { QuestionView } from "./questions";
 import { SkillDraftCardView, SkillPackId } from "./skill-store";
@@ -89,6 +90,10 @@ export const AgentCardKind = z.enum([
   // Phase 07.45 (D-25): the platform-owned skill suggestion card (`ocw_skill_find`): at most three catalog skills or
   // packs the asker may install or put aside; agents never post it.
   "skill_suggestion",
+  // ADR-0151: a colleague's request to the card's owner, decided there; agents never post it.
+  "person_request",
+  // ADR-0151: the receipt of a trust level the person set by chat, with its Undo.
+  "person_trust",
 ]);
 export type AgentCardKind = z.infer<typeof AgentCardKind>;
 
@@ -613,6 +618,10 @@ const CardShape = z.object({
    * registry), never by an agent; absent on every other card.
    */
   skillSuggestion: AgentCardSkillSuggestion.nullable().optional(),
+  /** ADR-0151: the `person_request` card's view for its recipient, composed by the API; null for anyone else. */
+  personRequest: PersonRequestCardView.nullable().optional(),
+  /** ADR-0151: the `person_trust` receipt's view for its owner, composed by the API; null for anyone else. */
+  personTrust: PersonTrustCardView.nullable().optional(),
   /**
    * Phase 07.6 (R1, P-12): the pill's word instead of the generic status label, and up to three notices. Honoured by the
    * API only for platform-owned cards (set through `updatePlatformCard`); absent on older cards, which render as before.
@@ -662,6 +671,9 @@ export const PLATFORM_OWNED_CARD_KINDS = [
   "connect",
   // 07.45 (D-25): the skill suggestion card.
   "skill_suggestion",
+  // ADR-0151: a colleague's request.
+  "person_request",
+  "person_trust",
 ] as const satisfies readonly AgentCardKind[];
 
 export const AgentCardInput = CardShape.pick({

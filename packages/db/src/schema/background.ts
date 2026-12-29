@@ -891,6 +891,7 @@ export const coordinationCases = appSchema.table(
     }),
     check("different_participants", sql`sender_id <> recipient_id`),
     unique("coordination_once").on(t.organizationId, t.senderId, t.requestId),
+    unique("coordination_cases_org_id_uq").on(t.organizationId, t.id),
     ...(
       [
         ["sender", t.senderId],

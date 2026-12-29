@@ -163,13 +163,22 @@ describe("agent chat emoji (07.23 D-04, UI-SPEC § 6, R10)", () => {
       chat_open: "sparkles",
       // 07.26 D-52: the import chat.
       import: "inbox",
+      // ADR-0151: the standing chat about one colleague.
+      person: "people",
     });
     for (const key of Object.values(ORIGIN_DEFAULT_EMOJI))
       expect(AgentChatEmojiKey.safeParse(key).success).toBe(true);
   });
 
   it("agent chat origin kind accepts import (07.26 D-52), whose default emoji is inbox", () => {
-    expect(AgentChatOriginKind.options).toEqual(["human", "dm", "chat_open", "automation", "import"]);
+    expect(AgentChatOriginKind.options).toEqual([
+      "human",
+      "dm",
+      "chat_open",
+      "automation",
+      "import",
+      "person",
+    ]);
     expect(AgentChatOriginKind.parse("import")).toBe("import");
     expect(ORIGIN_DEFAULT_EMOJI.import).toBe("inbox");
     expect(agentChatEmojiGlyph("inbox")).toBe("📥");
@@ -457,6 +466,8 @@ describe("additive fields on existing contracts (07.23 R1, R7, R8, R11, R15)", (
       // 07.26 D-37: the onboarding interview's turns ("Interview") and the import turn ("Import").
       "onboarding",
       "import",
+      // ADR-0151: a colleague's request, and its answer.
+      "person_request",
     ]);
     expect(MessageOrigin.parse({ kind: "onboarding", refId: A }).kind).toBe("onboarding");
     expect(MessageOrigin.parse({ kind: "import", refId: A }).kind).toBe("import");

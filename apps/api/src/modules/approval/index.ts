@@ -10,11 +10,15 @@ export { adaptiveObservation, predictAdaptive } from "./adaptive-observations";
 export { type AdaptiveSeries, adaptiveClock, adaptiveSeries, emptyEvidence } from "./adaptive-series";
 export {
   accountNamed,
+  approvalMeant,
   type ConsentProof,
   consentScope,
   consentUsed,
   corrects,
   destinationsAllowed,
+  type Exchange,
+  exchangeOf,
+  outsideOf,
   personNamed,
   proveConsent,
   registerChatConsent,

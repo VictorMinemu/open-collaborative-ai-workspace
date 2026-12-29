@@ -579,12 +579,15 @@ describe("per-turn policy (D-07, SC4)", () => {
    * 07.24-31 (D-18, D-19): the three reminder tools, after the notice tool, on every turn a personal agent runs for its
    * owner while its `dateTime` capability is effective. Turn-scoped: never in the cell-wide view nor in `currentTurnTools`.
    */
+  const TEAMMATE = "ocw_teammate";
   const PRIVATE_WORK = [
     "ocw_automation_manage",
     "ocw_work_status",
     "ocw_work_zone_read",
     "ocw_work_zone_control",
     "ocw_approval_answer",
+    // ADR-0151: messages to and from colleagues, on every private turn its owner writes.
+    TEAMMATE,
   ];
   const REMINDERS = ["ocw_reminder_create", "ocw_reminder_list", "ocw_reminder_cancel"];
   /**
@@ -797,9 +800,12 @@ describe("per-turn policy (D-07, SC4)", () => {
           ...turn,
         });
         if (!decision.deliver) throw new Error(decision.reason);
+        // ADR-0151: a chat with a colleague's words is always tainted and its owner still answers there; the route then
+        // takes only the owner's own words. Nobody but the owner's own message ever brings the tool.
+        const kept = "taintedAtStart" in turn ? [TEAMMATE] : [];
         for (const name of PRIVATE_WORK) {
-          expect(decision.turn.tools).not.toContain(name);
-          expect(decision.turn.toolFlags[name]).toBeUndefined();
+          expect(decision.turn.tools.includes(name)).toBe(kept.includes(name));
+          expect(name in decision.turn.toolFlags).toBe(kept.includes(name));
         }
       }
     });

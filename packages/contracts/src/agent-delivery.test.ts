@@ -50,6 +50,12 @@ it("preserves the model's actual message, distinguishing a notice from a request
       { body: "Ask Sam to check the quote." },
     ),
   ).toMatchObject({ kind: "request", clarify: false, recipient: "Sam Lee" });
+  expect(
+    review(
+      { body: "Pregunta para Nacho: ¿A qué hora llega el material?" },
+      { body: "Pregúntale a Nacho a qué hora llega el material" },
+    ),
+  ).toMatchObject({ kind: "question", clarify: false, recipient: "Nacho" });
   expect(review({ body: "Petición para Nacho: ¿Puedes comprar material?" })?.clarify).toBe(true);
   expect(review({}, { body: "No avises a Nacho todavía" })?.clarify).toBe(true);
   expect(review({}, { body: "Solo si viene Nacho" })?.clarify).toBe(true);

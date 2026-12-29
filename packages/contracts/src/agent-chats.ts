@@ -104,6 +104,7 @@ export const ORIGIN_DEFAULT_EMOJI = {
   notice: "bell",
   chat_open: "sparkles",
   import: "inbox",
+  person: "people",
 } as const satisfies Record<string, AgentChatEmojiKey>;
 
 // ---------------------------------------------------------------- chats (R3, D-04, D-05)
@@ -128,6 +129,8 @@ export const AgentChatOriginKind = z.enum([
   "automation",
   // 07.26 (D-52): an assistant import's chat (ref = the import id); the chat is created tainted.
   "import",
+  // ADR-0151: the standing chat with this agent about one colleague (ref = their user id); created tainted.
+  "person",
 ]);
 export type AgentChatOriginKind = z.infer<typeof AgentChatOriginKind>;
 

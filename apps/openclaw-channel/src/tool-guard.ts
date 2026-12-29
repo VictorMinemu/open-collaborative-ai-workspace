@@ -71,6 +71,7 @@ import {
   TASK_FINISH_TOOL,
   TASK_START_TOOL,
   TASK_TOOL_NAMES,
+  TEAMMATE_TOOL,
   WATCH_REPORT_TOOL,
   WORK_SESSION_DOWNLOAD_TOOL,
   WORK_SESSION_PROMPT_TOOL,
@@ -333,6 +334,9 @@ const SELF_VALIDATED_TOOLS: ReadonlySet<string> = new Set([
   // `/tool-calls` (it would count twice).
   ...REMINDER_TOOL_NAMES,
   ...PERSONAL_WORK_TOOL_NAMES,
+  // ADR-0151: `/teammate` re-decides the turn, the tool on it, the agent's owner, the people and what the person said,
+  // claims the call and audits it; never `/tool-calls`.
+  TEAMMATE_TOOL,
   // 07.17.1.1.2 (PD-08): `/tasks/start|continue|finish` re-decide the turn, the tool on it, the task, the requester,
   // the policy and the budgets, claim the call (not counted) and audit it; never `/tool-calls`.
   ...TASK_TOOL_NAMES,
@@ -376,6 +380,9 @@ const WORK_SESSION_FLAGS: Record<WorkSessionToolName, TurnToolFlags> = {
  * anyway when its rules say so (D-08). Every `ALWAYS_SIDE_EFFECTING` tool keeps its local block.
  */
 const ROUTE_DECIDES_TAINT: ReadonlySet<string> = new Set([
+  // ADR-0151: after a colleague's text the route acts only on the person's own stored message, or on the one request the
+  // turn is about.
+  TEAMMATE_TOOL,
   // ADR-0129: after outside content the route answers every change, the stop included, with a proposal that says so.
   WORK_ZONE_CONTROL_TOOL,
   // ADR-0150: the route refuses an answer after outside content and says to use the card.
@@ -491,6 +498,8 @@ const FILE_SEND_TOOL_FLAGS: Readonly<Record<string, TurnToolFlags>> = {
 const REMINDER_FLAGS: Readonly<Record<string, TurnToolFlags>> = {
   [AUTOMATION_MANAGE_TOOL]: { untrustedOutput: false, sideEffecting: true },
   [WORK_STATUS_TOOL]: { untrustedOutput: false, sideEffecting: false },
+  // Contracts `TEAMMATE_FLAGS`: a list taints the turn when it returns (teammate-tool.ts).
+  [TEAMMATE_TOOL]: { untrustedOutput: false, sideEffecting: true },
   [WORK_ZONE_SESSIONS_TOOL]: { untrustedOutput: false, sideEffecting: false },
   [WORK_ZONE_CONTROL_TOOL]: { untrustedOutput: false, sideEffecting: true },
   // Contracts `APPROVAL_ANSWER_FLAGS` (ADR-0150).
@@ -1007,7 +1016,9 @@ export function createToolGuard(
       tool === CONTEXT_READ_TOOL_NAME ||
       tool === SKILL_TOOL_NAME ||
       tool === SKILL_DRAFT_TOOL_NAME ||
-      tool === API_DRAFT_TOOL_NAME;
+      tool === API_DRAFT_TOOL_NAME ||
+      // ADR-0151: a run that spent its calls can still give its one answer; the API allows only that.
+      (tool === TEAMMATE_TOOL && !!t.turn.personRequest);
     // Search and research tools have their own per-turn, per-page and per-task budgets.
     const counted =
       !confined &&

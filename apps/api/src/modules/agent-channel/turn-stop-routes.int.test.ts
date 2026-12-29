@@ -496,6 +496,8 @@ const STOPPED_TURN_FIXTURES: Record<string, StoppedTurnFixture> = {
   // 07.24-14: a stopped turn leaves its owner no note.
   "POST /notices": { body: (t) => ({ ...turn(t), text: "The report is ready." }), expected: UNKNOWN },
   "POST /watch-reports": { body: (t) => ({ ...turn(t), items: [], unavailable: [] }), expected: UNKNOWN },
+  // ADR-0151: a stopped turn writes to no colleague, answers no request and changes no trust.
+  "POST /teammate": { body: (t) => ({ ...turn(t), call: { action: "list" } }), expected: UNKNOWN },
   // ADR-0150: a "yes" read by a stopped turn decides no card.
   "POST /approvals/answer": { body: (t) => ({ ...turn(t), outcome: "approved" }), expected: UNKNOWN },
   // 07.24-31: a stopped turn sets, lists and cancels no reminder.

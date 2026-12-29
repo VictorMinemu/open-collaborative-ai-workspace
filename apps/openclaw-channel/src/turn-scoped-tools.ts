@@ -159,6 +159,8 @@ export const WORK_ZONE_SESSIONS_TOOL = "ocw_work_zone_read";
 export const WORK_ZONE_CONTROL_TOOL = "ocw_work_zone_control";
 /** ADR-0150: the person's message answers a card that was already waiting. */
 export const APPROVAL_ANSWER_TOOL = "ocw_approval_answer";
+/** ADR-0151: messages between people through their agents. Same value as contracts `BUILTIN_TOOLS.teammate`. */
+export const TEAMMATE_TOOL = "ocw_teammate";
 export const PERSONAL_WORK_TOOL_NAMES = [
   AUTOMATION_MANAGE_TOOL,
   WORK_STATUS_TOOL,
@@ -250,6 +252,7 @@ export function withTurnScopedTools(tools: readonly string[] | undefined): strin
     ...MINI_APP_TOOL_NAMES,
     ...REMINDER_TOOL_NAMES,
     ...PERSONAL_WORK_TOOL_NAMES,
+    TEAMMATE_TOOL,
     ...TASK_TOOL_NAMES,
     "ocw_local_folder",
     ...BACKGROUND_TOOLS,

@@ -36,6 +36,7 @@ import { registerSkillDraftTool } from "./skill-draft-tool.js";
 import { registerSkillFindTool } from "./skill-find-tool.js";
 import { registerSkillTool } from "./skill-tool.js";
 import { registerTaskTools } from "./task-tools.js";
+import { registerTeammateTool } from "./teammate-tool.js";
 import { sharedToolGuardClient, type ToolGuard, toolGuard } from "./tool-guard.js";
 import { registerWatchReportTool } from "./watch-report-tool.js";
 import { registerWebTools } from "./web-tools.js";
@@ -122,6 +123,7 @@ export function registerFull(
   // 07.24 (D-19): personal bots set, list and cancel their owner's reminders and scheduled tasks. The API decides.
   registerReminderTools(api, { guard, client });
   registerWorkspaceTools(api, { guard, client });
+  registerTeammateTool(api, { guard, client }); // ADR-0151
   registerTaskTools(api, { guard, client });
   registerBackgroundTools(api, { guard, client });
   registerHrTools(api, { guard, client });

@@ -95,7 +95,9 @@ export interface AgentMention {
     | "automation_item"
     | "task"
     | "onboarding"
-    | "import";
+    | "import"
+    /** ADR-0151: the recipient's agent works on a colleague's request. Set only by the request's own delivery. */
+    | "person_request";
   /**
    * Phase 07.7 (D-01, D-07; ADR-0027): the chain this delivery belongs to, built by agent-channel's consult code from the
    * chain ledger, never from message text. Absent = a turn outside any chain (depth 0). Chat never sets it.
@@ -449,6 +451,10 @@ export const CARD_VIEW_FIELDS = {
   connect: "connect",
   // Phase 07.45 (D-25): the skill suggestion card, each item's live state composed for its reader.
   skill_suggestion: "skillSuggestion",
+  // ADR-0151: a colleague's request, viewed only by the person it was sent to.
+  person_request: "personRequest",
+  // ADR-0151: the receipt of a trust level set by chat, viewed only by the person who set it.
+  person_trust: "personTrust",
 } as const;
 export type CardViewKind = keyof typeof CARD_VIEW_FIELDS;
 export type CardViewField = (typeof CARD_VIEW_FIELDS)[CardViewKind];

@@ -19,6 +19,8 @@ import type { BackgroundDeps } from "./access";
 import { authorizeAgentDelivery, confirmedDraft } from "./agent-delivery";
 import { advanceProcesses } from "./company-engine";
 import { notifyCoordination, view } from "./coordination-events";
+import { queueSync } from "./person-request-run";
+import { kindOf, relay } from "./person-requests";
 import { consumeRoutingDraft } from "./routing";
 
 async function participants(tx: Tx, other: string) {
@@ -81,7 +83,9 @@ export function registerCoordination(app: App, deps: BackgroundDeps) {
       if (agent) await authorizeAgentDelivery(tx, req, deps, agent);
       await participants(tx, input.recipientId);
       const body = "agentId" in input ? await confirmedDraft(tx, input) : input;
-      const { recipientId, subject, kind, requestId, dueAt } = body;
+      const { recipientId, subject, requestId, dueAt } = body;
+      // ADR-0151: what plainly asks for something is never stored, or shown, as "no action needed".
+      const kind = kindOf(body.kind, subject);
       const [inserted] = await tx
         .insert(cases)
         .values({
@@ -98,6 +102,13 @@ export function registerCoordination(app: App, deps: BackgroundDeps) {
         .returning();
       if (inserted) {
         await consumeRoutingDraft(tx, body, req, deps);
+        // ADR-0151: the recipient's agent gets it too. Without one, the home desk works as before.
+        await relay(
+          tx,
+          core,
+          inserted,
+          agent ? { agentId: agent.agentId, conversationId: agent.conversationId, eventId: null } : null,
+        );
         return notifyCoordination(core, tx, inserted, kind, agent?.agentId);
       }
       const [prior] = await tx
@@ -182,6 +193,7 @@ export function registerCoordination(app: App, deps: BackgroundDeps) {
           .returning();
         if (!updated) throw conflict("Review the latest update.");
         if (action === "verify") await advanceProcesses(tx, deps, updated);
+        await queueSync(tx, deps, updated.id);
         return notifyCoordination(core, tx, updated, action);
       });
     },

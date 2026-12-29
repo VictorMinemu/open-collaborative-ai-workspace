@@ -181,31 +181,35 @@ export async function buildMentionEvents(
   // ADR-0157: a watch's runs share one chat, so neither does a check read what earlier ones found.
   const fanOutRun =
     mention.trigger === "automation" && (mention.conversationOpen != null || mention.watchRun === true);
-  const historyRows = fanOutRun
-    ? []
-    : (
-        await tx
-          .select()
-          .from(messages)
-          // Deleted text never reaches a model (Pitfall 8): tombstones are not history.
-          .where(and(threadFilter, ne(messages.id, mention.messageId), isNull(messages.deletedAt)))
-          .orderBy(
-            isPrivateBotChat(conv.kind)
-              ? desc(
-                  // The displayed order is (stream sequence, delivery position). An answer comes
-                  // before all dispatches anchored to it, including any number of silent turns.
-                  sql`coalesce(
+  // ADR-0151: a run about a colleague's request reads that request and nothing else of its owner's chat; the latest
+  // exchanges between the two people travel in its own block.
+  const requestRun = mention.origin?.kind === "person_request";
+  const historyRows =
+    fanOutRun || requestRun
+      ? []
+      : (
+          await tx
+            .select()
+            .from(messages)
+            // Deleted text never reaches a model (Pitfall 8): tombstones are not history.
+            .where(and(threadFilter, ne(messages.id, mention.messageId), isNull(messages.deletedAt)))
+            .orderBy(
+              isPrivateBotChat(conv.kind)
+                ? desc(
+                    // The displayed order is (stream sequence, delivery position). An answer comes
+                    // before all dispatches anchored to it, including any number of silent turns.
+                    sql`coalesce(
                     (select array[${botChatQueue.shownAfterSeq}, ${botChatQueue.position}]
                        from ${botChatQueue}
                        where ${botChatQueue.messageId}=${messages.id} and ${botChatQueue.shownAfterSeq} is not null),
                     array[${messages.seq}, 0]
                   )`,
-                )
-              : desc(messages.createdAt),
-            desc(messages.seq),
-          )
-          .limit(HISTORY_LIMIT)
-      ).reverse();
+                  )
+                : desc(messages.createdAt),
+              desc(messages.seq),
+            )
+            .limit(HISTORY_LIMIT)
+        ).reverse();
 
   const users = await memberDirectory(tx);
   const agentIdsNeeded = [
@@ -338,7 +342,11 @@ export async function buildMentionEvents(
   const taintedAtStart =
     mention.taintedAtStart === true ||
     historyRows.some(
-      (m) => m.originKind === "workspace_mcp" || (m.authorKind === "user" && m.clientKind === "agent"),
+      (m) =>
+        m.originKind === "workspace_mcp" ||
+        // ADR-0151: a colleague's request or answer is their words, in whoever's chat it lands.
+        m.originKind === "person_request" ||
+        (m.authorKind === "user" && m.clientKind === "agent"),
     ) ||
     agentChatTainted ||
     // Destination trust outlives the receipt, edits and the history window. A channel has independent roots.
@@ -374,6 +382,7 @@ export async function buildMentionEvents(
     workSessionWake ||
     automationItem ||
     taskTurn ||
+    requestRun ||
     mention.trigger === "onboarding" ||
     mention.trigger === "import";
 
@@ -513,6 +522,16 @@ export async function buildMentionEvents(
             importId: mention.origin.ref,
           })
         : null;
+    // ADR-0151: the request, from the module that owns it. Not its live run any more = nothing is delivered.
+    const personRequest =
+      requestRun && mention.origin?.ref
+        ? ((await deps.core.personRequests?.block(tx, {
+            requestId: mention.origin.ref,
+            eventId,
+            agentId: a.id,
+          })) ?? null)
+        : null;
+    if (requestRun && !personRequest) continue;
     // Phase 07.26 / 07.27 (D-21, D-22): the listed system skills, then the bot's effective store skills (a personal
     // agent's are its owner's) that every reader of this conversation may read; `turnPolicy` keeps the listing only on a
     // turn that also offers `ocw_skill_read`. Internal skills (`onboarding`) are never listed. Every delivery path
@@ -578,7 +597,8 @@ export async function buildMentionEvents(
         briefOnly: !!caseBrief,
         taintedAtStart: botTainted,
         unattended,
-        ownerRun: mention.trigger === "automation" && mention.ownerRun === true,
+        // ADR-0151: a request its owner accepted keeps their connected services; every write still asks them.
+        ownerRun: (mention.trigger === "automation" && mention.ownerRun === true) || requestRun,
         localFolder,
         chain: chain
           ? {
@@ -599,6 +619,7 @@ export async function buildMentionEvents(
         origin: { kind: originKind, ref: originRef },
         onboarding,
         importReview,
+        personRequest,
         skills: listing.skills,
         moreInstalled: listing.moreInstalled,
         invoked: used
@@ -612,14 +633,15 @@ export async function buildMentionEvents(
       },
       {
         audience,
-        memory: deps.memory
-          ? { service: deps.memory, audience: () => conversationAudience(tx, { conversationId: conv.id }) }
-          : null,
+        memory:
+          deps.memory && !requestRun
+            ? { service: deps.memory, audience: () => conversationAudience(tx, { conversationId: conv.id }) }
+            : null,
       },
     );
     // Not delivered (daily limit reached, or the bot is gone): no cell event, so no model call.
     if (!decision.deliver) {
-      if (decision.reason === "limit_reached" && mention.trigger === "task") {
+      if (decision.reason === "limit_reached" && (mention.trigger === "task" || requestRun)) {
         await taskLimitReached(tx, deps, mention, conv, a.id, decision.limit);
       } else if (decision.reason === "limit_reached") {
         await limitReached(tx, deps, mention, conv, a.id, decision.notice, decision.limit);

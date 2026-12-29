@@ -15,6 +15,7 @@ describe("Settings › Account entries (07.3 module gating, 07.4 withdrawal: #19
       "appearance",
       "security",
       "notifications",
+      "people",
       "digest",
       "ai-chat",
       "work-zone",
@@ -30,6 +31,7 @@ describe("Settings › Account entries (07.3 module gating, 07.4 withdrawal: #19
       "appearance",
       "security",
       "notifications",
+      "people",
       "ai-chat",
       "work-zone",
       "dictation-language",
@@ -44,6 +46,7 @@ describe("Settings › Account entries (07.3 module gating, 07.4 withdrawal: #19
       "appearance",
       "security",
       "notifications",
+      "people",
       "ai-chat",
       "work-zone",
       "dictation-language",
@@ -57,8 +60,8 @@ describe("Settings › Account entries (07.3 module gating, 07.4 withdrawal: #19
     );
   });
 
-  it("Digest sits after Notifications and leaves with automations (Bots off, 07.6-16)", () => {
-    expect(ids([], nothingToKeep).slice(3, 5)).toEqual(["notifications", "digest"]);
+  it("Digest sits after Requests from people and leaves with automations (Bots off, 07.6-16)", () => {
+    expect(ids([], nothingToKeep).slice(3, 6)).toEqual(["notifications", "people", "digest"]);
     expect(ids(["automation.create"], nothingToKeep)).not.toContain("digest");
   });
 
@@ -73,6 +76,7 @@ describe("Settings › Account entries (07.3 module gating, 07.4 withdrawal: #19
       "appearance",
       "security",
       "notifications",
+      "people",
       "work-zone",
       "dictation-language",
       "keychain",
@@ -87,6 +91,7 @@ describe("Settings › Account entries (07.3 module gating, 07.4 withdrawal: #19
       "appearance",
       "security",
       "notifications",
+      "people",
       "digest",
       "ai-chat",
       "dictation-language",
@@ -112,6 +117,7 @@ describe("Settings › Account entries (07.3 module gating, 07.4 withdrawal: #19
       "appearance",
       "security",
       "notifications",
+      "people",
       "digest",
       "ai-chat",
       "work-zone",
