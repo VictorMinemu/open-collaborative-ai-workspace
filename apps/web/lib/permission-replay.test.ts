@@ -1,8 +1,8 @@
 import { EventTypes } from "@ocw/contracts";
 import type { TopicFrame } from "@ocw/realtime-client";
 import { QueryClient, type QueryKey, QueryObserver } from "@tanstack/react-query";
-import { expect, it, vi } from "vitest";
-import { onPermissionFrame, permissionKeys, resyncPermissions } from "./permissions";
+import { afterEach, expect, it, vi } from "vitest";
+import { onPermissionFrame, permissionKeys, permissionsQuery, resyncPermissions } from "./permissions";
 import { queryKeys } from "./queries";
 
 const userId = "10000000-0000-4000-8000-000000000001";
@@ -13,6 +13,21 @@ const event = (type: string, member = userId, seq = 1): TopicFrame => ({
   topic: `org:${org}`,
   seq,
   data: { userId: member },
+});
+
+afterEach(() => vi.unstubAllGlobals());
+
+it("a permission this build does not know leaves the others in place", async () => {
+  const body = { role: "admin", permissions: ["work_session.read", "later.permission"] };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json(body)),
+  );
+  const qc = new QueryClient();
+  await expect(qc.fetchQuery(permissionsQuery)).resolves.toMatchObject({
+    permissions: ["work_session.read"],
+  });
+  qc.clear();
 });
 
 it("scans approval summaries only once per permission frame, even with many readers", () => {

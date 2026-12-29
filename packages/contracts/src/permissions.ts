@@ -609,6 +609,17 @@ export const MyPermissions = z.object({
 });
 export type MyPermissions = z.infer<typeof MyPermissions>;
 
+/**
+ * The same answer as a client reads it. An installed desktop app keeps the vocabulary it was built with, so a
+ * permission added by a newer server is dropped: that app has no screen for it, and refusing the whole answer would
+ * hide every screen it does have. The API keeps answering with the strict `MyPermissions`.
+ */
+export const MyPermissionsReply = MyPermissions.extend({
+  permissions: z
+    .array(z.string())
+    .transform((names) => names.filter((name): name is Permission => Permission.safeParse(name).success)),
+});
+
 /** One short user-facing sentence per permission ("What can each role do?"). */
 export const PERMISSION_DESCRIPTIONS: Record<Permission, string> = {
   "org.read": "See the organization and its settings",
