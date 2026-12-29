@@ -1047,7 +1047,7 @@ describe("turn attachments (07.15 D-02, D-04, D-05, PD-03, PD-04)", () => {
     ]);
   });
 
-  it("the six fixed notes, each at most 200 characters", () => {
+  it("the seven fixed notes, each at most 200 characters", () => {
     expect(TURN_ATTACHMENT_NOTES).toEqual({
       modelNoImages: "This bot's model can't see images.",
       cannotReadImport: "Can't be read as text; copy it into the sandbox with ocw_sandbox_import.",
@@ -1057,6 +1057,8 @@ describe("turn attachments (07.15 D-02, D-04, D-05, PD-03, PD-04)", () => {
       tooLarge: "Too large to read.",
       // 07.15 IN-01: a turn with no slot left for ocw_attachment_read.
       readNotOffered: "Can't be read on this turn: it already has the most tools a turn can offer.",
+      // ADR-0164: the one note of a file the bot CAN read.
+      recording: "A recording: ocw_attachment_read gives its automatic transcript.",
     });
     for (const note of Object.values(TURN_ATTACHMENT_NOTES)) {
       expect(note.length).toBeLessThanOrEqual(200);

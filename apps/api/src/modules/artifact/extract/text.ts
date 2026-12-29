@@ -71,6 +71,10 @@ export const TEXT_EXTENSIONS: ReadonlySet<string> = new Set([
   "graphql",
   "proto",
   "tf",
+  // Subtitles (ADR-0164): what a person exports from a video site instead of the video.
+  "srt",
+  "vtt",
+  "sbv",
 ]);
 
 const INLINE = new Set<string>(INLINE_IMAGE_TYPES);
@@ -108,6 +112,17 @@ export function attachmentKindOf(
     if (isTextual(row.declaredType) || TEXT_EXTENSIONS.has(extensionOf(row.filename))) return "text";
   }
   return "other";
+}
+
+/**
+ * An audio or video file (ADR-0164): what the sniffer says, or what was declared when it knew nothing. Its kind stays
+ * `other` everywhere; only the bot read turns it into text, and only while the transcriber is on.
+ */
+export function isRecording(row: Pick<AttachmentRow, "filename" | "declaredType" | "contentType">): boolean {
+  if (attachmentKindOf(row) !== "other") return false;
+  const sniffed = row.contentType === null ? OCTET : baseType(row.contentType);
+  const type = sniffed === OCTET ? baseType(row.declaredType) : sniffed;
+  return type.startsWith("audio/") || type.startsWith("video/") || type === "application/ogg";
 }
 
 /** How much of the start of a file the NUL rule and the UTF-16 pattern look at. */

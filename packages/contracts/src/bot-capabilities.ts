@@ -527,6 +527,8 @@ export const TURN_ATTACHMENT_NOTES = {
     "Can't be read as text, and this bot's sandbox is shared more widely than this conversation, so it can't be copied there.",
   tooLarge: "Too large to read.",
   readNotOffered: "Can't be read on this turn: it already has the most tools a turn can offer.",
+  // ADR-0164: the one note of a file the bot can read.
+  recording: "A recording: ocw_attachment_read gives its automatic transcript.",
 } as const;
 export type TurnAttachmentNote = (typeof TURN_ATTACHMENT_NOTES)[keyof typeof TURN_ATTACHMENT_NOTES];
 
@@ -545,7 +547,7 @@ export const TurnAttachment = z.object({
   size: z.number().int().nonnegative(),
   kind: TurnAttachmentKind,
   access: TurnAttachmentAccess,
-  /** One of `TURN_ATTACHMENT_NOTES` when the bot cannot read the file as listed (D-04). */
+  /** One of `TURN_ATTACHMENT_NOTES`: why the bot cannot read the file as listed (D-04), or that it is a recording. */
   note: z.string().max(200).optional(),
 });
 export type TurnAttachment = z.infer<typeof TurnAttachment>;

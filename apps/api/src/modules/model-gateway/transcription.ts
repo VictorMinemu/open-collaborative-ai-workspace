@@ -3,6 +3,7 @@ import type { DictationEngine } from "@ocw/contracts";
 import { APICallError, NoTranscriptGeneratedError, type TranscriptionModel, transcribe } from "ai";
 import type { Env } from "../../config/env";
 import type { SecretReference } from "../../lib/secret-store";
+import { longFetch } from "./long-fetch";
 
 /**
  * 07.13.1.1.5 (D-01, D-05, ADR-0052): the only place a transcription model is built, like every model here (P-04),
@@ -111,6 +112,8 @@ export interface TranscriptionOutcome {
   language: string | null;
   /** The audio's length as the engine measured it, when it reports one. */
   durationSeconds: number | null;
+  /** The engine's timed passages, when it reports them (`verbose_json`). */
+  segments: { start: number; text: string }[];
 }
 
 /** The engine's OpenAI-compatible base URL; null = the self-hosted engine is not configured. */
@@ -165,6 +168,29 @@ export function selfHostedTranscription(
   };
 }
 
+/** What the `transcribe` profile's engine runs (infra/transcribe/fetch_model.py pins the file). */
+const RECORDING_MODEL = "cohere-transcribe-2.0-nano";
+
+/**
+ * ADR-0164: the operator's own engine for recordings (`transcribe` profile), or null while it is off. Not a dictation
+ * engine: nobody chooses it in Settings and it never costs anything.
+ */
+export function recordingTranscription(env: Pick<Env, "OCW_TRANSCRIBE_URL">): ResolvedTranscription | null {
+  if (!env.OCW_TRANSCRIBE_URL) return null;
+  return {
+    engine: "self_hosted",
+    modelId: RECORDING_MODEL,
+    metered: false,
+    model: buildTranscriptionModel({
+      engine: "self_hosted",
+      modelId: RECORDING_MODEL,
+      apiKey: SELF_HOSTED_PLACEHOLDER_KEY,
+      baseURL: `${trimSlash(env.OCW_TRANSCRIBE_URL)}/v1`,
+      fetch: longFetch,
+    }),
+  };
+}
+
 const REFUSED_STATUSES = new Set([400, 401, 403, 404, 415, 422]);
 
 /** Status → class (PURE): 413 = the clip is too long for the engine, a client error = refused, the rest = down. */
@@ -212,6 +238,7 @@ export async function runTranscription(
       text: result.text,
       language: result.language ?? null,
       durationSeconds: typeof result.durationInSeconds === "number" ? result.durationInSeconds : null,
+      segments: result.segments.map((s) => ({ start: s.startSecond, text: s.text })),
     };
   } catch (err) {
     const { code, status } = classifyTranscriptionFailure(err);

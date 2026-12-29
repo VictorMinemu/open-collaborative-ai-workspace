@@ -77,6 +77,7 @@ export {
   attachmentKindOf,
   cutChars,
   decodeText,
+  isRecording,
   labelName,
   TEXT_EXTENSIONS,
   untrustedFileBlock,
