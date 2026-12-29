@@ -1,9 +1,17 @@
-import { type APIRequestContext, type Browser, expect, type Page, test } from "@playwright/test";
+import {
+  type APIRequestContext,
+  type Browser,
+  type BrowserContext,
+  expect,
+  type Locator,
+  type Page,
+  test,
+} from "@playwright/test";
 import { expectNoSeriousA11y } from "../support/a11y";
-import { BASE_URL, openAs, SAM } from "../support/actors";
-import { freshPersonalAgent, samApi } from "../support/agent-section";
+import { type Actor, BASE_URL, expectChannelLanding, openAs, SAM } from "../support/actors";
+import { freshPersonalAgent, reviewScreen, samApi, screenChecks } from "../support/agent-section";
 import { captureReview } from "../support/layout";
-import { skipInterview } from "../support/skills";
+import { resetTour, tourState } from "../support/tour";
 
 /**
  * Phase 35 (D-08, D-11, D-12; POS-01, POS-07, POS-08; UI-SPEC § 4, § 5): the guided tour started from the user menu.
@@ -21,21 +29,20 @@ const IN_DRAWER = `[data-mobile-nav] [data-tour-slot] ${COACHMARK}`;
 
 /**
  * Sam with a personal agent whose interview has ended, and a known stored tour state to move away from. The tour only
- * matters after the interview (35-CONTEXT D-16..D-18): the interview's end is reached here through the owner's skip
- * route until the shared seed helper exists; once the server refuses an owner skip, swap `skipInterview` for it.
+ * matters after the interview (35-CONTEXT D-16..D-18). The owner cannot skip it (D-16), so the agent comes from
+ * `freshPersonalAgent`, which ends the interview in the ephemeral database by default (35-16's `endInterview`).
  */
-async function samWithAgent(): Promise<{ api: APIRequestContext }> {
+async function samWithAgent(): Promise<{ api: APIRequestContext; samId: string }> {
   const { sam: api, samId } = await samApi();
-  const agent = await freshPersonalAgent(SAM, samId);
-  await skipInterview(api, agent.id);
+  await freshPersonalAgent(SAM, samId);
   const res = await api.put("/api/v1/me/tour", { data: { state: "done" } });
   expect(res.ok(), "reset the stored tour state").toBe(true);
-  return { api };
+  return { api, samId };
 }
 
+/** The caller's stored tour outcome (`GET /me`, read through the shared `tourState`). */
 async function storedTour(api: APIRequestContext): Promise<string | null> {
-  const me = (await (await api.get("/api/v1/me")).json()) as { tour?: { state: string } | null };
-  return me.tour?.state ?? null;
+  return (await tourState(api))?.state ?? null;
 }
 
 /** Whether the focused element sits inside the coachmark. */
@@ -139,8 +146,8 @@ async function phoneFirstStep(browser: Browser, project: string): Promise<void> 
 
 /** Opens the user menu (the top bar's on a phone, the rail's from 768 px) and taps "Take the tour". */
 async function takeTheTour(page: Page): Promise<void> {
-  await page.getByTestId("user-menu").filter({ visible: true }).first().click();
-  await page.getByTestId("user-menu-tour").click();
+  await page.getByTestId("user-menu").filter({ visible: true }).first().click({ timeout: 15_000 });
+  await page.getByTestId("user-menu-tour").click({ timeout: 15_000 });
 }
 
 /** Phone: Search (a page step) closes the drawer, Back reopens it, Done on the last step stores done. */
@@ -343,4 +350,107 @@ test("a re-run from Settings starts on /agent at step 1, and browser Back ends i
 }, info) => {
   test.setTimeout(120_000);
   await reRunFromSettings(browser, info.project.name);
+});
+
+// ---------------------------------------------------------------- 35-14: the tour review
+
+/** `openAs` with extra context options (a browser language, reduced motion), signed in through the same form. */
+async function openWith(
+  browser: Browser,
+  user: Actor,
+  project: string,
+  extra: { locale?: string; reducedMotion?: "reduce" } = {},
+): Promise<{ context: BrowserContext; page: Page }> {
+  const mobile = project === "mobile";
+  const context = await browser.newContext({
+    viewport: mobile ? { width: 390, height: 844 } : { width: 1440, height: 900 },
+    ...(mobile ? { isMobile: true, hasTouch: true, deviceScaleFactor: 2 } : {}),
+    ...(extra.locale ? { locale: extra.locale } : {}),
+    ...(extra.reducedMotion ? { reducedMotion: extra.reducedMotion } : {}),
+  });
+  const page = await context.newPage();
+  await page.goto(`${BASE_URL}/login?next=/chat`);
+  await page.getByLabel("Email").fill(user.email);
+  await page.getByLabel("Password", { exact: true }).fill(user.password);
+  await page
+    .getByTestId("login-form")
+    .getByRole("button", { name: /sign in|log in/i })
+    .click();
+  await expectChannelLanding(page);
+  return { context, page };
+}
+
+/** `/agent` with the shell's user menu showing (the rail's from 768 px, the top bar's below). */
+async function openAgentHome(page: Page): Promise<void> {
+  await page.goto(`${BASE_URL}/agent`);
+  await expect(page).not.toHaveURL(/\/welcome(?:[?#]|$)/);
+  await expect(page.getByTestId("user-menu").filter({ visible: true }).first()).toBeVisible();
+}
+
+/** Starts the tour from the user menu on `/agent` and answers the coachmark (inside the drawer on a phone). */
+async function startOnAgent(page: Page, project: string): Promise<Locator> {
+  await openAgentHome(page);
+  await takeTheTour(page);
+  const card = page.locator(project === "mobile" ? IN_DRAWER : COACHMARK);
+  await expect(card).toHaveAttribute("data-step", "alter");
+  return page.locator(COACHMARK);
+}
+
+test.describe("review", () => {
+  test("the user menu and the first step pass review in the phone drawer and as the desktop popover", async ({
+    browser,
+  }, info) => {
+    test.setTimeout(240_000);
+    const project = info.project.name;
+    const mobile = project === "mobile";
+    const { api, samId } = await samWithAgent();
+    await resetTour(samId);
+    try {
+      // ---- The user menu open with "Ver tutorial" (a Spanish browser), at 360 on a phone and 1440 on desktop
+      const es = await openWith(browser, SAM, project, { locale: "es-ES" });
+      try {
+        const { page } = es;
+        if (mobile) await page.setViewportSize({ width: 360, height: 780 });
+        await openAgentHome(page);
+        await page.getByTestId("user-menu").filter({ visible: true }).first().click();
+        await expect(page.getByTestId("user-menu-tour")).toHaveText("Ver tutorial");
+        await expectNoSeriousA11y(page, '[role="menu"]');
+        await expect.soft(page.getByRole("menuitem").filter({ hasText: "Ver tutorial" })).toHaveCount(1);
+        await captureReview(page, `0035-tour-menu-${mobile ? "360" : "1440"}`);
+        await page.keyboard.press("Escape");
+        await expect(page.getByTestId("user-menu-tour")).toHaveCount(0);
+      } finally {
+        await es.context.close();
+      }
+
+      // ---- Step 1, Your Alter: in the drawer on a phone, the popover beside the rail entry on desktop
+      const sam = await openAs(browser, SAM, project);
+      try {
+        const { page } = sam;
+        const card = await startOnAgent(page, project);
+        await expect(card).toHaveAttribute("data-form", mobile ? "card" : "popover");
+        await expect(card.getByTestId("tour-next")).toBeFocused();
+        await expectSpotlightAround(page, "nav-agent");
+        await reviewScreen(page, "0035-tour-alter", { root: "body", touch: COACHMARK });
+        if (mobile) {
+          await page.setViewportSize({ width: 360, height: 780 });
+          await expect(page.locator(IN_DRAWER)).toHaveAttribute("data-step", "alter");
+          await expectSpotlightAround(page, "nav-agent");
+          for (const theme of ["light", "dark"] as const) {
+            await page.emulateMedia({ colorScheme: theme });
+            await screenChecks(page, `0035-tour-alter-360 (${theme})`, { root: "body", touch: COACHMARK });
+          }
+          await captureReview(page, "0035-tour-alter-360");
+        }
+        // The review never stored anything: the tour is still running and the state still empty.
+        expect(await storedTour(api)).toBeNull();
+        await page.keyboard.press("Escape");
+        await expect.poll(() => storedTour(api)).toBe("skipped");
+      } finally {
+        await sam.context.close();
+      }
+    } finally {
+      await api.dispose();
+    }
+  });
 });
