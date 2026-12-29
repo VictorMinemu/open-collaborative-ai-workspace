@@ -130,6 +130,7 @@ async function scoutOpens(host: string, tag: string): Promise<string> {
 test("tracer: Sam revokes a saved sign-in from Settings › Keychain; Scout's next page there is not signed in", async ({
   browser,
 }, info) => {
+  test.setTimeout(120_000); // many steps, each checked in light and dark
   const project = info.project.name;
   await freshScout();
   await clearSessions(samApi);

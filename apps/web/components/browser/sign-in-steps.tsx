@@ -196,7 +196,9 @@ function Unread({
       <p className="text-[13.5px] leading-5">
         {note === "elsewhere"
           ? NOTES.elsewhere
-          : "This page needs you there, for example for a security check. Open it, finish the sign-in and hand it back."}
+          : note === "rejected"
+            ? "The site didn’t accept it. Open the page to see what it says, finish the sign-in and hand it back."
+            : "This page needs you there, for example for a security check. Open it, finish the sign-in and hand it back."}
       </p>
       <div className="flex">{openPage(false)}</div>
     </section>
@@ -261,7 +263,13 @@ function Fields({
   };
 
   return (
-    <form ref={form} onSubmit={submit} className="grid min-w-0 gap-3" data-testid="signin-form">
+    <form
+      ref={form}
+      onSubmit={submit}
+      autoComplete="off"
+      className="grid min-w-0 gap-3"
+      data-testid="signin-form"
+    >
       {view.saved.length > 0 ? (
         <fieldset disabled={disabled} className="grid min-w-0 gap-1.5">
           <legend className="mb-1.5 text-muted-foreground text-xs">Saved for this address</legend>
@@ -271,7 +279,7 @@ function Fields({
               type="button"
               variant="outline"
               data-testid="signin-saved"
-              onClick={() => void answer({ action: "saved", stepNo: view.stepNo, profileId: s.id })}
+              onClick={() => void answer({ action: "saved", stepNo: view.stepNo, profileId: s.id, save })}
               className={`min-w-0 justify-start ${TARGET}`}
             >
               <KeyRound aria-hidden />
@@ -347,6 +355,8 @@ function StepField({
   const password = field.kind === "password";
   const code = field.kind === "code";
   const digits = code && DIGITS.test(`${field.label} ${hint ?? ""}`);
+  // Never `current-password` or `username`: the browser would offer the workspace's own account to somebody else's site.
+  const autoComplete = code ? "one-time-code" : password ? "new-password" : "off";
   return (
     <div className="grid min-w-0 gap-1.5">
       <Label htmlFor={id} className="min-w-0 break-words">
@@ -363,15 +373,7 @@ function StepField({
           required={field.kind !== "text"}
           readOnly={readOnly}
           aria-invalid={invalid || undefined}
-          autoComplete={
-            code
-              ? "one-time-code"
-              : password
-                ? "current-password"
-                : field.kind === "username"
-                  ? "username"
-                  : "off"
-          }
+          autoComplete={autoComplete}
           inputMode={digits ? "numeric" : field.kind === "username" ? "email" : "text"}
           autoCapitalize="none"
           autoCorrect="off"

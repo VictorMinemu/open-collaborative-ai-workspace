@@ -278,7 +278,7 @@ export async function completeSignIn(
       stateAt,
     });
     // A page of another chat still holds what the site gave before: its next save would put it over this one. The bot's
-    // next open there loads the new session. One that somebody controls right now is left to them.
+    // next open there loads the new session. One they control right now ends too: it would save the old state as well.
     const others = await tx
       .select({ id: browserContexts.id })
       .from(browserContexts)
@@ -287,7 +287,6 @@ export async function completeSignIn(
           eq(browserContexts.sessionId, session.sessionId),
           ne(browserContexts.id, contextId),
           isNull(browserContexts.closedAt),
-          isNull(browserContexts.controllerUserId),
         ),
       );
     for (const other of others) {

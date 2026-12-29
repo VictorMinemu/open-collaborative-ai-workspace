@@ -176,7 +176,7 @@ describe("SignInCardBody: the step the page is at (ADR-0152)", () => {
     expect(text(html)).toMatch(/Password/);
     const password = inputs(html).find((i) => i.includes('name="password"'));
     expect(password).toContain('type="password"');
-    expect(password).toContain('autoComplete="current-password"');
+    expect(password).toContain('autoComplete="new-password"');
     expect(html).toContain('aria-label="Show password"');
     expect(inputs(html).find((i) => i.includes("checkbox"))).toContain("checked");
     expect(text(html)).toContain("Save it for next time");
@@ -277,6 +277,7 @@ describe("SignInCardBody: the step the page is at (ADR-0152)", () => {
     const away = mine(view(null, { note: "elsewhere" }));
     expect(text(away)).toContain("The sign-in ended on another site.");
     expect(buttons(away)).toContain("Open and sign in");
+    expect(text(mine(view(null, { note: "rejected" })))).toContain("Open the page to see what it says");
     // Signed in: nothing is asked any more, whatever the card still reads.
     expect(testIds(mine(view(null, { status: "signed_in" })))).not.toContain("signin-manual");
   });

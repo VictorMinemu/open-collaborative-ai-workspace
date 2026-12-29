@@ -211,7 +211,7 @@ const lockRequest = async (tx: Tx, id: string) =>
  * no permission screen (`confirm`), and this one looks again: an app can call itself "Stay signed in".
  */
 const REMEMBER =
-  /^[¿"“]?(do you want to |would you like to |quieres )?(stay signed in|keep (me|you) (signed|logged) in|remember (me|this (device|browser|computer))|trust this (device|browser|computer)|(mantener|dejar) (la |tu )?sesi[oó]n( iniciada| abierta)?|recordar este (dispositivo|navegador|equipo)|confiar en este (dispositivo|navegador|equipo))( on this (device|browser|computer))?[?.”"]*(\s|$)/i;
+  /^[¿"“]?(do you want to |would you like to |quieres )?(stay signed in|keep (me|you) (signed|logged) in|remember (me|this (device|browser|computer))|trust this (device|browser|computer)|(mantener|dejar) (la |tu )?sesi[oó]n( iniciada| abierta)?|recordar este (dispositivo|navegador|equipo)|confiar en este (dispositivo|navegador|equipo))( on this (device|browser|computer))?[?”"]*(\.\s|\.?$)/i;
 const IDENTITY =
   /(is|was) (it|this) (really )?you|did you|eres t[uú]|has sido t[uú]|new (sign|log).?in|unusual/i;
 const PERMISSION =
@@ -233,7 +233,10 @@ export function rememberOption(step: Step, typedHosts: readonly string[]): Step[
  */
 export function rejectedBy(before: Step, after: Step): boolean {
   const family = FAMILY[before.kind];
-  if (!family || before.origin !== after.origin) return false;
+  if (!family) return false;
+  // A page of its own that says no, wherever it is: a saved password must not go in there again by itself.
+  if (after.kind === "unknown" && after.error) return true;
+  if (before.origin !== after.origin) return false;
   if (family !== "name" && after.kind === "identifier") return true;
   if (family === "code" && after.kind === "credentials") return true;
   if (FAMILY[after.kind] !== family) return false;
@@ -376,7 +379,7 @@ async function settle(
     }
     return updated;
   });
-  if (rejected && !step.error) note ??= "rejected";
+  if (rejected && (!step.error || step.kind === "unknown")) note ??= "rejected";
   if (!out) return { status: "gone", step, rejected, note };
   if (step.kind === "approval") watchApproval(deps, t, r.id);
   if (answered) await holdInSandboxd(core, client, { ...targetOf(t, r), contextId: r.contextId, hold: true });
@@ -686,6 +689,9 @@ export async function answerStep(
       if (!option) throw moved();
       input = { action: "choose", origin: step.origin, optionId: option.id, label: option.label };
     } else {
+      const { save } = answer;
+      await tx.update(browserSigninRequests).set({ save }).where(eq(browserSigninRequests.id, r.id));
+      mine = { ...r, save };
       profile = (await ownSignInsFor(tx, step.origin)).find((s) => s.id === answer.profileId) ?? null;
       if (!profile) throw notFound("Sign-in not found");
       if (!valuesFrom(step, { username: "u", password: "p" })) throw moved();

@@ -241,9 +241,18 @@ describe("what was saved", () => {
     expect(fake(once.contextId)?.fills ?? 0).toBe(0);
     const offered = await ok(view(once.messageId));
     expect(offered.saved).toHaveLength(1);
-    expect(
-      await ok(answer(once.messageId, { action: "saved", stepNo: 1, profileId: offered.saved[0].id })),
-    ).toMatchObject({ status: "signed_in" });
+    const saved = { action: "saved", stepNo: 1, profileId: offered.saved[0].id };
+    // The box off: it goes in this once, and the bot asks again next time.
+    expect(await ok(answer(once.messageId, { ...saved, save: false }))).toMatchObject({
+      status: "signed_in",
+    });
+    expect((await profilesOf(origin))[0]?.auto_agent_ids).toEqual([l.s.scoutId]);
+    await control("/browser/expire");
+    const again = await ask(HOST, ops);
+    expect(again.answer).toMatchObject({ status: "posted" });
+    expect(await ok(answer(again.messageId, { ...saved, save: true }))).toMatchObject({
+      status: "signed_in",
+    });
     expect((await profilesOf(origin))[0]?.auto_agent_ids.sort()).toEqual([l.s.scoutId, ops.id].sort());
 
     // From then on that bot does not need to ask Sam anything either.
@@ -273,7 +282,11 @@ describe("what was saved", () => {
     expect((await view(c.messageId, l.s.sam)).status).toBe(404);
     // Nor can Alex name Sam's: it does not exist for them.
     const [sams] = await profilesOf(origin);
-    const stolen = await answer(c.messageId, { action: "saved", stepNo: 1, profileId: sams?.id }, l.s.alex);
+    const stolen = await answer(
+      c.messageId,
+      { action: "saved", stepNo: 1, profileId: sams?.id, save: true },
+      l.s.alex,
+    );
     expect(stolen.status).toBe(404);
     expect(fake(c.contextId)?.fills ?? 0).toBe(0);
   });
@@ -378,7 +391,7 @@ describe("the other questions a sign-in asks", () => {
         [{ kind: "credentials" }, { kind: "none", says: "Your account is locked" }],
         undefined,
         ANA,
-        null,
+        "rejected",
       ],
       ["app.steps-away.test", [{ kind: "credentials" }], "www.nobody-asked.test", ANA, "elsewhere"],
     ];

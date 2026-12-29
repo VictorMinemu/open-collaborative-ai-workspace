@@ -662,7 +662,8 @@ export const BrowserSignInAnswer = z.discriminatedUnion("action", [
     save: z.boolean(),
   }),
   z.strictObject({ action: z.literal("choose"), stepNo, optionId: BrowserSignInOptionId }),
-  z.strictObject({ action: z.literal("saved"), stepNo, profileId: Id }),
+  // `save`: the bot may use it by itself from now on, as the card's box says.
+  z.strictObject({ action: z.literal("saved"), stepNo, profileId: Id, save: z.boolean() }),
   z.strictObject({ action: z.literal("check"), stepNo }),
 ]);
 export type BrowserSignInAnswer = z.infer<typeof BrowserSignInAnswer>;

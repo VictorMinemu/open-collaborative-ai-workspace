@@ -76,8 +76,10 @@ When a bot's page needed an account, the person had to open the live view, type 
   **linked hosts**: exact hosts outside the site where the person typed during this sign-in (an identity provider). Without
   those cookies the site's renewal through the provider asks for a full sign-in. A linked host is for state and for
   redirects a page makes. The bot can't open one without the cross-site approval, and an act anywhere under one counts as
-  an act with the person's account. In the live view the person may also go through a provider by hand: the lock lets
-  through `https:` pages reached within a minute of their own input, and those they already passed.
+  an act with the person's account. While a session has linked hosts, a page the site itself sends out of its domain is
+  not shown to the bot (no text, title or screenshot), because the provider's cookies are good on all its hosts. In the
+  live view the person may also go through a provider by hand: the lock lets through `https:` pages reached within a
+  minute of their own input, and those they already passed.
 - **Expiry changes.** A session lasts the organization's maximum (30 days by default) from the sign-in. When the site ends
   it earlier, the saved sign-in renews it.
 - It is sealed on success, after every signed-in call, on close, and every 60 seconds while a page is open. An export that
@@ -104,7 +106,9 @@ visit only. A page opened signed out in a turn with member data keeps the narrow
   the live view. The browser does not disguise itself, so some sites will show a captcha. A crash can lose up to 60 seconds
   of state. The phone-approval watcher lives in memory; after an API restart it starts again when the person looks at the
   card. A server redirect out of the site is not stopped before its request leaves (as before this ADR). What was typed is
-  scrubbed as text: a site that itself prints a password back in another form (split, encoded, drawn) is not caught.
+  scrubbed as text: a site that itself prints a password back in another form (split, encoded, drawn) is not caught, and on
+  a site that prints it back plainly a bot that types the right guess sees it appear. A refusal on a page of its own is
+  told by its words (six languages); one it can't tell counts as signed in until the bot meets the login again.
 - Sessions sealed before this change load as they are and are replaced by the site's on the next sign-in.
 
 ## Validation

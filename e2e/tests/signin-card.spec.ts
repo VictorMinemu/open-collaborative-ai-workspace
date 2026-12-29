@@ -207,6 +207,7 @@ test("Sam signs in on the page instead: in control → signed in on the page →
 test("Sam signs in without leaving the chat: account, wrong password, how to verify, code, phone approval", async ({
   browser,
 }, info) => {
+  test.setTimeout(120_000); // many steps, each checked in light and dark
   const project = info.project.name;
   const w = widthOf(project);
   const host = `crm-steps-${w}.test`;
