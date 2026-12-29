@@ -4,23 +4,36 @@ import {
   type AgentChatSummary,
   type Attachment,
   BOT_QUEUE_FULL_TEXT,
+  type ConnectLanguage,
   type LearningInput,
   type Message,
   type OnboardingState,
+  type OnboardingStatus,
 } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import { Bot, Lock, ShieldCheck, UserX } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { type ReactNode, type RefObject, useCallback, useId, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { toast } from "sonner";
 import { canStopTurn, importPath } from "@/components/agent/model";
 import { FogBackground } from "@/components/agent/onboarding/fog-background";
 import { InterviewOffer } from "@/components/agent/onboarding/interview-offer";
 import { InterviewStrip } from "@/components/agent/onboarding/interview-strip";
+import { STAGE_COPY, stageLanguage } from "@/components/agent/onboarding/stage/stage-copy";
 import { useTrayFog } from "@/components/agent/onboarding/tray-fog";
 import { TurnStopFocus } from "@/components/agent/turn-stop-button";
 import type { LiveActivityRow } from "@/components/browser/bot-activity";
 import { EmptyState } from "@/components/common/empty-state";
+import { startTour } from "@/components/tour/tour-model";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { useToastClearance } from "@/hooks/use-toast-clearance";
@@ -38,6 +51,7 @@ import { interviewStripFor, useOnboarding } from "@/lib/onboarding-queries";
 import { parsePermalink, permalinkPath } from "@/lib/permalink";
 import { useMe } from "@/lib/queries";
 import { toSlashSkills, useCompactCommand, useConversationSkills } from "@/lib/skill-chat-queries";
+import { shouldOfferTour, takeTourHandover } from "@/lib/tour-handover";
 import { useOpenContext } from "@/lib/use-open-context";
 import { cn } from "@/lib/utils";
 import { DropZone } from "./attachments/drop-zone";
@@ -815,6 +829,87 @@ function AgentChatIntro({
   );
 }
 
+/** Phase 35 (UI-SPEC § 4.1): the tour starts this long after the chat's first paint when the stage handed it over. */
+export const CHAT_TOUR_DELAY_MS = 600;
+
+/**
+ * Phase 35 (D-06, D-11, UI-SPEC § 3.4): whether this chat offers the tour by toast. Only when the chat itself saw the
+ * interview's row go `running → done` in this conversation and the person has no stored tour (`shouldOfferTour`); a
+ * chat that mounts on a done row, a skip, a system end or another conversation's row never offers it.
+ */
+export function chatTourOffer({
+  before,
+  after,
+  tour,
+  rowConversationId,
+  conversationId,
+}: {
+  before: OnboardingStatus | null | undefined;
+  after: OnboardingStatus | null | undefined;
+  tour: { readonly state: string } | null | undefined;
+  rowConversationId: string | null | undefined;
+  conversationId: string;
+}): boolean {
+  return rowConversationId === conversationId && shouldOfferTour({ before, after, tour });
+}
+
+/**
+ * The chat-finish toast (UI-SPEC § 3.4): one per conversation (a dock and a page showing the same chat share the id),
+ * 10 s, in the browser's language. Its action starts the tour; dismissing it writes nothing.
+ */
+export function chatTourToast(conversationId: string, lang: ConnectLanguage) {
+  const copy = STAGE_COPY[lang];
+  return {
+    id: `tour-offer:${conversationId}`,
+    duration: 10_000,
+    message: copy.chatFinishToast,
+    action: copy.chatFinishAction,
+  };
+}
+
+/**
+ * The tour after the interview, from the chat (D-06, D-11): the toast when the profile is saved here, and the stage's
+ * one-shot hand-over, taken once per viewer and conversation, which starts the tour `CHAT_TOUR_DELAY_MS` later. The
+ * taken hand-over lives in a ref so a cleared timer (Strict Mode's second effect run) starts it again, never twice.
+ */
+function useChatTour({
+  conversationId,
+  onboarding,
+}: {
+  conversationId: string;
+  onboarding: OnboardingState | null | undefined;
+}) {
+  const me = useMe();
+  const viewer = me.data?.user.id;
+  const tour = me.data ? (me.data.tour ?? null) : undefined;
+  const status = onboarding?.status;
+  const rowConversationId = onboarding?.conversationId;
+  const previous = useRef<OnboardingStatus | null | undefined>(undefined);
+  useEffect(() => {
+    const before = previous.current;
+    previous.current = status;
+    if (!chatTourOffer({ before, after: status, tour, rowConversationId, conversationId })) return;
+    const offer = chatTourToast(conversationId, stageLanguage());
+    toast(offer.message, {
+      id: offer.id,
+      duration: offer.duration,
+      action: { label: offer.action, onClick: () => startTour("toast") },
+    });
+  }, [status, tour, rowConversationId, conversationId]);
+
+  const handedOver = useRef(false);
+  useEffect(() => {
+    if (!viewer) return;
+    if (!handedOver.current) handedOver.current = takeTourHandover({ viewer, conversationId });
+    if (!handedOver.current) return;
+    const timer = setTimeout(() => {
+      handedOver.current = false;
+      startTour("auto");
+    }, CHAT_TOUR_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [viewer, conversationId]);
+}
+
 /**
  * Whether the composer takes the focus when it mounts (07.26-31, UI-SPEC § 1.2). After a successful act of the interview
  * strip (`settled`) it always does: when the offer leaves, the Agent section's work dialogue wraps the chat and mounts a
@@ -975,6 +1070,7 @@ export function PrivateBotChatView({
   // answers 404 to anyone but the owner, read as no strip.
   const asks = bot.scope === "personal" && bot.status !== "disabled" && !archived;
   const onboardingQ = useOnboarding(bot.id, { enabled: asks });
+  useChatTour({ conversationId, onboarding: onboardingQ.data });
   const [settled, setSettled] = useState(false);
   const parts = privateBotChatParts({
     bot,
