@@ -57,6 +57,11 @@ const ALLOWLIST: ReadonlyArray<Readonly<Record<"file" | "reason", string>>> = [
       "an AI chat's audience comes from its grants (`audienceOf`, ADR-0019); every other kind from its members",
   },
   {
+    file: "apps/api/src/modules/agent-channel/conversations-open.ts",
+    reason:
+      "`dm` here is an automation target kind: only a WhatsApp follow-up opens chats in it (ADR-0143, Phase 34 D-04)",
+  },
+  {
     file: "apps/api/src/modules/agent-channel/http-requests.ts",
     reason:
       "an AI chat's audience comes from its grants (`audienceOf`, ADR-0019); every other kind from its members",
@@ -94,6 +99,11 @@ const ALLOWLIST: ReadonlyArray<Readonly<Record<"file" | "reason", string>>> = [
       "`dm` here is an automation target kind (the bot's private chat, ADR-0028), not a conversation kind",
   },
   {
+    file: "apps/api/src/modules/automation/fan-out.ts",
+    reason:
+      "`dm` here is an automation target kind: a WhatsApp follow-up opens its agent chats there (ADR-0143, D-04)",
+  },
+  {
     file: "apps/api/src/modules/automation/service.ts",
     reason:
       "switches on the automation target kind (`dm` = the bot's private chat, ADR-0028), not a conversation kind",
@@ -102,6 +112,11 @@ const ALLOWLIST: ReadonlyArray<Readonly<Record<"file" | "reason", string>>> = [
     file: "apps/api/src/modules/automation/targets.ts",
     reason:
       "switches on the automation target kind (`dm` = the DM or a new agent chat, D-15), not a conversation kind",
+  },
+  {
+    file: "apps/api/src/modules/bot-capabilities/whatsapp-offer.ts",
+    reason:
+      "`scopeKind` is turn-policy's `memoryScopeKind`, which already judges an agent chat like the owner's DM",
   },
   {
     file: "apps/api/src/modules/chat/access.ts",

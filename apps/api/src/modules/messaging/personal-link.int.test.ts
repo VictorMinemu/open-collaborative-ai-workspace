@@ -75,7 +75,12 @@ describe("the organization switch", () => {
       resource_type: "organization",
       resource_id: s.org,
     });
-    expect(JSON.stringify(audit.rows)).not.toMatch(/\d{7,}/);
+    // UUIDs are removed first: one can hold a run of seven digits (a flaky false positive, seen in 34-21).
+    const noIds = JSON.stringify(audit.rows).replace(
+      /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/giu,
+      "",
+    );
+    expect(noIds).not.toMatch(/\d{7,}/);
     expect(
       (await s.admin.client.request("PUT", settings, { expectedRevision: 3, enabled: true, members: [] }))
         .status,

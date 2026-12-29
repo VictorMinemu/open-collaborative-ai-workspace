@@ -684,6 +684,8 @@ describe("bootstrap schema (07.26 D-02, D-20, D-27, D-29, D-38)", () => {
         "connect",
         // Phase 07.45 (D-25, D-36): the skill suggestion card.
         "skill_suggestion",
+        // Phase 34 (ADR-0143): the personal WhatsApp card (offer, link, chats, follow-up and send widgets).
+        "whatsapp",
       ].sort(),
     );
     /** Phase 07.27 (D-46): the four skill kinds, all mutable, appended after 07.26's. */
