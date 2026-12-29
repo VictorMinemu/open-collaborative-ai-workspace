@@ -910,7 +910,7 @@ describe("mapCardAction (06-14, P-11): a decision on the agent's card becomes a 
     expect(block?.label).toBe("Sign-in");
     expect(block?.payload.signIn).toEqual({ status: "signed_in", host: "panel.fake.test" });
     expect(block?.payload.instruction).toBe(
-      "Sam Lee signed in to panel.fake.test and handed the page back. Continue the task: take a new ocw_browser_snapshot first. Never type or reveal a password.",
+      "You are signed in to panel.fake.test as Sam Lee. Take a new ocw_browser_snapshot first, check that you are in, say so in a few words and continue the task. Never type or reveal a password.",
     );
     const skipped = mapCardAction(
       cardAction({
