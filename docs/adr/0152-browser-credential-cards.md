@@ -42,22 +42,26 @@ When a bot's page needed an account, the person had to open the live view, type 
 - **Written only at the address the card shows.** The card names the step's own origin, also when the site sent the sign-in
   to another address, and says so. The API binds an answer to the step's number and origin. The agent compares
   `location.origin` and `https:` **in the same synchronous call that sets the value**, in the top document only, never in a
-  frame. A form that posts to `http:` is refused.
+  frame. A form that posts to `http:` or to another site is refused.
 - While a sign-in is written, every other call of the bot on that page is refused, and the live view shows no frames of it
   to anyone else.
 - Before the first value goes in, the page is tied to a `pending` session of that person, so it is private from then on. A
   sign-in that ends without success after something was typed closes the page and deletes that row (database trigger).
+- **A sign-in counts only where it was meant to end**: on the site the bot was sent to, the one the page was signed in to,
+  or one where the person typed. If the page ends anywhere else, nothing is sealed and the card asks the person to look at
+  it in the live view. A page with no form and no sign of being signed in is `unknown`, never a success.
 
 ### Saved sign-ins
 
 - With **Save it for next time** on (the default, visible on the card), an accepted username and password go to that
   person's saved sign-ins (`signin_profiles`) for that **exact origin**. Until the site accepts them they are a sealed draft
   that ends with the request. **Codes are never saved.**
-- A saved sign-in is used by itself (`auto_use`) in that person's private turns, at that exact origin, by any of their bots.
-  The card then asks only for what is missing. The site's refusal turns `auto_use` off at once, so an old password is
-  never tried twice.
-- Sign-ins added by hand, or saved before this change, are offered on the card by name. Picking one that works turns
-  automatic use on. Sign-ins shared by someone else are never used or offered here.
+- A saved sign-in is used by itself in that person's private turns, at that exact origin, **only by a bot they already
+  signed in with there** (`auto_agent_ids`). Another bot of theirs offers it on the card, and picking it adds that bot. The
+  card then asks only for what is missing. The site's refusal empties the list at once, so an old password is never tried
+  twice, and a password the site refused is never saved.
+- Sign-ins added by hand, or saved before this change, are offered on the card by name. Sign-ins shared by someone else are
+  never used or offered here.
 - **No password confirmation** is asked to save or use what the person has just typed. The confirmation proves that the
   person is there, and typing the site's own password in a private card does. Replacing, sharing and removing one in
   Settings still ask for it.
@@ -71,12 +75,16 @@ When a bot's page needed an account, the person had to open the live view, type 
 - **P-09 changes.** The state holds the cookies, localStorage and IndexedDB of the site's hosts and of at most three
   **linked hosts**: exact hosts outside the site where the person typed during this sign-in (an identity provider). Without
   those cookies the site's renewal through the provider asks for a full sign-in. A linked host is for state and for
-  redirects a page makes. The bot can't open or act on one without the cross-site approval.
+  redirects a page makes. The bot can't open one without the cross-site approval, and an act anywhere under one counts as
+  an act with the person's account. In the live view the person may also go through a provider by hand: the lock lets
+  through `https:` pages reached within a minute of their own input, and those they already passed.
 - **Expiry changes.** A session lasts the organization's maximum (30 days by default) from the sign-in. When the site ends
   it earlier, the saved sign-in renews it.
 - It is sealed on success, after every signed-in call, on close, and every 60 seconds while a page is open. An export that
   started earlier never replaces a later one.
-- When the browser restarts, the page is reopened **with the person's session**, under the same audience rule.
+- When the browser restarts, the page is reopened **with that very session**, under the same audience rule. One that can't
+  be loaded any more ends the page, and the next open starts a clean one. It is never reopened signed out under it.
+- After a new sign-in, the other open pages of the same session close, so none seals the old state over the new one.
 
 ### What the site lock now covers
 
@@ -94,8 +102,9 @@ visit only. A page opened signed out in a turn with member data keeps the narrow
 - Revoking a browser session does not remove the saved password. Settings says so next to the button.
 - **Known limits.** sessionStorage is not kept. A login in a frame, a pop-up OAuth window, a passkey or a magic link goes to
   the live view. The browser does not disguise itself, so some sites will show a captcha. A crash can lose up to 60 seconds
-  of state. The phone-approval watcher lives in memory; after an API restart the card's "I approved it" does its job. A
-  server redirect out of the site is not stopped before its request leaves (as before this ADR).
+  of state. The phone-approval watcher lives in memory; after an API restart it starts again when the person looks at the
+  card. A server redirect out of the site is not stopped before its request leaves (as before this ADR). What was typed is
+  scrubbed as text: a site that itself prints a password back in another form (split, encoded, drawn) is not caught.
 - Sessions sealed before this change load as they are and are replaced by the site's on the next sign-in.
 
 ## Validation
