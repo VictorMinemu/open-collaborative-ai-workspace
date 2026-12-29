@@ -36,8 +36,7 @@ def pcm_of(data: bytes, max_seconds: int) -> bytearray:
         with av.open(
             io.BytesIO(data),
             mode="r",
-            metadata_errors="ignore",
-            options={"format_whitelist": FORMATS, "protocol_whitelist": "none"},
+            container_options={"format_whitelist": FORMATS, "protocol_whitelist": "none"},
         ) as container:
             if not container.streams.audio:
                 raise Refused("unreadable")
@@ -128,6 +127,8 @@ def main(argv: list) -> int:
         answer = transcribe(pcm, model_path, threads)
     except Refused as refused:
         answer = {"error": str(refused)}
+    except Exception as error:  # noqa: BLE001 - the kind of failure only: a message can quote the file
+        answer = {"error": "failed", "why": type(error).__name__}
     json.dump(answer, sys.stdout)
     return 0
 

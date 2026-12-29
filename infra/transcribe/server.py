@@ -78,10 +78,11 @@ def file_part(body: bytearray, content_type: str) -> memoryview | None:
 
 
 class Failed(Exception):
-    def __init__(self, status: int, code: str) -> None:
+    def __init__(self, status: int, code: str, why: str = "") -> None:
         super().__init__(code)
         self.status = status
         self.code = code
+        self.why = why
 
 
 class Gone(Exception):
@@ -131,11 +132,12 @@ def run(settings: Settings, audio: memoryview, connection: socket.socket) -> dic
             thread.join()
         child.stdout.close()
     try:
-        answer = json.loads(out[0]) if child.returncode == 0 else {"error": "failed"}
+        ended = {"error": "failed", "why": f"exit {child.returncode}"}
+        answer = json.loads(out[0]) if child.returncode == 0 else ended
     except ValueError:
         answer = {"error": "failed"}
     if "error" in answer:
-        raise Failed(STATUS_OF.get(answer["error"], 500), answer["error"])
+        raise Failed(STATUS_OF.get(answer["error"], 500), answer["error"], str(answer.get("why", "")))
     return answer
 
 
@@ -184,7 +186,7 @@ class Handler(BaseHTTPRequestHandler):
                 return None
             return self.refuse(503, "busy")
         started = time.monotonic()
-        status, seconds = 200, 0.0
+        status, seconds, why = 200, 0.0, ""
         try:
             body = self.read(length, keep=True)
             audio = file_part(body, self.headers.get("content-type", ""))
@@ -203,7 +205,7 @@ class Handler(BaseHTTPRequestHandler):
                 },
             )
         except Failed as failed:
-            status = failed.status
+            status, why = failed.status, f" {failed.code} {failed.why}".rstrip()
             self.refuse(status, failed.code)
         except (Gone, OSError):
             status = 499
@@ -211,7 +213,7 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             self.slot.release()
             took = time.monotonic() - started
-            print(f"transcription {status} bytes={length} audio={seconds:.0f}s took={took:.1f}s", flush=True)
+            print(f"transcription {status}{why} bytes={length} audio={seconds:.0f}s took={took:.1f}s", flush=True)
 
     def read(self, length: int, keep: bool) -> bytearray:
         body = bytearray()
