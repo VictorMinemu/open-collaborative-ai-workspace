@@ -640,15 +640,20 @@ export type SandboxdBlockedNavigation = z.infer<typeof SandboxdBlockedNavigation
 
 /**
  * `allowCrossSite`: one navigation past the site lock, sent only after the requester approved it. `crossSiteHost`
- * (ADR-0152): the host they approved, which opens a linked sign-in service's own page to the bot for that visit.
+ * (ADR-0152): the one host they approved. Nothing else opens, and a linked sign-in service's own page is the bot's to
+ * use only while the page stays on it.
  */
-export const SandboxdContextNavigate = z.strictObject({
-  target: SandboxdTarget,
-  contextId: Id,
-  url: SandboxdUrl,
-  allowCrossSite: z.boolean().optional(),
-  crossSiteHost: SiteHost.optional(),
-});
+const namesApprovedHost = (v: { allowCrossSite?: boolean | undefined; crossSiteHost?: string | undefined }) =>
+  v.allowCrossSite !== true || v.crossSiteHost !== undefined;
+export const SandboxdContextNavigate = z
+  .strictObject({
+    target: SandboxdTarget,
+    contextId: Id,
+    url: SandboxdUrl,
+    allowCrossSite: z.boolean().optional(),
+    crossSiteHost: SiteHost.optional(),
+  })
+  .refine(namesApprovedHost, "allowCrossSite names the approved host");
 export type SandboxdContextNavigate = z.infer<typeof SandboxdContextNavigate>;
 
 export const SandboxdNavigateResult = z.object({
@@ -663,21 +668,23 @@ export const SandboxdActAction = z.enum(["click", "type", "select", "press", "sc
 export type SandboxdActAction = z.infer<typeof SandboxdActAction>;
 
 /** One action on a snapshot ref. Typed text is never logged or audited. */
-export const SandboxdContextAct = z.strictObject({
-  target: SandboxdTarget,
-  contextId: Id,
-  action: SandboxdActAction,
-  ref: SnapshotRef.optional(),
-  text: z.string().max(2000).optional(),
-  key: z
-    .string()
-    .regex(/^[A-Za-z0-9+]{1,32}$/, "a key name")
-    .optional(),
-  option: z.string().max(200).optional(),
-  direction: z.enum(["up", "down", "left", "right"]).optional(),
-  allowCrossSite: z.boolean().optional(),
-  crossSiteHost: SiteHost.optional(),
-});
+export const SandboxdContextAct = z
+  .strictObject({
+    target: SandboxdTarget,
+    contextId: Id,
+    action: SandboxdActAction,
+    ref: SnapshotRef.optional(),
+    text: z.string().max(2000).optional(),
+    key: z
+      .string()
+      .regex(/^[A-Za-z0-9+]{1,32}$/, "a key name")
+      .optional(),
+    option: z.string().max(200).optional(),
+    direction: z.enum(["up", "down", "left", "right"]).optional(),
+    allowCrossSite: z.boolean().optional(),
+    crossSiteHost: SiteHost.optional(),
+  })
+  .refine(namesApprovedHost, "allowCrossSite names the approved host");
 export type SandboxdContextAct = z.infer<typeof SandboxdContextAct>;
 
 export const SandboxdActResult = z.object({

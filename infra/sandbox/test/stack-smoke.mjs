@@ -718,7 +718,14 @@ async function stepFull() {
   ok(fakeStats().collect === collectBefore, "the blocked host was never reached");
   const passed = await okPost(
     "/v1/browsers/contexts/act",
-    { target: tA, contextId: locked, action: "click", ref: exportRef, allowCrossSite: true },
+    {
+      target: tA,
+      contextId: locked,
+      action: "click",
+      ref: exportRef,
+      allowCrossSite: true,
+      crossSiteHost: EVIL,
+    },
     "act allowCrossSite",
   );
   ok(

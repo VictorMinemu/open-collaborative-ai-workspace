@@ -349,11 +349,10 @@ async function onRoute(ctx, route) {
   if (!topLevel) return route.fallback();
   const host = hostOf(req.url());
   if (hostInSite(ctx.siteLock, ctx.siteLockSubdomains, host)) return route.fallback();
-  const linked = ctx.linkedHosts.includes(host ?? "");
-  if ((ctx.signingIn || (ctx.allowCrossSite && (!linked || host === ctx.approvedHost))) && host)
-    return route.fallback();
+  if ((ctx.signingIn || (ctx.allowCrossSite && host === ctx.approvedHost)) && host) return route.fallback();
   // ADR-0152: the site may send the page through the identity provider host the person signed in on (a silent renewal).
   // Not the bot: nothing on that host loads while it opens an address there or acts on a page.
+  const linked = ctx.linkedHosts.includes(host ?? "");
   if (linked && ctx.openingHost !== host && !ctx.acting) return route.fallback();
   const blocked = clip(host ?? "unknown", LIMITS.hostMax);
   ctx.opBlocked = { host: blocked };
@@ -669,7 +668,8 @@ async function settle(ctx) {
   await sleep(300);
   const until = Date.now() + 10_000;
   while (ctx.pendingNav.size > 0 && Date.now() < until) await sleep(50);
-  ctx.pendingNav.clear();
+  // With linked hosts a slow navigation stays known: an act must not land on the page it brings (`contextAct`).
+  if (ctx.linkedHosts.length === 0) ctx.pendingNav.clear();
   await ctx.page.waitForLoadState("load", { timeout: 10_000 }).catch(() => {});
   const downloadsUntil = Date.now() + 30_000;
   while (ctx.pendingDownloads > 0 && Date.now() < downloadsUntil) await sleep(50);
@@ -726,8 +726,9 @@ async function callOnElement(ctx, backendNodeId, fn, args = []) {
   }
 }
 
-async function mouseClick(cdp, x, y) {
+async function mouseClick(cdp, x, y, still = () => {}) {
   await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, button: "none" });
+  still();
   await cdp.send("Input.dispatchMouseEvent", {
     type: "mousePressed",
     x,
@@ -774,17 +775,19 @@ const SELECT_OPTION = `function (wanted) {
   return "ok";
 }`;
 
-async function perform(ctx, action, backendNodeId, input) {
+/** `still`: throws when the page is no longer the one the act was checked on; called right before each input. */
+async function perform(ctx, action, backendNodeId, input, still) {
   const cdp = ctx.cdp;
   if (action === "click") {
     const b = await boxOf(ctx, backendNodeId);
-    await mouseClick(cdp, b.x + b.width / 2, b.y + b.height / 2);
+    await mouseClick(cdp, b.x + b.width / 2, b.y + b.height / 2, still);
   } else if (action === "type") {
     const text = String(input.text ?? "");
     if (text.length > 2000) fail("invalid_request", "text over 2000 characters");
     await boxOf(ctx, backendNodeId);
     const ok = await callOnElement(ctx, backendNodeId, FOCUS_FOR_TYPING);
     if (ok !== true) fail("invalid_request", "the element is not editable");
+    still();
     if (text === "") {
       await cdp.send("Input.dispatchKeyEvent", {
         type: "rawKeyDown",
@@ -802,6 +805,7 @@ async function perform(ctx, action, backendNodeId, input) {
   } else if (action === "select") {
     const option = String(input.option ?? "");
     if (option === "" || option.length > 200) fail("invalid_request", "an option of 1 to 200 characters");
+    still();
     const res = await callOnElement(ctx, backendNodeId, SELECT_OPTION, [option]);
     if (res === "not_select") fail("invalid_request", "the element is not a list");
     if (res !== "ok") fail("invalid_request", "no such option");
@@ -815,6 +819,7 @@ async function perform(ctx, action, backendNodeId, input) {
         fail("element_gone", "the element is gone; take a new snapshot");
       }
     }
+    still();
     try {
       await ctx.page.keyboard.press(key);
     } catch {
@@ -854,9 +859,14 @@ async function contextAct(input) {
         // From here nothing starts towards a linked host; what was on its way there lands first.
         const until = Date.now() + 5_000;
         while (ctx.linkedHosts.length > 0 && ctx.pendingNav.size > 0 && Date.now() < until) await sleep(50);
-        if (closedToBot(ctx)) fail("element_gone", "this page is not the bot's to use");
         before = ctx.navCount;
-        await perform(ctx, action, backendNodeId, input);
+        const still = () => {
+          if (ctx.linkedHosts.length === 0) return;
+          if (closedToBot(ctx) || ctx.pendingNav.size > 0 || ctx.navCount !== before)
+            fail("element_gone", "the page is moving; take a new snapshot");
+        };
+        still();
+        await perform(ctx, action, backendNodeId, input, still);
         await settle(ctx);
       } finally {
         ctx.acting = false;
