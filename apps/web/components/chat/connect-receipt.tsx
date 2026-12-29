@@ -82,6 +82,8 @@ export function ConnectReceipt({
   const audience = view.audience;
   const mine = audience === null || audience.kind === "me";
   const mismatch = view.outcome === "connected" && view.providerLabel !== null && view.label !== null;
+  // ADR-0166: with several accounts of one service, the receipt says which one this is.
+  const account = view.outcome === "connected" && mine && !mismatch ? view.label : null;
   let headline: ReactNode;
   let sub: ReactNode = null;
   switch (view.outcome) {
@@ -153,6 +155,11 @@ export function ConnectReceipt({
         </span>
       </p>
       {view.toolsUnavailable && mismatch ? <p className={HINT}>{headline}</p> : null}
+      {account ? (
+        <p data-testid="connect-account" className={`${HINT} [overflow-wrap:anywhere]`}>
+          {copyNodes(language, "receipt_me_account", { label: account })}
+        </p>
+      ) : null}
       {sub ? <p className={HINT}>{sub}</p> : null}
       {code !== null ? (
         <p data-testid="connect-error" className={BODY}>

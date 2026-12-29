@@ -121,6 +121,7 @@ import { Label } from "@/components/ui/label";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { RUNTIMES } from "@/components/work-zone/meta";
+import { accountName } from "@/lib/account-name";
 import { isMiniAppCard, openTargetOf } from "@/lib/agent-cards";
 import { errorMessage, isApiError } from "@/lib/api";
 import { useApproval } from "@/lib/approval-queries";
@@ -1490,7 +1491,7 @@ function ToolCallCard({
   const useByPassed = !!link.useBy && new Date(link.useBy).getTime() < now;
   const person = summaryRequester(card);
   const account = requester && display === "exact" ? link.account : undefined;
-  const name = account && "name" in account ? account.name : null;
+  const name = account && "name" in account ? accountName(account) : null;
   const gone = account && "removed" in account;
   const accountFact = link.account ? (
     <dl className="grid gap-x-3 gap-y-1 text-sm @[26rem]:grid-cols-[minmax(0,7.5rem)_minmax(0,1fr)]">

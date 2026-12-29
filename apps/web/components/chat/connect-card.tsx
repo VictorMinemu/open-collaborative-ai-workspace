@@ -212,6 +212,7 @@ function SignInBody({
   const audienceId = `${id}-audience`;
   const unreviewedId = `${id}-unreviewed`;
   const opensId = `${id}-opens`;
+  const workOnlyId = `${id}-work-only`;
   const busy = shown === "pending" || signIn.isPending || signIn.isSuccess;
   // 07.41 review ME-02: an abandoned sign-in turns into Try again once the server says so.
   useConnectPendingRefresh(host, shown === "pending", signIn.reset);
@@ -221,6 +222,7 @@ function SignInBody({
   const canRetry = !failed || serverError === null || serverError.retryable;
   const describedBy = [
     view.unreviewed ? unreviewedId : null,
+    view.workAccountsOnly ? workOnlyId : null,
     view.label ? accountId : null,
     view.label && view.previousLabel ? sameId : null,
     audienceId,
@@ -248,6 +250,14 @@ function SignInBody({
       ) : null}
       {view.unreviewed ? (
         <UnreviewedLine id={unreviewedId} language={language} unreviewed={view.unreviewed} />
+      ) : null}
+      {view.workAccountsOnly ? (
+        <p id={workOnlyId} data-testid="connect-work-only" className={BODY}>
+          {copyNodes(
+            language,
+            view.workAccountsOnly === "other_way" ? "work_accounts_other_way" : "work_accounts_only",
+          )}
+        </p>
       ) : null}
       {canRetry ? (
         <Button

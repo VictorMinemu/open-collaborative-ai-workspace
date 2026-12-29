@@ -61,6 +61,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { useToastClearance } from "@/hooks/use-toast-clearance";
+import { accountName } from "@/lib/account-name";
 import { isApiError } from "@/lib/api";
 import { isProtectedReview } from "@/lib/approval-cache";
 import {
@@ -1267,7 +1268,7 @@ export function runsWithText(view: ToolCallApprovalView, meId: string | null): s
   const mine = meId !== null && view.requestedFor.id === meId;
   const requester = view.requestedFor.displayName;
   if (mine && view.account && "name" in view.account)
-    return "It runs with your account «" + view.account.name + "».";
+    return "It runs with your account «" + accountName(view.account) + "».";
   if (mine && view.account && "removed" in view.account) return "This account was removed.";
   switch (view.source.account) {
     case "requester":
