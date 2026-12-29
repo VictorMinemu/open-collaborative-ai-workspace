@@ -47,13 +47,15 @@ import {
   cellSubscriptions,
   findAgent,
 } from "../agent";
-import type { ApprovalService } from "../approval";
+import type { AgentSettings } from "../agent-settings";
+import { type ApprovalService, registerChatConsent } from "../approval";
 import { linkTurnAttachments, type ObjectStorage } from "../artifact";
 import type {
   AutomationFanOut,
   AutomationProposals,
   AutomationReminders,
   AutomationScheduled,
+  AutomationWatches,
   ManageAutomation,
 } from "../automation";
 import { cellAgentCapabilities, loadPolicy } from "../bot-capabilities";
@@ -90,6 +92,7 @@ import { cellExtraModelRefs } from "./cell-models";
 import { applyCellTokenHealth, cellAccountPool } from "./cell-pool";
 import { registerChainUserRoutes } from "./chain-routes";
 import { recordChainReply, registerChainCellRoutes } from "./chains";
+import { registerChatTitleRoute } from "./chat-title";
 import { registerChatOpenRoute } from "./chats-open";
 import { registerCompactRoutes, registerConversationCompactRoutes } from "./compact";
 import { registerConnectRoutes } from "./connect";
@@ -121,6 +124,7 @@ import { registerMiniAppToolRoutes } from "./mini-apps";
 import { registerMissionTools } from "./mission-tools";
 import { registerNoticeRoutes } from "./notices";
 import { registerOnboardingTurns } from "./onboarding-turns";
+import { registerPersonalWhatsAppRoutes } from "./personal-whatsapp";
 import { registerPluginCellRoutes } from "./plugins";
 import { createCellPresence } from "./presence";
 import { registerPrivateRoutes } from "./private-routes";
@@ -138,6 +142,7 @@ import { registerSkillFindRoutes } from "./skill-find";
 import { registerSkillSuggestionCardRoutes, registerSkillSuggestionCardView } from "./skill-suggestion-card";
 import { registerSkillRoutes } from "./skills";
 import { onProcessEvent } from "./task-process-wakes";
+import { registerWhatsAppCardRoutes, registerWhatsAppCardView } from "./whatsapp-card";
 
 export { type BackgroundSubject, lockBackgroundSubject, revokeBackgroundTasks } from "./background-revoke";
 export { cancelPrivateEvents, deliverPrivateReview } from "./background-turn";
@@ -153,9 +158,12 @@ export type { TaskWakesDeps } from "./task-wakes";
 export { activeTaskIn, lockOrganizationTasks } from "./tasks";
 
 import { registerTaskWakes } from "./task-wakes";
+import { registerTeammateRoute } from "./teammate";
 import { registerToolCallRoutes, type ToolApprovalGate } from "./tool-calls";
+import { registerLostTurns, turnAlive } from "./turn-lost";
 import { registerTurnSteerRoutes, registerTurnSteerUserRoute } from "./turn-steer";
 import { registerTurnStopUserRoute } from "./turn-stop";
+import { registerWatchReportRoute } from "./watch-reports";
 import { registerWebToolRoutes } from "./web-tools";
 import { registerWorkProjectToolRoutes } from "./work-projects";
 import { registerBotWorkSessionFileRoutes } from "./work-session-files";
@@ -256,7 +264,7 @@ async function typingTurn(
   eventId: string,
   agentId: string,
   conversationId: string,
-): Promise<"stopped" | { eventId: string; requesterUserId: string } | null> {
+): Promise<"stopped" | { eventId: string; requesterUserId: string; lost: boolean } | null> {
   const [turn] = await tx
     .select({
       agentId: agentTurns.agentId,
@@ -264,13 +272,16 @@ async function typingTurn(
       userId: agentTurns.userId,
       privateKind: agentTurns.privateKind,
       stoppedAt: agentTurns.stoppedAt,
+      lostAt: agentTurns.lostAt,
     })
     .from(agentTurns)
     .where(eq(agentTurns.eventId, eventId))
     .limit(1);
   if (!turn || turn.agentId !== agentId) return null;
   if (turn.stoppedAt || turn.privateKind) return "stopped";
-  return turn.conversationId === conversationId ? { eventId, requesterUserId: turn.userId } : null;
+  return turn.conversationId === conversationId
+    ? { eventId, requesterUserId: turn.userId, lost: turn.lostAt !== null }
+    : null;
 }
 
 /**
@@ -309,6 +320,8 @@ export function createAgentChannelModule(
      * not served.
      */
     fanOut?: AutomationFanOut | null;
+    /** ADR-0157: the automation module's report of a watch run; absent = `/watch-reports` is not served. */
+    watches?: AutomationWatches | null;
     /**
      * The reminder tools (07.24-31, D-16, D-19): the automation module's reminder create and the owner's Scheduled list
      * and Cancel; absent (or without `automations`) = the `/reminders*` routes are not served.
@@ -318,6 +331,8 @@ export function createAgentChannelModule(
       readWorkStatus: typeof import("../background").readWorkStatus;
       /** ADR-0129: absent = the `/work-zone/sessions` and `/work-zone/control` routes are not served. */
       sessions?: WorkSessionControl | null;
+      /** ADR-0161: absent = the `/settings` route is not served. */
+      settings?: AgentSettings;
       create: AutomationReminders["create"];
       list: AutomationScheduled["list"];
       cancel: AutomationScheduled["cancel"];
@@ -337,7 +352,7 @@ export function createAgentChannelModule(
      * (`/tool-calls`, `/connectors/call`, `/http-requests`) inside its claim transaction.
      */
     toolApproval: ToolApprovalGate;
-    delegation?: Pick<ApprovalService, "request">;
+    delegation?: Pick<ApprovalService, "request" | "answerWaiting">;
     /**
      * Bot sandboxes (07.8-05, D-02 (b)): the sandboxd client of the sandbox module, null when `OCW_SANDBOX_URL` is not
      * configured (every sandbox call then answers `service_unavailable` after its decision).
@@ -411,6 +426,8 @@ export function createAgentChannelModule(
   registerConnectCards(core, perms);
   // 07.45 (D-25): the `skill_suggestion` card's per-viewer view (07.45-16).
   registerSkillSuggestionCardView(core);
+  // Phase 34 (D-03, D-05): the owner-only whatsapp card view.
+  registerWhatsAppCardView(core);
   // 07.17.1.1.2-11 (PD-13): a background sandbox command a task waits on wakes it when sandboxd says it ended (inside
   // the event's organization transaction, after the consumer's cursor check; the browser module's pattern).
   opts.events?.onEvent("process", (tx, event) => onProcessEvent(tx, core, event));
@@ -560,6 +577,8 @@ export function createAgentChannelModule(
           // The cell acts as its own principal: every route is decided as `cell.sync` (bots, when they act,
           // are decided again as agent principals below and in chat).
           scope.addHook("preHandler", perms.requirePermission("cell.sync"));
+          // ADR-0150: the agent's claim that the person already allowed this call, for the approval module alone.
+          registerChatConsent(scope);
           registerPrivateRoutes(scope, { core, perms });
 
           scope.get(
@@ -788,6 +807,7 @@ export function createAgentChannelModule(
               });
               // 07.23 (D-09): typing of a stopped turn is dropped (the readers already cleared it).
               if (turn === "stopped") return { ok: true as const };
+              if (body.typing && turn) await turnAlive(core, cell.organizationId, turn);
               const root = body.threadRootMessageId ?? null;
               // Chat publishes the ephemeral `agent.typing`; clients clear it on the agent's message or
               // after a timeout, so `typing: false` needs no signal. A typing that names its running turn carries
@@ -798,7 +818,7 @@ export function createAgentChannelModule(
                   body.agentId,
                   body.conversationId,
                   root,
-                  turn ?? undefined,
+                  turn ? { eventId: turn.eventId, requesterUserId: turn.requesterUserId } : undefined,
                 );
               }
               return { ok: true as const };
@@ -928,9 +948,12 @@ export function createAgentChannelModule(
           if (opts.automations) registerAutomationProposalRoutes(scope, core, opts.automations);
           // Automation fan-out (07.17, D-02, PD-07): a fan-out run opens one conversation per new item in its target.
           if (opts.fanOut) registerConversationOpenRoute(scope, core, opts.fanOut);
+          // Watches (ADR-0157): what a check found; the API decides what its owner hears.
+          if (opts.watches) registerWatchReportRoute(scope, core, opts.watches);
           // Agent chats (07.23-26, D-03, D-12, D-14): a personal agent opens a new chat with its owner for new work, on a
           // turn run for that owner, capped per day, idempotent per turn and key, audited with ids only.
           registerChatOpenRoute(scope, core);
+          registerTeammateRoute(scope, core); // ADR-0151: messages between people through their agents
           if (opts.delegation) registerDelegationRoute(scope, core, opts.delegation);
           // Question cards (07.24-08, D-10, D-11, D-12, D-31, D-35): any bot asks its turn's human one structured
           // question; the platform posts the card, and the provider shows it per reader and records the one answer.
@@ -960,6 +983,8 @@ export function createAgentChannelModule(
           registerMiniAppToolRoutes(scope, { ctx: opts.miniApps, toolApproval: opts.toolApproval });
           // 07.27 (D-60): the cell reports how a `/compact` ended (07.27-18).
           registerCompactRoutes(scope, core);
+          // ADR-0156: a chat's name from the bot's own model.
+          registerChatTitleRoute(scope, core);
           // 07.26 (D-25, D-26): a bot looks for a connector for what its turn's human wants to do (07.26-14).
           registerConnectorFindRoutes(scope, core, { perms });
           // 07.45 (D-23, D-24): a person's own agent looks up OCW catalog skills and posts one suggestion card (07.45-18).
@@ -976,6 +1001,7 @@ export function createAgentChannelModule(
               perms,
               reminders: opts.reminders,
               proposals: opts.automations,
+              approvals: opts.delegation,
             });
           }
           // Long bot tasks (07.17.1.1.2-08, D-02, PD-08): start, continue and finish the bot's own task in its thread,
@@ -992,6 +1018,9 @@ export function createAgentChannelModule(
           // The turn-done signal (07.7-06, P-09): the hop a turn answers closes, and the answer returns to the asker as
           // a new turn for the same human (`agent.consult_reply.v1`).
           registerContextReadRoutes(scope, core);
+          // Phase 34 (D-03): the owner's personal agent reads and drafts in their WhatsApp (`ocw_whatsapp_read`,
+          // `ocw_whatsapp_draft`), decided per call as the turn's human, tainting, ids-and-counts audit.
+          registerPersonalWhatsAppRoutes(scope, { core, perms });
           registerTurnSteerRoutes(scope, core);
           registerChainCellRoutes(scope, { core, perms, modelLabel: opts.modelLabel, memory: opts.memory });
           // Watched-record writes (07.6-14, D-04, D-07): compare-and-set on the watched record of the turn's card thread,
@@ -1056,11 +1085,14 @@ export function createAgentChannelModule(
       // Stop (07.23-19, D-09): the person who started a bot turn, the chat's owner or a channel moderator stops it.
       registerTurnStopUserRoute(app, core, perms);
       registerTurnSteerUserRoute(app, core);
+      // ADR-0156: a turn whose cell went silent ends as lost, and the person may ask again.
+      registerLostTurns(app, core);
       // 07.26 (D-25, D-27, D-33): a person's own connector search and their actions on connector cards (07.26-14, -28).
       registerConnectorFindUserRoutes(app, core, { perms });
       registerConnectorCardRoutes(app, core, { perms, proposals: connectorProposals });
       // 07.45 (D-25, D-26): the asker's decision on a `skill_suggestion` card item (07.45-16).
       registerSkillSuggestionCardRoutes(app, core, { perms });
+      registerWhatsAppCardRoutes(app, core);
       // 07.41 (D-02 station 7, R-03): the asker's taps on their own `connect` card (07.41-05).
       registerConnectUserRoutes(app, core, { perms });
       // 07.27 (D-60, D-21, D-31): a person's `/compact` (07.27-18) and the skills a conversation's `/` menu offers

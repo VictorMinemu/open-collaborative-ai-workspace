@@ -1019,7 +1019,7 @@ describe('RuntimeMaintenance: "Update now" (D-05, PD-08)', () => {
   });
 });
 
-describe("RuntimeMaintenance: exclusion with the OCW runtime's self-update (07.17.1, PD-09, E13)", () => {
+describe("RuntimeMaintenance: exclusion with the Tandem runtime's self-update (07.17.1, PD-09, E13)", () => {
   const ROOT = "/scratch/home/.local/share/claude";
   const realWait = (ms: number) => new Promise((r) => setTimeout(r, ms));
   const COMMAND_ID = "0190d5e2-7c3a-7cc2-9d2e-6a1b2c3d4e5f";

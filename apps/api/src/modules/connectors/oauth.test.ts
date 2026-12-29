@@ -322,7 +322,7 @@ describe("chooseClient: the spec's order, keyed by issuer", () => {
     preRegistered: [],
     stored: [],
     urls: httpsUrls,
-    clientName: "OCW",
+    clientName: "Tandem",
     ...over,
   });
 
@@ -384,7 +384,7 @@ describe("chooseClient: the spec's order, keyed by issuer", () => {
       grant_types: ["authorization_code", "refresh_token"],
       response_types: ["code"],
       token_endpoint_auth_method: "client_secret_basic",
-      client_name: "OCW",
+      client_name: "Tandem",
     });
     expect(stub.calls[0]?.policy?.privateAllow).toEqual(["mcp.test:443"]);
   });
@@ -462,13 +462,13 @@ describe("chooseClient: the spec's order, keyed by issuer", () => {
 
 describe("clientMetadataDocument", () => {
   it("is null without an https instance", () => {
-    expect(clientMetadataDocument(loopbackUrls, "OCW")).toBeNull();
-    expect(clientMetadataDocument(connectorOAuthUrls("http://ocw.lan"), "OCW")).toBeNull();
+    expect(clientMetadataDocument(loopbackUrls, "Tandem")).toBeNull();
+    expect(clientMetadataDocument(connectorOAuthUrls("http://ocw.lan"), "Tandem")).toBeNull();
   });
   it("names its own URL as client_id and the callback as its only redirect", () => {
-    expect(clientMetadataDocument(httpsUrls, "OCW")).toEqual({
+    expect(clientMetadataDocument(httpsUrls, "Tandem")).toEqual({
       client_id: "https://ocw.example.test/api/v1/connectors/oauth/client-metadata.json",
-      client_name: "OCW",
+      client_name: "Tandem",
       client_uri: "https://ocw.example.test",
       redirect_uris: ["https://ocw.example.test/api/v1/connectors/oauth/callback"],
       grant_types: ["authorization_code", "refresh_token"],
@@ -682,7 +682,7 @@ describe("failure steps (07.14 D-10): the step names the failure, the 07.4 code 
   it("client choice: https_required, and no usable client is client_registration_unavailable (code needs_client)", async () => {
     const stub = stubEgress();
     const lan = connectorOAuthUrls("http://ocw.lan:4290");
-    const base = { preRegistered: [], stored: [], clientName: "OCW" };
+    const base = { preRegistered: [], stored: [], clientName: "Tandem" };
     expect(await failure(chooseClient(stub.egress, discovered(), { ...base, urls: lan }))).toEqual({
       code: "https_required",
       step: "https_required",
@@ -791,7 +791,7 @@ describe("previewClient (07.14 D-18): the client decision without a request", ()
       preRegistered: [],
       stored: [{ issuer: AS, clientId: "dcr_1", clientSecret: "s1", method: "dcr" }],
       urls: loopbackUrls,
-      clientName: "OCW",
+      clientName: "Tandem",
     });
     expect(stored).toEqual({
       method: "dcr",

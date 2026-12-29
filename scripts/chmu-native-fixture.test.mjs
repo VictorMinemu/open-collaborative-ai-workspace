@@ -408,7 +408,7 @@ test("the staged alert rechecks consent and expiry after the local response and 
   assert.equal(f.calls.length, 3);
   assert.deepEqual(scheduled, [
     {
-      content: { title: "OCW", body: "Open the app to check your inbox.", sound: false },
+      content: { title: "Tandem", body: "Open the app to check your inbox.", sound: false },
       trigger: { type: "interval", seconds: 8, repeats: false, channelId: "ocw-inbox" },
     },
   ]);

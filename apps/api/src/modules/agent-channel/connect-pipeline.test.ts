@@ -12,6 +12,7 @@ import {
   type FindMirrorHit,
   findStation,
   installPlan,
+  isPersonalMicrosoft,
   isSecretShaped,
   keyInChat,
   nameRestricted,
@@ -248,6 +249,15 @@ describe("findStation: catalog, then aliases, then the reviewed directory, then 
     for (const words of ["Outlook", "Gmail", "slack", "Google Drive"]) {
       expect(findStation({ words, catalog: [], mirror: [] }), words).toEqual({ stop: "advanced_not_yet" });
     }
+  });
+
+  it("a social network with an official way in goes there, never to an unreviewed server that uses its name", () => {
+    const mirror = [hit("io.github.x/instagram", { title: "Instagram", kind: "direct" })];
+    expect(findStation({ words: "Instagram", catalog: [], mirror })).toEqual({ stop: "advanced_not_yet" });
+    const own = server("Instagram");
+    expect(findStation({ words: "instagram", catalog: [own], mirror })).toEqual({
+      pick: { source: "catalog", serverId: own.serverId },
+    });
   });
 
   it("the company already has the service at that address but not for this person: not_available_here", () => {
@@ -1049,6 +1059,26 @@ describe("audienceStation for a bot", () => {
     expect(widensAccess(said)).toBe(true);
     expect(understand({ service: "Gmail", for: { kind: "bot", name: "Soporte" } }).audience).toEqual(said);
   });
+});
+
+it("knows a personal Microsoft address from a work one (ADR-0166)", () => {
+  for (const personal of [
+    "ana@outlook.com",
+    "Ana@Hotmail.es",
+    "ana@live.co.uk",
+    "ana@msn.com",
+    "ana@outlook.com.ar",
+  ])
+    expect(isPersonalMicrosoft(personal), personal).toBe(true);
+  for (const other of [
+    null,
+    "personal",
+    "ana@outlook",
+    "ana@shop.com",
+    "ana@outlook.shop.com",
+    "ana@myoutlook.com",
+  ])
+    expect(isPersonalMicrosoft(other), String(other)).toBe(false);
 });
 
 /** 07.41-18 (Pitfall 8): the account the provider signed in as, against the one the person asked for. */

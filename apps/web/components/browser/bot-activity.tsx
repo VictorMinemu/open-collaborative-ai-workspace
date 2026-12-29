@@ -172,6 +172,8 @@ const PHRASES: Partial<Record<ActivityStep["verb"], (target: string) => string>>
   chose: (t) => `choosing ${t}`,
   pressed: (t) => `pressing ${t}`,
   scrolled: (t) => `scrolling on ${t}`,
+  prepared_post: (t) => `preparing a post on ${t}`,
+  attached: (t) => `adding files on ${t}`,
   waited: (t) => `waiting for ${t}`,
   closed: (t) => `closing ${t}`,
 };

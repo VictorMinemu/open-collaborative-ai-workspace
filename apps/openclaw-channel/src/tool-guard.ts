@@ -10,6 +10,7 @@ import {
   CONFINED_TOOL_FLAGS,
   CONNECTOR_SAFE_NAME,
   CONNECTOR_TOOL_LIMITS,
+  changesOnlyWatch,
   HR_TOOL_FLAGS,
   HR_TOOL_SENTENCES,
   type HrToolName,
@@ -41,6 +42,7 @@ import { currentPrivateEvent, inToolTurn } from "./turn-auth.js";
 // Only depends on the protocol, safe to read while work-session-tools.ts imports this module.
 import {
   API_DRAFT_TOOL_NAME,
+  APPROVAL_ANSWER_TOOL,
   ASK_TOOL,
   AUTOMATION_MANAGE_TOOL,
   BOARD_TOOL_NAME,
@@ -62,6 +64,7 @@ import {
   REMINDER_CREATE_TOOL,
   REMINDER_LIST_TOOL,
   REMINDER_TOOL_NAMES,
+  SETTINGS_TOOL,
   SKILL_DRAFT_TOOL_NAME,
   SKILL_FIND_TOOL_NAME,
   SKILL_TOOL_NAME,
@@ -69,6 +72,8 @@ import {
   TASK_FINISH_TOOL,
   TASK_START_TOOL,
   TASK_TOOL_NAMES,
+  TEAMMATE_TOOL,
+  WATCH_REPORT_TOOL,
   WORK_SESSION_DOWNLOAD_TOOL,
   WORK_SESSION_PROMPT_TOOL,
   WORK_SESSION_START_TOOL,
@@ -145,6 +150,8 @@ import { workZoneTaintedSentence } from "./work-zone-tools.js";
 export type TaskTurnOutcome = {
   /** A helper was actually launched. The task may yield without a reply or another scheduling call. */
   delegated?: true;
+  /** ADR-0157: a watch's run handed in its report, which is its whole answer. */
+  reported?: true;
   started: boolean;
   continued: boolean;
   finished: boolean;
@@ -316,6 +323,9 @@ const SELF_VALIDATED_TOOLS: ReadonlySet<string> = new Set([
   ASK_TOOL,
   REACT_TOOL,
   NOTICE_TOOL,
+  // ADR-0157: `/watch-reports` re-decides the turn, the run and the tool on it, claims the call on its own budget and
+  // audits it; never `/tool-calls`.
+  WATCH_REPORT_TOOL,
   // 07.25 (D-06, D-46): `/files/send` re-decides the turn, the tool on it, the caps (5 a turn, 50 a day, 10 files a
   // message) and the file, claims the call and audits it; never `/tool-calls` (it would count twice, and the name and
   // the content would leave the cell for a decision the route makes anyway).
@@ -325,6 +335,9 @@ const SELF_VALIDATED_TOOLS: ReadonlySet<string> = new Set([
   // `/tool-calls` (it would count twice).
   ...REMINDER_TOOL_NAMES,
   ...PERSONAL_WORK_TOOL_NAMES,
+  // ADR-0151: `/teammate` re-decides the turn, the tool on it, the agent's owner, the people and what the person said,
+  // claims the call and audits it; never `/tool-calls`.
+  TEAMMATE_TOOL,
   // 07.17.1.1.2 (PD-08): `/tasks/start|continue|finish` re-decide the turn, the tool on it, the task, the requester,
   // the policy and the budgets, claim the call (not counted) and audit it; never `/tool-calls`.
   ...TASK_TOOL_NAMES,
@@ -368,8 +381,13 @@ const WORK_SESSION_FLAGS: Record<WorkSessionToolName, TurnToolFlags> = {
  * anyway when its rules say so (D-08). Every `ALWAYS_SIDE_EFFECTING` tool keeps its local block.
  */
 const ROUTE_DECIDES_TAINT: ReadonlySet<string> = new Set([
+  // ADR-0151: after a colleague's text the route acts only on the person's own stored message, or on the one request the
+  // turn is about.
+  TEAMMATE_TOOL,
   // ADR-0129: after outside content the route answers every change, the stop included, with a proposal that says so.
   WORK_ZONE_CONTROL_TOOL,
+  // ADR-0150: the route refuses an answer after outside content and says to use the card.
+  APPROVAL_ANSWER_TOOL,
   WORK_SESSION_START_TOOL,
   WORK_SESSION_PROMPT_TOOL,
   WORK_SESSION_STOP_TOOL,
@@ -389,6 +407,8 @@ const ROUTE_DECIDES_TAINT: ReadonlySet<string> = new Set([
   // its answer turn start tainted.
   ASK_TOOL,
   NOTICE_TOOL,
+  // ADR-0157: a watch always reads outside content first; its report goes to its owner's own chat, which it never names.
+  WATCH_REPORT_TOOL,
   // 07.25 (D-06): the route allows sending a file on a tainted turn (it lands in the turn's own reply, like posting a
   // message; never a target the model names) and claims with `outsideContent`.
   FILE_SEND_TOOL,
@@ -461,6 +481,7 @@ const ASK_NOTICE_FLAGS: Readonly<Record<string, TurnToolFlags>> = {
   [ASK_TOOL]: { untrustedOutput: false, sideEffecting: true },
   [REACT_TOOL]: { untrustedOutput: false, sideEffecting: true },
   [NOTICE_TOOL]: { untrustedOutput: false, sideEffecting: true },
+  [WATCH_REPORT_TOOL]: { untrustedOutput: false, sideEffecting: true },
 };
 /**
  * Contracts `FILE_SEND_FLAGS` (07.25 D-06, D-46): it posts a file into the conversation, so it is side-effecting; the
@@ -478,8 +499,13 @@ const FILE_SEND_TOOL_FLAGS: Readonly<Record<string, TurnToolFlags>> = {
 const REMINDER_FLAGS: Readonly<Record<string, TurnToolFlags>> = {
   [AUTOMATION_MANAGE_TOOL]: { untrustedOutput: false, sideEffecting: true },
   [WORK_STATUS_TOOL]: { untrustedOutput: false, sideEffecting: false },
+  // Contracts `TEAMMATE_FLAGS`: a list taints the turn when it returns (teammate-tool.ts).
+  [TEAMMATE_TOOL]: { untrustedOutput: false, sideEffecting: true },
   [WORK_ZONE_SESSIONS_TOOL]: { untrustedOutput: false, sideEffecting: false },
   [WORK_ZONE_CONTROL_TOOL]: { untrustedOutput: false, sideEffecting: true },
+  // Contracts `APPROVAL_ANSWER_FLAGS` (ADR-0150).
+  [APPROVAL_ANSWER_TOOL]: { untrustedOutput: false, sideEffecting: true },
+  [SETTINGS_TOOL]: { untrustedOutput: false, sideEffecting: true },
   [REMINDER_CREATE_TOOL]: { untrustedOutput: false, sideEffecting: true },
   [REMINDER_LIST_TOOL]: { untrustedOutput: false, sideEffecting: false },
   [REMINDER_CANCEL_TOOL]: { untrustedOutput: false, sideEffecting: true },
@@ -939,7 +965,7 @@ export function createToolGuard(
     ledger: { id?: string; waiting?: boolean },
   ): Promise<ToolBlock | undefined> {
     const t = state.turns.get(keyOf(ctx.sessionKey));
-    if (!t) return block(`Tool ${event.toolName} blocked: no active OCW turn for this session.`);
+    if (!t) return block(`Tool ${event.toolName} blocked: no active Tandem turn for this session.`);
     const key = callKey(t, event, ctx);
     if (
       t.privateReported ||
@@ -986,11 +1012,15 @@ export function createToolGuard(
     const hrTool = HR_TOOLS.has(tool);
     // 07.26 (D-22): nor is a skill read; the route caps it per turn (`SKILL_LIMITS.readsPerTurn`, 10). 07.27 (D-11):
     // nor is a skill draft; the route allows one per turn (and the tool refuses a second one locally).
+    // ADR-0157: nor is a watch's report, so a check that used its calls reading can still answer.
     const separatelyCapped =
+      tool === WATCH_REPORT_TOOL ||
       tool === CONTEXT_READ_TOOL_NAME ||
       tool === SKILL_TOOL_NAME ||
       tool === SKILL_DRAFT_TOOL_NAME ||
-      tool === API_DRAFT_TOOL_NAME;
+      tool === API_DRAFT_TOOL_NAME ||
+      // ADR-0151: a run that spent its calls can still give its one answer; the API allows only that.
+      (tool === TEAMMATE_TOOL && !!t.turn.personRequest);
     // Search and research tools have their own per-turn, per-page and per-task budgets.
     const counted =
       !confined &&
@@ -1040,7 +1070,9 @@ export function createToolGuard(
       }
       // 07.16 (D-08): start, prompt and stop reach their routes, which decide outside content themselves; so do the
       // 07.17 open tool (D-05) and the board tool (D-06).
-      if (t.tainted && !ROUTE_DECIDES_TAINT.has(tool)) return taintedBlock();
+      // ADR-0157: a change of a watch's rhythm too (numbers and times, on a card the owner decides).
+      const rhythm = tool === AUTOMATION_MANAGE_TOOL && changesOnlyWatch(event.params);
+      if (t.tainted && !ROUTE_DECIDES_TAINT.has(tool) && !rhythm) return taintedBlock();
     }
     const selfValidated = confined || SELF_VALIDATED_TOOLS.has(tool);
     // The arguments a flagged call is decided on (the API canonicalizes them; the connector tools send their own).
@@ -1078,7 +1110,7 @@ export function createToolGuard(
 
     if (!selfValidated) {
       const client = deps.client();
-      if (!client) return block(`Tool ${tool} blocked: the OCW tool gate is not connected (fail closed).`);
+      if (!client) return block(`Tool ${tool} blocked: the Tandem tool gate is not connected (fail closed).`);
       let decision: Awaited<ReturnType<AgentChannelClient["authorizeToolCall"]>>;
       const timeout = AbortSignal.timeout(timeoutMs);
       const signal = ctx.abortSignal ? AbortSignal.any([ctx.abortSignal, timeout]) : timeout;
@@ -1110,7 +1142,7 @@ export function createToolGuard(
         log().warn?.(
           `tool gate: ${tool} for ${t.eventId} blocked, API unavailable (${error instanceof Error ? error.name : "error"})`,
         );
-        return block(`Tool ${tool} blocked: the OCW tool gate did not answer (fail closed).`);
+        return block(`Tool ${tool} blocked: the Tandem tool gate did not answer (fail closed).`);
       } finally {
         clearTimeout(timer);
       }

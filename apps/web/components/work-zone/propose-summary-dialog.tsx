@@ -29,7 +29,7 @@ export const PROPOSE_COPY = {
   onceTitle: (unit: string) => `Propose a summary to ${unit} memory?`,
   onceBody: (unit: string) =>
     [
-      "OCW writes a short summary of this session with",
+      "Tandem writes a short summary of this session with",
       `and sends it to ${unit} memory for review. Nothing is saved until a reviewer approves it.`,
     ] as const,
   meteredNotice:
@@ -39,7 +39,7 @@ export const PROPOSE_COPY = {
   onceSubmit: "Propose summary",
   autoTitle: "Propose summaries automatically?",
   autoBody: (payer: "you" | "the organization") =>
-    `When one of your Work Zone sessions ends in a linked repository, OCW writes a summary and sends it for review. Each summary is one AI request billed to ${payer}.`,
+    `When one of your Work Zone sessions ends in a linked repository, Tandem writes a summary and sends it for review. Each summary is one AI request billed to ${payer}.`,
   autoSubmit: "Turn on",
   cancel: "Cancel",
   /** The owner's default model could not be resolved (the job will say so if it still runs). */

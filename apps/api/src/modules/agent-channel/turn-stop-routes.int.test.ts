@@ -495,6 +495,13 @@ const STOPPED_TURN_FIXTURES: Record<string, StoppedTurnFixture> = {
   "POST /reactions": { body: (t) => ({ ...turn(t), emoji: "👀" }), expected: UNKNOWN },
   // 07.24-14: a stopped turn leaves its owner no note.
   "POST /notices": { body: (t) => ({ ...turn(t), text: "The report is ready." }), expected: UNKNOWN },
+  "POST /watch-reports": { body: (t) => ({ ...turn(t), items: [], unavailable: [] }), expected: UNKNOWN },
+  // ADR-0151: a stopped turn writes to no colleague, answers no request and changes no trust.
+  "POST /teammate": { body: (t) => ({ ...turn(t), call: { action: "list" } }), expected: UNKNOWN },
+  // ADR-0150: a "yes" read by a stopped turn decides no card.
+  "POST /approvals/answer": { body: (t) => ({ ...turn(t), outcome: "approved" }), expected: UNKNOWN },
+  // ADR-0161: a stopped turn neither reads nor changes a setting.
+  "POST /settings": { body: (t) => ({ ...turn(t), action: "read", area: "me" }), expected: UNKNOWN },
   // 07.24-31: a stopped turn sets, lists and cancels no reminder.
   "POST /reminders": {
     body: (t) => ({
@@ -621,6 +628,13 @@ const STOPPED_TURN_FIXTURES: Record<string, StoppedTurnFixture> = {
     body: (t) => ({ ...turn(t), action: "list", service: "Notion" }),
     expected: { status: 200, code: "turn_stopped" },
   },
+
+  // Phase 34 (ADR-0145): a stopped turn reads no WhatsApp chat and posts no card or draft (the locked turn is gone).
+  "POST /whatsapp/read": {
+    body: (t) => ({ ...turn(t), action: "chats", scope: "names" }),
+    expected: UNKNOWN,
+  },
+  "POST /whatsapp/draft": { body: (t) => ({ ...turn(t), action: "offer_link" }), expected: UNKNOWN },
 
   // ---------------------------------------------------------------- the sandbox
   "POST /sandbox/exec": { body: (t) => ({ ...turn(t), argv: ["echo", "hi"] }), expected: NO_TRIGGER },

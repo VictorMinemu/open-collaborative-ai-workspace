@@ -15,6 +15,7 @@ import {
   ArchiveRestore,
   Bot,
   CircleDot,
+  FolderInput,
   type LucideIcon,
   MailOpen,
   NotebookPen,
@@ -57,6 +58,7 @@ export type AgentChatMenuItemId =
   | "pin"
   | "rename"
   | "emoji"
+  | "group"
   | "invite"
   | "handoff"
   | "unread"
@@ -80,6 +82,8 @@ export interface AgentChatMenuActions {
   togglePin: () => void;
   rename: () => void;
   emoji: () => void;
+  /** Move to group (the list row, where the person has groups; ADR-0159). */
+  group?: () => void;
   toggleUnread: () => void;
   transfer?: (mode: TransferMode) => void;
   toggleArchive: () => void;
@@ -93,29 +97,49 @@ export interface AgentChatMenuActions {
   pinRight?: { pinned: boolean; toggle: () => void };
 }
 
+/** The agent's first chat always stays: its notices and reminders land there (ADR-0156). */
+export const canArchive = (chat: { archived: boolean; isFirstChat?: boolean }) =>
+  chat.archived || !chat.isFirstChat;
+
 /** Archive is first in both the row menu and the open chat's menu. */
 export function agentChatMenuItems(
-  chat: Pick<AgentChatSummary, "pinnedAt" | "unread" | "archived">,
+  chat: Pick<AgentChatSummary, "pinnedAt" | "unread" | "archived"> & { isFirstChat?: boolean },
   actions: AgentChatMenuActions,
 ): AgentChatMenuItemDescriptor[] {
   const pinned = chat.pinnedAt !== null;
+  const archivable = canArchive(chat);
   const items: AgentChatMenuItemDescriptor[] = [
-    {
-      id: "archive",
-      label: chat.archived ? "Unarchive" : "Archive",
-      icon: chat.archived ? ArchiveRestore : Archive,
-      onSelect: actions.toggleArchive,
-      separatorBefore: false,
-    },
+    ...(archivable
+      ? [
+          {
+            id: "archive" as const,
+            label: chat.archived ? "Restore" : "Archive",
+            icon: chat.archived ? ArchiveRestore : Archive,
+            onSelect: actions.toggleArchive,
+            separatorBefore: false,
+          },
+        ]
+      : []),
     {
       id: "pin",
       label: pinned ? "Unpin from top" : "Pin to top",
       icon: pinned ? PinOff : Pin,
       onSelect: actions.togglePin,
-      separatorBefore: true,
+      separatorBefore: archivable,
     },
     { id: "rename", label: "Rename", icon: Pencil, onSelect: actions.rename, separatorBefore: false },
     { id: "emoji", label: "Change icon", icon: Shapes, onSelect: actions.emoji, separatorBefore: false },
+    ...(actions.group
+      ? [
+          {
+            id: "group" as const,
+            label: "Move to group",
+            icon: FolderInput,
+            onSelect: actions.group,
+            separatorBefore: false,
+          },
+        ]
+      : []),
     {
       id: "unread",
       label: chat.unread ? "Mark as read" : "Mark as unread",
@@ -393,6 +417,8 @@ export interface AgentChatMenuHandlers {
   onTransfer?: ((mode: TransferMode) => void) | undefined;
   onRename: () => void;
   onEmoji: () => void;
+  /** Offers Move to group (the list row). */
+  onGroup?: (() => void) | undefined;
   /** Offers Memory as a row (the header below 1024 px, where its button does not show). */
   onMemory?: (() => void) | undefined;
   /** Offers Agent settings (the header). */
@@ -423,12 +449,41 @@ export function useAgentChatMenuItems(chat: AgentChatSummary, handlers: AgentCha
     emoji: handlers.onEmoji,
     toggleUnread: () => void actions.toggleUnread(),
     toggleArchive: () => void actions.toggleArchive(),
+    ...(handlers.onGroup ? { group: handlers.onGroup } : {}),
     ...(handlers.onTransfer ? { transfer: handlers.onTransfer } : {}),
     ...(handlers.onMemory ? { memory: handlers.onMemory } : {}),
     ...(handlers.onSettings ? { settings: handlers.onSettings } : {}),
     ...(handlers.pinRight ? { pinRight: handlers.pinRight } : {}),
   });
   return { items, actions };
+}
+
+/** Archive or Restore in one tap, beside the menu, on a row and in the open chat (ADR-0156). */
+export function AgentArchiveButton({
+  chat,
+  onToggle,
+  testId,
+  className,
+}: {
+  chat: Pick<AgentChatSummary, "title" | "titleSource" | "archived" | "isFirstChat">;
+  onToggle: () => void;
+  testId: string;
+  className?: string;
+}) {
+  if (!canArchive(chat)) return null;
+  const label = chat.archived ? "Restore" : "Archive";
+  return (
+    <button
+      type="button"
+      title={label}
+      aria-label={`${label} ${chatTitle(chat)}`}
+      data-testid={testId}
+      className={className}
+      onClick={onToggle}
+    >
+      {chat.archived ? <ArchiveRestore /> : <Archive />}
+    </button>
+  );
 }
 
 /** The menu: a dropdown from 640 px, a bottom sheet titled with the chat below (`AiChatMenu`). */

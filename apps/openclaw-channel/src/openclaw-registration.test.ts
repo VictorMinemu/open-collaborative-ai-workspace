@@ -143,10 +143,13 @@ describe("OpenClaw 2026.9.7 registration of the real entry", () => {
       "ocw_ask",
       "ocw_react",
       "ocw_notice",
+      "ocw_watch_report",
       "ocw_file_send",
       "ocw_profile_propose",
       "ocw_skill_read",
       "ocw_context_read",
+      "ocw_whatsapp_read",
+      "ocw_whatsapp_draft",
       "ocw_connector_find",
       "ocw_skill_draft",
       "ocw_connect",
@@ -164,6 +167,9 @@ describe("OpenClaw 2026.9.7 registration of the real entry", () => {
       "ocw_work_status",
       "ocw_work_zone_read",
       "ocw_work_zone_control",
+      "ocw_approval_answer",
+      "ocw_settings",
+      "ocw_teammate",
       "ocw_task_start",
       "ocw_task_continue",
       "ocw_task_finish",
@@ -335,7 +341,7 @@ describe("a tool call inside a prepared turn (non-activated registry, read exclu
     expect(runner().hasHooks("after_tool_call")).toBe(true);
   });
 
-  it("blocks web_search when no OCW turn is active, without asking the API", async () => {
+  it("blocks web_search when no Tandem turn is active, without asking the API", async () => {
     const r = await runner().runBeforeToolCall(
       { toolName: "web_search", params: { query: "ocw smoke" }, toolCallId: "tc-0" },
       ctx,

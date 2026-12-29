@@ -49,7 +49,7 @@ import { Switch } from "@/components/ui/switch";
 import { OnlineDot, RUNTIMES, RuntimeLogo, STATUS } from "@/components/work-zone/meta";
 import { errorMessage } from "@/lib/api";
 import { useRuntimeConfig } from "@/lib/config";
-import { useDesktop } from "@/lib/desktop";
+import { useDesktop, useThisDeviceId } from "@/lib/desktop";
 import { useCan } from "@/lib/permissions";
 import { signedInMe, useMe } from "@/lib/queries";
 import { cn, relativeTime } from "@/lib/utils";
@@ -96,6 +96,7 @@ export function DevicesSettings() {
   const [pairing, setPairing] = useState<{ id: number; code: string | null; viewer: string } | null>(null);
   const viewer = me ? JSON.stringify([me.organization.id, me.user.id, me.sessionId]) : null;
   const desktop = useDesktop();
+  const thisDeviceId = useThisDeviceId();
   const qc = useQueryClient();
   const grain = useGrain("device.pair");
   const canPair = useCan("device.pair") && grain === "on";
@@ -234,7 +235,13 @@ export function DevicesSettings() {
         ) : (
           <ul className="grid gap-2" data-testid="device-list">
             {mine.map((d) => (
-              <DeviceCard key={d.id} device={d} owned requestRevoke={requestRevoke} />
+              <DeviceCard
+                key={d.id}
+                device={d}
+                owned
+                here={d.id === thisDeviceId}
+                requestRevoke={requestRevoke}
+              />
             ))}
           </ul>
         )}
@@ -400,10 +407,13 @@ export function DeviceSessions({ device: d, owned }: { device: Device; owned: bo
 function DeviceCard({
   device: d,
   owned,
+  here = false,
   requestRevoke,
 }: {
   device: Device;
   owned: boolean;
+  /** The computer the desktop app runs on. */
+  here?: boolean;
   requestRevoke: (id: string, opener: HTMLButtonElement) => void;
 }) {
   // Decided by the API resolver: revoke = owner or admin; update (rename, share) = owner only.
@@ -423,6 +433,7 @@ function DeviceCard({
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <p className="truncate font-medium text-sm">{d.name}</p>
+            {here ? <Badge variant="outline">This computer</Badge> : null}
             <Badge variant={online ? "success" : "outline"}>{online ? "Online" : "Offline"}</Badge>
             {d.shared ? (
               <Badge variant="brand">
@@ -762,8 +773,8 @@ export function DeviceSteps({
       {tab === "desktop" ? (
         <Steps
           steps={[
-            "Open the OCW desktop app on the computer you want to pair.",
-            "Start pairing and enter the code it shows below.",
+            "Open the Tandem desktop app on the computer you want to pair.",
+            "Request pairing there, then choose Open in browser or paste its code below.",
           ]}
         />
       ) : (

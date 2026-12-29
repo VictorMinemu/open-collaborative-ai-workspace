@@ -4,7 +4,7 @@
 use_default_settings: true
 
 general:
-  instance_name: "OCW search"
+  instance_name: "Tandem search"
 
 search:
   # The API calls /search?format=json.

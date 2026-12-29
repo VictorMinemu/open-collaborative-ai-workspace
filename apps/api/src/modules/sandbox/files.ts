@@ -43,6 +43,7 @@ import {
   loadSandboxBot,
   loadSandboxPolicy,
   markState,
+  reservationExpired,
   reserveSandbox,
 } from "./service";
 
@@ -63,6 +64,8 @@ const tags = ["sandbox"];
 export const CALL_TIMEOUT_MS = 30_000;
 /** A transfer of up to 50 MiB (base64 on the wire to sandboxd). */
 export const TRANSFER_TIMEOUT_MS = 120_000;
+/** The check of a page read whether sandboxd answers at all. */
+const PROBE_TIMEOUT_MS = 5_000;
 /** A restart may create the container. */
 const RESTART_TIMEOUT_MS = 60_000;
 const MIB = 1024 * 1024;
@@ -335,9 +338,10 @@ export function classifyPreview(
 export async function sandboxStatusView(
   tx: Tx,
   bot: FilesBot,
-  opts: { configured: boolean },
+  opts: { configured: boolean; settings: boolean },
 ): Promise<SandboxStatusView> {
   const settings = await loadSandboxPolicy(tx);
+  const refusal = await lifecycleRefusal(tx, bot.id);
   const [row] = await tx
     .select()
     .from(botSandboxes)
@@ -345,6 +349,7 @@ export async function sandboxStatusView(
     .limit(1);
   let state: SandboxState = row?.state ?? "absent";
   let stopReason = row?.stopReason ?? null;
+  if (state === "starting" && row && reservationExpired(row.updatedAt)) state = "unavailable";
   if (settings.killed && (state === "running" || state === "starting")) {
     state = "killed";
     stopReason = "kill_switch";
@@ -379,8 +384,29 @@ export async function sandboxStatusView(
     packages: installed?.n ?? 0,
     teamBot: bot.scope === "team",
     stopReason,
-    viewerCan: { files: true, control: true },
+    blocked: refusal === "sandbox_off" ? "org_off" : refusal,
+    viewerCan: { files: true, control: true, settings: opts.settings },
   };
+}
+
+/**
+ * A stored `unavailable` is the outcome of the last start, and only the next start replaces it. A page must not show it
+ * as the service's state: that kept a bot's files closed for good after one failed start, whatever the person tried
+ * (ADR-0155). So sandboxd is asked now: when it answers, the sandbox is simply not running and opening its files or
+ * starting it works. Read only: the row keeps its history, and the caps count it as before.
+ */
+async function currentStatus(
+  client: SandboxdClient | null,
+  view: SandboxStatusView,
+): Promise<SandboxStatusView> {
+  if (view.state !== "unavailable" || !client) return view;
+  try {
+    const info = await client.call("info", {}, { timeoutMs: PROBE_TIMEOUT_MS });
+    if (info.dockerOk) return { ...view, state: "stopped", stopReason: null };
+  } catch {
+    // Not answering now: unavailable is the truth.
+  }
+  return { ...view, stopReason: "service_down" };
 }
 
 const PathQuery = z.object({ path: z.string().max(4096).default("") });
@@ -411,6 +437,13 @@ export function registerSandboxFileRoutes(app: App, core: Core, deps: FileRouteD
     if (!deps.client) throw fileRefusal("service_unavailable");
     return { bot, client: deps.client, target: { orgId: authOf(req).organizationId, agentId: bot.id } };
   }
+
+  /** The status as this person reads it: the settings link is for who may open them (`bot.manage`, routes.ts). */
+  const statusView = async (req: FastifyRequest, tx: Tx, bot: FilesBot) =>
+    sandboxStatusView(tx, bot, {
+      configured: deps.client !== null,
+      settings: await deps.perms.can(req, tx, "bot.manage"),
+    });
 
   async function audit(
     req: FastifyRequest,
@@ -824,11 +857,13 @@ export function registerSandboxFileRoutes(app: App, core: Core, deps: FileRouteD
   app.get(
     "/agents/:id/sandbox",
     { ...user, schema: { tags, params: IdParams, response: { 200: SandboxStatusView } } },
-    async (req) =>
-      core.db.withTenant(tenant(req), async (tx) => {
-        const bot = await filesBot(deps.perms, req, tx, req.params.id);
-        return sandboxStatusView(tx, bot, { configured: deps.client !== null });
-      }),
+    async (req) => {
+      const view = await core.db.withTenant(tenant(req), async (tx) =>
+        statusView(req, tx, await filesBot(deps.perms, req, tx, req.params.id)),
+      );
+      // Outside the transaction: a silent sandboxd must not hold a database connection.
+      return currentStatus(deps.client, view);
+    },
   );
 
   app.post(
@@ -854,7 +889,7 @@ export function registerSandboxFileRoutes(app: App, core: Core, deps: FileRouteD
           agentId: bot.id,
           metadata: { kind: "sbx", reason: "user" },
         });
-        return sandboxStatusView(tx, bot, { configured: true });
+        return statusView(req, tx, bot);
       });
     },
   );
@@ -875,7 +910,13 @@ export function registerSandboxFileRoutes(app: App, core: Core, deps: FileRouteD
       let status: { state: SandboxState; runtime: SandboxRuntime | null } | null = null;
       let failure: HttpError | null = null;
       try {
-        status = await client.call("restart", { target }, { timeoutMs: RESTART_TIMEOUT_MS });
+        status = await client
+          .call("restart", { target }, { timeoutMs: RESTART_TIMEOUT_MS })
+          .catch((err: unknown) => {
+            // No container yet (its first start never finished, or it was removed): this start creates it.
+            if (!(err instanceof SandboxdRefusedError && err.code === "not_found")) throw err;
+            return client.call("ensure", { target }, { timeoutMs: RESTART_TIMEOUT_MS });
+          });
         // 07.8-18: a start brings the bot's sandbox packages up to date (never failing the restart).
         await applyInstalls(core, client, target);
       } catch (err) {
@@ -897,7 +938,7 @@ export function registerSandboxFileRoutes(app: App, core: Core, deps: FileRouteD
             agentId: bot.id,
             metadata: { kind: "sbx" },
           });
-          return sandboxStatusView(tx, bot, { configured: true });
+          return statusView(req, tx, bot);
         }
         // A reserved slot is always released (07.8-05 `containerStateAfter`), committed before the refusal.
         if (reserved.ensure) {

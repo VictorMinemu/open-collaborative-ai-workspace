@@ -5,17 +5,22 @@ import {
   BROWSER_TOOL_NAMES,
   BUILTIN_TOOLS,
   HR_TOOL_NAMES,
+  Id,
   isExecutableMagic,
+  normalizeSkillText,
   type PreparedSkillVersion,
+  parseSkillFrontmatter,
   prepareSkillVersion,
   SANDBOX_TOOL_NAMES,
   SKILL_BLOCKING_CODES,
   type SkillDraftBlockCode,
   SkillFinding,
+  type SkillFrontmatter,
   SkillPath,
   type SkillVersionInputFile,
   STORE_SKILL_LIMITS,
   StoreSkillName,
+  skillSha256,
   TASK_TOOL_NAMES,
   WORK_SESSION_FILE_TOOL_NAMES,
   WORK_SESSION_TOOL_NAMES,
@@ -25,10 +30,11 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { canonicalHash } from "../../lib/canonical-json";
 import { HttpError } from "../../lib/errors";
-import { isSkillMaintainer } from "./access";
-import { listSkillVersionFiles } from "./files";
+import { isSkillMaintainer, skillVersionTrust } from "./access";
+import { listSkillVersionFiles, loadSkillVersionFiles, readSkillVersionText } from "./files";
 import { growthVersionPair } from "./growth-manifests";
 import type { SkillsCtx } from "./index";
+import { rollbackSkill } from "./lifecycle";
 import { isCatalogSkill, SKILL_CATALOG_READ_ONLY } from "./read-only";
 import { createSkillVersion } from "./store";
 
@@ -70,6 +76,11 @@ export const SkillDraftPayload = z.strictObject({
   body: z.string(),
   files: z.array(z.strictObject({ path: SkillPath, text: z.string() })).max(STORE_SKILL_LIMITS.draftFiles),
   changelog: z.string().nullable(),
+  /**
+   * ADR-0160: the stored version whose other files and frontmatter stay as they are. `files` then holds only the ones
+   * that change. The base of an update, the source of a copy, or the older version an undo goes back to.
+   */
+  keep: z.strictObject({ skillId: Id, versionId: Id }).optional(),
 });
 export type SkillDraftPayload = z.infer<typeof SkillDraftPayload>;
 
@@ -94,6 +105,30 @@ export function draftVersionFiles(p: SkillDraftPayload): SkillVersionInputFile[]
     { path: "SKILL.md", kind: "text", text: skillMdOf(p) },
     ...p.files.map((f) => ({ path: f.path, kind: "text" as const, text: f.text })),
   ];
+}
+
+const frontmatterLines = (f: SkillFrontmatter, description: string): string[] => [
+  "---",
+  `name: ${f.name}`,
+  `description: ${JSON.stringify(description)}`,
+  ...(f.license ? [`license: ${JSON.stringify(f.license)}`] : []),
+  ...(f.compatibility ? [`compatibility: ${JSON.stringify(f.compatibility)}`] : []),
+  ...(f.metadata
+    ? ["metadata:", ...Object.entries(f.metadata).map(([k, v]) => `  ${k}: ${JSON.stringify(v)}`)]
+    : []),
+  ...(f.allowedTools ? [`allowed-tools: ${JSON.stringify(f.allowedTools)}`] : []),
+  "---",
+  "",
+];
+
+/** ADR-0160: `kept` with the payload's body, and its frontmatter untouched unless the description changed. */
+export function keptSkillMd(kept: string, p: Pick<SkillDraftPayload, "description" | "body">): string | null {
+  const parsed = parseSkillFrontmatter(kept);
+  if (!parsed.ok || !kept.endsWith(parsed.body)) return null;
+  const body = normalizeSkillText(p.body);
+  if (parsed.frontmatter.description === p.description)
+    return kept.slice(0, kept.length - parsed.body.length) + body;
+  return `${frontmatterLines(parsed.frontmatter, p.description).join("\n")}\n${body.replace(/^\n+/, "")}`;
 }
 
 /** sha256 (hex) of the canonical JSON of the stored payload: what `skill.save` binds a decision to. */
@@ -141,8 +176,8 @@ export function isBinaryDraftText(text: string): boolean {
  * D-11, D-35: the draft limits of the turn's human, counted under the asker's own advisory lock
  * (taken here, held to the end of the caller's transaction), so two concurrent drafts never both pass: at most
  * `STORE_SKILL_LIMITS.draftsPerTurn` staged drafts per turn (`skill_draft_turn_limit`) and `draftsPerDay` per person in
- * a rolling 24 hours, whichever bot drafted them (`skill_draft_daily_limit`). Every staged draft counts (a blocked one
- * too); a refusal stages nothing, so it never counts. Runs as the asker (RLS: her own drafts only).
+ * a rolling 24 hours, whichever bot drafted them (`skill_draft_daily_limit`). A blocked draft counts too, a saved one does
+ * not (ADR-0160: nobody has to read it). A refusal stages nothing, so it never counts. Runs as the asker (RLS: her own drafts only).
  */
 export async function checkSkillDraftLimits(
   tx: Tx,
@@ -151,7 +186,7 @@ export async function checkSkillDraftLimits(
   await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`ocw:skill_draft:${p.askerUserId}`}))`);
   const res = await tx.execute(sql`
     select count(*) filter (where event_id = ${p.eventId}::uuid)::int as in_turn,
-           count(*) filter (where created_at > now() - interval '24 hours')::int as in_day
+           count(*) filter (where created_at > now() - interval '24 hours' and state <> 'saved')::int as in_day
       from app.skill_drafts
      where owner_user_id = ${p.askerUserId}::uuid`);
   const row = res.rows[0] as { in_turn: number; in_day: number } | undefined;
@@ -212,6 +247,46 @@ export async function prepareSkillDraft(
   return { payload, prepared };
 }
 
+/** The stored files of a version as version input. */
+export async function versionInputs(
+  tx: Tx,
+  ctx: SkillsCtx,
+  versionId: string,
+): Promise<SkillVersionInputFile[]> {
+  return (await loadSkillVersionFiles(tx, ctx.storage, versionId)).map((f) =>
+    f.kind === "binary"
+      ? { path: f.path, kind: "binary", bytes: f.content }
+      : { path: f.path, kind: "text", text: Buffer.from(f.content).toString("utf8") },
+  );
+}
+
+/**
+ * ADR-0160: a stored payload as the version it saves: the draft alone, or the kept version with the draft's texts over
+ * it. Null when it is not a version, or the kept one is gone or no longer readable by the caller.
+ */
+export async function prepareStoredDraft(
+  tx: Tx,
+  ctx: SkillsCtx,
+  payload: SkillDraftPayload,
+): Promise<PreparedSkillDraft | null> {
+  if (!payload.keep) return prepareSkillDraft({ ...payload, changelog: payload.changelog ?? undefined });
+  if (!SkillDraftPayload.safeParse(payload).success) return null;
+  const files = new Map((await versionInputs(tx, ctx, payload.keep.versionId)).map((f) => [f.path, f]));
+  const main = files.get("SKILL.md");
+  const text = main?.kind === "text" ? keptSkillMd(main.text, payload) : null;
+  if (text === null) return null;
+  for (const f of [{ path: "SKILL.md", text }, ...payload.files])
+    files.set(f.path, { path: f.path, kind: "text", text: f.text });
+  const prepared = await prepareSkillVersion([...files.values()], { knownOcwTools: KNOWN_OCW_TOOLS });
+  return prepared.ok ? { payload, prepared } : null;
+}
+
+/** Whether the kept version of a copy is text `userId` may trust (D-48). True without one. */
+export async function keptIsTrusted(tx: Tx, payload: SkillDraftPayload, userId: string): Promise<boolean> {
+  if (!payload.keep) return true;
+  return (await skillVersionTrust(tx, { versionId: payload.keep.versionId, userId }))?.trusted === true;
+}
+
 /** Whether `userId` already has a personal skill with this name (archived included: the name stays taken). */
 export async function personalNameTaken(tx: Tx, p: { userId: string; name: string }): Promise<boolean> {
   const res = await tx.execute(sql`
@@ -261,8 +336,8 @@ export type StageSkillDraftInput = (
   /** The turn had read outside content (D-12, D-33): allowed, flagged on the draft, the card and the saved version. */
   tainted: boolean;
   /**
-   * An update (D-12): a personal skill the asker maintains (the route checked it). Its base is the skill's latest version
-   * as the asker reads it now; a draft whose skill moves past that base reads `stale` and cannot be saved.
+   * An update (D-12): a personal skill the asker maintains (the route checked it). Its base is the version in use now; a
+   * draft whose skill moves away from that base reads `stale` and cannot be saved.
    */
   skillId: string | null;
   draft: PreparedSkillDraft;
@@ -284,7 +359,7 @@ export async function stageSkillDraft(
     blockingOf(prepared.findings)?.code ??
     (await liveBlockOf(tx, { ownerUserId: input.askerUserId, name: payload.name, skillId: input.skillId }));
   const state = blockedCode ? "blocked" : "pending";
-  const baseVersionId = input.skillId ? await latestVersionOf(tx, input.skillId) : null;
+  const baseVersionId = input.skillId ? await currentVersionOf(tx, input.skillId) : null;
 
   const [draft] = await tx
     .insert(skillDrafts)
@@ -328,12 +403,15 @@ export async function stageSkillDraft(
       ...(input.inReplyToMessageId ? { inReplyToMessageId: input.inReplyToMessageId } : {}),
       threadRootMessageId: asked?.threadId ?? null,
     },
+    async linked(current, r) {
+      if (!r.cardMessageId) throw new Error("skill draft posted no card");
+      await current
+        .update(skillDrafts)
+        .set({ messageId: r.cardMessageId, approvalRequestId: r.id })
+        .where(eq(skillDrafts.id, draft.id));
+    },
   });
   if (!requested.cardMessageId) throw new Error("skill draft posted no card");
-  await tx
-    .update(skillDrafts)
-    .set({ messageId: requested.cardMessageId, approvalRequestId: requested.id })
-    .where(eq(skillDrafts.id, draft.id));
 
   // D-35: ids and counts only (never the name, the description or any text).
   await ctx.core.audit.record(tx, {
@@ -350,7 +428,7 @@ export async function stageSkillDraft(
       conversationId: input.conversationId,
       fileCount: prepared.fileCount,
       bytes: prepared.bytes,
-      mode: input.skillId ? "update" : "new",
+      mode: input.skillId ? "update" : payload.keep ? "copy" : "new",
       ...(blockedCode ? { blockedCode } : {}),
     },
   });
@@ -362,6 +440,14 @@ export async function latestVersionOf(tx: Tx, skillId: string): Promise<string |
   const res = await tx.execute(sql`
     select id from app.skill_versions where skill_id = ${skillId}::uuid order by seq desc limit 1`);
   return (res.rows[0] as { id: string } | undefined)?.id ?? null;
+}
+
+/** ADR-0160: the version in use (stable) of an own skill, which an undo may have left behind the latest. */
+export async function currentVersionOf(tx: Tx, skillId: string): Promise<string | null> {
+  const res = await tx.execute(
+    sql`select stable_version_id as id from app.skills where id = ${skillId}::uuid`,
+  );
+  return (res.rows[0] as { id: string | null } | undefined)?.id ?? null;
 }
 
 /** One draft as the caller's transaction sees it (only its owner ever does), else null. */
@@ -419,30 +505,52 @@ export async function draftCurrentAndNext(
   tx: Tx,
   draft: Pick<SkillDraftRow, "skillId" | "baseVersionId" | "payload"> & {
     growthSuggestionId?: string | null;
+    savedVersionId?: string | null;
   },
 ): Promise<{ current: SkillVersionRef | null; next: string; changedFiles: number | null }> {
   if (!draft.skillId || !draft.baseVersionId) return { current: null, next: "1.0.0", changedFiles: null };
   const current = await versionRefOf(tx, draft.baseVersionId);
-  if (draft.growthSuggestionId && current) return { current, next: nextSemver(current), changedFiles: 1 };
+  const latest = await latestVersionOf(tx, draft.skillId);
   const payload = payloadOf(draft);
-  const prepared = payload
-    ? await prepareSkillDraft({ ...payload, changelog: payload.changelog ?? undefined })
-    : null;
-  if (!current || !prepared) return { current, next: nextSemver(current), changedFiles: null };
+  const back =
+    payload?.keep && payload.keep.versionId !== draft.baseVersionId ? payload.keep.versionId : null;
+  const known = draft.savedVersionId ?? back;
+  const next =
+    (known && (await versionRefOf(tx, known))?.version) ||
+    nextSemver(latest ? await versionRefOf(tx, latest) : current);
+  if (draft.growthSuggestionId && current) return { current, next, changedFiles: 1 };
+  const after = payload ? await draftFileHashes(tx, payload) : null;
+  if (!current || !after) return { current, next, changedFiles: null };
   const before = new Map(
     (await listSkillVersionFiles(tx, draft.baseVersionId)).map((f) => [f.path, f.sha256]),
   );
-  const after = new Map(prepared.prepared.files.map((f) => [f.path, f.sha256]));
   let changed = 0;
   for (const [path, sha] of after) if (before.get(path) !== sha) changed += 1;
   for (const path of before.keys()) if (!after.has(path)) changed += 1;
-  return { current, next: nextSemver(current), changedFiles: changed };
+  return { current, next, changedFiles: changed };
+}
+
+/** Path to sha256 of every file the draft saves, without reading a binary. */
+async function draftFileHashes(tx: Tx, payload: SkillDraftPayload): Promise<Map<string, string> | null> {
+  if (!payload.keep) {
+    const prepared = await prepareSkillDraft({ ...payload, changelog: payload.changelog ?? undefined });
+    return prepared && new Map(prepared.prepared.files.map((f) => [f.path, f.sha256]));
+  }
+  const kept = await readSkillVersionText(tx, { versionId: payload.keep.versionId, path: "SKILL.md" });
+  const text = kept === null ? null : keptSkillMd(kept, payload);
+  if (text === null) return null;
+  const hashes = new Map(
+    (await listSkillVersionFiles(tx, payload.keep.versionId)).map((f) => [f.path, f.sha256]),
+  );
+  for (const f of [{ path: "SKILL.md", text }, ...payload.files])
+    hashes.set(f.path, await skillSha256(new TextEncoder().encode(normalizeSkillText(f.text))));
+  return hashes;
 }
 
 /**
  * D-04, D-12, D-14, CD-3: an update draft's Save, as the person deciding it. The skill row is locked first (two Saves
  * of updates of one skill serialise), then: a personal skill the decider owns and maintains (else
- * `skill_not_maintainer`, re-checked now, not trusted from the draft), active (`skill_archived`), whose latest version
+ * `skill_not_maintainer`, re-checked now, not trusted from the draft), active (`skill_archived`), whose version in use
  * is still the draft's base (`skill_draft_stale`: it moved on since, so nothing is written), and a draft that is still a
  * clean version (`skill_blocked`). Then the next version (seq n+1, the next patch, the draft's changelog, origin
  * `agent`, flagged when the turn had read outside content) becomes the stable version at once (personal skills have no
@@ -472,20 +580,34 @@ export async function saveDraftAsVersion(
     (await isSkillMaintainer(tx, ctx.perms, { skillId: draft.skillId, userId: deciderUserId }));
   if (!skill || !maintains) return { ok: false, code: "skill_not_maintainer" };
   if (skill.state !== "active") return { ok: false, code: "skill_archived" };
+  const current = await currentVersionOf(tx, draft.skillId);
   const latest = await latestVersionOf(tx, draft.skillId);
-  if (!latest || latest !== draft.baseVersionId) return { ok: false, code: "skill_draft_stale" };
-  const fresh = await prepareSkillDraft({ ...payload, changelog: payload.changelog });
+  if (!current || !latest || current !== draft.baseVersionId) return { ok: false, code: "skill_draft_stale" };
+  const fresh = await prepareStoredDraft(tx, ctx, payload);
   if (!fresh || fresh.prepared.blocked) return { ok: false, code: "skill_blocked" };
   const prepared = draft.growthSuggestionId
     ? (
         await growthVersionPair(tx, ctx, {
           skillId: draft.skillId,
-          baseVersionId: latest,
+          baseVersionId: current,
           body: payload.body,
         })
       )?.candidate
     : fresh.prepared;
   if (!prepared) return { ok: false, code: "skill_draft_stale" };
+  // ADR-0160: a skill never keeps the same content twice, so going back, or making an undone change again, uses the
+  // version it already has.
+  const same = await tx.execute(sql`
+    select id, seq from app.skill_versions
+     where skill_id = ${draft.skillId}::uuid and manifest_sha256 = ${prepared.manifestSha256}`);
+  const existing = same.rows[0] as { id: string; seq: number } | undefined;
+  if (existing?.id === current) return { ok: false, code: "skill_draft_stale" };
+  if (existing) {
+    await rollbackSkill(tx, ctx, { actorUserId: deciderUserId, skillId: draft.skillId, seq: existing.seq });
+    return { ok: true, versionId: existing.id };
+  }
+  // The text it keeps counts too, as in a copy: a clean turn does not wash what an earlier version read.
+  const outsideContent = draft.tainted || !(await keptIsTrusted(tx, payload, deciderUserId));
   let versionId: string;
   try {
     ({ versionId } = await createSkillVersion(tx, ctx, {
@@ -499,7 +621,7 @@ export async function saveDraftAsVersion(
       origin: "agent",
       authorUserId: deciderUserId,
       authorAgentId: draft.agentId,
-      outsideContent: draft.tainted,
+      outsideContent,
     }));
   } catch (err) {
     if (
@@ -512,7 +634,7 @@ export async function saveDraftAsVersion(
   await tx.execute(sql`
     update app.skills
        set stable_version_id = ${versionId}::uuid,
-           outside_content = outside_content or ${draft.tainted},
+           outside_content = outside_content or ${outsideContent},
            updated_at = now()
      where id = ${draft.skillId}::uuid`);
   return { ok: true, versionId };

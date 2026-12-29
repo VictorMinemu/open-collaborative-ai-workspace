@@ -37,6 +37,10 @@ async function decide(approvalId: string) {
 /** Proposes, confirms, and expects the request and the proposal applied. */
 async function confirmed(change: Json): Promise<string> {
   const { approvalId } = await propose(change);
+  // Decided on its card only: no HR page offers it, so the inbox never sends anyone to one.
+  const detail = await s.admin.request("GET", `/api/v1/approvals/${approvalId}`);
+  expect(detail.status, JSON.stringify(detail.body)).toBe(200);
+  expect((detail.body as Json).headline).not.toHaveProperty("open");
   const res = await decide(approvalId);
   expect(res.status, JSON.stringify(res.body)).toBe(200);
   const [a] = await rows("select status, result_code from app.approval_requests where id = $1", [approvalId]);

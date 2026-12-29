@@ -1,8 +1,9 @@
 import { BROWSER_LIMITS, type BrowserSessionItem, SiteHost } from "@ocw/contracts";
-import { agents, browserSessions, sandboxPolicies, type Tx, tenantOf } from "@ocw/db";
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { agents, browserContexts, browserSessions, sandboxPolicies, type Tx, tenantOf } from "@ocw/db";
+import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Core } from "../../core";
+import { coversSubdomains, inSite, siteOf } from "../../lib/site";
 import { enabledService } from "./profile-services";
 
 /**
@@ -15,6 +16,11 @@ import { enabledService } from "./profile-services";
  * so the database itself guarantees that no other member's session can be read, used or changed. The plaintext state
  * exists only in memory, on its way between sandboxd and the secret; it never reaches a column, a log line, an audit
  * row, an event or a response. Audit metadata carries ids and the site only.
+ *
+ * ADR-0152: a bot's session covers its site (the registrable domain, `lib/site.ts`) and the exact identity provider
+ * hosts the member signed in on for it, and it lasts the organization's maximum from the sign-in. Rows saved before it
+ * keep their exact host as key: they still load, and the next sign-in there replaces them. A `pending` row is the
+ * placeholder of a sign-in that is running: never loaded, listed, revoked by its member or re-sealed.
  */
 
 /** Expired sessions are listed as `expired` for this long, then purged (UI-SPEC § 4.5). */
@@ -98,6 +104,60 @@ export function keepForSite(raw: string, siteKey: string): KeptState | null {
   };
 }
 
+/** What a bot's session keeps: its site and the exact hosts of the identity providers used for it. */
+export interface SiteScope {
+  site: string;
+  linkedHosts: readonly string[];
+}
+/** The scope as sandboxd takes it (`contextLock`, `contextOpen`). */
+export const lockOf = (s: SiteScope) => ({
+  siteLock: s.site,
+  siteLockSubdomains: coversSubdomains(s.site),
+  linkedHosts: [...s.linkedHosts],
+});
+/** The scope as sandboxd takes it (`contextExportState`). */
+export const exportScopeOf = (s: SiteScope) => ({
+  site: s.site,
+  subdomains: coversSubdomains(s.site),
+  linkedHosts: [...s.linkedHosts],
+});
+
+/**
+ * ADR-0152: `keepForSite` for a bot's session: the cookies a browser sends to the site or a linked host, and the storage
+ * (IndexedDB included) of their origins. The agent filtered the same way already. Null when it is not a state. Pure.
+ */
+export function keepForScope(raw: string, scope: SiteScope): KeptState | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null;
+  const v = parsed as { cookies?: unknown; origins?: unknown };
+  const names = [scope.site, ...scope.linkedHosts].map((h) => h.replace(/:\d+$/, "").toLowerCase());
+  const cookies = (Array.isArray(v.cookies) ? v.cookies : []).filter((c): c is Record<string, unknown> => {
+    if (typeof c !== "object" || c === null) return false;
+    const domain = (c as { domain?: unknown }).domain;
+    return (
+      names.some((n) => domainMatch(n, domain)) || inSite(scope.site, String(domain ?? "").replace(/^\./, ""))
+    );
+  });
+  const origins = (Array.isArray(v.origins) ? v.origins : []).filter((o) => {
+    try {
+      const { host } = new URL(String((o as { origin?: unknown })?.origin ?? ""));
+      return inSite(scope.site, host) || scope.linkedHosts.includes(host);
+    } catch {
+      return false;
+    }
+  });
+  return {
+    state: JSON.stringify({ cookies, origins }),
+    items: cookies.length + origins.length,
+    cookieExpiryMs: null,
+  };
+}
+
 // The reviewed test service issues one fresh, host-only session. A private return
 // never imports the protected document, local storage or other sites' state.
 const serviceState = z.strictObject({
@@ -136,7 +196,11 @@ export async function maxDays(tx: Tx): Promise<number> {
   return policy?.days ?? BROWSER_LIMITS.sessionMaxDaysDefault;
 }
 
-/** The earliest of the kept cookies' expiry and `fromMs` + the organization's maximum. */
+/**
+ * `fromMs` + the organization's maximum. A derived session (`cookieExpiryMs`) also ends with its one cookie. An ordinary
+ * one does not (ADR-0152): the shortest cookie of a page is usually an anti-bot or consent one, and ending the session
+ * with it is what lost people's sign-ins within minutes. The browser drops expired cookies by itself.
+ */
 async function expiryOf(tx: Tx, cookieExpiryMs: number | null, fromMs: number): Promise<number> {
   const cap = fromMs + (await maxDays(tx)) * DAY_MS;
   return cookieExpiryMs === null ? cap : Math.min(cap, cookieExpiryMs);
@@ -153,8 +217,9 @@ type SessionDeps = Pick<Core, "secrets" | "audit">;
 
 /**
  * Seals a member's state for one site and bot: a new sign-in replaces the state of an existing session in place
- * (`replaceSealed`, same secret, same id), otherwise a new secret and row. Expiry = min(kept cookie expiries, now +
- * `browser_session_max_days`). Audited `browser_session.sealed` with ids and the site only.
+ * (`replaceSealed`, same secret, same id), otherwise a new secret and row. Expiry = now + `browser_session_max_days`.
+ * `replacesHosts`: rows of the old exact-host kind this sign-in replaces; their open pages move to the new session
+ * before the row goes, so none is ever public. Audited `browser_session.sealed` with ids and the site only.
  */
 export async function sealSession(
   tx: Tx,
@@ -165,15 +230,24 @@ export async function sealSession(
     siteKey: string;
     kept: KeptState;
     contextId: string | null;
+    linkedHosts?: readonly string[];
+    replacesHosts?: readonly string[];
+    /** When the export behind `kept` started. */
+    stateAt?: number;
     profile?: { id: string; revision: number; expiresAt: string };
   },
 ): Promise<{ sessionId: string; expiresAt: string }> {
   const organizationId = ownerOf(tx, p.userId);
   const now = Date.now();
   const profile = { profileId: p.profile?.id ?? null, profileRevision: p.profile?.revision ?? null };
+  const facts = {
+    ...profile,
+    linkedHosts: [...(p.linkedHosts ?? [])],
+    stateAt: new Date(p.stateAt ?? now).toISOString(),
+  };
   const expiresAt = new Date(
     Math.min(
-      await expiryOf(tx, p.kept.cookieExpiryMs, now),
+      await expiryOf(tx, p.profile ? p.kept.cookieExpiryMs : null, now),
       p.profile ? Date.parse(p.profile.expiresAt) : Infinity,
     ),
   ).toISOString();
@@ -199,6 +273,7 @@ export async function sealSession(
         eq(browserSessions.userId, p.userId),
         eq(browserSessions.agentId, p.agentId),
         eq(browserSessions.siteKey, p.siteKey),
+        eq(browserSessions.pending, false),
       ),
     )
     .limit(1)
@@ -215,7 +290,7 @@ export async function sealSession(
     await deps.secrets.replaceSealed(tx, existing.secretId, p.kept.state, aad);
     await tx
       .update(browserSessions)
-      .set({ createdAt: new Date(now).toISOString(), lastUsedAt: null, expiresAt, ...profile })
+      .set({ createdAt: new Date(now).toISOString(), lastUsedAt: null, expiresAt, ...facts })
       .where(eq(browserSessions.id, existing.id));
     sessionId = existing.id;
   } else {
@@ -234,11 +309,34 @@ export async function sealSession(
         siteKey: p.siteKey,
         secretId,
         expiresAt,
-        ...profile,
+        ...facts,
       })
       .returning({ id: browserSessions.id });
     if (!row) throw new Error("browser session insert returned no row");
     sessionId = row.id;
+  }
+  const old = (p.replacesHosts ?? []).filter((h) => h !== p.siteKey && inSite(p.siteKey, h));
+  if (old.length > 0) {
+    const rows = await tx
+      .select({ id: browserSessions.id, secretId: browserSessions.secretId })
+      .from(browserSessions)
+      .where(
+        and(
+          eq(browserSessions.userId, p.userId),
+          eq(browserSessions.agentId, p.agentId),
+          inArray(browserSessions.siteKey, old),
+          eq(browserSessions.pending, false),
+          isNull(browserSessions.profileId),
+        ),
+      )
+      .for("update");
+    for (const row of rows) {
+      await tx
+        .update(browserContexts)
+        .set({ sessionId })
+        .where(and(eq(browserContexts.sessionId, row.id), isNull(browserContexts.closedAt)));
+      await deps.secrets.remove(tx, row.secretId);
+    }
   }
   await deps.audit.record(tx, {
     action: "browser_session.sealed",
@@ -260,7 +358,7 @@ async function currentSession(
   deps: Partial<Pick<Core, "env">>,
   row: typeof browserSessions.$inferSelect,
 ) {
-  if (Date.parse(row.expiresAt) <= Date.now()) return false;
+  if (row.pending || Date.parse(row.expiresAt) <= Date.now()) return false;
   if (!row.profileId) return true;
   if (
     !deps.env ||
@@ -283,8 +381,27 @@ export async function loadedSessionActive(tx: Tx, core: Core, id: string) {
 export interface LoadedSession {
   sessionId: string;
   siteKey: string;
+  linkedHosts: string[];
   /** The plaintext storage state, for `contextOpen` only (never stored, logged or returned). */
   state: string;
+}
+
+/** The member's rows with this bot that cover `host`: one kept for that exact host first, then its site's. */
+async function rowsFor(tx: Tx, p: { userId: string; agentId: string; host: string }) {
+  const host = siteKeyOf(p.host);
+  if (!host) return [];
+  const rows = await tx
+    .select()
+    .from(browserSessions)
+    .where(
+      and(
+        eq(browserSessions.userId, p.userId),
+        eq(browserSessions.agentId, p.agentId),
+        inArray(browserSessions.siteKey, [host, siteOf(host)]),
+        eq(browserSessions.pending, false),
+      ),
+    );
+  return rows.sort((a, b) => Number(b.siteKey === host) - Number(a.siteKey === host));
 }
 
 /**
@@ -296,24 +413,32 @@ export interface LoadedSession {
 export async function loadSessionFor(
   tx: Tx,
   deps: Pick<Core, "secrets"> & Partial<Pick<Core, "env">>,
-  p: { userId: string; agentId: string; host: string },
+  p: {
+    userId: string;
+    agentId: string;
+    host: string;
+    /** A page that already has one: that very session, wherever the page goes next. */
+    sessionId?: string;
+  },
 ): Promise<LoadedSession | "expired" | null> {
   const organizationId = ownerOf(tx, p.userId);
-  const siteKey = siteKeyOf(p.host);
-  if (!siteKey) return null;
-  const [row] = await tx
-    .select()
-    .from(browserSessions)
-    .where(
-      and(
-        eq(browserSessions.userId, p.userId),
-        eq(browserSessions.agentId, p.agentId),
-        eq(browserSessions.siteKey, siteKey),
-      ),
-    )
-    .limit(1);
-  if (!row) return null;
-  if (!(await currentSession(tx, deps, row))) return "expired";
+  const rows = p.sessionId
+    ? await tx
+        .select()
+        .from(browserSessions)
+        .where(
+          and(
+            eq(browserSessions.id, p.sessionId),
+            eq(browserSessions.userId, p.userId),
+            eq(browserSessions.agentId, p.agentId),
+          ),
+        )
+    : await rowsFor(tx, p);
+  if (rows.length === 0) return null;
+  let row: (typeof rows)[number] | undefined;
+  for (const r of rows) if (!row && (await currentSession(tx, deps, r))) row = r;
+  if (!row) return "expired";
+  const { siteKey } = row;
   let state: string;
   try {
     state = await deps.secrets.revealSealed(
@@ -337,7 +462,7 @@ export async function loadSessionFor(
     .update(browserSessions)
     .set({ lastUsedAt: new Date().toISOString() })
     .where(eq(browserSessions.id, row.id));
-  return { sessionId: row.id, siteKey, state };
+  return { sessionId: row.id, siteKey, linkedHosts: row.linkedHosts, state };
 }
 
 /** Whether the member has an expired session with this bot for `host` ("Sign in to {host} again"). */
@@ -346,31 +471,20 @@ export async function sessionExpiredFor(
   p: { userId: string; agentId: string; host: string },
 ): Promise<boolean> {
   ownerOf(tx, p.userId);
-  const siteKey = siteKeyOf(p.host);
-  if (!siteKey) return false;
-  const [row] = await tx
-    .select({ expiresAt: browserSessions.expiresAt })
-    .from(browserSessions)
-    .where(
-      and(
-        eq(browserSessions.userId, p.userId),
-        eq(browserSessions.agentId, p.agentId),
-        eq(browserSessions.siteKey, siteKey),
-      ),
-    )
-    .limit(1);
-  return !!row && Date.parse(String(row.expiresAt)) <= Date.now();
+  const rows = await rowsFor(tx, p);
+  return rows.length > 0 && rows.every((r) => Date.parse(String(r.expiresAt)) <= Date.now());
 }
 
 /**
  * The rolling re-seal (D-08): the state exported after a signed-in call (or before the page closes) replaces the
- * sealed one in place; `last_used_at` moves and the expiry follows the cookies, never past the organization's maximum
- * counted from the sign-in. A session that is gone (revoked meanwhile) or expired is left alone (false).
+ * sealed one in place; `last_used_at` moves and the expiry stays the organization's maximum counted from the sign-in.
+ * A session that is gone (revoked meanwhile) or expired is left alone (false), and so is one whose state came from a
+ * later export than this one (`startedAt`), or that lost everything it had (a page that failed half way).
  */
 export async function resealSession(
   tx: Tx,
   deps: Pick<Core, "secrets"> & Partial<Pick<Core, "env">>,
-  p: { userId: string; sessionId: string; state: string },
+  p: { userId: string; sessionId: string; state: string; startedAt: number },
 ): Promise<boolean> {
   const organizationId = ownerOf(tx, p.userId);
   const [row] = await tx
@@ -380,8 +494,11 @@ export async function resealSession(
     .limit(1)
     .for("update");
   if (!row || !(await currentSession(tx, deps, row))) return false;
-  const kept = row.profileId ? privateSessionState(p.state, row.siteKey) : keepForSite(p.state, row.siteKey);
-  if (!kept) return false;
+  if (row.stateAt && Date.parse(row.stateAt) > p.startedAt) return false;
+  const kept = row.profileId
+    ? privateSessionState(p.state, row.siteKey)
+    : keepForScope(p.state, { site: row.siteKey, linkedHosts: row.linkedHosts });
+  if (!kept || kept.items === 0) return false;
   await deps.secrets.replaceSealed(
     tx,
     row.secretId,
@@ -403,7 +520,11 @@ export async function resealSession(
   ).toISOString();
   await tx
     .update(browserSessions)
-    .set({ lastUsedAt: new Date().toISOString(), expiresAt })
+    .set({
+      lastUsedAt: new Date().toISOString(),
+      expiresAt,
+      stateAt: new Date(p.startedAt).toISOString(),
+    })
     .where(eq(browserSessions.id, row.id));
   return true;
 }
@@ -423,7 +544,7 @@ export async function listMine(tx: Tx, userId: string, nowMs = Date.now()): Prom
     })
     .from(browserSessions)
     .innerJoin(agents, eq(agents.id, browserSessions.agentId))
-    .where(eq(browserSessions.userId, userId))
+    .where(and(eq(browserSessions.userId, userId), eq(browserSessions.pending, false)))
     .orderBy(desc(browserSessions.createdAt))
     .limit(500);
   const iso = (v: string | Date) => new Date(String(v)).toISOString();
@@ -455,7 +576,13 @@ export async function revoke(
   const [row] = await tx
     .select()
     .from(browserSessions)
-    .where(and(eq(browserSessions.id, p.id), eq(browserSessions.userId, p.userId)))
+    .where(
+      and(
+        eq(browserSessions.id, p.id),
+        eq(browserSessions.userId, p.userId),
+        eq(browserSessions.pending, false),
+      ),
+    )
     .limit(1)
     .for("update");
   if (!row) return null;

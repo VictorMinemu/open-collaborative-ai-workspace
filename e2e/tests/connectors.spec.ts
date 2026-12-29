@@ -741,7 +741,7 @@ test("desktop app: Connect opens the web page in the system browser, which start
     await expect(link).toHaveAttribute("target", "_blank");
     await expect(link).toHaveAttribute("href", `${BASE_URL}/settings/connections?connect=${crm.id}`);
     await expect(page.getByTestId(`connector-desktop-hint-${crm.id}`)).toHaveText(
-      "Opens your browser, where you're signed in to OCW.",
+      "Opens your browser, where you're signed in to Tandem.",
     );
 
     // The system browser (no desktop bridge) opens the link: the flow starts once and comes back Connected.
@@ -805,7 +805,7 @@ test("admin: Re-probe a per-member connector with your own connection, or be sen
 
     // A sign-in that stopped working asks to reconnect, not to connect (07.4-14, WINDOWS #196).
     await asSuperuser(
-      "update app.connector_connections set status = 'needs_reconnect', last_error = 'invalid_grant' where server_id = $1",
+      "update app.connector_accounts set status = 'needs_reconnect', last_error = 'invalid_grant' where server_id = $1",
       [crm.id],
     );
     await card.getByTestId("mcp-reprobe").click();

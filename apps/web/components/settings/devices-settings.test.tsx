@@ -127,9 +127,9 @@ describe("the runtime chip (D-12, D-13)", () => {
       device({ accountSources: sources({ "claude-code": { source: "update_needed" } }) }),
       claude({ loggedIn: true }),
     );
-    expect(text(html)).toContain("· Update OCW on this device to use the account pool");
+    expect(text(html)).toContain("· Update Tandem on this device to use the account pool");
     expect(html).toContain(
-      '<span class="text-warning">· Update OCW on this device to use the account pool</span>',
+      '<span class="text-warning">· Update Tandem on this device to use the account pool</span>',
     );
     expect(html).toContain("opacity-60");
     expect(text(html)).not.toContain("Org account pool");

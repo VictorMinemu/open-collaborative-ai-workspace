@@ -18,6 +18,8 @@ import { BrowserSandboxMode } from "./sandbox";
 export const BROWSER_LIMITS = {
   /** Live-view screencast ceiling (frames per second, drop-on-slow). */
   fps: 8,
+  /** The ceiling while a person controls the page (ADR-0153): a click or a key shows within one 50 ms window. */
+  controlFps: 20,
   frameWidth: 960,
   frameHeight: 600,
   expandedWidth: 1280,
@@ -29,9 +31,16 @@ export const BROWSER_LIMITS = {
   holdMinutes: 15,
   /** A browser-action approval expires with the held page (R8). */
   approvalPendingMinutes: 15,
-  takeoverWarnMinutes: 9,
-  /** A takeover lease ends after this unless the person keeps it. */
+  /**
+   * How far ahead the row of a takeover lease is written. ADR-0153: the live view that holds it writes it again while
+   * its holder's socket is connected, so this bounds a lease whose API instance died, not a person who is watching.
+   */
   takeoverMinutes: 10,
+  /** ADR-0153: with the view open, control ends after this without input. The view warns from the next value on. */
+  openViewIdleMinutes: 60,
+  openViewWarnMinutes: 55,
+  /** ADR-0153: a holder whose connection dropped may come back to the same lease this long; the page stays private. */
+  resumeGraceSeconds: 120,
   /** Characters of one pasted `text` input frame. */
   pasteMaxChars: 1000,
   /** Characters of the bot's sign-in reason. */
@@ -43,6 +52,12 @@ export const BROWSER_LIMITS = {
   urlMaxChars: 2000,
   /** Characters of one `type` action. */
   typeMaxChars: 2000,
+  /** ADR-0167: one publication, its text (LinkedIn's post is the longest reviewed), its files and where it goes. */
+  publishMaxChars: 3000,
+  publishMaxFiles: 10,
+  publishPlaceMaxChars: 200,
+  /** How long an approved publication covers the clicks that carry it out, in the same turn. */
+  publishMinutes: 10,
 } as const;
 
 /**
@@ -160,6 +175,10 @@ export const BrowserRefusal = z.enum([
   "signin_not_allowed",
   "signin_pending",
   "element_gone",
+  "secret_field",
+  "content_changed",
+  "publish_first",
+  "no_file_field",
   "navigation_refused",
   "screenshot_unavailable",
 ]);
@@ -197,6 +216,10 @@ export const BROWSER_REFUSAL_STATUS: Readonly<Record<BrowserRefusal, 403 | 404 |
   signin_not_allowed: 403,
   signin_pending: 409,
   element_gone: 409,
+  secret_field: 409,
+  content_changed: 409,
+  publish_first: 409,
+  no_file_field: 409,
   navigation_refused: 403,
   screenshot_unavailable: 404,
 };
@@ -283,10 +306,38 @@ export function refineBrowserAct<T extends BrowserActFields>(v: T, ctx: z.Refine
   if (v.action === "scroll") need("direction");
 }
 
-/** `POST /agent-channel/v1/browser/act` (`ocw_browser_act`): one action on a snapshot ref. */
+/**
+ * ADR-0167: what a bot's browser does beside the shared actions. `publish` asks once for one publication (its exact text
+ * and files); `attach` puts those files in the page.
+ */
+export const BotBrowserAction = z.enum([...BrowserActAction.options, "publish", "attach"]);
+export type BotBrowserAction = z.infer<typeof BotBrowserAction>;
+
+/** `POST /agent-channel/v1/browser/act` (`ocw_browser_act`): one action on a snapshot ref, or one publication. */
 export const AgentChannelBrowserAct = z
-  .strictObject({ ...turnFields, ...BROWSER_ACT_FIELDS })
-  .superRefine(refineBrowserAct);
+  .strictObject({
+    ...turnFields,
+    ...BROWSER_ACT_FIELDS,
+    action: BotBrowserAction,
+    text: z.string().max(BROWSER_LIMITS.publishMaxChars).optional(),
+    /** `publish`: attachments of the conversation, in the order they are posted. */
+    files: z.array(Id).min(1).max(BROWSER_LIMITS.publishMaxFiles).optional(),
+    /** `publish`: where it goes, in the bot's words ("answer to Ana's comment"). Shown, never checked. */
+    place: z.string().trim().min(1).max(BROWSER_LIMITS.publishPlaceMaxChars).optional(),
+  })
+  .superRefine((v, ctx) => {
+    const { action } = v;
+    if (action === "publish") {
+      if (!v.text?.trim() && !v.files)
+        ctx.addIssue({ code: "custom", path: ["text"], message: "publish needs text or files" });
+      if (new Set(v.files).size !== (v.files?.length ?? 0))
+        ctx.addIssue({ code: "custom", path: ["files"], message: "each file once" });
+    } else if (action === "attach") {
+      if (v.ref === undefined) ctx.addIssue({ code: "custom", path: ["ref"], message: "attach needs ref" });
+    } else refineBrowserAct({ ...v, action }, ctx as unknown as z.RefinementCtx<BrowserActFields>);
+    if (action !== "publish" && (v.files !== undefined || v.place !== undefined))
+      ctx.addIssue({ code: "custom", path: ["files"], message: "only publish names files or a place" });
+  });
 export type AgentChannelBrowserAct = z.infer<typeof AgentChannelBrowserAct>;
 
 /** Where a download landed (P-11): the bot's workspace, or the conversation when a member session was loaded. */
@@ -372,11 +423,18 @@ export type AgentChannelBrowserWaitResponse = z.infer<typeof AgentChannelBrowser
 export const AgentChannelBrowserSignIn = z.strictObject({
   ...turnFields,
   reason: z.string().trim().min(1).max(BROWSER_LIMITS.reasonMaxChars),
+  /** ADR-0152: the page shows a sign-in the reader did not recognise (`no_form`); a person finishes it in the live view. */
+  manual: z.boolean().optional(),
 });
 export type AgentChannelBrowserSignIn = z.infer<typeof AgentChannelBrowserSignIn>;
 
+/**
+ * ADR-0152: `signed_in` = a saved sign-in worked and the page is in; `posted` = the person got a card with exactly what the
+ * page asks; `no_form` = the page shows no sign-in yet, nothing was posted. Never what was asked, typed or stored.
+ */
 export const AgentChannelBrowserSignInResponse = z.strictObject({
-  posted: z.literal(true),
+  posted: z.boolean(),
+  status: z.enum(["signed_in", "posted", "no_form"]),
   host: BrowserHost,
 });
 export type AgentChannelBrowserSignInResponse = z.infer<typeof AgentChannelBrowserSignInResponse>;
@@ -437,6 +495,11 @@ export const LiveStateFrame = z
     secure: z.boolean().nullable(),
     controller: z.enum(["self", "other_device", "other"]).nullable(),
     privateReason: BrowserPrivateReason.optional(),
+    /**
+     * ADR-0153: the page waits for this very viewer, whose controlling connection dropped: a `take` here continues that
+     * control. Said only to them, only while it waits.
+     */
+    resumable: z.literal(true).optional(),
     /** The member whose session or lease makes the view private ("Private browsing for {member}"). */
     memberName: z.string().max(NAME_MAX).optional(),
     /** The pending approval's permalink (the `Review` link of the paused state). */
@@ -460,7 +523,16 @@ export type LiveStateFrame = z.infer<typeof LiveStateFrame>;
 export const LiveServerFrame = z.union([
   LiveStateFrame,
   z.strictObject({ type: z.literal("viewerCan"), watch: z.boolean(), control: z.boolean() }),
-  z.strictObject({ type: z.literal("lease"), expiresAt: IsoDateTime, privateId: Id.optional() }),
+  /**
+   * `expiresAt`: when control ends without input. `resume` (ADR-0153): the key that brings this holder back to the same
+   * lease after a dropped connection; sent only to the holder's socket, and only when its `take` asked for one.
+   */
+  z.strictObject({
+    type: z.literal("lease"),
+    expiresAt: IsoDateTime,
+    privateId: Id.optional(),
+    resume: z.uuid().optional(),
+  }),
   /** The focused field is password-like: the client shows the masking hint (never the value). */
   z.strictObject({ type: z.literal("focus"), sensitive: z.boolean() }),
   /**
@@ -532,9 +604,37 @@ const LiveResizeFrame = z
     message: "phone mode names the frame area",
   });
 
-/** Client → server JSON text frames: the lease (take, release, keep), resize (R10) and input. A closed union. */
+/**
+ * ADR-0153. `resume` on a take: `null` asks for a key, a key comes back to the lease it names (never takes a new one).
+ * Without it the lease ends with the socket, as before.
+ */
+export const LiveResume = z.uuid().nullable().optional();
+
+/**
+ * ADR-0153: the client got one frame. From the first one on, the server keeps at most two frames in flight to that
+ * socket, so a slow link shows the newest frame instead of working through a queue of old ones.
+ */
+export const LiveAckFrame = z.strictObject({ type: z.literal("ack") });
+
+/**
+ * Close code of a client that gave a silent connection up (ADR-0153). The server treats it like a dropped connection;
+ * 1000 is a person closing the view.
+ */
+export const LIVE_LOST_CLOSE = 4000;
+
+/** The live socket of one bot page. */
+export function browserLivePath(contextId: string): string {
+  return `/api/v1/live/browser/${contextId}`;
+}
+
+/** Client → server JSON text frames: the lease (take, release, keep), resize (R10), acks and input. A closed union. */
 export const LiveClientFrame = z.discriminatedUnion("type", [
-  z.strictObject({ type: z.literal("take"), privateVersion: z.literal(1).optional() }),
+  z.strictObject({
+    type: z.literal("take"),
+    privateVersion: z.literal(1).optional(),
+    resume: LiveResume,
+  }),
+  LiveAckFrame,
   z.strictObject({ type: z.literal("release") }),
   z.strictObject({ type: z.literal("keep") }),
   LiveResizeFrame,
@@ -558,6 +658,109 @@ export const BrowserSignInStatus = z.enum([
 ]);
 export type BrowserSignInStatus = z.infer<typeof BrowserSignInStatus>;
 
+/** ADR-0152: one step of a sign-in as the page asks it. `none`: no sign-in on the page. */
+export const BrowserSignInStepKind = z.enum([
+  "credentials",
+  "identifier",
+  "password",
+  "code",
+  "choice",
+  "approval",
+  "captcha",
+  "unknown",
+  "none",
+]);
+export type BrowserSignInStepKind = z.infer<typeof BrowserSignInStepKind>;
+
+export const BROWSER_SIGNIN_LIMITS = {
+  fields: 6,
+  options: 12,
+  valueMaxChars: 4096,
+  /** A sign-in that keeps moving is held this long after each step, never past `totalMinutes` from its start. */
+  stepMinutes: 15,
+  totalMinutes: 60,
+  /** Answers the site may reject before the card stops asking (a real site locks the account). */
+  attempts: 5,
+} as const;
+
+export const BrowserSignInFieldId = z.string().regex(/^(username|password|code|text)[2-6]?$/);
+export const BrowserSignInOptionId = z.string().regex(/^o([1-9]|1[0-2])$/);
+
+/**
+ * What the page asks, read by the platform's own reader in the browser. Labels, the error and the hint are the site's
+ * words: untrusted plain text for the person's card only, never for the model, a log or the audit.
+ */
+export const BrowserSignInStep = z.strictObject({
+  kind: BrowserSignInStepKind,
+  origin: z.string().max(320),
+  secure: z.boolean(),
+  fields: z
+    .array(
+      z.strictObject({
+        id: BrowserSignInFieldId,
+        kind: z.enum(["username", "password", "code", "text"]),
+        label: z.string().max(80),
+      }),
+    )
+    .max(BROWSER_SIGNIN_LIMITS.fields),
+  options: z
+    .array(z.strictObject({ id: BrowserSignInOptionId, label: z.string().max(90) }))
+    .max(BROWSER_SIGNIN_LIMITS.options),
+  error: z.string().max(200).nullable(),
+  hint: z.string().max(200).nullable(),
+  /** The number to pick on the phone. */
+  number: z
+    .string()
+    .regex(/^\d{1,3}$/)
+    .nullable(),
+  captcha: z.boolean(),
+  /** A yes or no question ("Stay signed in?") rather than a choice of methods. */
+  confirm: z.boolean(),
+});
+export type BrowserSignInStep = z.infer<typeof BrowserSignInStep>;
+
+/**
+ * `GET /api/v1/browser/sign-in-requests/:messageId`: the step the card shows, for the person it asks only (404 to
+ * everyone else). Never in the card's payload, which every reader of the conversation gets.
+ */
+export const BrowserSignInView = z.strictObject({
+  status: BrowserSignInStatus,
+  stepNo: z.number().int().nonnegative(),
+  /** Null: the person signs in in the live view. */
+  step: BrowserSignInStep.nullable(),
+  expiresAt: IsoDateTime,
+  /** Whether what is typed is kept for next time (the person's last choice in this sign-in). */
+  save: z.boolean(),
+  /** An answer is being written into the page now. */
+  busy: z.boolean(),
+  /**
+   * What happened to the last answer when the page does not say it; platform words are the client's. `rejected`: the page
+   * asks the same again without a reason. `elsewhere`: the sign-in ended on a site nobody asked for.
+   */
+  note: z.enum(["changed", "insecure_form", "unavailable", "rejected", "elsewhere"]).nullable(),
+  /** The person's own saved sign-ins for this exact address, by name only. */
+  saved: z.array(z.strictObject({ id: Id, alias: z.string().max(80) })).max(20),
+});
+export type BrowserSignInView = z.infer<typeof BrowserSignInView>;
+
+const stepNo = z.number().int().positive();
+/** `POST /api/v1/browser/sign-in-requests/:messageId`: the person's answer to step `stepNo`, refused if it moved on. */
+export const BrowserSignInAnswer = z.discriminatedUnion("action", [
+  z.strictObject({
+    action: z.literal("submit"),
+    stepNo,
+    values: z
+      .partialRecord(BrowserSignInFieldId, z.string().min(1).max(BROWSER_SIGNIN_LIMITS.valueMaxChars))
+      .refine((v) => Object.keys(v).length > 0),
+    save: z.boolean(),
+  }),
+  z.strictObject({ action: z.literal("choose"), stepNo, optionId: BrowserSignInOptionId }),
+  // `save`: the bot may use it by itself from now on, as the card's box says.
+  z.strictObject({ action: z.literal("saved"), stepNo, profileId: Id, save: z.boolean() }),
+  z.strictObject({ action: z.literal("check"), stepNo }),
+]);
+export type BrowserSignInAnswer = z.infer<typeof BrowserSignInAnswer>;
+
 const Actor = z.strictObject({ id: Id, displayName: z.string().max(NAME_MAX) });
 
 /**
@@ -566,7 +769,7 @@ const Actor = z.strictObject({ id: Id, displayName: z.string().max(NAME_MAX) });
  */
 export const BrowserSessionItem = z.strictObject({
   id: Id,
-  /** The exact host the session was sealed for (P-09). */
+  /** The site it was saved for: its registrable domain, or one exact host (P-09, ADR-0152). */
   site: BrowserHost,
   agentId: Id,
   agentName: z.string().max(NAME_MAX),

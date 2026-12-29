@@ -443,7 +443,7 @@ describe("ClaudeCodeRuntime — the pool token cannot be redirected (07.18 D-13,
     expect(ok.events.some((e) => e.type === "session.error")).toBe(false);
   });
 
-  it("leaves no trace of the token in the OCW home, the config dir or the project", async () => {
+  it("leaves no trace of the token in the Tandem home, the config dir or the project", async () => {
     const ocw = mkdtempSync(join(tmpdir(), "ocw-pool-home-"));
     const config = mkdtempSync(join(tmpdir(), "ocw-pool-cfg-"));
     process.env.OCW_HOME = ocw;

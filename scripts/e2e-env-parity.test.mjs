@@ -32,6 +32,7 @@ const ALLOWED_DIFFERENCES = {
   // 07.13.1.1.5 (D-10): Settings › Dictation offers no Self-hosted Whisper in e2e.
   OCW_WHISPER_URL: "the runner never inherits the demo's whisper profile; CI's fresh .env has none",
   OCW_WHISPER_MODEL: "as OCW_WHISPER_URL",
+  OCW_TRANSCRIBE_URL: "as OCW_WHISPER_URL, for the transcribe profile (ADR-0164)",
   OCW_INCOGNITO_REVIEWS:
     "the local runner clears operator reviews and the fresh test workspace starts without reviews",
   OCW_POSTGRES_PORT:

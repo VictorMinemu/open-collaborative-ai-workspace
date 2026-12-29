@@ -1,9 +1,15 @@
-import { composeNoticeTitle, IdParams, OnboardingActionRequest, OnboardingState } from "@ocw/contracts";
+import {
+  composeNoticeTitle,
+  IdParams,
+  ONBOARDING_INTERVIEW_REQUIRED,
+  OnboardingActionRequest,
+  OnboardingState,
+} from "@ocw/contracts";
 import { agentOnboarding, agents, type Tx } from "@ocw/db";
 import { and, eq, isNull } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { type App, authOf, type Core, tenant } from "../../core";
-import { notFound } from "../../lib/errors";
+import { conflict, notFound } from "../../lib/errors";
 import { createNoticeWriter } from "../../lib/notices";
 import { AuthzDeniedError, agentResource, type PermissionService } from "../organization";
 import { auditSkipped, onboardingAction, onboardingStateOf, publishOnboarding } from "./onboarding";
@@ -13,8 +19,10 @@ import { agentFacts, findAgent } from "./service";
  * Phase 07.26 (D-01, D-02, D-11, D-13, D-44, D-60; AGS4-01): the onboarding interview's person-facing side.
  *
  * - `registerOnboardingRoutes`: under `/api/v1`, the owner's view of their agent's interview (`GET
- *   /agents/:id/onboarding`) and its actions (`POST`: start from the offer, decline it, skip a running interview),
- *   owner-only. The `/perfil` restart is typed in a chat (agent/onboarding.ts `restartOnCommand`), not a route.
+ *   /agents/:id/onboarding`) and its actions (`POST`: start from the offer, decline it), owner-only. The owner's skip of
+ *   the first interview (no confirmed `PROFILE.md` yet) is refused with 409 `interview_required` and audited (Phase 35
+ *   D-16, D-20); a re-run's skip still ends it. The `/perfil` restart is typed in a chat (agent/onboarding.ts
+ *   `restartOnCommand`), not a route.
  * - `registerOnboardingJobs`: the `onboarding.sweep` job that closes interviews left idle.
  */
 
@@ -71,7 +79,8 @@ export function registerOnboardingRoutes(app: App, core: Core, deps: { perms: Pe
     },
     async (req, reply) => {
       reply.header("cache-control", "no-store");
-      return core.db.withTenant(tenant(req), async (tx) => {
+      // Ownership first: anyone else gets the one 404 before the action is read.
+      const result = await core.db.withTenant(tenant(req), async (tx) => {
         const agent = await ownPersonalAgent(req, tx, perms, req.params.id);
         return onboardingAction(tx, core, {
           agentId: agent.id,
@@ -80,6 +89,14 @@ export function registerOnboardingRoutes(app: App, core: Core, deps: { perms: Pe
           locale: req.body.locale ?? null,
         });
       });
+      // Thrown only after the transaction committed, so the refused skip's audit stays (D-16).
+      if ("refused" in result) {
+        throw conflict(
+          "The interview cannot be skipped; it ends when the profile is saved",
+          ONBOARDING_INTERVIEW_REQUIRED,
+        );
+      }
+      return result.state;
     },
   );
 }

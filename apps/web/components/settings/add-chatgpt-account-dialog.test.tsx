@@ -172,6 +172,9 @@ describe("where the account is used (Task 3)", () => {
     expect(text(html)).toContain(WHERE_QUESTION);
     expect(text(from(html, "chatgpt-where-bots"))).toContain("For bots");
     expect(text(from(html, "chatgpt-where-bots"))).toContain("Signs in inside the bots runtime");
+    // ADR-0156: each option says whether it names chats.
+    expect(text(from(html, "chatgpt-where-bots"))).toContain("Agents answer and name their chats with it");
+    expect(text(html)).toContain("Also names chats");
     expect(text(from(html, "chatgpt-where-device"))).toContain("On a device");
     expect(text(from(html, "chatgpt-where-device"))).toContain("Work Zone sessions on one device");
     expect(tagsOf(html, "chatgpt-account-label")).toHaveLength(1);
@@ -320,7 +323,7 @@ describe("the code view (Task 3)", () => {
     expect(signInErrorText("denied", "x", "bots")).toBe("The sign-in was declined.");
     expect(signInErrorText("cancelled", "x", "bots")).toBe("Sign-in cancelled.");
     expect(signInErrorText("runtime_too_old", "x", "device")).toBe(
-      "Update the OCW runtime on this device, then try again.",
+      "Update the Tandem runtime on this device, then try again.",
     );
     expect(signInErrorText("cell_offline", "x", "bots")).toBe(
       "The bots runtime is offline. Start it in Settings › Bots runtime, then try again.",
@@ -566,7 +569,9 @@ describe("For the Work Zone: the server's Sign in with ChatGPT (07.18.1-15, D-08
     expect(html.slice(first)).toMatch(/^data-testid="chatgpt-where-work_zone"/);
     const option = text(from(html, "chatgpt-where-work_zone"));
     expect(option).toContain("For the Work Zone");
-    expect(option).toContain("Codex on every device, through the server. No sign-in on devices.");
+    expect(option).toContain(
+      "Codex on every device, through the server. Also names chats. No sign-in on devices.",
+    );
     const radio = html.match(/<input[^>]*value="work_zone"[^>]*>/)?.[0] ?? "";
     expect(radio).toContain(` checked=""`);
     // The other two paths stay.

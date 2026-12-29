@@ -538,7 +538,9 @@ test("two members queue, reconnect and recover one authorized transcript", async
       cut = await checkpoint(peer, id, first.id, answer);
       expect(cut).toBeGreaterThan(initial);
       await visibleAnswers(peer, [answer], cut);
-      await expect(host.getByTestId("assistant-message")).toHaveText(prefix);
+      // Without a connection the unfinished answer is withheld until the next read (use-live-session's `disconnect`):
+      // the host shows neither the old prefix nor the text that the other controller already has.
+      await expect(host.getByTestId("assistant-message")).toHaveCount(0);
     } finally {
       await host.context().setOffline(false);
     }
@@ -767,12 +769,13 @@ test("a role change clears cached actions before the next operation", async ({ b
     });
     const changed = peer.getByTestId("changed-file");
     const patch = peer.getByTestId("file-diff");
-    // A phone keeps the strip in the prompt options, under the open Changes sheet.
+    // The header owns the branch and the footer the totals. A phone keeps both under the open Changes sheet.
     const footer = peer.getByTestId("session-footer");
+    const branch = sessionHeader(peer).getByTestId("session-branch");
     const branchShown = async (shown: boolean) => {
       if (onPhone(peer)) return;
-      if (shown) return expect(footer).toContainText("main");
-      await expect(footer).not.toContainText("main");
+      if (shown) return expect(branch).toHaveText("main");
+      await expect(branch).toHaveCount(0);
       await expect(footer.getByTestId("footer-diffstat")).toHaveCount(0);
     };
     const denied = "You don’t have permission to do that in this session.";
@@ -810,28 +813,39 @@ test("a role change clears cached actions before the next operation", async ({ b
       const response = await refusal;
       expect(response.status()).toBe(403);
       expect(Id.safeParse((await response.json()).error?.denialId).success).toBe(true);
-      const notice = peer.getByText(denied, { exact: true });
-      await expect(notice).toHaveCount(1, { timeout });
-      await expect(notice).toBeVisible();
+      // The access change cut the send, so the message waited in this browser, went out again and was refused. It stays
+      // above the composer with the reason, for its author only.
+      const held = peer.getByTestId("held-prompt");
+      await expect(held).toHaveCount(1);
+      await expect(held).toHaveAttribute("data-state", "failed", { timeout });
+      await expect(held).toContainText(draft);
+      await expect(held).toContainText(`Not sent: ${denied}`);
+      await expect(host.getByTestId("held-prompt")).toHaveCount(0);
       await expect(host.getByText(denied, { exact: true })).toHaveCount(0);
       await expect(send(peer)).toBeDisabled();
-      await expect(composer(peer)).toHaveValue(draft);
       expect((await detail(host, id)).prompts.length).toBe(1);
       // A hidden diff refusal also publishes a private notice to a current reader. Isolate the
       // stale submission above so its visible receipt cannot be supplied by a second denial.
       expect((await peer.request.get(`${API_URL}${path}/diff`, { headers: origin })).status()).toBe(404);
       await assign("collaborator", 3);
+      // A docked panel comes back with the right. A phone forgot its sheet, so the person opens it again.
+      if (onPhone(peer)) await openPhonePanel(peer, "changes");
       await expect(patch).toBeVisible({ timeout });
       await expect(changed).toHaveCount(1);
       await branchShown(true);
       if (peer.viewportSize()!.width < 768) await peer.keyboard.press("Escape");
       else await header(peer, "Changes").press("Enter");
       await expect(patch).toHaveCount(0);
+      // Nothing goes out by itself once the right is back: the author takes the message up again.
+      await expect(held).toHaveAttribute("data-state", "failed");
+      await held.getByRole("button", { name: "Edit message" }).click();
+      await expect(held).toHaveCount(0);
       await expect(send(peer)).toBeEnabled({ timeout });
       await expect(composer(peer)).toHaveValue(draft);
       await expect(peer.getByTestId("prompt-bubble")).toHaveCount(1);
+      const refused = submitted;
       const second = await submit(peer, id, draft);
-      expect(second.authorUserId === member && submitted === 2).toBe(true);
+      expect(second.authorUserId === member && submitted === refused + 1).toBe(true);
       await expect(review).toBeVisible({ timeout });
       await expect(review.getByTestId("approve-once")).toHaveCount(0);
       await approve.press("Enter");

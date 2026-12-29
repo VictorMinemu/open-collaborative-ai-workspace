@@ -21,7 +21,9 @@ import { dirname, join } from "node:path";
 import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { markManifest, readRequiredBelow, requiredMark } from "../../scripts/required-update.mjs";
 import { releaseLayout, type VerifiedRelease, verifyReleaseFeed, verifyReleaseFile } from "./release-proof";
+import { isRequiredUpdate } from "./required-update";
 import { appImage, manual } from "./testing-linux-release";
 
 const SCRIPT = join(
@@ -70,7 +72,21 @@ let release: string;
 beforeEach(() => {
   release = mkdtempSync(join(tmpdir(), "ocw-update-manifest-"));
 });
-afterEach(() => rmSync(release, { recursive: true, force: true }));
+afterEach(() => {
+  rmSync(release, { recursive: true, force: true });
+  rmSync(`${release}.policy.json`, { force: true });
+});
+
+/** Never the repository's own policy: the next required release would change these results. */
+let requiredBelow: unknown = null;
+beforeEach(() => {
+  requiredBelow = null;
+});
+function policy(): string[] {
+  const file = `${release}.policy.json`;
+  writeFileSync(file, JSON.stringify({ requiredBelow }));
+  return ["--policy", file];
+}
 
 function sha512(bytes: Buffer): string {
   return createHash("sha512").update(bytes).digest("base64");
@@ -139,7 +155,17 @@ async function packApp(platform: Platform, flags: unknown) {
 }
 
 function check(platform: Platform, extra: string[] = [], metadataOnly = true) {
-  const args = [SCRIPT, "--release", release, "--version", VERSION, "--platform", platform, ...extra];
+  const args = [
+    SCRIPT,
+    "--release",
+    release,
+    "--version",
+    VERSION,
+    "--platform",
+    platform,
+    ...policy(),
+    ...extra,
+  ];
   if (metadataOnly && !extra.includes("--release-build")) args.push("--no-seal");
   const r = spawnSync(process.execPath, args, { encoding: "utf8", timeout: 30_000 });
   return { status: r.status, out: `${r.stdout}${r.stderr}`, stderr: r.stderr };
@@ -632,7 +658,17 @@ describe("check-update-manifest.mjs staging channel (ADR-0109)", () => {
   }
 
   function checkStaging(platform: Platform) {
-    const args = [SCRIPT, "--release", release, "--version", STAGING, "--platform", platform, "--no-seal"];
+    const args = [
+      SCRIPT,
+      "--release",
+      release,
+      "--version",
+      STAGING,
+      "--platform",
+      platform,
+      ...policy(),
+      "--no-seal",
+    ];
     const r = spawnSync(process.execPath, args, { encoding: "utf8", timeout: 30_000 });
     return { status: r.status, out: `${r.stdout}${r.stderr}`, stderr: r.stderr };
   }
@@ -672,5 +708,61 @@ describe("check-update-manifest.mjs staging channel (ADR-0109)", () => {
     expect(r.status).toBe(1);
     expect(r.stderr).toContain("channel");
     expectNoAbsolutePath(r.out);
+  });
+});
+
+describe("required releases (ADR-0162)", () => {
+  it("the published mark is exactly what the policy in Git says", () => {
+    const file = fakeRelease("win32");
+    const plain = readFileSync(file, "utf8");
+    requiredBelow = "1.2.0";
+    const missing = check("win32");
+    expect(missing.status).toBe(1);
+    expect(missing.out).toContain("ocwRequiredBelow must be 1.2.0");
+    expectNoAbsolutePath(missing.out);
+    markManifest(file, "1.2.0");
+    expect(check("win32").status).toBe(0);
+    writeFileSync(file, plain);
+    markManifest(file, "1.1.0");
+    expect(check("win32").status).toBe(1);
+    requiredBelow = null;
+    expect(check("win32").out).toContain("ocwRequiredBelow must be absent");
+    for (const bad of ["v1.2.0", "latest", 1.2, "", "1.2.0-beta.1"]) {
+      requiredBelow = bad;
+      expect(check("win32").status).toBe(1);
+    }
+  });
+
+  it("a release cannot require a version newer than itself; an unpublished build has no mark", () => {
+    expect(requiredMark(null, VERSION)).toBeNull();
+    expect(requiredMark(VERSION, VERSION, { published: true })).toBe(VERSION);
+    expect(requiredMark("1.2.3-staging.2", VERSION, { published: true })).toBe("1.2.3-staging.2");
+    expect(requiredMark("1.2.4", VERSION)).toBeNull();
+    expect(() => requiredMark("1.2.4", VERSION, { published: true })).toThrow("newer than this release");
+    expect(() => requiredMark(VERSION, "1.2.3-staging.4", { published: true })).toThrow();
+  });
+
+  it("the updater every installed app already has reads a marked manifest the same way", () => {
+    const { parseUpdateInfo, getFileList } = createRequire(SCRIPT)(
+      "electron-updater/out/providers/Provider",
+    ) as {
+      parseUpdateInfo(raw: string, name: string, url: string): Record<string, unknown>;
+      getFileList(info: Record<string, unknown>): unknown;
+    };
+    const file = fakeRelease("linux");
+    const read = () =>
+      parseUpdateInfo(readFileSync(file, "utf8"), "latest-linux.yml", "https://example.test");
+    const before = read();
+    markManifest(file, "1.2.0");
+    const { ocwRequiredBelow, ...rest } = read();
+    expect(rest).toEqual(before);
+    expect(getFileList(rest)).toEqual(before.files);
+    expect(isRequiredUpdate({ ...rest, ocwRequiredBelow }, "1.1.9")).toBe(true);
+    expect(isRequiredUpdate({ ...rest, ocwRequiredBelow }, "1.2.0")).toBe(false);
+    expect(() => markManifest(file, "1.2.0")).toThrow("already marked");
+  });
+
+  it("the repository's own policy is valid", () => {
+    expect(() => readRequiredBelow(join(dirname(SCRIPT), "..", "update-policy.json"))).not.toThrow();
   });
 });

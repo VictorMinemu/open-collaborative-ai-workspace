@@ -320,7 +320,8 @@ describe("tracer: Nova's next turn lists and reads Ana's saved skill (D-21, D-22
       name: "about-ocw",
       file: "SKILL.md",
       version: shipped.version,
-      text: shipped.text,
+      // A personal agent reads its own pages as links it can send.
+      text: shipped.text.replaceAll("/agent/<agent-id>/", `/agent/${novaId}/`),
       files: [...shipped.files],
     });
     expect((await q("select count(*)::int as n from app.skill_uses"))[0]!.n).toBe(usesBefore);

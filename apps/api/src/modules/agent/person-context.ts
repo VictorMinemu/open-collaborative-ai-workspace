@@ -27,7 +27,7 @@ import type { PermissionService } from "../organization";
  * (`turn.onboarding.personContext`). Built server-side AS the person (the caller's transaction: RLS on, the person's own
  * lens), from an allowlist of fields of data they can read: never an email, an id (but the agent's own, inside the
  * Import page path), HR records, pay, documents or another member's private data. The result is the closed
- * `TurnPersonContext` of `@ocw/contracts` (unknown keys refused, at most 8 KiB serialised), parsed before it is
+ * `TurnPersonContext` of `@ocw/contracts` (unknown keys refused, at most 12 KiB serialised), parsed before it is
  * returned. Null unless `agentId` is a live personal agent of `userId` in the transaction's organization.
  *
  * - `units`: the person's departments and teams (name, their role), each with the names of its leads among active
@@ -38,8 +38,9 @@ import type { PermissionService } from "../organization";
  *   still connect (per-member modes when `connector.connect` allows it) or use through the organization's account.
  * - `currentProfile`: the live root `PROFILE.md` of the (agent, person) private scope, unless it holds outside content.
  *
- * Over 8 KiB serialised, entries are dropped from the end: `connectorsAvailable`, then `workZoneProjects`, then
- * `units`, then `connectorsConnected`; the profile is kept.
+ * Over 12 KiB serialised (`TURN_PERSON_CONTEXT_BYTES`, raised by Phase 33 D-03 so a full 6 KiB profile fits), entries
+ * are dropped from the end: `connectorsAvailable`, then `workZoneProjects`, then `units`, then `connectorsConnected`;
+ * the profile is kept.
  */
 
 /** Every string the context carries is cut to this many characters (names, the zone, the agent's name). */
@@ -217,7 +218,8 @@ export async function buildPersonContext(
     currentProfile: profile ? cutBytes(profile.content, MEMORY_LIMITS.profileBytes) : null,
     importPath: `/agent/${p.agentId}/import`,
   };
-  // The 8 KiB cap: drop from the end, least useful first; the profile stays.
+  // The 12 KiB cap (`TURN_PERSON_CONTEXT_BYTES`): drop from the end, least useful first; the profile stays unless its
+  // escaped JSON alone is over the cap (below).
   const lists = [
     context.connectorsAvailable,
     context.workZoneProjects,
@@ -226,6 +228,14 @@ export async function buildPersonContext(
   ] as unknown[][];
   for (const list of lists) {
     while (list.length > 0 && utf8(JSON.stringify(context)) > TURN_PERSON_CONTEXT_BYTES) list.pop();
+  }
+  // IN-02: a profile whose JSON escapes alone pass the cap (quotes, backslashes, control characters) is cut from the
+  // end until the context fits, never a thrown turn. Each removed byte removes at least one escaped byte.
+  for (;;) {
+    const over = utf8(JSON.stringify(context)) - TURN_PERSON_CONTEXT_BYTES;
+    if (over <= 0 || context.currentProfile === null) break;
+    const keep = utf8(context.currentProfile) - over;
+    context.currentProfile = keep > 0 ? cutBytes(context.currentProfile, keep) : null;
   }
   return TurnPersonContext.parse(context);
 }

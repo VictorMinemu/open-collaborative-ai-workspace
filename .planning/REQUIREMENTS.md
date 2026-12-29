@@ -810,6 +810,46 @@ Deferred to later milestones. Tracked but not in the current roadmap.
 - [x] **SKP-12**: After the profile is saved, onboarding offers the matching pack(s) and Everyday work through one suggestion; `about-ocw` explains skills and packs; the turn listing carries the catalog hint line.
 - [x] **SKP-13**: Records and proof: ADR-0131 (planned as ADR-0128; 0128 was taken on `staging`), the AGENTS.md row (at most 200 lines), PRD §60, STATUS, and the D-30 tests including the Playwright journey with mobile and desktop screenshots.
 
+### Proactive Onboarding (PON) — added 2026-12-28 by the owner
+
+- [ ] **PON-01**: With no personal agent, `/agent` shows an onboarding hero: greeting, a two-line promise, "Preparar mi Alter" / "Set up my Alter" that creates the agent at once (no second confirmation) and opens its chat, a quiet "Ahora no" remembered 7 days per organization × person; cap, denied and off keep their sentences without actions; the typed "crea mi agente" path and every other Today behaviour stay; responsive from 360 px, 44 px targets, Spanish and English.
+- [ ] **PON-02**: An animated, CSS-only fog in product colours (light and dark, transform-only, static under reduced motion, hidden in forced colours and print) sits behind the hero's translucent panel and, subtly, behind the agent chat's tray only while the interview is `running`; text contrast is proven from the tokens.
+- [ ] **PON-03**: The onboarding skill v2 asks about expectations first, then tools, connects what the person names, reads only with their stated scope, forms and checks hypotheses, covers day-to-day, voice per channel and audience and the last questions, proposes the profile, and after Save offers one real result, at most three first tasks, the skill suggestion and a day-7 check-in; no messaging-channel step.
+- [ ] **PON-04**: The profile has ten sections (adds "People you work with", "How you write", "When I reach out") in the D-03 order, up to 6 KiB in every consumer (contracts, plugin mirror, memory module, web card and editor), with `person_context` raised to 12 KiB so a full profile rides whole; secret refusal and server-side size checks unchanged.
+- [ ] **PON-05**: The interview allows up to 14 questions and 60 turns (`ONBOARDING_LIMITS`).
+- [ ] **PON-06**: ADR-0146 supersedes the relevant parts of ADR-0062 § 1 and § 2 (ADR-0062 untouched); the AGENTS.md row states 6 KiB and ten sections.
+- [ ] **PON-07**: Proof: unit, integration and Playwright specs (desktop and mobile, light and dark, 360 to 1440, reduced motion, cap, offline), review screenshots, the cached `pnpm verify` on the combined tree, and the STATUS entry.
+
+### Personal WhatsApp for Alter (PWA) — added 2026-12-28 by the owner
+
+- [ ] **PWA-01**: An organization switch "personal WhatsApp for agents" (off by default, `messaging.manage`) and a member grain `messaging.personal` decided by the resolver; members opt in, one personal link each, one active identity per number across the installation; organization messaging routes never list, read or change personal links; admins see only a count.
+- [ ] **PWA-02**: Linking by QR or by pairing code (Baileys `requestPairingCode`), first-class on phones; the number is used for that one request only and is never stored, logged, audited, cached or put in a URL (proven by a test that scans every app table, the audit, the job queue and the logs); the QR is never stored or logged; clear error states (expired, already linked, no device slot, unavailable).
+- [ ] **PWA-03**: The 07.34 worker gains a personal mode (own messages and groups kept): scope all, chosen (default) or none, filtered in the worker before anything leaves it; chat names only until the member chooses; history only for allowed chats and at most N days (default 14, max 30), fetched on demand and paced; no new egress host.
+- [ ] **PWA-04**: Personal chats, messages, cursors and drafts live in owner-only tables (PERMISSIVE tenant+owner and RESTRICTIVE owner policies, expiry enforced on read); retention 1-30 days (default 14) purged every minute; removing a chat, disconnecting and deactivating the member purge at once; isolation tests across members, admins and organizations on every table and route.
+- [ ] **PWA-05**: Personal workers run on demand in sync windows under an installation cap (`OCW_MESSAGING_PERSONAL_MAX_LIVE`, default 50), on networks created through `createBotNetwork` (ADR-0136); key receipts stay bounded (64 per link) without per-batch audit; one audit per window with counts.
+- [ ] **PWA-06**: `ocw_whatsapp_read` (chats, read, search, new) and `ocw_whatsapp_draft` (reply, propose_chats, offer_link) are offered only to the member's personal agent in the member's own turns, the follow-up runs they created and those runs' item turns; every read taints the turn, is bounded (10 per turn, 32 KiB) and is audited with ids and counts only; the plugin mirror is proven equal to the contracts; the `whatsapp` card is platform-owned.
+- [ ] **PWA-07**: Sending is off by default; with "send after my approval" on, a reply becomes one owner-only, one-use `whatsapp.send` approval bound to the hash of the exact text; at most 10 pending, 60-minute expiry, edit re-issues, discard erases; one send per approval, never resent on an unknown outcome.
+- [ ] **PWA-08**: Follow-ups are `automation.create` proposals with source `personal_whatsapp` in the member's own words, every 5-15 minutes, to the member's DM with new-chat delivery and fan-out; a database pre-check skips the model when nothing is new (run recorded `skipped` / `nothing_new`, no usage); a cursor per chat; one new agent chat per matching message through `ocw_conversation_open` with a hashed key.
+- [ ] **PWA-09**: Web surfaces in Spanish and English, 360 to 1440 px, light and dark, 44 px targets: the link card (static fog band, scope, D-06 risk box), the link flow (QR and number tabs), the chat picker (paging, suggestions, 500 cap, purge confirm), the WhatsApp page and its Agent section and Connections entries, the follow-ups list, the `whatsapp.send` card and the admin switch.
+- [ ] **PWA-10**: The onboarding skill gains step 8 (WhatsApp) only when the switch is on and the member may use it; otherwise the interview text is unchanged and never mentions WhatsApp.
+- [ ] **PWA-11**: An ADR for personal WhatsApp (ADR-0070 untouched), the AGENTS.md row and a docs/MESSAGING.md section; proof: unit, integration and Playwright specs on an isolated messaging stack (desktop and mobile), review screenshots, a bounded-growth check, the cached `pnpm verify` and the STATUS entry; live pairing on a real phone is a recorded human check.
+
+### Onboarding Stage and Guided Tour (POS) — added 2026-12-28 by the owner
+
+- [ ] **POS-01**: The interview has its own route `/agent/<botId>/welcome`: immersive on phones (no app top bar, no right dock, its own top bar with Exit), the rail kept on desktop with no list column and no dock; the URL survives a reload; guards send a done, skipped or never-started interview to the chat, an unknown agent to `/agent`, and someone else's agent to the unavailable view.
+- [ ] **POS-02**: The stage runs on the same backend as the chat: `useDirectChatLive` and `useDirectChatSend` are extracted from DirectChatBody and the chat uses them unchanged (its existing specs prove it); no second transcript, no new interview table or route; reading on the stage moves the read cursor.
+- [ ] **POS-03**: One step at a time: the agent's latest turn as the lead (display size up to 200 characters, body size above), at most two earlier lines, the person's echo with Retry on a failed send, typing and activity lines, every card through `AgentCardView` (a card title that repeats the lead is shown once), the composer with dictation (voice first per POS-13; no skip row, POS-12), and a "Ver conversación" drawer with the full message list; one top bar across loading and loaded, so focus on Exit survives; loading, waiting (slow after 60 s), load error, agent error and offline states.
+- [ ] **POS-04**: An unlabelled progress line computed in the web from card facts and the owner's answers: monotonic, 100% only when the interview is done, no step names or counts on screen.
+- [ ] **POS-05**: Entry and exit: the Agent hero's create and the typed yes open the stage (the "is ready" toast is removed); the chat strip offers "Seguir donde lo dejé"; Exit and Back leave the interview running and Exit lands in Team chat (POS-12); an interview ended by the system sends the stage to the chat with a toast; the tray fog is unchanged; the existing specs follow the stage.
+- [ ] **POS-06**: Completion: saving the profile on the stage plays a 900 ms settle, glow and fade (its own CSS block, transform and opacity only, static under reduced motion), replaces the URL with the chat and starts the tour by itself through a one-shot in-memory hand-over only when the person's tour state is empty; saving in the chat shows only a toast with "Ver tutorial".
+- [ ] **POS-07**: Tour state on the server: nullable `tour_state` (done or skipped) and `tour_at` on `person_preferences` (a migration), `PUT /api/v1/me/tour` (`account.manage` on oneself, strict body), `MeResponse.tour`; owner and tenant isolation tests; the tour never starts by itself for people who finished onboarding before this phase.
+- [ ] **POS-08**: Coachmarks with no new dependency: a spotlight cutout, a popover from 768 px and a bottom card below, inside the open drawer on phones; focus kept inside, Escape skips, arrows move, Back, Next, Skip and Done; instant under reduced motion; taken again from the user menu's "Ver tutorial".
+- [ ] **POS-09**: Fixed tour steps in Spanish and English, filtered by `visibleNavItems` (the rule NavList uses) and by the anchor being on the page; the step count stays true when a step is dropped.
+- [ ] **POS-10**: Visual and accessibility bar: phase 33's fog tokens plus `--fog-glow` and `--tour-scrim`, the four font sizes, contrast proofs on the fog, axe serious or critical findings fail on every stage state and tour step, 360, 768 and 1440 in light and dark, reduced motion, and a 60 fps trace at 360 × 640 with 4× CPU throttling.
+- [ ] **POS-11**: Records and proof: an ADR (ADR-0146 and ADR-0145 untouched), the Agent section row of AGENTS.md updated (the file stays under 200 lines), the existing specs updated, browser specs on desktop and mobile with `0035-*` screenshots outside the repository, the cached `pnpm verify` and the STATUS entry; the screenshot review and the Chrome trace are a recorded human check.
+- [ ] **POS-12**: The interview cannot be skipped by its owner; enforced on the server (D-16 to D-18): no skip control on the stage, the strip or the composer; the owner's `POST /agents/:id/onboarding { action: "skip" }` answers 409 `interview_required`, leaves the row unchanged and commits one `onboarding.skip_refused` audit (ids and status only); answering "prefiero no decirlo", the system ends (60 turns, 14 idle days) and the `/perfil` restart stay; while the interview runs, the agent's Agent section routes other than the stage and the interview conversation open the stage, and the dock, chat window and quick chat show a notice with "Seguir la entrevista", with the rest of the product usable; agents from before the interview keep their one-time offer and its decline; tests that need a normal agent seed the onboarding row in the ephemeral database through one shared e2e helper and one API test helper (guarded superuser path), never a production flag or route.
+- [ ] **POS-13**: Voice first on the stage when dictation is available (D-19): availability is the composer's one `useDictation` rule (ADR-0052: `dictation.use`, the organization's engine, a browser that records), never a second rule; the answer area leads with "Responder hablando" / "Answer by voice" and its line, recording and transcribing are the existing dictation flow, the transcript lands in the box for review and nothing is sent unseen; "Prefiero escribir" / "I'd rather type" is remembered for the rest of the interview; with no dictation there is no mic, no voice copy and no dead button; the onboarding skill gains one neutral line welcoming long, spoken-style answers that never mentions dictation.
+
 ### Operations backlog (from the 2026-10-08 research, not yet scheduled)
 
 - **OPS-BL-01**: Organization groups — several organizations per user with a switcher, and consolidated aggregate reporting computed per organization under its own tenant context (needs an identity/tenancy ADR)
@@ -1392,6 +1432,37 @@ Phase 1 (the thin part is recorded by the SLICE named in the note) and the mappe
 | SKP-11 | Phase 07.45 | Complete | ADR-0131 |
 | SKP-12 | Phase 07.45 | Complete | ADR-0131 |
 | SKP-13 | Phase 07.45 | Complete | ADR-0131 |
+| PON-01 | Phase 33 | Pending | ADR-0146 |
+| PON-02 | Phase 33 | Pending | ADR-0146 |
+| PON-03 | Phase 33 | Pending | ADR-0146 |
+| PON-04 | Phase 33 | Pending | ADR-0146 |
+| PON-05 | Phase 33 | Pending | ADR-0146 |
+| PON-06 | Phase 33 | Pending | ADR-0146 |
+| PON-07 | Phase 33 | Pending | ADR-0146 |
+| PWA-01 | Phase 34 | Pending | ADR-0145 |
+| PWA-02 | Phase 34 | Pending | ADR-0145 |
+| PWA-03 | Phase 34 | Pending | ADR-0145 |
+| PWA-04 | Phase 34 | Pending | ADR-0145 |
+| PWA-05 | Phase 34 | Pending | ADR-0145 |
+| PWA-06 | Phase 34 | Pending | ADR-0145 |
+| PWA-07 | Phase 34 | Pending | ADR-0145 |
+| PWA-08 | Phase 34 | Pending | ADR-0145 |
+| PWA-09 | Phase 34 | Pending | ADR-0145 |
+| PWA-10 | Phase 34 | Pending | ADR-0145 |
+| PWA-11 | Phase 34 | Pending | ADR-0145 |
+| POS-01 | Phase 35 | Pending | ADR-0144 |
+| POS-02 | Phase 35 | Pending | ADR-0144 |
+| POS-03 | Phase 35 | Pending | ADR-0144 |
+| POS-04 | Phase 35 | Pending | ADR-0144 |
+| POS-05 | Phase 35 | Pending | ADR-0144 |
+| POS-06 | Phase 35 | Pending | ADR-0144 |
+| POS-07 | Phase 35 | Pending | ADR-0144 |
+| POS-08 | Phase 35 | Pending | ADR-0144 |
+| POS-09 | Phase 35 | Pending | ADR-0144 |
+| POS-10 | Phase 35 | Pending | ADR-0144 |
+| POS-11 | Phase 35 | Pending | ADR-0144 |
+| POS-12 | Phase 35 | Pending | ADR-0144 |
+| POS-13 | Phase 35 | Pending | ADR-0144 |
 | ART-01 | Phase 12 | Pending | No artifact pipeline |
 | ART-02 | Phase 12 | Pending | No artifact pipeline |
 | ART-03 | Phase 12 | Pending | No artifact policy |

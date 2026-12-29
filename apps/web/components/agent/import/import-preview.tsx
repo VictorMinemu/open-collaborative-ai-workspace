@@ -194,6 +194,15 @@ export function ImportPreview({
         ),
       )}
 
+      {preview.leftOut ? (
+        <p
+          data-testid="import-left-out"
+          className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[13px] text-amber-900 dark:border-amber-400/25 dark:bg-amber-400/10 dark:text-amber-200"
+        >
+          {IMPORT_SENTENCES.leftOut(preview.leftOut)}
+        </p>
+      ) : null}
+
       {error ? <InlineError message={error} testId="import-apply-error" /> : null}
 
       <PreviewFooter

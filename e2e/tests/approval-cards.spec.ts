@@ -368,7 +368,7 @@ test("Sam approves his bot's action in the DM card and the card follows it to Us
     await expect(card.getByTestId("agent-card-status")).toHaveText("Pending");
     await expect(card.getByTestId("agent-card-title")).toHaveText("Run write_note on Northwind CRM");
     await expect(card.getByRole("heading", { level: 4, name: "Action" })).toBeVisible();
-    await expect(card.getByRole("heading", { level: 4, name: `What ${BOT} will send` })).toBeVisible();
+    await expect(card.getByRole("heading", { level: 4, name: "What will be sent" })).toBeVisible();
     await expect(card.getByTestId("agent-card-action-field-tool")).toHaveText("write_note");
     await expect(card.getByTestId("agent-card-action-field-source")).toHaveText(
       `${NORTHWIND_CRM} · MCP server`,
@@ -394,13 +394,14 @@ test("Sam approves his bot's action in the DM card and the card follows it to Us
     await expect(card.getByTestId("agent-card-deny")).toHaveText("Deny");
 
     if (mobile) {
-      // Phone: the badge on its own line, labels over values, Review full width, Approve / Deny side by side.
+      // Phone: the badge is a shield beside the kind (its words stay for screen readers), labels over values, Review
+      // full width, Approve / Deny side by side.
       const kindBox = await card.getByTestId("agent-card-kind").boundingBox();
       const badgeBox = await card.getByTestId("agent-card-workspace").boundingBox();
-      expect(
-        (badgeBox?.y ?? 0) >= (kindBox?.y ?? 0) + (kindBox?.height ?? 0) - 1,
-        "badge on its own line",
-      ).toBe(true);
+      expect(badgeBox?.y ?? 0, "badge on the kind's line").toBeLessThan(
+        (kindBox?.y ?? 0) + (kindBox?.height ?? 0),
+      );
+      expect(badgeBox?.width ?? 99, "badge without its words").toBeLessThan(32);
       const to = card.getByTestId("agent-card-value-field-to");
       const dt = await to.locator("xpath=preceding-sibling::dt[1]").boundingBox();
       const dd = await to.boundingBox();
@@ -838,7 +839,7 @@ test("a Work Zone proposal card: Sam starts it from the card, and the session cr
     await expect(card.getByTestId("agent-card-wz-for")).toHaveText(`Sam Lee · proposed by ${BOT}`);
     await expect(card.getByTestId("agent-card-wz-prompt")).toContainText("Fix the rounding error");
     await expect(card.getByTestId("agent-card-wz-mode-line")).toHaveText(
-      "Asks before it changes files or runs commands. Bots never choose Full access.",
+      "It runs as you. Asks before it changes files or runs commands. Bots never choose Full access.",
     );
     await expect(card).not.toContainText("Full access is");
     await expect(card.getByTestId("agent-card-open")).toBeVisible();
@@ -857,16 +858,9 @@ test("a Work Zone proposal card: Sam starts it from the card, and the session cr
     await reveal(card);
     await captureReview(sam.page, `work-zone-proposal-card-${w}`);
 
-    // ---- Start from the card: confirm first, Cancel focused
+    // ---- Start from the card: one press, no confirmation (ADR-0154)
     await card.getByTestId("agent-card-start").click();
-    const dialog = sam.page.getByTestId("agent-card-confirm");
-    await expect(dialog).toContainText("Start this session?");
-    await expect(dialog).toContainText(
-      `Claude Code runs ${BOT}'s prompt in ${PROJECT} on ${DEVICE}, as you. It starts on Ask first: it asks before it changes files or runs commands.`,
-    );
-    await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
-    await expect(dialog.getByTestId("agent-card-note-input")).toHaveCount(0);
-    await dialog.getByTestId("agent-card-confirm-submit").click();
+    await expect(sam.page.getByTestId("agent-card-confirm")).toHaveCount(0);
     await expect(toast(sam.page, `Session started on ${DEVICE}`)).toBeVisible({ timeout: 30_000 });
     await expect(card.getByTestId("agent-card-status")).toHaveText("Started");
     await expect(card.getByTestId("agent-card-decision")).toContainText("Started by Sam Lee");

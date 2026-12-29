@@ -36,6 +36,43 @@ const UNRESOLVED: Record<string, string[]> = {
   ],
   "components/local-folders/folder-stop.tsx :: url": [`POST /api/v1/local-folders/sessions/${ID}/close`],
   "components/local-folders/review-api.ts :: url": [`POST /api/v1/local-folders/results/${ID}/discard`],
+  // The shared QR poll (Phase 34 plan 04): the org pairing dialog's account path and the personal link's path.
+  "components/messaging/pair-qr.tsx :: `${basePath}/qr`": [
+    `POST /api/v1/messaging/accounts/${ID}/qr`,
+    "POST /api/v1/me/whatsapp/qr",
+  ],
+  // Phase 34 personal WhatsApp (ADR-0145): the member's own routes, built by `url(PERSONAL_ROUTES.*)` and `chatsUrl`.
+  "components/messaging/personal/api.ts :: url(PERSONAL_ROUTES.status)": ["GET /api/v1/me/whatsapp"],
+  "components/messaging/personal/api.ts :: url(route)": [
+    "POST /api/v1/me/whatsapp/link",
+    "POST /api/v1/me/whatsapp/pair",
+    "POST /api/v1/me/whatsapp/pair/cancel",
+    "POST /api/v1/me/whatsapp/disconnect",
+  ],
+  "components/messaging/personal/api.ts :: url(PERSONAL_ROUTES.pairCode)": [
+    "POST /api/v1/me/whatsapp/pair-code",
+  ],
+  "components/messaging/personal/api.ts :: url(PERSONAL_ROUTES.code)": ["POST /api/v1/me/whatsapp/code"],
+  "components/messaging/personal/api.ts :: url(PERSONAL_ROUTES.qr)": ["POST /api/v1/me/whatsapp/qr"],
+  "components/messaging/personal/api.ts :: chatsUrl({ filter, cursor })": [
+    "GET /api/v1/me/whatsapp/chats?filter=x&cursor=x",
+  ],
+  "components/messaging/personal/api.ts :: chatsUrl({ q, filter, cursor })": [
+    "GET /api/v1/me/whatsapp/chats?q=x&filter=x&cursor=x",
+  ],
+  "components/messaging/personal/api.ts :: url(PERSONAL_ROUTES.scope)": ["PUT /api/v1/me/whatsapp/scope"],
+  "components/messaging/personal/api.ts :: url(PERSONAL_ROUTES.settings)": [
+    "PATCH /api/v1/me/whatsapp/settings",
+  ],
+  "components/messaging/personal/api.ts :: `${url(PERSONAL_ROUTES.drafts)}/${encodeURIComponent(v.id)}`": [
+    `PATCH /api/v1/me/whatsapp/drafts/${ID}`,
+  ],
+  "components/messaging/personal/api.ts :: url(PERSONAL_ROUTES.adminSettings)": [
+    "PUT /api/v1/messaging/personal-settings",
+  ],
+  "components/messaging/personal/chat-picker.tsx :: chatsUrl({ filter: f, cursor })": [
+    "GET /api/v1/me/whatsapp/chats?filter=x&cursor=x",
+  ],
   "components/messaging/private.tsx :: path": [
     "GET /api/v1/messaging/accounts",
     `GET /api/v1/messaging/accounts/${ID}/routing`,
@@ -526,9 +563,12 @@ describe("every web API call has a desktop operation (ADR-0116)", () => {
   });
 
   it("covers every resolved call, except the listed exceptions", () => {
+    // A call listed in UNRESOLVED is checked by its hand-written samples below: the scanner only half-resolves it
+    // (a helper whose argument is a member of a route table, e.g. `url(PERSONAL_ROUTES.status)` → `/api/v1`).
     const missing = resolved
       .filter(
-        ({ key, method, path, dynamicQuery }) => !(key in EXCEPTIONS) && !covered(method, path, dynamicQuery),
+        ({ key, method, path, dynamicQuery }) =>
+          !(key in EXCEPTIONS) && !(key in UNRESOLVED) && !covered(method, path, dynamicQuery),
       )
       .map(({ key, method, path }) => `${key} -> ${method} ${path}`);
     expect(missing).toEqual([]);

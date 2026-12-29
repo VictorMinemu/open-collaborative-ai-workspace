@@ -1,7 +1,7 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
 exports[`instructions > personal then chat instructions, each delimited and labelled as user-authored preferences 1`] = `
-"You are a helpful AI assistant inside Open Collaborative AI Workspace.
+"You are a helpful AI assistant inside Tandem.
 Current date: 2026-10-07 (UTC).
 You are chatting with Sam Rivera in Autofy Labs.
 Answer in the language the user writes in. Use Markdown when it helps.
@@ -18,7 +18,7 @@ Be terse.
 `;
 
 exports[`instructions > platform preamble only: UTC date, viewer and organization 1`] = `
-"You are a helpful AI assistant inside Open Collaborative AI Workspace.
+"You are a helpful AI assistant inside Tandem.
 Current date: 2026-10-07 (UTC).
 You are chatting with Sam Rivera in Autofy Labs.
 Answer in the language the user writes in. Use Markdown when it helps."

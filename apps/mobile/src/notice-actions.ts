@@ -61,6 +61,8 @@ export async function noticeDestination(request: Request, seen: Notice) {
       return "/skills/" + ref.skillId + (current.kind === "skill.review_decided" ? "?tab=versions" : "");
     case "skill_review":
       return "/agent/approvals?review=" + ref.reviewId;
+    case "device_requests":
+      return "/settings/devices";
     case "scheduled":
       return `/agent/${ref.agentId}/scheduled`;
     case "follow_up":

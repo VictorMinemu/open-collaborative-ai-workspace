@@ -34,12 +34,22 @@ export const OnboardingState = z.strictObject({
 });
 export type OnboardingState = z.infer<typeof OnboardingState>;
 
-/** `POST /agents/:id/onboarding`: start (or restart) the interview, skip it, or decline the one-time offer. */
+/**
+ * `POST /agents/:id/onboarding` (owner only):
+ * - `start` starts the interview from the offer, or restarts it;
+ * - `decline` declines the one-time offer of an agent created before the interview existed (Phase 35 D-18);
+ * - `skip` is kept only so an older client gets the closed 409 `ONBOARDING_INTERVIEW_REQUIRED` rather than a 400: the
+ *   owner cannot skip the first interview, the one before any confirmed `PROFILE.md` (Phase 35 D-16, D-20). A re-run
+ *   after a confirmed profile can still be ended this way.
+ */
 export const OnboardingActionRequest = z.strictObject({
   action: z.enum(["start", "skip", "decline"]),
   locale: OnboardingLocale.optional(),
 });
 export type OnboardingActionRequest = z.infer<typeof OnboardingActionRequest>;
+
+/** The `conflict(message, code)` code of the owner's refused skip of the first interview (Phase 35 D-16, D-20). */
+export const ONBOARDING_INTERVIEW_REQUIRED = "interview_required" as const;
 
 /** What started an interview (audit `onboarding.started { agentId, trigger }`, D-13). */
 export const ONBOARDING_TRIGGERS = ["created", "offer", "command"] as const;
@@ -48,10 +58,16 @@ export type OnboardingTrigger = z.infer<typeof OnboardingTrigger>;
 
 /** The interview's fixed numbers, in one place (D-03, D-05, D-44). */
 export const ONBOARDING_LIMITS = {
-  /** At most six questions, one at a time, every one skippable (D-05). */
-  maxQuestions: 6,
-  /** The interview blocks stop after this many interview turns (D-03). */
-  maxTurns: 40,
+  /**
+   * Soft guidance for the skill, not a counter: at most fourteen questions, one at a time, every one skippable, aiming
+   * at 8 to 12 minutes in all (Phase 33 D-04; was six in 07.26 D-05).
+   */
+  maxQuestions: 14,
+  /**
+   * The interview blocks stop after this many interview turns: the row becomes `skipped` with reason `turn_limit`
+   * (Phase 33 D-04, room for the reading turns; was 40 in 07.26 D-03).
+   */
+  maxTurns: 60,
   /** A running interview without a turn for this many days becomes `skipped` (D-03). */
   idleDays: 14,
   /** The start job waits about this long for the agent's cell (D-44). */
@@ -60,6 +76,13 @@ export const ONBOARDING_LIMITS = {
   startRetries: 10,
   /** `ocw_profile_propose` cards a day per agent (D-06). */
   profileProposalsPerDay: 5,
+  /**
+   * After Save (Phase 33 WR-01): the owner's next turns in the interview's conversation still carry the skill, led by a
+   * note that the interview is over, so its "After Save" steps reach the model. At most this many turns...
+   */
+  afterSaveTurns: 4,
+  /** ...and only within this many hours of the save. */
+  afterSaveHours: 24,
 } as const;
 
 // ---------------------------------------------------------------- commands (D-11, D-35)
@@ -82,8 +105,25 @@ export function isProfileCommand(text: string): boolean {
 
 // ---------------------------------------------------------------- anchor card (D-43)
 
-/** The anchor card's title and the first words of its sentence. */
+/** The anchor card's title and the first words of its sentence (English; `ONBOARDING_ANCHOR_TITLES` has both). */
 export const ONBOARDING_ANCHOR_TEXT = "Getting to know you";
+
+/** The anchor card's title per language (Phase 35 D-21: the interview speaks the owner's language from its start). */
+export const ONBOARDING_ANCHOR_TITLES = { en: ONBOARDING_ANCHOR_TEXT, es: "Conociéndote" } as const;
+
+/**
+ * The interview's language: `es` for Spanish and for Catalan, Galician and Basque (people in Spain, who read Spanish
+ * better than English; the interview has no copy of its own in those languages), otherwise `en`. The person can still
+ * ask for another language in the chat.
+ */
+export function onboardingLanguage(locale: string | null | undefined): keyof typeof ONBOARDING_ANCHOR_TITLES {
+  return typeof locale === "string" && /^(?:es|ca|gl|eu)(?:$|[-_])/i.test(locale) ? "es" : "en";
+}
+
+/** Whether `text` is the anchor card's title in any language, or starts like its sentence (the stage finds it so). */
+export function isOnboardingAnchorText(text: string): boolean {
+  return Object.values(ONBOARDING_ANCHOR_TITLES).some((t) => text === t || text.startsWith(`${t} — `));
+}
 
 const ANCHOR_NAME_MAX = 40;
 /** Markdown and HTML control characters: a name never carries markup into the card. */
@@ -91,7 +131,7 @@ const MARKUP_CHARS = /[*_`~#[\]<>|\\]/g;
 /** Control and format characters (line breaks, zero-width, bidi overrides, BOM) plus the Unicode line separators. */
 const INVISIBLE_CHARS = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
 
-function anchorName(name: string): string {
+function anchorName(name: string, fallback: string): string {
   const clean = name.replace(INVISIBLE_CHARS, " ").replace(MARKUP_CHARS, "").replace(/\s+/g, " ").trim();
   let out = "";
   for (const ch of clean) {
@@ -99,16 +139,19 @@ function anchorName(name: string): string {
     out += ch;
   }
   out = out.trimEnd();
-  return out.length > 0 ? out : "your agent";
+  return out.length > 0 ? out : fallback;
 }
 
 /**
- * The platform-owned info card the interview's first turn anchors on (D-43). The agent's name is placed as plain text:
- * invisible characters and line breaks become spaces, Markdown characters are removed, at most 40 characters; an empty
- * name reads "your agent".
+ * The platform-owned info card the interview's first turn anchors on (D-43), in the owner's language (D-21:
+ * `onboardingLanguage`: Spanish, Catalan, Galician or Basque → Spanish, anything else English). The agent's name is placed as plain text: invisible characters
+ * and line breaks become spaces, Markdown characters are removed, at most 40 characters; an empty name reads "your
+ * agent" ("tu agente").
  */
-export function onboardingAnchorText(agentName: string): string {
-  return `${ONBOARDING_ANCHOR_TEXT} — ${anchorName(agentName)} will ask a few questions to set itself up. You can skip any of them.`;
+export function onboardingAnchorText(agentName: string, locale?: string | null): string {
+  if (onboardingLanguage(locale) === "es")
+    return `${ONBOARDING_ANCHOR_TITLES.es} — ${anchorName(agentName, "tu agente")} te hará unas preguntas para prepararse. Puedes saltarte cualquiera de ellas.`;
+  return `${ONBOARDING_ANCHOR_TEXT} — ${anchorName(agentName, "your agent")} will ask a few questions to set itself up. You can skip any of them.`;
 }
 
 // ---------------------------------------------------------------- realtime (D-02)

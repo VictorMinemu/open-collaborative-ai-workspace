@@ -346,9 +346,9 @@ function SkillHeaderFor({
 
 const ABOUT_OCW: BuiltinSkillView = {
   name: "about-ocw",
-  title: "About OCW",
-  description: "What OCW is and how its parts fit together.",
-  body: "# About OCW\n\nOCW is a workspace.",
+  title: "About Tandem",
+  description: "What Tandem is and how its parts fit together.",
+  body: "# About Tandem\n\nTandem is a workspace.",
   files: ["SKILL.md", "references/modules.md"],
 };
 
@@ -1350,7 +1350,7 @@ describe("UsageTab (UI-SPEC § 2.9; D-16, U-26)", () => {
     expect(text(box)).toContain("Installed by 4 people");
     expect(text(box)).toContain("Installed on 1 bot");
     expect(text(box)).not.toContain("Required for");
-    expect(text(box)).toContain("Counts only. OCW doesn't show who used a skill.");
+    expect(text(box)).toContain("Counts only. Tandem doesn't show who used a skill.");
     expect(box).not.toContain(ANA.name);
     expect(box).not.toContain(ANA.id);
 
@@ -1576,7 +1576,7 @@ describe("AccessTab and GrantRow (UI-SPEC § 2.10; D-05, D-18, D-19, D-26)", () 
   });
 });
 
-describe("a catalog skill, published by OCW (07.45-04; D-07, D-17, D-20)", () => {
+describe("a catalog skill, published by Tandem (07.45-04; D-07, D-17, D-20)", () => {
   const PACKS = { packs: [{ id: "everyday-work", title: "Everyday work" }] };
   /** Mia's view of the catalog skill meeting-notes (a reader). */
   const catalogForMia = (over: Partial<SkillDetailViewType> = {}) =>
@@ -1616,10 +1616,10 @@ describe("a catalog skill, published by OCW (07.45-04; D-07, D-17, D-20)", () =>
     onDelete: noop,
   };
 
-  it("the header shows the OCW chip and publisher, Install, and no Share or Delete", () => {
+  it("the header shows the Tandem chip and publisher, Install, and no Share or Delete", () => {
     const html = header(catalogForMia(), FULL_MENU, MIA.id);
-    expect(text(block(html, "skill-scope", "span"))).toBe("OCW");
-    expect(text(html)).toContain("by OCW");
+    expect(text(block(html, "skill-scope", "span"))).toBe("Tandem");
+    expect(text(html)).toContain("by Tandem");
     expect(tag(html, "skill-install")).not.toBeNull();
     expect(tag(html, "skill-share")).toBeNull();
     expect(tag(html, "skill-more-delete")).toBeNull();
@@ -1629,8 +1629,8 @@ describe("a catalog skill, published by OCW (07.45-04; D-07, D-17, D-20)", () =>
 
   it("an admin keeps Archive and gets no Share, Delete or Update from source", () => {
     const html = header(catalogForAdmin(), FULL_MENU, ANA.id);
-    expect(text(block(html, "skill-scope", "span"))).toBe("OCW");
-    expect(text(html)).toContain("by OCW");
+    expect(text(block(html, "skill-scope", "span"))).toBe("Tandem");
+    expect(text(html)).toContain("by Tandem");
     expect(tag(html, "skill-more-archive")).not.toBeNull();
     expect(tag(html, "skill-share")).toBeNull();
     expect(tag(html, "skill-more-delete")).toBeNull();
@@ -1671,7 +1671,7 @@ describe("a catalog skill, published by OCW (07.45-04; D-07, D-17, D-20)", () =>
     expect(text(html)).toContain("viewing SKILL.md");
   });
 
-  it("a catalog version row reads OCW as its author", () => {
+  it("a catalog version row reads Tandem as its author", () => {
     const v = version(1, "1.0.0", {
       labels: ["stable"],
       origin: "catalog",
@@ -1703,7 +1703,7 @@ describe("a catalog skill, published by OCW (07.45-04; D-07, D-17, D-20)", () =>
         />
       </ul>,
     );
-    expect(text(html)).toContain("OCW · 1 h ago · from the OCW catalog");
+    expect(text(html)).toContain("Tandem · 1 h ago · from the Tandem catalog");
   });
 
   it("a catalog skill hidden by the person's or the company's own skill reads Hidden by «title»", () => {
@@ -1716,7 +1716,7 @@ describe("a catalog skill, published by OCW (07.45-04; D-07, D-17, D-20)", () =>
     expect(flat(other)).toBe("Hidden by «Notes» (installed more recently)");
   });
 
-  it("the Access tab of a catalog skill names OCW and offers no Delete", () => {
+  it("the Access tab of a catalog skill names Tandem and offers no Delete", () => {
     const html = render(
       <AccessTab
         access={SkillAccessView.parse({
@@ -1728,7 +1728,7 @@ describe("a catalog skill, published by OCW (07.45-04; D-07, D-17, D-20)", () =>
           enforceTargets: { org: true, units: [] },
           reviewers: 0,
         })}
-        ownerName="OCW"
+        ownerName="Tandem"
         isOwner={false}
         archived={false}
         canShare={false}
@@ -1749,8 +1749,8 @@ describe("a catalog skill, published by OCW (07.45-04; D-07, D-17, D-20)", () =>
         onGrantRemove={noop}
       />,
     );
-    expect(text(html)).toContain("OCW.");
-    expect(text(html)).toContain("Published by OCW. Admins can require it or archive it.");
+    expect(text(html)).toContain("Tandem.");
+    expect(text(html)).toContain("Published by Tandem. Admins can require it or archive it.");
     expect(tag(html, "skill-access-archive")).not.toBeNull();
     expect(tag(html, "skill-access-delete")).toBeNull();
     expect(tag(html, "skill-publish")).toBeNull();

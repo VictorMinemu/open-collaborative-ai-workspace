@@ -5,11 +5,18 @@ import {
   messagingCredentials as records,
   type Tx,
 } from "@ocw/db";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Core } from "../../core";
 import { opaque, openRecord, putRecord } from "./credentials";
 import { fence, type Lease, type Link, liveLease, lockLease, lockLink } from "./leases";
+
+/**
+ * A personal phone ratchets keys on most incoming messages, so its link keeps only the newest receipts. Dedupe needs
+ * only the latest operations (a worker replays the batch whose acknowledgement it lost), and the per-batch audit is
+ * replaced by one audit per sync window (plan 34-10). Org links keep every receipt and audit row.
+ */
+export const PERSONAL_RECEIPTS_KEPT = 64;
 
 function slot(core: Core, l: Link, key: Key) {
   return {
@@ -114,6 +121,12 @@ export function writeKeys(core: Core, lease: Lease, batch: z.infer<typeof KeyBat
       operation,
     });
     await tx.update(messagingLinks).set({ keyRevision: revision }).where(eq(messagingLinks.id, l.id));
+    if (l.mode === "personal") {
+      await tx.execute(
+        sql`select app.prune_messaging_key_receipts(${l.id}::uuid, ${PERSONAL_RECEIPTS_KEPT})`,
+      );
+      return revision;
+    }
     await core.audit.record(tx, {
       action: "messaging.keys_committed",
       resourceType: "messaging_link",

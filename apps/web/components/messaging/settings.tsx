@@ -1,11 +1,13 @@
 "use client";
 import { type MessagingAccount, MessagingAccounts } from "@ocw/contracts";
 import { ArrowLeft, ChevronRight, Info, MessageSquareLock, Plus, ShieldAlert } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { dateTimeText } from "@/lib/clock";
 import { AccountAccess } from "./account-access";
 import { AccountCreator, AccountStatus, modes, providers, RetentionForm } from "./accounts";
 import { Disconnect } from "./disconnect";
+import { PersonalSwitch } from "./personal-switch";
 import {
   actionClass,
   bodyClass,
@@ -78,7 +80,7 @@ function AccountPanel({
         </p>
         <p className="text-muted-foreground text-xs">
           {account.verifiedAt
-            ? `Last verified ${new Date(account.verifiedAt).toLocaleString()}`
+            ? `Last verified ${dateTimeText(new Date(account.verifiedAt))}`
             : "Identity not verified"}
         </p>
       </div>
@@ -228,12 +230,26 @@ function Accounts({ organization }: { organization: string }) {
     </div>
   );
 }
+/**
+ * Phase 34 (D-01, UI-SPEC § 7): the personal WhatsApp switch comes first, for `messaging.manage` viewers only (the gate
+ * already requires it; this keeps the rule beside the section), above the unchanged accounts list.
+ */
+export function SettingsBody({ manage, accounts }: { manage: boolean; accounts: ReactNode }) {
+  return (
+    <>
+      {manage ? <PersonalSwitch /> : null}
+      {accounts}
+    </>
+  );
+}
 export function MessagingSettings() {
   return (
     <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto">
       <div className="mx-auto grid w-full max-w-[752px] gap-4 px-4 py-6">
         <MessagingGate area="settings">
-          {(organization) => <Accounts organization={organization} />}
+          {(organization, access) => (
+            <SettingsBody manage={access.manage} accounts={<Accounts organization={organization} />} />
+          )}
         </MessagingGate>
       </div>
     </div>

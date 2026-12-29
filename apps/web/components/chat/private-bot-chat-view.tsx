@@ -2,71 +2,56 @@
 
 import {
   type AgentChatSummary,
-  type AgentTurnStoppedEvent,
-  type AgentTypingEvent,
   type Attachment,
   BOT_QUEUE_FULL_TEXT,
-  EphemeralTypes,
-  EventTypes,
+  type ConnectLanguage,
   type LearningInput,
   type Message,
-  type MessageCreatedEvent,
-  type MessageDeletedEvent,
-  type MessageUpdatedEvent,
   type OnboardingState,
-  type PinUpdatedEvent,
-  type ReactionUpdatedEvent,
-  type TurnActivityEvent,
+  type OnboardingStatus,
 } from "@ocw/contracts";
-import type { TopicFrame } from "@ocw/realtime-client";
 import { useQueryClient } from "@tanstack/react-query";
 import { Bot, Lock, ShieldCheck, UserX } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { type ReactNode, type RefObject, useCallback, useId, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { toast } from "sonner";
 import { canStopTurn, importPath } from "@/components/agent/model";
+import { FogBackground } from "@/components/agent/onboarding/fog-background";
 import { InterviewOffer } from "@/components/agent/onboarding/interview-offer";
 import { InterviewStrip } from "@/components/agent/onboarding/interview-strip";
+import { STAGE_COPY, stageLanguage } from "@/components/agent/onboarding/stage/stage-copy";
+import { useTrayFog } from "@/components/agent/onboarding/tray-fog";
 import { TurnStopFocus } from "@/components/agent/turn-stop-button";
-import { type LiveActivityRow, useLiveActivity } from "@/components/browser/bot-activity";
+import type { LiveActivityRow } from "@/components/browser/bot-activity";
 import { EmptyState } from "@/components/common/empty-state";
+import { startTour } from "@/components/tour/tour-model";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { useToastClearance } from "@/hooks/use-toast-clearance";
 import { errorMessage, isApiError } from "@/lib/api";
-import { appendContext, askContextBody, canSuggestContext, useContextHandoff } from "@/lib/ask-context-store";
+import { appendContext, canSuggestContext, useContextHandoff } from "@/lib/ask-context-store";
 import { askFileRef } from "@/lib/ask-queries";
 import { useAttachmentsConfig } from "@/lib/attachment-queries";
 import { useBotQueue } from "@/lib/bot-queue-queries";
 import { useBotChatSettings, useUpdateBotChatSettings } from "@/lib/bot-settings-queries";
 import { CONTEXT_WAITS } from "@/lib/bot-steer";
-import { capabilityKeys } from "@/lib/capability-queries";
 import { showChatControls } from "@/lib/chat-model";
-import {
-  applyMessage,
-  applyMessageDeleted,
-  applyMessageUpdate,
-  applyPinUpdate,
-  applyReactionUpdate,
-  applyTurnActivity,
-  bumpDmLatest,
-  chatKeys,
-  finishTurnActivity,
-  invalidateQuotes,
-  markConversationUnread,
-  markDmRead,
-  postMessage,
-  setReadHold,
-  useMessages,
-  usePins,
-} from "@/lib/chat-queries";
+import { markConversationUnread, usePins } from "@/lib/chat-queries";
 import { feedbackChoices } from "@/lib/growth-input";
 import { interviewStripFor, useOnboarding } from "@/lib/onboarding-queries";
 import { parsePermalink, permalinkPath } from "@/lib/permalink";
 import { useMe } from "@/lib/queries";
-import { useTopic } from "@/lib/realtime";
-import { checkChatIntent } from "@/lib/secret-preflight";
 import { toSlashSkills, useCompactCommand, useConversationSkills } from "@/lib/skill-chat-queries";
+import { shouldOfferTour, takeTourHandover } from "@/lib/tour-handover";
 import { useOpenContext } from "@/lib/use-open-context";
 import { cn } from "@/lib/utils";
 import { DropZone } from "./attachments/drop-zone";
@@ -83,14 +68,17 @@ import { useComposerViewport } from "./composer-viewport";
 import { type AskFile, ContextTray, ContextUnreadable } from "./context-tray";
 import { EffortChip } from "./effort-chip";
 import { JumpToLatest } from "./jump-to-latest";
+import { LostTurnNotice } from "./lost-turn-notice";
 import { MentionContext } from "./markdown";
-import { MessageList, type PendingMessage } from "./message-list";
+import { MessageList } from "./message-list";
 import { MessageUnavailable } from "./message-unavailable";
 import { PinnedSheet } from "./pinned-sheet";
-import { quoteFields, useQuoteDraft } from "./quote-preview";
+import { useQuoteDraft } from "./quote-preview";
 import { SteerConfirm } from "./steer-confirm";
-import { agentTyper, type Typer, TypingIndicator, useTypers } from "./typing";
+import { type Typer, TypingIndicator } from "./typing";
 import { useOrgDirectory } from "./use-chat-directory";
+import { useDirectChatLive } from "./use-direct-chat-live";
+import { useDirectChatSend } from "./use-direct-chat-send";
 import { useCentreOnce, usePermalinkWindow, useWindowPaging } from "./use-permalink-window";
 import { useReadCursor } from "./use-read-cursor";
 import { useStickToBottom } from "./use-stick-to-bottom";
@@ -104,12 +92,6 @@ import { useStickToBottom } from "./use-stick-to-bottom";
  * `DirectChatBody` is the shared body (every DM kind uses it); `PrivateBotChatView` is that body for a private chat
  * with a bot: a bot DM, or one of a personal agent's chats.
  */
-
-function newId(): string {
-  return typeof crypto !== "undefined" && "randomUUID" in crypto
-    ? crypto.randomUUID()
-    : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-}
 
 /** What the body knows that the surface's header shows (the notify menu, the pinned button). */
 export interface ChatBodyContext {
@@ -192,6 +174,11 @@ export interface DirectChatBodyProps {
   /** A line above the composer (an archived agent chat, the interview's strip). */
   composerNote?: ReactNode;
   /**
+   * Phase 33 D-01 (UI-SPEC § 3): the interview's subtle fog behind the tray (strip, notes, composer), only while this
+   * chat's interview runs; it fades out over 600 ms when it stops. Absent everywhere else.
+   */
+  trayFog?: boolean;
+  /**
    * The composer's handle when the surface needs it too (the interview strips focus the composer after their act); the
    * body keeps its own otherwise.
    */
@@ -242,6 +229,7 @@ export function DirectChatBody({
   readOnly,
   inactiveLine,
   composerNote,
+  trayFog,
   composerApiRef,
   commands,
   canAttach,
@@ -272,6 +260,7 @@ export function DirectChatBody({
   const viewport = useComposerViewport();
   const trayRef = useRef<HTMLDivElement>(null);
   useToastClearance(trayRef);
+  const fog = useTrayFog(trayFog === true);
   const ownComposerApi = useRef<ComposerApi | null>(null);
   const composerApi = composerApiRef ?? ownComposerApi;
   const filesConfig = useAttachmentsConfig();
@@ -284,12 +273,23 @@ export function DirectChatBody({
     }),
     [directory, me.id],
   );
-  const [lost, setLost] = useState(false);
+  // 07.27 (D-32): `/compact` is tracked from here; its divider frame arrives on the chat's stream below.
+  const compacting = useCompactCommand(conversationId, commands?.agentName ?? "this agent");
+  // Phase 35 D-02: the realtime side (messages, typing, live rows, frames, read bump) is one hook the onboarding stage
+  // shares; `detached` is set on the line after the permalink window decides it, and every frame reads it.
+  const detachedRef = useRef(false);
+  const { messages, lost, typers, live, markReadNow } = useDirectChatLive({
+    conversationId,
+    agentId,
+    meId: me.id,
+    detached: detachedRef,
+    markRead,
+    onCompactDivider: compacting.onDivider,
+    onLost,
+  });
   const [editingDraft, setEditingDraft] = useState<{ id: string; placeholder: string } | null>(null);
-  const messages = useMessages(conversationId, !lost);
   const pins = usePins(conversationId, !lost);
   const [pinsOpen, setPinsOpen] = useState(false);
-  const { typers, touch, clear, stopTurn } = useTypers();
   const queueAnchor = useRef<HTMLButtonElement>(null);
   const queueAlertId = useId();
   const queueEnabled = !!agentId && !readOnly && !lost;
@@ -299,7 +299,6 @@ export function DirectChatBody({
     queueEnabled,
     !!agentId && botTurnRunning(typers, agentId),
   );
-  const { afterPost, setFull } = queue;
   const contextEnabled = queueEnabled && canSuggestContext(!!commands?.personalOwner, variant);
   const { attached, setAttached } = useContextHandoff(
     conversationId,
@@ -365,7 +364,31 @@ export function DirectChatBody({
       />
     </>
   ) : null;
-  const [pending, setPending] = useState<PendingMessage[]>([]);
+  // Phase 35 D-02, D-03: the send path (optimistic rows, post, queue hand-off, retry, refusals) is one hook the
+  // onboarding stage shares. The scroll below depends on `pending`, so the scroll step and the quote are read when a
+  // message is sent, never during render.
+  const { pending, send, retry } = useDirectChatSend({
+    conversationId,
+    composerApi,
+    markReadNow,
+    queue,
+    beforeSend: () => {
+      // Posting from old history returns to the live tail, where the message appears.
+      if (detached) jumpToLatest();
+      scroll.scrollToBottom();
+    },
+    extras: {
+      takeQuote: (body, attachments) => quote.take(body, attachments),
+      context: {
+        enabled: contextEnabled,
+        attached,
+        setAttached,
+        file: attachedFile,
+        setFile,
+        setUnreadable,
+      },
+    },
+  });
 
   // 07.27 (D-31, D-32): the `/` menu's skills (asked once, the first time a slash word is typed) and `/compact`.
   const botChat = commands?.botChat === true;
@@ -373,13 +396,6 @@ export function DirectChatBody({
   const skillsQ = useConversationSkills(conversationId, {
     enabled: botChat && skillsWanted === conversationId,
   });
-  const compacting = useCompactCommand(conversationId, commands?.agentName ?? "this agent");
-  const markReadRef = useRef(markRead);
-  markReadRef.current = markRead;
-  const markReadNow = useCallback(
-    (seq: number) => (markReadRef.current ? markReadRef.current(seq) : markDmRead(qc, conversationId, seq)),
-    [qc, conversationId],
-  );
 
   // ---------------------------------------------------------------- permalink window (CHAT-14)
   const win = usePermalinkWindow({
@@ -389,82 +405,7 @@ export function DirectChatBody({
     linkedTop: permalinkId,
   });
   const { detached, shown } = win;
-  // 07.8-20: what the bot is doing in its sandbox or browser right now (the live label under the last message).
-  const live = useLiveActivity(conversationId, null, messages.data?.messages ?? []);
-
-  // ---------------------------------------------------------------- realtime
-  const onFrame = (frame: TopicFrame) => {
-    if (frame.op === "eph") {
-      // 07.8-20 (R2): a bot turn's sandbox and browser activity while it runs (readers of this conversation only).
-      if (frame.type === EphemeralTypes.turnActivity) {
-        applyTurnActivity(qc, frame.data as TurnActivityEvent);
-        return;
-      }
-      if (frame.type === EphemeralTypes.agentTyping) {
-        // Private chats are flat: the typer is at the conversation level whatever the frame says.
-        touch({ ...agentTyper(frame.data as AgentTypingEvent), threadRootId: null });
-        return;
-      }
-      // 07.23 D-09: a stopped turn's typing and live activity go at once, for every reader.
-      if (frame.type === EphemeralTypes.agentTurnStopped) {
-        const d = frame.data as AgentTurnStoppedEvent;
-        stopTurn(d.eventId);
-        finishTurnActivity(qc, conversationId, d.eventId);
-      }
-      return;
-    }
-    if (frame.type === EventTypes.messageUpdated) {
-      applyMessageUpdate(qc, (frame.data as MessageUpdatedEvent).message);
-      return;
-    }
-    if (frame.type === EventTypes.messageDeleted) {
-      applyMessageDeleted(qc, frame.data as MessageDeletedEvent);
-      return;
-    }
-    if (frame.type === EventTypes.pinUpdated) {
-      applyPinUpdate(qc, frame.data as PinUpdatedEvent);
-      return;
-    }
-    if (frame.type === EventTypes.reactionUpdated) {
-      applyReactionUpdate(qc, frame.data as ReactionUpdatedEvent, me.id);
-      return;
-    }
-    if (frame.type !== EventTypes.messageCreated) return;
-    const { message } = frame.data as MessageCreatedEvent;
-    applyMessage(qc, message);
-    if (message.systemEvent === "context_compacted") compacting.onDivider(message.conversationId);
-    if (message.authorKind !== "system") clear(message.authorKind, message.authorId);
-    if (message.authorKind === "agent" && agentId && message.authorId === agentId) {
-      // The event is shared. Only a fresh, per-reader page can decorate a reply with the turn's chosen model.
-      void qc.invalidateQueries({ queryKey: chatKeys.messages(conversationId) });
-      // A bot reply is one more turn today (the usage chip), and may come after the bot saved a note.
-      void qc.invalidateQueries({ queryKey: capabilityKeys.bot(agentId) });
-      void qc.invalidateQueries({ queryKey: capabilityKeys.memories(agentId) });
-    }
-    if (!message.threadId) {
-      bumpDmLatest(qc, conversationId, message.seq, message.createdAt, message.body);
-      // Reading old history (a detached window) never reads the live end (CHAT-09).
-      if (!detached && document.visibilityState === "visible") markReadNow(message.seq);
-    }
-  };
-  useTopic(
-    messages.data && !lost ? `conv:${conversationId}` : null,
-    onFrame,
-    messages.data?.lastSeq,
-    () => {
-      invalidateQuotes(qc, conversationId);
-      void qc.invalidateQueries({ queryKey: chatKeys.messages(conversationId) });
-    },
-    {
-      onRevoked: () => {
-        invalidateQuotes(qc, conversationId, undefined, true);
-        setLost(true);
-        void qc.invalidateQueries({ queryKey: chatKeys.dms });
-        qc.removeQueries({ queryKey: chatKeys.messages(conversationId) });
-        onLost?.();
-      },
-    },
-  );
+  detachedRef.current = detached;
 
   // ---------------------------------------------------------------- sending
   const scroll = useStickToBottom(
@@ -514,123 +455,6 @@ export function DirectChatBody({
   const linkFor = linkForProp ?? defaultLinkFor;
 
   const quote = useQuoteDraft(me.id, conversationId, null, composerApi, linkFor, !readOnly && !lost);
-  const deliver = useCallback(
-    async (p: PendingMessage, shortcut: typeof queue.shortcut = null) => {
-      try {
-        const msg = await postMessage(conversationId, {
-          body: p.body,
-          ...(p.learningInput ? { learningInput: p.learningInput } : {}),
-          ...quoteFields(p.quotedMessageId),
-          clientMessageId: p.clientMessageId,
-          ...askContextBody(p.attachedContext ?? []),
-          ...(p.attachedFile ? { fileRef: p.attachedFile.ref } : {}),
-          ...(p.attachments?.length ? { attachmentIds: p.attachments.map((a) => a.id) } : {}),
-        });
-        applyMessage(qc, msg);
-        afterPost(msg.id, shortcut, !!(p.attachments?.length || p.attachedContext?.length || p.attachedFile));
-        setPending((prev) => prev.filter((x) => x.clientMessageId !== p.clientMessageId));
-        // Sending ends a "marked unread" hold: the member is reading here (CHAT-09).
-        setReadHold(conversationId, null);
-        markReadNow(msg.seq);
-      } catch (err) {
-        if (
-          p.restoreQuote &&
-          isApiError(err) &&
-          err.status >= 400 &&
-          err.status < 500 &&
-          err.status !== 429
-        ) {
-          if (p.attachedContext) setAttached((prev) => appendContext(p.attachedContext ?? [], prev));
-          if (p.attachedFile) setFile(p.attachedFile);
-          if (err.code === "queue_full") setFull(true);
-          if (err.code === "context_unreadable" || err.code === "file_not_found") setUnreadable(true);
-          p.restoreQuote();
-          setPending((prev) => prev.filter((x) => x.clientMessageId !== p.clientMessageId));
-          toast.error("Your reply was not sent. Check the original message or remove the quote.");
-          return;
-        }
-        if (
-          isApiError(err) &&
-          (err.code === "queue_full" || err.code === "context_unreadable" || err.code === "file_not_found")
-        ) {
-          // The refusal may mean a linked source on an older message is no longer readable.
-          // Refresh the visible tail and any open permalink without dropping the unsent draft.
-          if (err.code === "context_unreadable")
-            void qc.invalidateQueries({ queryKey: chatKeys.messages(conversationId) });
-          setFull(err.code === "queue_full");
-          setUnreadable(err.code !== "queue_full");
-          if (p.attachedContext) setAttached((prev) => appendContext(p.attachedContext ?? [], prev));
-          if (p.attachedFile) setFile(p.attachedFile);
-          setPending((prev) => prev.filter((x) => x.clientMessageId !== p.clientMessageId));
-          if (p.body) composerApi.current?.restoreDraft?.(p.body);
-          for (const file of p.attachments ?? []) composerApi.current?.addServerAttachment(file);
-          return;
-        }
-        setPending((prev) =>
-          prev.map((x) => (x.clientMessageId === p.clientMessageId ? { ...x, failed: true } : x)),
-        );
-        toast.error(errorMessage(err));
-      }
-    },
-    [conversationId, qc, markReadNow, afterPost, setFull, composerApi, setAttached],
-  );
-
-  const send = useCallback(
-    (
-      body: string,
-      attachments: Attachment[] = [],
-      learningInput: LearningInput = { kind: "excluded" },
-      shortcut: typeof queue.shortcut = null,
-    ) => {
-      if (!checkChatIntent(body)) return;
-      const submission = quote.take(body, attachments);
-      const p: PendingMessage = {
-        clientMessageId: newId(),
-        ...submission,
-        learningInput:
-          submission.quotedMessageId || (contextEnabled && (attached.length || attachedFile))
-            ? { kind: "excluded" }
-            : learningInput,
-        body,
-        threadRootId: null,
-        failed: false,
-        createdAt: new Date().toISOString(),
-        ...(attachments.length ? { attachments } : {}),
-        ...(contextEnabled && attached.length ? { attachedContext: attached } : {}),
-        ...(contextEnabled && attachedFile ? { attachedFile } : {}),
-      };
-      setAttached([]);
-      setFile(null);
-      setUnreadable(false);
-      // Posting from old history returns to the live tail, where the message appears.
-      if (detached) jumpToLatest();
-      scroll.scrollToBottom();
-      setPending((prev) => [...prev, p]);
-      void deliver(p, shortcut);
-    },
-    [
-      contextEnabled,
-      attached,
-      attachedFile,
-      setAttached,
-      deliver,
-      scroll,
-      detached,
-      jumpToLatest,
-      quote.take,
-    ],
-  );
-
-  const retry = useCallback(
-    (p: PendingMessage) => {
-      if (!checkChatIntent(p.body)) return;
-      setPending((prev) =>
-        prev.map((x) => (x.clientMessageId === p.clientMessageId ? { ...x, failed: false } : x)),
-      );
-      void deliver({ ...p, failed: false });
-    },
-    [deliver],
-  );
 
   // ---------------------------------------------------------------- older / newer pages
   const { onScroll, loadingOlder, loadingNewer } = useWindowPaging({
@@ -789,8 +613,18 @@ export function DirectChatBody({
               className={cn(
                 "min-w-0 shrink-0 pb-[max(env(safe-area-inset-bottom),12px)] max-h-[var(--chat-tray,none)] [overflow-y:var(--chat-overflow,visible)]",
                 inset,
+                // The fog's own stacking context keeps it behind the tray's content. z-30 is the level the in-tray
+                // mention and slash menus had (above Jump to latest's z-20); the drop overlay (z-30, later) still wins.
+                fog !== "off" && "relative isolate z-30",
               )}
             >
+              {fog !== "off" ? (
+                <FogBackground
+                  variant="subtle"
+                  leaving={fog === "leaving"}
+                  className="absolute inset-0 -z-10"
+                />
+              ) : null}
               {inactiveLine ? (
                 inactiveLine
               ) : (
@@ -798,6 +632,13 @@ export function DirectChatBody({
                   {composerNote}
                   {panel}
                   {compacting.pending ? <CompactPendingNote /> : null}
+                  {queue.view?.lostTurn ? (
+                    <LostTurnNotice
+                      waiting={queue.running}
+                      pending={queue.retrying}
+                      retry={() => void queue.retryLost()}
+                    />
+                  ) : null}
                   {queueEnabled ? (
                     <BotQueueLine
                       count={queue.count}
@@ -996,6 +837,97 @@ function AgentChatIntro({
   );
 }
 
+/** Phase 35 (UI-SPEC § 4.1): the tour starts this long after the chat's first paint when the stage handed it over. */
+export const CHAT_TOUR_DELAY_MS = 600;
+
+/**
+ * Phase 35 (D-06, D-11, UI-SPEC § 3.4): whether this chat offers the tour by toast. Only when the chat itself saw the
+ * interview's row go `running → done` in this conversation and the person has no stored tour (`shouldOfferTour`); a
+ * chat that mounts on a done row, a skip, a system end or another conversation's row never offers it.
+ */
+export function chatTourOffer({
+  before,
+  after,
+  tour,
+  rowConversationId,
+  conversationId,
+}: {
+  before: OnboardingStatus | null | undefined;
+  after: OnboardingStatus | null | undefined;
+  tour: { readonly state: string } | null | undefined;
+  rowConversationId: string | null | undefined;
+  conversationId: string;
+}): boolean {
+  return rowConversationId === conversationId && shouldOfferTour({ before, after, tour });
+}
+
+/**
+ * The chat-finish toast (UI-SPEC § 3.4): one per conversation (a dock and a page showing the same chat share the id),
+ * 10 s, in the browser's language. Its action starts the tour; dismissing it writes nothing.
+ */
+export function chatTourToast(conversationId: string, lang: ConnectLanguage) {
+  const copy = STAGE_COPY[lang];
+  return {
+    id: `tour-offer:${conversationId}`,
+    duration: 10_000,
+    message: copy.chatFinishToast,
+    action: copy.chatFinishAction,
+  };
+}
+
+/**
+ * The tour after the interview, from the chat (D-06, D-11): the toast when the profile is saved here, and the stage's
+ * one-shot hand-over, taken once per viewer and conversation, which starts the tour `CHAT_TOUR_DELAY_MS` later. The
+ * taken hand-over lives in a ref so a cleared timer (Strict Mode's second effect run) starts it again, never twice.
+ */
+function useChatTour({
+  conversationId,
+  onboarding,
+}: {
+  conversationId: string;
+  onboarding: OnboardingState | null | undefined;
+}) {
+  const me = useMe();
+  const viewer = me.data?.user.id;
+  const tour = me.data ? (me.data.tour ?? null) : undefined;
+  const status = onboarding?.status;
+  const rowConversationId = onboarding?.conversationId;
+  const previous = useRef<OnboardingStatus | null | undefined>(undefined);
+  useEffect(() => {
+    const before = previous.current;
+    previous.current = status;
+    if (!chatTourOffer({ before, after: status, tour, rowConversationId, conversationId })) return;
+    const offer = chatTourToast(conversationId, stageLanguage());
+    toast(offer.message, {
+      id: offer.id,
+      duration: offer.duration,
+      action: { label: offer.action, onClick: () => startTour("toast") },
+    });
+  }, [status, tour, rowConversationId, conversationId]);
+
+  const handedOver = useRef(false);
+  useEffect(() => {
+    if (!viewer) return;
+    if (!handedOver.current) handedOver.current = takeTourHandover({ viewer, conversationId });
+    if (!handedOver.current) return;
+    const timer = setTimeout(() => {
+      handedOver.current = false;
+      startTour("auto");
+    }, CHAT_TOUR_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [viewer, conversationId]);
+}
+
+/**
+ * Whether the composer takes the focus when it mounts (07.26-31, UI-SPEC § 1.2). After a successful act of the interview
+ * strip (`settled`) it always does: when the offer leaves, the Agent section's work dialogue wraps the chat and mounts a
+ * new composer, so focusing the old one is lost where the chat does not autofocus (phones). Before any act the chat's own
+ * choice (`autoFocus`) stands.
+ */
+export function composerAutoFocus(autoFocus: boolean | undefined, settled: boolean): boolean | undefined {
+  return settled ? true : autoFocus;
+}
+
 /** The owner's interview with a personal agent, as the chat around the composer needs it (07.26 D-01, D-60). */
 export interface ChatOnboarding {
   /** `GET /agents/:id/onboarding`: null for no row the viewer may see (404), undefined while it loads or failed. */
@@ -1036,6 +968,8 @@ export function privateBotChatParts({
   readOnly: boolean;
   inactiveLine: ReactNode;
   composerNote: ReactNode;
+  /** Phase 33 D-01 (UI-SPEC § 3): the subtle fog in the tray, exactly while the running strip shows in this chat. */
+  trayFog: boolean;
   canAttach: boolean;
   commands: boolean;
   botChat: boolean;
@@ -1061,7 +995,7 @@ export function privateBotChatParts({
       {strip === "offer" ? (
         <InterviewOffer agentId={bot.id} onSettled={onboarding?.onSettled} />
       ) : (
-        <InterviewStrip agentId={bot.id} onSettled={onboarding?.onSettled} />
+        <InterviewStrip agentId={bot.id} />
       )}
     </div>
   ) : null;
@@ -1087,6 +1021,7 @@ export function privateBotChatParts({
       ) : (
         (archivedNote ?? stripNode)
       ),
+    trayFog: strip === "running",
     // Since 07.15 bots read attachments through the Agent Channel API (ADR-0037), with the same limits and upload
     // path as a person DM (CHAT-12, P-10).
     canAttach: !off && !archived,
@@ -1143,6 +1078,8 @@ export function PrivateBotChatView({
   // answers 404 to anyone but the owner, read as no strip.
   const asks = bot.scope === "personal" && bot.status !== "disabled" && !archived;
   const onboardingQ = useOnboarding(bot.id, { enabled: asks });
+  useChatTour({ conversationId, onboarding: onboardingQ.data });
+  const [settled, setSettled] = useState(false);
   const parts = privateBotChatParts({
     bot,
     chat,
@@ -1151,9 +1088,13 @@ export function PrivateBotChatView({
     onboarding: {
       state: onboardingQ.data,
       conversationId,
-      onSettled: () => composerApi.current?.focus(),
+      onSettled: () => {
+        setSettled(true);
+        composerApi.current?.focus();
+      },
     },
   });
+  const focusOnMount = composerAutoFocus(autoFocus, settled);
   const inSection = !!chat;
   return (
     <DirectChatBody
@@ -1168,6 +1109,7 @@ export function PrivateBotChatView({
       inactiveLine={parts.inactiveLine}
       workDialogue={asks && inSection && !parts.composerNote ? workDialogue : undefined}
       composerNote={parts.composerNote}
+      trayFog={parts.trayFog}
       composerApiRef={composerApi}
       {...(parts.commands || parts.botChat
         ? {
@@ -1186,7 +1128,7 @@ export function PrivateBotChatView({
       {...(markRead ? { markRead } : {})}
       unavailable={unavailable}
       {...(onLost ? { onLost } : {})}
-      {...(autoFocus !== undefined ? { autoFocus } : {})}
+      {...(focusOnMount !== undefined ? { autoFocus: focusOnMount } : {})}
       {...(rootProps ? { rootProps } : {})}
       stopInHeader={inSection}
     />

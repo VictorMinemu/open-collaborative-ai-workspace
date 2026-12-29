@@ -6,11 +6,13 @@ import { Ellipsis } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { type RefObject, useRef, useState } from "react";
 import { TransferDialog } from "@/components/sharing/transfer-dialog";
+import { useSidebarGroupsApi } from "@/components/shell/sidebar-groups";
 import { buttonVariants } from "@/components/ui/button";
 import { useIsDesktop } from "@/hooks/use-media-query";
 import type { TransferMode } from "@/lib/transfer-queries";
 import { cn } from "@/lib/utils";
 import {
+  AgentArchiveButton,
   AgentChatMenu,
   archiveDestination,
   cachedActiveChats,
@@ -28,6 +30,13 @@ export const AGENT_ROW_MENU_BUTTON_CLASS = cn(
   buttonVariants({ variant: "ghost", size: "icon-xs" }),
   "mr-1 shrink-0 text-muted-foreground data-popup-open:bg-accent max-lg:size-11",
   "lg:opacity-0 lg:group-focus-within/row:opacity-100 lg:group-hover/row:opacity-100 lg:data-popup-open:opacity-100 pointer-coarse:opacity-100 motion-reduce:transition-none",
+);
+
+/** On a desktop it floats over the end of the title while the row is hovered, so titles keep their width. */
+const ARCHIVE_BUTTON_CLASS = cn(
+  AGENT_ROW_MENU_BUTTON_CLASS,
+  "mr-0 lg:absolute lg:top-1/2 lg:right-9 lg:-translate-y-1/2 lg:bg-sidebar-accent",
+  "pointer-coarse:static pointer-coarse:translate-y-0 pointer-coarse:bg-transparent",
 );
 
 /**
@@ -70,11 +79,16 @@ export function AgentChatRowMenu({
   // Where archiving the open chat took the person (Undo returns only from there).
   const archivedTo = useRef<string | null>(null);
 
+  const groups = useSidebarGroupsApi();
   const { items, actions } = useAgentChatMenuItems(chat, {
     onTransfer: chat.canTransfer ? (mode) => requestAnimationFrame(() => setTransfer(mode)) : undefined,
     onRename,
     // After the menu closed and returned focus to this button, so the picker keeps focus.
     onEmoji: () => requestAnimationFrame(() => setPickerOpen(true)),
+    onGroup:
+      groups && !chat.archived
+        ? () => requestAnimationFrame(() => groups.pick({ id: chat.id, title: chatTitle(chat) }))
+        : undefined,
     onArchived: () => {
       if (!active) return;
       const { pinned, chats } = cachedActiveChats(qc, chat.agentId);
@@ -103,6 +117,12 @@ export function AgentChatRowMenu({
           onClose={() => setTransfer(null)}
         />
       ) : null}
+      <AgentArchiveButton
+        chat={chat}
+        onToggle={() => void actions.toggleArchive()}
+        testId="agent-row-archive-button"
+        className={cn(ARCHIVE_BUTTON_CLASS, hidden && "hidden")}
+      />
       <AgentChatMenu
         chat={chat}
         items={items}

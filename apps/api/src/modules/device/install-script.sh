@@ -397,7 +397,7 @@ check_linux_tools() {
     say "Claude Code sandbox ready for this account."
     return 0
   fi
-  warn "On Debian or Ubuntu, ask an administrator to run the OCW server installer with --prepare-runtime-only --runtime-user <account> on this machine, then re-run this check."
+  warn "On Debian or Ubuntu, ask an administrator to run the Tandem server installer with --prepare-runtime-only --runtime-user <account> on this machine, then re-run this check."
 }
 
 main "$@"

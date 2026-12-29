@@ -8,6 +8,8 @@ export const SESSION_CHANGE: Record<WorkZoneOperation, { approve: string; applie
   edit_prompt: { approve: "Save prompt", applied: "Prompt updated" },
   cancel_prompt: { approve: "Cancel prompt", applied: "Prompt canceled" },
   run_next: { approve: "Run next", applied: "Prompt moved to the front" },
+  // The card carries the answer they were asked for: the title says allow or deny.
+  answer_approval: { approve: "Confirm", applied: "Answer sent to the session" },
   settings: { approve: "Change settings", applied: "Settings changed" },
   rename: { approve: "Rename session", applied: "Session renamed" },
   settle: { approve: "Settle session", applied: "Session settled" },
@@ -24,6 +26,9 @@ const FAILED: Record<string, string> = {
   session_archived: "This session is archived.",
   session_ended: "This session ended.",
   mode_not_raised: "An agent can’t raise the permission mode. Change it in the session.",
+  approval_closed: "The session no longer waits for that answer.",
+  approval_not_yours: "Only the person the browser runs for can answer that, in the session.",
+  host_admission_required: "The owner of the device has to allow this session first.",
   interrupt_pending: "A stop was already requested.",
 };
 
@@ -34,6 +39,7 @@ export const sessionChangeFailed = (code: string | null | undefined) =>
 /** The heading of each side of the change's text. */
 export function sessionTextLabel(action: WorkZoneOperation, side: "current" | "proposed"): string {
   if (action === "rename") return side === "current" ? "Current title" : "New title";
+  if (action === "answer_approval") return "The session asks";
   if (side === "proposed") return action === "edit_prompt" ? "New prompt" : "Prompt";
   return action === "edit_prompt" ? "Current prompt" : "Waiting prompt";
 }

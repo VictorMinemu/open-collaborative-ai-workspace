@@ -13,6 +13,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { dateTimeText } from "@/lib/clock";
 import { ActiveKeyImport } from "@/lib/key-import";
 import { reviewImport } from "./import-confirm";
 import { type PrivateChange, PrivateConfirmation } from "./private-confirmation";
@@ -212,7 +213,7 @@ export function KeyImportDialog({ refresh }: { refresh: () => Promise<unknown> }
               <DialogTitle>{preview ? "Choose entries" : "Import from Bitwarden"}</DialogTitle>
               <DialogDescription>
                 {preview
-                  ? `Only selected entries will be saved as Personal sign-ins. They expire ${new Date(preview.profileExpiresAt).toLocaleString()}. Agents receive no automatic access.`
+                  ? `Only selected entries will be saved as Personal sign-ins. They expire ${dateTimeText(new Date(preview.profileExpiresAt))}. Agents receive no automatic access.`
                   : "Review the entries before saving them in Keychain."}
               </DialogDescription>
             </DialogHeader>

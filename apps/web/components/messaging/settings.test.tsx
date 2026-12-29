@@ -1,9 +1,12 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { SETTINGS_SECTIONS } from "@/components/settings/settings-nav";
 import { ApiRequestError } from "@/lib/api";
 import { canOpen, Failure, reasonFor, viewerKey } from "./private";
-import { MessagingSettings } from "./settings";
+import { MessagingSettings, SettingsBody } from "./settings";
+
+// The two sections stand in for themselves: this suite checks their order and gate only.
+vi.mock("./personal-switch", () => ({ PersonalSwitch: () => <section data-section="personal-switch" /> }));
 
 it("gates navigation, load and deep link independently of inbox rights", () => {
   expect(SETTINGS_SECTIONS.find((s) => s.href === "/settings/messaging")?.permission).toBe(
@@ -29,4 +32,16 @@ it("distinguishes authority loss from an empty response and never renders raw er
     expect(markup).not.toContain("UNSAFE_PAYLOAD");
     expect(markup).toMatch(/role="alert"><span[^>]*class="[^"]*items-start[^"]*"><svg/);
   }
+});
+
+it("puts the personal WhatsApp switch first for messaging.manage viewers only, above an unchanged accounts list", () => {
+  const accounts = <div data-section="accounts" />;
+  const manager = renderToStaticMarkup(<SettingsBody manage accounts={accounts} />);
+  expect(manager.indexOf('data-section="personal-switch"')).toBeGreaterThanOrEqual(0);
+  expect(manager.indexOf('data-section="personal-switch"')).toBeLessThan(
+    manager.indexOf('data-section="accounts"'),
+  );
+  const other = renderToStaticMarkup(<SettingsBody manage={false} accounts={accounts} />);
+  expect(other).not.toContain("personal-switch");
+  expect(other).toContain('data-section="accounts"');
 });

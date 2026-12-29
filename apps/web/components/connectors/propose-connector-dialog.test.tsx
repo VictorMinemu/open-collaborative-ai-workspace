@@ -225,7 +225,7 @@ describe("ProposeConnectorDialog: card mode (UI-SPEC § 6.4)", () => {
     );
     const summary = text(out.slice(out.indexOf('data-testid="propose-summary"')));
     expect(summary).toContain("Holded");
-    expect(summary).toContain("Checked by OCW");
+    expect(summary).toContain("Checked by Tandem");
     expect(summary).toContain("mcp.holded.com");
     expect(summary).toContain("Sign-in (OAuth)");
     expect(out).not.toContain('data-testid="propose-url"');

@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  BROWSER_ACT_ACTIONS,
+  BROWSER_LIMITS,
   BROWSER_REFUSALS,
   BROWSER_TOOL_NAMES,
   type BrowserToolBodies,
@@ -115,10 +117,10 @@ describe("browser tools (07.8 D-05, P-07): static, credential-free callers of /b
     }
   });
 
-  it("ocw_browser_act takes refs only: its parameter keys are exactly action, ref, text, key, option, direction", () => {
+  it("ocw_browser_act takes refs only: its parameter keys are only what one action or one publication names", () => {
     const { tool } = setup();
     const keys = Object.keys(tool("ocw_browser_act").parameters.properties ?? {}).sort();
-    expect(keys).toEqual(["action", "direction", "key", "option", "ref", "text"]);
+    expect(keys).toEqual(["action", "direction", "files", "key", "option", "place", "ref", "text"]);
     for (const name of BROWSER_TOOL_NAMES) {
       const props = Object.keys(tool(name).parameters.properties ?? {});
       for (const banned of [
@@ -159,7 +161,7 @@ describe("browser tools (07.8 D-05, P-07): static, credential-free callers of /b
         image: { mimeType: "image/jpeg", data: "/9j/4AAQSkZJRg==", width: 960, height: 600, masked: 1 },
       },
       ocw_browser_wait: { contextId: CTX, host: "panel.example.test", ok: true },
-      ocw_browser_signin: { posted: true, host: "panel.example.test" },
+      ocw_browser_signin: { posted: true, status: "posted", host: "panel.example.test" },
       ocw_browser_close: { closed: true },
     };
     const { calls, tool, begin } = setup(async (c) => answers[c.tool]);
@@ -186,7 +188,7 @@ describe("browser tools (07.8 D-05, P-07): static, credential-free callers of /b
       "The page is ready (panel.example.test).",
     );
     expect(text(await run("ocw_browser_signin", { reason: "  The panel needs your account.  " }))).toBe(
-      "I posted a sign-in card for panel.example.test. Tell Ana Pérez in one short sentence that they need to sign in there; don't ask for passwords.",
+      "I posted a card that asks Ana Pérez for exactly what panel.example.test asks, and the workspace fills it in. Tell them in one short sentence to answer the card. Don't tell them to sign in themselves, and never ask for a password or a code in the chat. You continue by yourself once they are in.",
     );
     expect(text(await run("ocw_browser_close", {}))).toBe("Closed the browser.");
 
@@ -200,6 +202,44 @@ describe("browser tools (07.8 D-05, P-07): static, credential-free callers of /b
       { tool: "ocw_browser_signin", body: { ...ids, reason: "The panel needs your account." } },
       { tool: "ocw_browser_close", body: ids },
     ]);
+  });
+
+  it("publish posts the exact text and the files; what belongs to it never goes with another action (ADR-0167)", async () => {
+    const { calls, tool, begin } = setup(async () => ({
+      contextId: CTX,
+      host: "www.instagram.com",
+      signedIn: false,
+      navigated: false,
+      download: null,
+    }));
+    begin();
+    const run = async (params: Record<string, unknown>) =>
+      text(await tool("ocw_browser_act").execute("tc-1", params));
+    const file = "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5d";
+    const said = await run({
+      action: "publish",
+      text: "Hola\nAna ",
+      files: [file, file],
+      place: " a new post ",
+    });
+    expect(said).toContain("nothing is posted yet");
+    expect(said).toContain("they end when it is sent");
+    await run({ action: "attach", ref: "r3", files: [file], place: "x" });
+    const sent = calls.map(({ body: { eventId: _e, agentId: _a, ...rest } }) => rest);
+    expect(sent).toEqual([
+      { action: "publish", text: "Hola\nAna ", files: [file], place: "a new post" },
+      { action: "attach", ref: "r3" },
+    ]);
+    for (const bad of [
+      { action: "publish" },
+      { action: "publish", text: " " },
+      { action: "publish", files: ["shop.jpg"] },
+      { action: "publish", text: "x".repeat(3001) },
+      { action: "type", ref: "r1", text: "x".repeat(3001) },
+      { action: "attach" },
+    ])
+      expect(await run(bad)).toContain("publish needs text");
+    expect(calls).toHaveLength(2);
   });
 
   it("ocw_browser_open refuses a non-http(s) URL locally with a fixed sentence, before any request", async () => {
@@ -305,7 +345,7 @@ describe("browser tools (07.8 D-05, P-07): static, credential-free callers of /b
           navigated: false,
           download: null,
         },
-        ocw_browser_signin: { posted: true, host: "a.test" },
+        ocw_browser_signin: { posted: true, status: "posted", host: "a.test" },
         ocw_browser_close: { closed: true },
       };
       const { tool, begin, guard } = setup(async (c) => answers[c.tool]);
@@ -315,7 +355,7 @@ describe("browser tools (07.8 D-05, P-07): static, credential-free callers of /b
     }
   });
 
-  it("a refusal is its fixed sentence; the UI-SPEC sign-in sentences verbatim; approval codes use 07.5's sentences", async () => {
+  it("a refusal is its fixed sentence; the sign-in sentences verbatim; approval codes use 07.5's sentences", async () => {
     for (const [code, expected] of [
       [
         "signin_not_allowed",
@@ -359,13 +399,37 @@ describe("browser tools (07.8 D-05, P-07): static, credential-free callers of /b
   });
 });
 
+describe("ocw_browser_signin says what happened (ADR-0152)", () => {
+  it("a saved sign-in worked, or the page asks for none; `manual` is passed on only when it is true", async () => {
+    for (const [status, starts] of [
+      ["signed_in", "You are in: Ana Pérez's saved sign-in worked on a.test."],
+      ["no_form", "The page on a.test is not asking for a sign-in, so nothing was posted."],
+    ] as const) {
+      const { tool, begin, calls } = setup(async () => ({ posted: false, status, host: "a.test" }));
+      begin();
+      const run = (params: Record<string, unknown>) => tool("ocw_browser_signin").execute("tc-1", params);
+      expect(text(await run({ reason: "needs your account", manual: true })).startsWith(starts)).toBe(true);
+      await run({ reason: "needs your account", manual: "yes" });
+      expect(calls.map((c) => (c.body as { manual?: boolean }).manual)).toEqual([true, undefined]);
+    }
+  });
+
+  it("an API from before the status only says a card was posted", async () => {
+    const { tool, begin } = setup(async () => ({ posted: true, host: "a.test" }));
+    begin();
+    const r = await tool("ocw_browser_signin").execute("tc-1", { reason: "needs your account" });
+    expect(text(r)).toContain("card");
+    expect(text(r)).not.toContain("You are in");
+  });
+});
+
 describe("browser refusal sentences: an exhaustive record over the contract enum", () => {
   it("covers exactly contracts BrowserRefusal; the mirrored bounds and routes are the contracts'", async () => {
     const contracts = (await import(
       new URL("../../../packages/contracts/src/browser.ts", import.meta.url).href
     )) as {
       BrowserRefusal: { options: string[] };
-      BrowserActAction: { options: string[] };
+      BotBrowserAction: { options: string[] };
       BROWSER_LIMITS: Record<string, number>;
     };
     const caps = (await import(
@@ -374,10 +438,8 @@ describe("browser refusal sentences: an exhaustive record over the contract enum
     expect([...BROWSER_REFUSALS]).toEqual(contracts.BrowserRefusal.options);
     expect(Object.keys(BROWSER_REFUSAL_SENTENCE).sort()).toEqual([...BROWSER_REFUSALS].sort());
     expect([...BROWSER_TOOL_NAMES]).toEqual([...caps.BROWSER_TOOL_NAMES]);
-    expect(contracts.BrowserActAction.options).toEqual(["click", "type", "select", "press", "scroll"]);
-    for (const k of ["urlMaxChars", "typeMaxChars", "reasonMaxChars"]) {
-      expect(contracts.BROWSER_LIMITS[k]).toBeGreaterThan(0);
-    }
+    expect([...BROWSER_ACT_ACTIONS]).toEqual(contracts.BotBrowserAction.options);
+    expect(contracts.BROWSER_LIMITS).toMatchObject(BROWSER_LIMITS);
     for (const sentence of Object.values(BROWSER_REFUSAL_SENTENCE)) {
       expect(sentence.length).toBeGreaterThan(10);
       expect(sentence.length).toBeLessThan(220);

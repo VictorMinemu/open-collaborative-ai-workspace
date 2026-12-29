@@ -41,7 +41,7 @@ export const PROPOSAL_MODE = {
 /** The hint as a continuation: "asks before it changes files or runs commands" (no capital, no full stop). */
 const MODE_HINT = `${PROPOSAL_MODE.hint.charAt(0).toLowerCase()}${PROPOSAL_MODE.hint.slice(1).replace(/\.$/, "")}`;
 
-/** The Start confirmation, one sentence for the review page and the card (07.22 D-11: "starts on Ask first"). */
+/** The Start confirmation of the approvals list, whose row shows no prompt (07.22 D-11: "starts on Ask first"). */
 export function proposalStartText(p: {
   runtime: string;
   bot: string;
@@ -115,12 +115,27 @@ export function liveStartBlock(
   if (view.project.removed || view.startBlocked === "project_not_found") return "project_not_found";
   if (device === "not_shared" || view.startBlocked === "device_not_shared") return "device_not_shared";
   if (view.startBlocked === "not_in_project") return "not_in_project";
+  if (view.startBlocked === "project_archived") return "project_archived";
   if (device === "offline") return "device_offline";
   if (device !== "online") {
     return "runtime_unavailable";
   }
-  return null;
+  return view.startBlocked === "host_unavailable" ? "host_unavailable" : null;
 }
+
+/** ADR-0154: Start was pressed; the owner of the device decides, and nobody has to press anything again. */
+export function waitingForOwnerText(owner: string, device: string): string {
+  return `Waiting for ${owner} to allow it on ${device}. The session starts by itself when they do.`;
+}
+
+/** The start problems a person solves in Settings › Devices, on a device of their own. */
+const DEVICE_SETTINGS_CODES: ReadonlySet<string> = new Set([
+  "device_offline",
+  "runtime_unavailable",
+  "no_account",
+]);
+export const fixedInDeviceSettings = (code: string | null | undefined, ownDevice: boolean) =>
+  ownDevice && DEVICE_SETTINGS_CODES.has(code ?? "");
 
 /** The visible reason next to a disabled Start (UI-SPEC Copywriting › Work Zone proposal "Start unavailable"). */
 export function startBlockedText(
@@ -145,7 +160,16 @@ export function startBlockedText(
       return "You can't start Work Zone sessions.";
     case "not_in_project":
       return `${view.project.name} belongs to a project you're not in. Ask one of its leads to add you.`;
+    case "project_archived":
+      return `${view.project.name} is archived. Ask one of its leads to restore it.`;
+    case "host_unavailable":
+      return `${view.device.name} can't take sessions from other people yet. Ask its owner to update or pair it again.`;
   }
+}
+
+/** The next step under a failed proposal. Nothing is broken when the device's owner did not allow it (ADR-0154). */
+export function askAgainText(bot: string, code: string | null | undefined): string {
+  return `Ask ${bot} again ${code?.startsWith("host_request_") ? "if you still need it" : "when it's fixed"}.`;
 }
 
 /** Why a Start failed, in words (UI-SPEC "Failed reasons"); never an API code. */
@@ -166,6 +190,22 @@ export function failedStartText(
       return "Your organization doesn't allow this session's settings.";
     case "not_in_project":
       return `${view.project.name} belongs to a project you're not in.`;
+    case "project_archived":
+      return `${view.project.name} is archived.`;
+    case "no_account":
+      return `No account is ready for ${view.runtime.label} on ${view.device.name}.`;
+    case "not_allowed":
+      return "You can't start Work Zone sessions. An admin can change that.";
+    case "host_unavailable":
+      return `${view.device.name} can't take sessions from other people. Ask its owner to update or pair it again.`;
+    case "host_consent_required":
+      return `The owner of ${view.device.name} hasn't allowed sessions from you.`;
+    case "host_request_rejected":
+      return `The owner of ${view.device.name} declined this session.`;
+    case "host_request_expired":
+      return `The owner of ${view.device.name} didn't answer within 24 hours.`;
+    case "host_request_withdrawn":
+      return `The request to the owner of ${view.device.name} was withdrawn.`;
     default:
       return "Couldn't start the session.";
   }

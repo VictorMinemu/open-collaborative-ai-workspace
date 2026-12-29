@@ -155,7 +155,7 @@ test("Víctor watches SO-10442 from card EXP-0042; the ERP changes and the tile 
     await expect(d.getByRole("heading", { name: "Watch an external record" })).toBeVisible();
     await expect(
       d.getByText(
-        "OCW checks the record and posts what changed in this card's thread. Nothing is overwritten.",
+        "Tandem checks the record and posts what changed in this card's thread. Nothing is overwritten.",
       ),
     ).toBeVisible();
 
@@ -305,7 +305,8 @@ test("the dialog explains every refusal: share notice, not connected, unknown id
     );
     await expect(notice.getByRole("link", { name: `Allow Field ERP in #${board.name}` })).toHaveAttribute(
       "href",
-      `/settings/connections?share=${board.id}&connector=${field.id}`,
+      // The dialog's account (ADR-0062: a share names one account, by id).
+      new RegExp(`^/settings/connections\\?share=${board.id}&connector=${field.id}&account=[0-9a-f-]{36}$`),
     );
     const start = d.getByTestId("watch-submit");
     await expect(start).toHaveAttribute("aria-disabled", "true");
@@ -380,7 +381,7 @@ test("the dialog explains every refusal: share notice, not connected, unknown id
     const stop = page.getByTestId("watch-stop-dialog");
     await expect(stop.getByRole("heading", { name: "Stop watching SO-10443?" })).toBeVisible();
     await expect(
-      stop.getByText("OCW stops checking it. Past change reports stay in the thread."),
+      stop.getByText("Tandem stops checking it. Past change reports stay in the thread."),
     ).toBeVisible();
     await expect(stop.getByRole("button", { name: "Cancel" })).toBeFocused();
     await stop.getByRole("button", { name: "Stop watching" }).click();

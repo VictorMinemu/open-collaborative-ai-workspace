@@ -49,6 +49,7 @@ export {
   withSessionCreator,
 } from "./bundle";
 export { registerSkillDraftCardView, skillDraftCardView, skillDraftViewById } from "./card-view";
+export { ownSkillNamed, planSkillChange, planSkillRewrite, type SkillChangePlan } from "./changes";
 export { registerSkillDraftUserRoutes } from "./draft-routes";
 export {
   checkSkillDraftLimits,

@@ -290,7 +290,7 @@ describe("ProposalsTab", () => {
     expect(html).toContain("Ana García");
     expect(html).toContain("2 hours ago");
     expect(html).toMatch(/<span class="[^"]*font-mono[^"]*"[^>]*>mcp\.holded\.com<\/span>/);
-    expect(html).toContain("Checked by OCW");
+    expect(html).toContain("Checked by Tandem");
     expect(html).toContain("From a URL");
     expect(html).toContain("Sign-in · app.holded.com");
     expect(html).toContain("No sign-in · 14 tools");
@@ -304,7 +304,7 @@ describe("ProposalsTab", () => {
     expect(onReview).toHaveBeenCalledWith(urlOnly.id);
   });
 
-  it("a registry proposal reads Not reviewed; the discovery chip says what OCW saw", () => {
+  it("a registry proposal reads Not reviewed; the discovery chip says what Tandem saw", () => {
     const registry = proposal(3, {
       source: "registry",
       directoryId: null,
@@ -399,8 +399,8 @@ describe("ProposalReviewSheet: reading a proposal", () => {
     const pinnedId = String(url["aria-describedby"]);
     expect(html).toContain(`id="${pinnedId}"`);
     expect(html).toContain("Pinned. To use another address, add the server yourself.");
-    expect(html).toContain("Checked by OCW");
-    expect(html).toContain("What OCW saw when it was proposed (from the server, not verified)");
+    expect(html).toContain("Checked by Tandem");
+    expect(html).toContain("What Tandem saw when it was proposed (from the server, not verified)");
     expect(html).toContain("Asks for sign-in at app.holded.com (OAuth).");
     expect(control("proposal-name").value).toBe("Holded");
     // Streamable HTTP and SSE only: no sandboxed stdio for a remote URL.

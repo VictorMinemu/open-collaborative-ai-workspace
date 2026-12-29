@@ -95,7 +95,9 @@ export interface AgentMention {
     | "automation_item"
     | "task"
     | "onboarding"
-    | "import";
+    | "import"
+    /** ADR-0151: the recipient's agent works on a colleague's request. Set only by the request's own delivery. */
+    | "person_request";
   /**
    * Phase 07.7 (D-01, D-07; ADR-0027): the chain this delivery belongs to, built by agent-channel's consult code from the
    * chain ledger, never from message text. Absent = a turn outside any chain (depth 0). Chat never sets it.
@@ -128,6 +130,11 @@ export interface AgentMention {
    * `trigger: "automation"` deliveries. Chat never sets it.
    */
   conversationOpen?: { automationId: string; runId: string } | null;
+  /**
+   * ADR-0157: the run of a watch: its turn only reads and answers with `ocw_watch_report`. Set only by agent-channel's
+   * run delivery and read only on `trigger: "automation"` deliveries. Chat never sets it.
+   */
+  watchRun?: boolean;
   /**
    * Phase 07.17.1.1.2 (D-02, D-03, PD-07): the task a `trigger: "task"` delivery continues, why it woke and, for a
    * process wake, the ended process (ids and numbers only). Set only by agent-channel's task delivery and read only on
@@ -213,6 +220,8 @@ export interface PostAgentMessageInput {
    * PATCH it (403 `card_platform_owned`). A `browser` (sign-in) card is only ever platform-owned (07.8-21).
    */
   cardPlatformOwned?: boolean;
+  /** ADR-0150: a receipt of what the person just asked for. It is stored and shown, and notifies nobody. */
+  silent?: boolean;
   /**
    * Phase 07.8 (07.8-10): runs in the post's transaction right after the message row is inserted and before its
    * `message.created` is appended (the Agent Channel attaches the turn's activity and links the files the bot shared in
@@ -442,6 +451,12 @@ export const CARD_VIEW_FIELDS = {
   connect: "connect",
   // Phase 07.45 (D-25): the skill suggestion card, each item's live state composed for its reader.
   skill_suggestion: "skillSuggestion",
+  // Phase 34 (D-03, D-05): the whatsapp card, viewed only by its owner.
+  whatsapp: "whatsapp",
+  // ADR-0151: a colleague's request, viewed only by the person it was sent to.
+  person_request: "personRequest",
+  // ADR-0151: the receipt of a trust level set by chat, viewed only by the person who set it.
+  person_trust: "personTrust",
 } as const;
 export type CardViewKind = keyof typeof CARD_VIEW_FIELDS;
 export type CardViewField = (typeof CARD_VIEW_FIELDS)[CardViewKind];

@@ -155,7 +155,7 @@ describe("status pills", () => {
     const wz = (s: ApprovalSummary["status"]) => pillOf("work_zone.start", s).label;
     expect(
       ["pending", "approved", "applied", "denied", "failed", "expired"].map((s) => wz(s as never)),
-    ).toEqual(["Proposed", "Starting…", "Started", "Dismissed", "Failed", "Expired"]);
+    ).toEqual(["Proposed", "Waiting for owner", "Started", "Dismissed", "Failed", "Expired"]);
     expect(pillOf("tool.call", "applied").label).toBe("Used");
     expect(pillOf("tool.call", "approved", iso(60_000)).label).toBe("Approved");
     expect(pillOf("tool.call", "approved", iso(-60_000)).label).toBe("Not used");
@@ -324,10 +324,10 @@ describe("Work Zone proposal review and the account pool (07.18.1-14)", () => {
     expect(deviceStateOf(v, live({ source: "update_needed" }), true)).toBe("update_needed");
     expect(liveStartBlock(v, "update_needed", true)).toBe("runtime_unavailable");
     const words = renderToStaticMarkup(<DeviceState state="update_needed" runtime="Claude Code" />);
-    expect(words).toContain("Update OCW on this device to use the account pool");
+    expect(words).toContain("Update Tandem on this device to use the account pool");
     expect(words).toContain("text-amber-800");
     expect(startBlockedText("runtime_unavailable", v, "update_needed")).toBe(
-      "Update OCW on this device to use the account pool",
+      "Update Tandem on this device to use the account pool",
     );
     const html = renderToStaticMarkup(<WorkZoneProposalView view={v} device="update_needed" />);
     expect(html).not.toContain("isn&#x27;t signed in");

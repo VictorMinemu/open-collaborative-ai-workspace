@@ -43,6 +43,33 @@ export function isApiError(err: unknown, status?: number): err is ApiRequestErro
 /** The API could not check the session (503 `auth_unavailable`): the person is still signed in, a retry works. */
 export const AUTH_UNAVAILABLE_TEXT = "The server could not check your session. Try again.";
 
+/** Something between us and the API answered in its place: the workspace is restarting or being updated. */
+export const SERVER_UNAVAILABLE = "server_unavailable";
+export const SERVER_UNAVAILABLE_TEXT =
+  "The workspace isn't answering right now. It may be updating. Try again in a moment.";
+
+/**
+ * The request got no answer from the API: no network, a proxy's own page while the API restarts, or an API that
+ * cannot check sessions yet. It is not a refusal, so the same request can be sent again. A 5xx with an API code is an
+ * answer and is not included.
+ */
+export function isUnavailable(err: unknown): err is ApiRequestError {
+  return (
+    err instanceof ApiRequestError &&
+    (err.isNetwork || err.code === SERVER_UNAVAILABLE || err.code === "auth_unavailable")
+  );
+}
+
+/**
+ * The error of an answer without one of the API's own bodies. The API always explains itself in JSON, so a 5xx, or a
+ * page from a proxy that lost its upstream (Traefik answers 404), is not its answer.
+ */
+export function bareResponseError(status: number, foreign = false): ApiRequestError {
+  if (status >= 500 || (foreign && status === 404))
+    return new ApiRequestError(status, SERVER_UNAVAILABLE, SERVER_UNAVAILABLE_TEXT);
+  return new ApiRequestError(status, `http_${status}`, "That didn't work. Try again.");
+}
+
 export function errorMessage(err: unknown): string {
   if (err instanceof ApiRequestError) {
     if (err.isNetwork) return "Can't reach the server. Check that the API is running.";
@@ -163,6 +190,20 @@ function prepareWorkspaceRequest(
   }
 }
 
+/** A read that takes longer is stuck (a connection that died without closing); the query tries again. */
+export const READ_TIMEOUT_MS = 60_000;
+
+/** Ends the wait when `signal` fires, also where the call itself cannot be cancelled (the installed app's bridge). */
+function abandonable<T>(call: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (!signal) return call;
+  return new Promise((resolve, reject) => {
+    const stop = () => reject(signal.reason);
+    if (signal.aborted) return stop();
+    signal.addEventListener("abort", stop, { once: true });
+    call.then(resolve, reject).finally(() => signal.removeEventListener("abort", stop));
+  });
+}
+
 async function transport<T>(call: () => Promise<T>): Promise<T> {
   try {
     return await call();
@@ -182,8 +223,15 @@ async function request<T>(method: string, path: string, opts: RequestOptions<T> 
       throw err;
     }
   }
-  const result = send(method, path, outgoing, opts.schema, opts.signal);
-  return method === "GET" ? result : trackWorkWrite(path, result);
+  if (method !== "GET") return trackWorkWrite(path, send(method, path, outgoing, opts.schema, opts.signal));
+  const deadline = AbortSignal.timeout(READ_TIMEOUT_MS);
+  return send(
+    method,
+    path,
+    outgoing,
+    opts.schema,
+    opts.signal ? AbortSignal.any([opts.signal, deadline]) : deadline,
+  );
 }
 
 /** One call: the same errors and parsing for JSON bodies and raw ones (`api.postRaw`). */
@@ -205,7 +253,7 @@ export async function send<T>(
       reply = await transport(() => upload);
     } else {
       const input = prepareWorkspaceRequest(method, path, outgoing, workspace.viewer);
-      reply = await transport(() => workspace.request(input));
+      reply = await transport(() => abandonable(workspace.request(input), signal));
     }
     signal?.throwIfAborted();
     // A 204 carries no body (ADR-0116 forwards it as such).
@@ -233,13 +281,15 @@ export async function send<T>(
     );
   }
 
-  const text = await res.text();
+  // The body can stall after its headers, and a deadline that fires here is still "no answer".
+  const text = await transport(() => res.text());
   let json: unknown = null;
+  let foreign = false;
   if (text) {
     try {
       json = JSON.parse(text);
     } catch {
-      json = null;
+      foreign = true;
     }
   }
 
@@ -256,9 +306,13 @@ export async function send<T>(
     }
     // better-auth style `{ message, code }` bodies.
     const loose = json as { message?: unknown; code?: unknown } | null;
-    const message = typeof loose?.message === "string" ? loose.message : res.statusText || "Request failed";
-    const code = typeof loose?.code === "string" ? loose.code : `http_${res.status}`;
-    throw new ApiRequestError(res.status, code, message);
+    const bare = bareResponseError(res.status, foreign);
+    if (typeof loose?.message !== "string") throw bare;
+    throw new ApiRequestError(
+      res.status,
+      typeof loose.code === "string" ? loose.code : `http_${res.status}`,
+      loose.message,
+    );
   }
 
   if (!schema) return json as T;

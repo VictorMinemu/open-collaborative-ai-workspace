@@ -50,7 +50,13 @@ function render(overrides: Record<string, unknown> = {}, revokedClientId: string
 describe("member access", () => {
   it("starts at a reviewed provider, without a token or a redirect editor", () => {
     const html = render();
-    for (const text of ["Connected OCW clients", "Connect a client", "Local editor", "Local studio", issuer])
+    for (const text of [
+      "Connected Tandem clients",
+      "Connect a client",
+      "Local editor",
+      "Local studio",
+      issuer,
+    ])
       expect(html).toContain(text);
     expect(html).not.toMatch(/<input|token|secretRef|registration endpoint/i);
     expect(isReviewedReturn(issuer, `${issuer}/protocol/openid-connect/auth?state=synthetic`)).toBe(true);

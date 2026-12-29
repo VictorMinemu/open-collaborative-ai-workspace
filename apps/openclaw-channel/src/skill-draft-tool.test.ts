@@ -4,6 +4,7 @@
  */
 import { describe, expect, it } from "vitest";
 import {
+  type AgentChannelSkillChange,
   type AgentChannelSkillDraft,
   type AgentChannelSkillDraftResponse,
   AgentChannelSkillDraftResponse as AgentChannelSkillDraftResponseSchema,
@@ -74,10 +75,11 @@ type Factory = (ctx: SkillDraftToolContext) => Tool;
 
 const text = (r: ToolResult) => r.content.map((c) => c.text).join("");
 
-function recording(respond?: (body: AgentChannelSkillDraft) => Promise<AgentChannelSkillDraftResponse>) {
-  const calls: AgentChannelSkillDraft[] = [];
+type Body = AgentChannelSkillDraft | AgentChannelSkillChange;
+function recording(respond?: (body: Body) => Promise<AgentChannelSkillDraftResponse>) {
+  const calls: Body[] = [];
   const client = {
-    skillDraft: async (body: AgentChannelSkillDraft) => {
+    skillDraft: async (body: Body) => {
       calls.push(structuredClone(body));
       return respond ? respond(body) : PENDING;
     },
@@ -114,9 +116,6 @@ describe("ocw_skill_draft: a thin, closed caller of /skills/draft (07.27 D-11)",
     const t = tool();
     expect(t.name).toBe("ocw_skill_draft");
     expect(t.description).toBe(SKILL_DRAFT_TOOL_DESCRIPTION);
-    expect(t.description).toBe(
-      "Draft a skill for the person you work for, as a card they review and save. Give a name, a description, the SKILL.md body and optional extra files. Nothing is saved until they save it. One draft per turn.",
-    );
     expect(t.parameters.additionalProperties).toBe(false);
     expect(Object.keys(t.parameters.properties)).toEqual([
       "skillId",
@@ -125,9 +124,11 @@ describe("ocw_skill_draft: a thin, closed caller of /skills/draft (07.27 D-11)",
       "description",
       "body",
       "files",
+      "changes",
+      "undo",
       "changelog",
     ]);
-    expect(t.parameters.required).toEqual(["name", "description", "body"]);
+    expect(t.parameters.required).toEqual(["name"]);
     expect(t.parameters.properties.files?.maxItems).toBe(STORE_SKILL_LIMITS.draftFiles);
   });
 
@@ -183,7 +184,7 @@ describe("ocw_skill_draft: a thin, closed caller of /skills/draft (07.27 D-11)",
   });
 
   it("every refusal code reads as its fixed sentence, never the API's text; HTTP failures are fixed sentences", async () => {
-    expect(SkillRefusalCode.options).toHaveLength(11);
+    expect(SkillRefusalCode.options).toHaveLength(14);
     for (const code of SkillRefusalCode.options) {
       const { begin, tool } = recording(async () => ({ ok: false, code, sentence: "API TEXT" }));
       begin();
@@ -359,6 +360,9 @@ describe("ocw_skill_draft: a thin, closed caller of /skills/draft (07.27 D-11)",
         SKILL_DRAFT_TOOL_SENTENCES.bad_draft,
         "bad_draft",
       ],
+      [{ name: DRAFT.name, changes: [] }, SKILL_DRAFT_TOOL_SENTENCES.bad_draft, "bad_draft"],
+      [{ name: DRAFT.name, undo: false }, SKILL_DRAFT_TOOL_SENTENCES.bad_draft, "bad_draft"],
+      [{ ...DRAFT, changes: [{ text: "x" }] }, SKILL_DRAFT_TOOL_SENTENCES.bad_draft, "bad_draft"],
       ["not an object", SKILL_DRAFT_TOOL_SENTENCES.bad_draft, "bad_draft"],
     ];
     for (const [params, sentence, code] of cases) {
@@ -369,6 +373,22 @@ describe("ocw_skill_draft: a thin, closed caller of /skills/draft (07.27 D-11)",
     expect(calls).toEqual([]);
     // A local refusal never takes the turn's one draft.
     expect((await tool().execute("call_2", DRAFT)).details.ok).toBe(true);
+  });
+
+  it("changes or undoes a skill by its name, and says when it became the person's own copy (ADR-0160)", async () => {
+    const change = {
+      name: "supplier-emails",
+      changes: [{ find: "short", text: "long" }, { text: "Sign as Ana." }],
+    };
+    const { calls, begin, tool } = recording(async () => ({ ...PENDING, copy: true }) as never);
+    begin();
+    const r = await tool().execute("call_1", change);
+    expect(calls).toEqual([{ eventId: EVENT, ...change }]);
+    expect(text(r)).toContain(SKILL_DRAFT_TOOL_SENTENCES.copy);
+    expect(r.details).toMatchObject({ ok: true, note: SKILL_DRAFT_TOOL_SENTENCES.copy });
+    begin(turn(), EVENT_2);
+    await tool().execute("call_2", { name: "supplier-emails", undo: true });
+    expect(calls[1]).toEqual({ eventId: EVENT_2, name: "supplier-emails", undo: true });
   });
 
   it("skillDraftOf adds the trusted turn's eventId, never the model's", () => {

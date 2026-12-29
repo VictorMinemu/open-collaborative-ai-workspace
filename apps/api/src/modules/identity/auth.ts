@@ -32,8 +32,8 @@ export function resetPasswordEmail(
   return {
     to: to.email,
     subject: "Reset your password",
-    text: `${greeting}\n\nSomeone asked to reset the password of your Open Collaborative AI Workspace account. Open this link within one hour to choose a new password:\n\n${link}\n\nIf it was not you, ignore this e-mail: your password stays the same.\n`,
-    html: `<p>${escapeHtml(greeting)}</p><p>Someone asked to reset the password of your Open Collaborative AI Workspace account. Open this link within one hour to choose a new password:</p><p><a href="${escapeHtml(link)}">Reset your password</a></p><p>If it was not you, ignore this e-mail: your password stays the same.</p>`,
+    text: `${greeting}\n\nSomeone asked to reset the password of your Tandem account. Open this link within one hour to choose a new password:\n\n${link}\n\nIf it was not you, ignore this e-mail: your password stays the same.\n`,
+    html: `<p>${escapeHtml(greeting)}</p><p>Someone asked to reset the password of your Tandem account. Open this link within one hour to choose a new password:</p><p><a href="${escapeHtml(link)}">Reset your password</a></p><p>If it was not you, ignore this e-mail: your password stays the same.</p>`,
   };
 }
 
@@ -92,7 +92,7 @@ const ocwInternal = () =>
 export function createAuth(env: Env, authDb: NodePgDatabase) {
   const mailer = createMailer(env);
   return betterAuth({
-    appName: "Open Collaborative AI Workspace",
+    appName: "Tandem",
     baseURL: env.OCW_PUBLIC_API_URL,
     basePath: "/api/auth",
     secret: env.BETTER_AUTH_SECRET,

@@ -1,6 +1,11 @@
 "use client";
 
-import type { AgentChatSummary, InboxItem, PersonalAgent } from "@ocw/contracts";
+import {
+  type AgentChatSummary,
+  type InboxItem,
+  type PersonalAgent,
+  SETTINGS_CHANGE_KIND,
+} from "@ocw/contracts";
 import Link from "next/link";
 import { type Ref, type RefObject, useEffect, useRef, useState } from "react";
 import { AiChatTitleInput } from "@/components/ai-chat/ai-chat-header";
@@ -90,7 +95,7 @@ export function AgentChatRow({
       data-needs-you={action ? "true" : undefined}
       className={cn(
         agentRowClass(active),
-        "rounded-lg",
+        "relative rounded-lg",
         active && "bg-primary/[0.075] ring-1 ring-primary/10 ring-inset dark:bg-primary/15",
         !active && "has-[[data-popup-open]]:bg-sidebar-accent/60",
         !active && editing && "bg-sidebar-accent/60",
@@ -176,7 +181,7 @@ export function AgentChatRow({
 }
 
 /** Keep server-provided tool names, arguments and questions out of compact list labels. */
-function pendingAction(item: InboxItem | undefined, count: number) {
+export function pendingAction(item: InboxItem | undefined, count: number) {
   if (count > 1) return `${count} pending`;
   if (item?.type === "question") return "Answer question";
   if (item?.type === "connection_request") return "Review connection";
@@ -196,9 +201,14 @@ function pendingAction(item: InboxItem | undefined, count: number) {
     case "work_zone.start":
     case "work_zone.change":
       return "Review session";
+    case SETTINGS_CHANGE_KIND:
+      return "Review settings";
     case "work_project.create":
     case "work_project.update":
       return "Review project";
+    // Phase 34 (D-03): a WhatsApp draft waiting for its owner's Send.
+    case "whatsapp.send":
+      return "Review message";
     case "tool.call":
     case "work_connector.call": {
       // The inbox summary carries a display title, not the underlying arguments. Only use the

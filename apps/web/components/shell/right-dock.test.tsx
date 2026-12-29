@@ -1,4 +1,4 @@
-import type { AgentChatSummary, PersonalAgentsResponse } from "@ocw/contracts";
+import type { AgentChatSummary, OnboardingState, PersonalAgentsResponse } from "@ocw/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -10,6 +10,8 @@ import { agentKeys } from "@/lib/agent-queries";
 import type { FileItem } from "@/lib/file-actions";
 import { filesPath } from "@/lib/file-refs";
 import type { FileSourceState } from "@/lib/file-sources";
+import { memoryKeys } from "@/lib/memory-queries";
+import { onboardingKeys } from "@/lib/onboarding-queries";
 import { DEFAULT_DOCK_PREFS, type DockItem, dockOnLoad } from "@/lib/right-dock";
 import {
   applyDockSeparatorKey,
@@ -111,17 +113,23 @@ function render(
     agents = AGENTS,
     chat = chatRow(),
     viewport = 1440,
+    onboarding = { status: null, conversationId: null, offered: false },
   }: {
     pathname?: string;
     agents?: PersonalAgentsResponse;
     chat?: AgentChatSummary | null;
     viewport?: number;
+    /** Phase 35 (D-17): the agent's interview; by default it has none (no row, no gate). */
+    onboarding?: OnboardingState | "pending";
   } = {},
 ) {
   path.current = pathname;
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   qc.setQueryData(agentKeys.personal, agents);
   if (chat) qc.setQueryData(agentKeys.chat(CHAT), chat);
+  if (onboarding !== "pending") qc.setQueryData(onboardingKeys.state(BOT), onboarding);
+  // D-20: no personal memory scope yet, so no confirmed profile (the first interview gates).
+  qc.setQueryData(memoryKeys.scopes, { scopes: [] });
   return renderToStaticMarkup(
     <QueryClientProvider client={qc}>
       <RightDockProvider serverViewport={viewport}>{node}</RightDockProvider>
@@ -616,5 +624,41 @@ describe("a pinned file: the frame's labels per § 3.3.2, the chat's unchanged",
     expect(html).toContain("This file isn&#x27;t available anymore.");
     expect(html).toMatch(/data-testid="dock-unavailable-close"[^>]*>Close<\/button>/);
     expect(html).not.toContain('data-testid="file-viewer"');
+  });
+});
+
+describe("the dock while the agent's interview runs (35-19, D-17)", () => {
+  const DM = "01a11635-d6e7-7c87-9f17-0000000000c9";
+
+  it("shows the gate notice instead of another chat, its action a link to the stage", () => {
+    pin();
+    const html = render(<RightDock />, {
+      onboarding: { status: "running", conversationId: DM, offered: false },
+    });
+    expect(html).toContain('data-testid="interview-gate-notice"');
+    expect(html).toContain("Finish the interview to use its other chats.");
+    const action = html.match(/<a[^>]*data-testid="interview-gate-continue"[^>]*>/)?.[0] ?? "";
+    expect(action).toContain(`href="/agent/${BOT}/welcome"`);
+    expect(html).not.toContain('data-testid="dock-body"');
+  });
+
+  it("opens the interview conversation itself normally", () => {
+    pin();
+    const html = render(<RightDock />, {
+      onboarding: { status: "running", conversationId: CHAT, offered: false },
+    });
+    expect(html).toContain('data-testid="dock-body"');
+    expect(html).not.toContain("interview-gate-notice");
+  });
+
+  it("waits on a pending read with the dock's spinner, and opens for an ended interview", () => {
+    pin();
+    const pending = render(<RightDock />, { onboarding: "pending" });
+    expect(pending).not.toContain('data-testid="dock-body"');
+    expect(pending).toContain("aria-busy");
+    for (const status of ["done", "skipped"] as const)
+      expect(render(<RightDock />, { onboarding: { status, conversationId: DM, offered: false } })).toContain(
+        'data-testid="dock-body"',
+      );
   });
 });

@@ -40,6 +40,7 @@ import { useRuntimeConfig } from "@/lib/config";
 import { cn, relativeTime } from "@/lib/utils";
 import { type QueueOperation, useSteerPrompt, useUpdatePrompt } from "@/lib/workzone-queries";
 import { AgentAuthorLine, OutsideContentChip } from "./agent-author-line";
+import { PromptSource } from "./child-sessions";
 import {
   type QueueTarget,
   queueBand,
@@ -120,6 +121,7 @@ export function canEditPrompt(p: WorkPrompt, rights?: WorkPromptActions) {
     p.status === "queued" &&
     !p.authorAgent &&
     !p.proposedBy &&
+    !p.sourceSessionId &&
     !p.dispatchedAt &&
     !p.steeredInto &&
     !p.executionMode
@@ -689,7 +691,9 @@ export function PromptMeta({ p }: { p: WorkPrompt }) {
       )}
     >
       {/* 07.16 (D-06): a bot's prompt names the bot and the person it works for; a person's stays as it was. */}
-      {p.authorAgent ? (
+      {p.sourceSessionId ? (
+        <PromptSource id={p.sourceSessionId} />
+      ) : p.authorAgent ? (
         <AgentAuthorLine agent={p.authorAgent} forName={p.authorName} />
       ) : (
         <>

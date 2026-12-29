@@ -15,12 +15,10 @@ import {
   tenantOf,
 } from "@ocw/db";
 import { asc, eq, isNull, sql } from "drizzle-orm";
-import type { FastifyRequest } from "fastify";
 import type { Core } from "../../core";
 import { HttpError } from "../../lib/errors";
 import { botModels, createTeamAgent, isModelAllowed } from "../agent";
-import type { PermissionService } from "../organization";
-import { liveHrAgentId } from "./access";
+import { type HrCaller, liveHrAgentId } from "./access";
 import { hasPayRoutes } from "./pay-routes";
 import {
   HR_PERSONA_CAPABILITIES,
@@ -29,7 +27,7 @@ import {
   HR_PERSONA_NAME,
 } from "./persona";
 import { readHrSettingsRow, storeNextRun, toSettingsView } from "./settings";
-import { createWorkersChannel, mayCreateChannels } from "./workers-channel";
+import { createWorkersChannel } from "./workers-channel";
 
 /**
  * Phase 07.19 (D-04, D-10, D-29, D-32, PD-24; ADR-0054): `POST /hr/setup`. In one transaction, under the HR lens the
@@ -53,7 +51,7 @@ import { createWorkersChannel, mayCreateChannels } from "./workers-channel";
 const HR_MODEL = { provider: "anthropic", modelId: "claude-opus-5-5" } as const;
 
 /** D-10: Opus 5.5 when allowed, else the organization's default bot model, else 409 `no_model`. */
-async function hrModel(core: Core, tx: Tx): Promise<{ provider: ModelProviderKind; modelId: string }> {
+export async function hrModel(core: Core, tx: Tx): Promise<{ provider: ModelProviderKind; modelId: string }> {
   if (await isModelAllowed(core, tx, HR_MODEL.provider, HR_MODEL.modelId)) return HR_MODEL;
   const fallback = (await botModels(core, tx)).find((m) => m.isDefault);
   if (!fallback) {
@@ -126,12 +124,7 @@ const PRESET_WORKERS_CHANNEL = "workers";
  * types, the morning check time and, when the caller may create channels and none is set, the workers channel. A name
  * already taken by another channel leaves the workers channel for a manager to choose in Settings.
  */
-async function applyPresetATime(
-  core: Core,
-  tx: Tx,
-  ctx: { perms: PermissionService; req: FastifyRequest; userId: string },
-  settingsId: string,
-): Promise<void> {
+async function applyPresetATime(core: Core, tx: Tx, caller: HrCaller, settingsId: string): Promise<void> {
   const { organizationId } = tenantOf(tx);
   const groups = await tx
     .select({ id: hrGroups.id, name: hrGroups.name })
@@ -162,7 +155,7 @@ async function applyPresetATime(
         accrual,
         carryOverCapHalves: null,
         yearStartMonth,
-        updatedBy: ctx.userId,
+        updatedBy: caller.userId,
       })),
     )
     .onConflictDoNothing();
@@ -179,9 +172,9 @@ async function applyPresetATime(
     .from(hrSettings)
     .where(eq(hrSettings.id, settingsId))
     .limit(1);
-  if (settings?.workers || !(await mayCreateChannels(ctx.perms, ctx.req, tx))) return;
+  if (settings?.workers || !(await caller.can(tx, "channel.create"))) return;
   try {
-    await createWorkersChannel(core, ctx.perms, tx, ctx.req, PRESET_WORKERS_CHANNEL);
+    await createWorkersChannel(core, tx, caller, PRESET_WORKERS_CHANNEL);
   } catch (err) {
     // The insert skipped the taken name without a database error, so the transaction carries on.
     if (err instanceof HttpError && err.code === "channel_exists") return;
@@ -192,9 +185,8 @@ async function applyPresetATime(
 export async function setupHr(
   core: Core,
   tx: Tx,
-  actor: { userId: string; sessionId: string | null },
+  caller: HrCaller,
   request: HrSetupRequest,
-  ctx: { perms: PermissionService; req: FastifyRequest },
 ): Promise<HrSettings> {
   let row = await readHrSettingsRow(tx);
   let agentId = await liveHrAgentId(tx, row?.agentId ?? null);
@@ -215,7 +207,7 @@ export async function setupHr(
         ownerUserId: null,
         capabilities: { ...HR_PERSONA_CAPABILITIES },
       },
-      actor,
+      { userId: caller.userId, sessionId: caller.sessionId },
     );
     agentId = agent.id;
     agentCreated = true;
@@ -238,7 +230,7 @@ export async function setupHr(
   // 07.20 (D-30): the time structure, once, for preset A organizations (new or set up in 07.19).
   let timeApplied = false;
   if ((presetApplied || row.preset === "A") && !(await hasCalendars(tx))) {
-    await applyPresetATime(core, tx, { ...ctx, userId: actor.userId }, row.id);
+    await applyPresetATime(core, tx, caller, row.id);
     timeApplied = true;
   }
   // D-28: the schedule starts at setup (the preset may have moved the calc day, time or zone).

@@ -78,6 +78,8 @@ export const MODULE_CATALOG: Record<ModuleId, ModuleDefinition> = {
       "automation.webhook",
       // 07.7: the Bots switch also stops consults; ADR-0027 (07.7-02's backfill completes the older Bots-off sets).
       "agent.message",
+      // Phase 34 (34-02, D-01): the Bots switch also stops a member's own WhatsApp for their agent.
+      "messaging.personal",
     ],
   },
   // Phase 07.2 (07.2-01): every memory grain (read, write, promote); new memory grains keep the `memory.` prefix.

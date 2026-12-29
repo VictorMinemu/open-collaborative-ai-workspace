@@ -100,7 +100,7 @@ describe("scopeWords, stateOf, channelWords, bumpVersion, sortRows, matchesSkill
 
     const mine = [
       row({ title: "Used long ago", lastUsedAt: "2026-11-01T00:00:00Z" }),
-      row({ title: "About OCW", builtin: true }),
+      row({ title: "About Tandem", builtin: true }),
       row({ title: "My old", own: true, updatedAt: "2026-10-01T00:00:00Z" }),
       row({ title: "Required one", required: true }),
       row({ title: "Used today", lastUsedAt: "2026-12-12T00:00:00Z" }),
@@ -112,7 +112,7 @@ describe("scopeWords, stateOf, channelWords, bumpVersion, sortRows, matchesSkill
       "Required one",
       "Used today",
       "Used long ago",
-      "About OCW",
+      "About Tandem",
     ]);
 
     const shared = [
@@ -122,11 +122,11 @@ describe("scopeWords, stateOf, channelWords, bumpVersion, sortRows, matchesSkill
     expect(sortRows(shared, "shared").map((r) => r.title)).toEqual(["New share", "Old share"]);
 
     const explore = [
-      row({ title: "About OCW", builtin: true }),
+      row({ title: "About Tandem", builtin: true }),
       row({ title: "beta" }),
       row({ title: "Alpha" }),
     ];
-    expect(sortRows(explore, "explore").map((r) => r.title)).toEqual(["Alpha", "beta", "About OCW"]);
+    expect(sortRows(explore, "explore").map((r) => r.title)).toEqual(["Alpha", "beta", "About Tandem"]);
   });
 
   it("matchesSkill is case- and accent-insensitive over name, title and description", () => {
@@ -148,15 +148,15 @@ describe("scopeWords, stateOf, channelWords, bumpVersion, sortRows, matchesSkill
     expect(hiddenReasonWords("more_recent", "strip")).toBe("you installed it more recently");
   });
 
-  it("07.45: a catalog skill reads OCW, replaced_by_own has its words, and the read-only refusal a plain sentence", () => {
-    expect(scopeWords("ocw")).toEqual({ chip: "OCW", short: "OCW" });
+  it("07.45: a catalog skill reads Tandem, replaced_by_own has its words, and the read-only refusal a plain sentence", () => {
+    expect(scopeWords("ocw")).toEqual({ chip: "Tandem", short: "Tandem" });
     expect(hiddenReasonWords("replaced_by_own", "row")).toBe("");
     expect(hiddenReasonWords("replaced_by_own", "strip")).toBe("it's your own or your company's skill");
     expect(STORE_REFUSAL_SENTENCES.skill_catalog_read_only).toBe(
-      "Built-in OCW skills can't be changed. You can still install, pin or archive them.",
+      "Built-in Tandem skills can't be changed. You can still install, pin or archive them.",
     );
     expect(refusalText("skill_catalog_read_only")).toBe(
-      "Built-in OCW skills can't be changed. You can still install, pin or archive them.",
+      "Built-in Tandem skills can't be changed. You can still install, pin or archive them.",
     );
   });
 });
@@ -189,7 +189,7 @@ describe("findingSentence covers every code of § 3.4 and refusalText every impo
     expect(findingSentence("long_line")).toBe("has a very long line.");
     expect(findingSentence("skill_md_large")).toBe("SKILL.md is over 40 KB.");
     expect(findingSentence("allowed_tools_unknown", { tool: "ocw_nope" })).toBe(
-      "allowed-tools names a tool OCW doesn't offer: ocw_nope.",
+      "allowed-tools names a tool Tandem doesn't offer: ocw_nope.",
     );
     // This plan's words (no UI-SPEC sentence).
     expect(findingSentence("special_file")).toBe(
@@ -209,7 +209,7 @@ describe("findingSentence covers every code of § 3.4 and refusalText every impo
     const secret = findingSentence("secret", { tool: "sk-live-123" } as never);
     expect(secret).toBe("holds a secret (never shown).");
     expect(secret).not.toContain("sk-live");
-    expect(findingSentence("allowed_tools_unknown")).toBe("allowed-tools names a tool OCW doesn't offer.");
+    expect(findingSentence("allowed_tools_unknown")).toBe("allowed-tools names a tool Tandem doesn't offer.");
     expect(findingSentence("allowed_tools_runtime_only")).toBe(
       "allowed-tools names a tool only Work Zone sessions use.",
     );

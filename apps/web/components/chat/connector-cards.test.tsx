@@ -226,7 +226,7 @@ afterEach(() => {
 });
 
 describe("connector offer: lookalikes (U-6)", () => {
-  it("Checked by OCW candidate first and selected; registry-only rows Not reviewed, none selected, action disabled with 'Pick the server you mean.'", () => {
+  it("Checked by Tandem candidate first and selected; registry-only rows Not reviewed, none selected, action disabled with 'Pick the server you mean.'", () => {
     const out = renderOffer(view());
     const [offer] = tagsOf(out, "connector-offer");
     expect(offer).toContain('data-variant="propose"');
@@ -238,8 +238,8 @@ describe("connector offer: lookalikes (U-6)", () => {
     expect(candidates[0]).toContain('data-selected="true"');
     expect(text(out)).toContain("Holded");
     expect(out).toMatch(/data-testid="connector-source-badge" data-checked="true"/);
-    expect(text(out)).toContain("Checked by OCW");
-    expect(text(out)).toContain("In OCW's reviewed list of official servers.");
+    expect(text(out)).toContain("Checked by Tandem");
+    expect(text(out)).toContain("In Tandem's reviewed list of official servers.");
     const [other] = tagsOf(out, "connector-other-matches");
     expect(other).toContain('aria-expanded="false"');
     expect(text(out)).toContain("Other matches · 3 (not reviewed)");

@@ -98,7 +98,7 @@ export function registerScratchExpiry(core: Core, deps: WorkSessionControllerDep
       }
       if (due.rows.length < 100) break;
     }
-    await expireAdmissions(core);
+    await expireAdmissions(core, deps.svc);
   });
   core.jobs.work("work_session.scratch_expire", async ({ organizationId, projectId, sessionId }) => {
     await core.db.withTenant({ organizationId, userId: null }, async (tx) => {

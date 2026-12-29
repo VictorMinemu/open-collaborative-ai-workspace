@@ -124,6 +124,8 @@ async function scoutOpens(
   expect(await cell.browser(m, "ocw_browser_open", { url: `https://${host}/app` })).toBe(`opened ${host}`);
   const reply = `The page is open (${ask}).`;
   await cell.reply(m, reply);
+  // The bot takes one private turn at a time (ADR-0069): the next question waits for this one to end.
+  await cell.turnDone(m, "replied");
   return { m, reply };
 }
 
@@ -136,6 +138,7 @@ async function scoutCloses(api: APIRequestContext, conversationId: string, threa
   const m = await mentionOf(asked.id);
   expect(await cell.browser(m, "ocw_browser_close", {})).not.toMatch(/^(refused|failed)/);
   await cell.reply(m, "Closed.");
+  await cell.turnDone(m, "replied");
 }
 
 /** axe (light and dark), named controls, no sideways scroll, 44 px targets below 1024. */
@@ -254,6 +257,16 @@ test("Watch on a phone: the dock in peek with the composer usable; mini; the ful
   await expect(dock).toHaveCount(0);
   const padAfter = await page.locator("main").evaluate((el) => getComputedStyle(el).paddingBottom);
   expect(padAfter).toBe("0px");
+  // Sam's message above is a turn too: end it, so it does not hold back the next test's.
+  const thanks = await cell.waitFor(
+    (e) =>
+      e.type === "agent.mention.v1" &&
+      (e.data as unknown as MentionPayload).message?.text === "Thanks, I'm watching it",
+    30_000,
+  );
+  const turn = thanks.data as unknown as MentionPayload;
+  await cell.reply(turn, "You're welcome.");
+  await cell.turnDone(turn, "replied");
 });
 
 test("in control from the sheet: keyboard, touches, a password field, the phone viewport; Back asks; Hand back restores 960×600", async ({

@@ -6,6 +6,7 @@ import {
   AgentChannelPatchCardResponse,
   AgentChannelPostCard,
   AgentChannelPostCardResponse,
+  BUILTIN_TOOLS,
   cellTopic,
   connectModelSentence,
   connectText,
@@ -16,11 +17,13 @@ import {
 import {
   type AfterCommit,
   agentTurns,
+  approvalRequests,
   conversations,
   messageCards,
   messages,
   type Tx,
   tenantOf,
+  toolCallApprovals,
 } from "@ocw/db";
 import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 import type { App, Core } from "../../core";
@@ -146,6 +149,7 @@ async function findTurn(
   sandboxCalls: number;
   originRef: string | null;
   stoppedAt: string | null;
+  tools: string[];
 } | null> {
   const cols = {
     eventId: agentTurns.eventId,
@@ -157,6 +161,7 @@ async function findTurn(
     sandboxCalls: agentTurns.sandboxCalls,
     originRef: agentTurns.originRef,
     stoppedAt: agentTurns.stoppedAt,
+    tools: agentTurns.tools,
   };
   if (body.eventId) {
     const [t] = await tx
@@ -244,6 +249,8 @@ export async function resolveReplyTarget(
   if (!turn) return refuse("no_trigger");
   // 07.23 (D-09): a person stopped this turn; whatever it still produces is discarded (audited, never stored).
   if (turn.stoppedAt) return refuse("turn_stopped");
+  // ADR-0157: a watch speaks only through its report, where the API decides what its owner hears.
+  if (turn.tools.includes(BUILTIN_TOOLS.watchReport)) return refuse("no_trigger");
   // Phase 07.6 (D-08, P-03): the one trigger automations add. A turn delivered on a run's anchor is the run-as person's
   // (chat re-checks that they still read the conversation); once the automation is deleted nothing more is posted for it.
   const run = await runAnchorTrigger(tx, turn.messageId);
@@ -316,6 +323,26 @@ export async function emitCardAction(
   } = {},
 ): Promise<void> {
   if (!opts.privateReturn && (await routeHelperDecision(tx, core, a.messageId))) return;
+  const requestId = opts.privateReturn ? null : await personRequestOf(tx, a.messageId);
+  let resumed: string | null = null;
+  if (requestId) {
+    const { organizationId, userId } = tenantOf(tx);
+    const owner = a.turnUserId ?? a.actorUserId;
+    // ADR-0151: the request is its two people's alone. When a reviewer decided, its owner's own transaction resumes it.
+    if (userId !== owner) {
+      const { after } = opts;
+      after?.(async () => {
+        await core.db.withTenant({ organizationId, userId: owner }, (own) =>
+          emitCardAction(core, own, a, { ...opts, after: undefined }),
+        );
+      });
+      return;
+    }
+    resumed = (await core.personRequests?.resume(tx, requestId)) ?? null;
+    if (!resumed) return;
+    // A note to one's own agent ("no, we let him go on Friday") must not reach a run whose answer a colleague reads.
+    a = { ...a, note: undefined };
+  }
   const [card] = opts.privateReturn
     ? [
         {
@@ -355,6 +382,15 @@ export async function emitCardAction(
   const mention: AgentMention = {
     ...(opts.privateReturn
       ? { eventId: opts.privateReturn.eventId, taintedAtStart: a.tainted === true }
+      : {}),
+    // The re-run is another run of the same request: the same closed tools, the same answer path.
+    ...(requestId && resumed
+      ? {
+          eventId: resumed,
+          trigger: "person_request" as const,
+          origin: { kind: "person_request" as const, ref: requestId },
+          taintedAtStart: true,
+        }
       : {}),
     organizationId,
     conversationId: conv.id,
@@ -407,6 +443,12 @@ export async function emitCardAction(
         ),
       );
   }
+  // Nothing was delivered (the daily limit, an agent switched off): its owner has the request back, never a silent wait.
+  if (requestId && resumed && events.length === 0) {
+    const { userId } = tenantOf(tx);
+    const run = { organizationId, userId: userId ?? turnUserId, requestId, eventId: resumed };
+    opts.after?.(() => core.personRequests?.runDone({ ...run, outcome: "failed" }));
+  }
   for (const ev of events) {
     const payload: StoredCardAction = {
       ...ev,
@@ -438,6 +480,20 @@ export async function emitCardAction(
       },
     );
   }
+}
+
+/** The colleague's request whose run asked for this approval, or null for any other card (ADR-0151). */
+async function personRequestOf(tx: Tx, cardMessageId: string): Promise<string | null> {
+  const [row] = await tx
+    .select({ requestId: agentTurns.originRef })
+    .from(approvalRequests)
+    .innerJoin(toolCallApprovals, eq(toolCallApprovals.id, approvalRequests.resourceId))
+    .innerJoin(agentTurns, eq(agentTurns.eventId, toolCallApprovals.eventId))
+    .where(
+      and(eq(approvalRequests.cardMessageId, cardMessageId), eq(agentTurns.originKind, "person_request")),
+    )
+    .limit(1);
+  return row?.requestId ?? null;
 }
 
 /** Registers the chat → agent-channel card decision handler (the bridge keeps chat from importing this module). */

@@ -3,6 +3,7 @@ import { type McpAccess, mcpConsentAction } from "@ocw/contracts";
 import { useEffect, useId, useRef, useState } from "react";
 import { type PrivateChange, PrivateConfirmation } from "@/components/keychain/private-confirmation";
 import { Button } from "@/components/ui/button";
+import { dateTimeText } from "@/lib/clock";
 import {
   beginExternalLink,
   consentToExternal,
@@ -19,7 +20,7 @@ import { targetName } from "./external-mcp-options";
 function stamp(value: string) {
   return (
     <time dateTime={value} suppressHydrationWarning>
-      {new Date(value).toLocaleString()}
+      {dateTimeText(new Date(value))}
     </time>
   );
 }
@@ -43,8 +44,8 @@ export function ExternalMcpAccessView({
   }, [withdrawn, busy]);
   const selected = view.status === "configured" ? view.clients.find((c) => c.id === pending?.clientId) : null;
   return (
-    <section aria-label="Connected OCW clients" className="grid min-w-0 gap-4">
-      <h2 className="font-semibold text-lg">Connected OCW clients</h2>
+    <section aria-label="Connected Tandem clients" className="grid min-w-0 gap-4">
+      <h2 className="font-semibold text-lg">Connected Tandem clients</h2>
       {view.status === "off" ? (
         <p className="text-muted-foreground text-sm">External access is off for this installation.</p>
       ) : (
@@ -199,7 +200,7 @@ function Connections({ workspace }: { workspace: string }) {
         signal.throwIfAborted();
         setChange({
           action: expected,
-          summary: `Allow ${client.name} to use ${body.scopes.map((s) => mcpOperationLabels[s]).join(", ")} in ${workspace} on ${body.resources.length} selected resources until ${new Date(body.expiresAt).toLocaleString()}.`,
+          summary: `Allow ${client.name} to use ${body.scopes.map((s) => mcpOperationLabels[s]).join(", ")} in ${workspace} on ${body.resources.length} selected resources until ${dateTimeText(new Date(body.expiresAt))}.`,
           apply: async (proof: string, abort: AbortSignal) => {
             await consentToExternal(body, proof, abort);
             if (!abort.aborted) refresh();

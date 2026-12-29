@@ -4,6 +4,8 @@ import { type APIRequestContext, expect, type Page, test } from "@playwright/tes
 import { apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
 import { openAgentSettings, openPersonalAgentChat } from "../support/bot-tools";
 import { FakeCellPlugin } from "../support/fake-cell-plugin";
+import { endInterview } from "../support/interview-seed";
+import { enableSandboxOrg } from "../support/sandbox";
 import { ADMIN, API_URL, shot } from "./env";
 
 /**
@@ -35,8 +37,12 @@ async function bothThemes(page: Page, name: string) {
   await page.emulateMedia({ colorScheme: "light" });
 }
 
-/** Every capability allowed, DuckDuckGo, default limits: what an organization without a policy row gets. */
+/**
+ * Every capability allowed, DuckDuckGo, default limits: what an organization without a policy row gets. Sandbox & Browser
+ * goes back to off, its default: the browser specs leave it on, and a new personal agent would then carry those tools too.
+ */
 async function resetPolicy(admin: APIRequestContext) {
+  await enableSandboxOrg(admin, false);
   const allow = { orgWide: true, personal: true };
   const res = await admin.put("/api/v1/bot-policy", {
     data: {
@@ -51,16 +57,11 @@ async function resetPolicy(admin: APIRequestContext) {
 }
 
 /**
- * 07.26 (D-01, D-44): a new personal agent starts its onboarding interview (an anchor card and a first turn about 5 s
- * after creation). The interview is not this spec's subject, so the owner skips it right away: the start job then finds
- * no running row and posts nothing, and the usage meter and turn lists below see only this spec's own turns.
+ * Sam's only personal bot, fresh (with known instructions), and its private chat. 07.26 (D-01, D-44): a new personal
+ * agent starts its onboarding interview (an anchor card and a first turn about 5 s after creation). The interview is
+ * not this spec's subject and its owner cannot skip it (35 D-16), so the e2e seed ends it right away: the start job then
+ * finds no running row and posts nothing, and the usage meter and turn lists below see only this spec's own turns.
  */
-async function skipInterview(api: APIRequestContext, agentId: string): Promise<void> {
-  const res = await api.post(`/api/v1/agents/${agentId}/onboarding`, { data: { action: "skip" } });
-  expect(res.ok(), `skip the interview of ${agentId}: ${res.status()}`).toBe(true);
-}
-
-/** Sam's only personal bot, fresh (with known instructions), and its private chat. */
 async function freshPersonalBot(samId: string): Promise<{ id: string; name: string; dmId: string }> {
   const sam = await apiAs(SAM);
   const listed = (await (await sam.get("/api/v1/agents")).json()) as {
@@ -74,7 +75,7 @@ async function freshPersonalBot(samId: string): Promise<{ id: string; name: stri
   });
   expect(res.ok(), "create Sam's personal bot").toBe(true);
   const body = (await res.json()) as { agent: { id: string; name: string }; dmId: string };
-  await skipInterview(sam, body.agent.id);
+  expect(await endInterview(body.agent.id), "end the interview of Sam's bot").toBe("skipped");
   await sam.dispose();
   return { id: body.agent.id, name: body.agent.name, dmId: body.dmId };
 }
@@ -144,6 +145,11 @@ test("owner: Bot settings in the DM header toggles internet; the next turn carri
   const samId = await ensureMember(admin, SAM, "developer");
   await resetPolicy(admin);
   const bot = await freshPersonalBot(samId);
+  // A new personal agent has internet on; this owner starts without it, to switch it on by hand below.
+  const setup = await apiAs(SAM);
+  const off = await setup.patch(`/api/v1/agents/${bot.id}/capabilities`, { data: { internet: false } });
+  expect(off.ok(), `internet off: ${off.status()}`).toBe(true);
+  await setup.dispose();
   const teamName = TEAM_BOT[mobile ? "mobile" : "desktop"];
   await freshTeamBot(admin, teamName);
 
@@ -188,11 +194,12 @@ test("owner: Bot settings in the DM header toggles internet; the next turn carri
     // personal agent's chats since 07.23, ocw_chat_open; since 07.24 every bot asks with ocw_ask, and a personal agent in
     // its owner's turns gets ocw_notice and the reminder tools, ADR-0060 § 3 and § 5; since 07.25 every turn a bot replies
     // in offers ocw_file_send, D-06 / D-46, ADR-0061; since 07.26 every bot turn offers ocw_skill_read and
-    // ocw_connector_find, and a personal agent in its owner's turns ocw_profile_propose, D-06 / D-22 / D-25 / D-36)
+    // ocw_connector_find, and a personal agent in its owner's turns ocw_profile_propose, D-06 / D-22 / D-25 / D-36; since
+    // 07.45-18 a personal agent's private owner turn whose human holds skill.use also offers ocw_skill_find, D-23)
     await ask(
       sam.page,
       "what's new?",
-      "[turn tools: ocw_agent_card,ocw_api_draft,ocw_ask,ocw_automation_manage,ocw_automation_propose,ocw_chat_open,ocw_connect,ocw_connections,ocw_connector_find,ocw_file_send,ocw_memory_list,ocw_memory_propose,ocw_memory_read,ocw_memory_save,ocw_memory_search,ocw_memory_write,ocw_mission_propose,ocw_notice,ocw_profile_propose,ocw_react,ocw_recall,ocw_reminder_cancel,ocw_reminder_create,ocw_reminder_list,ocw_research_start,ocw_search,ocw_skill_draft,ocw_skill_read,ocw_start_work_zone,ocw_task_continue,ocw_task_finish,ocw_task_start,ocw_web_read,ocw_web_search,ocw_work_project_create,ocw_work_project_targets,ocw_work_project_update,ocw_work_status,ocw_work_zone_control,ocw_work_zone_projects,ocw_work_zone_read]",
+      "[turn tools: ocw_agent_card,ocw_api_draft,ocw_approval_answer,ocw_ask,ocw_automation_manage,ocw_automation_propose,ocw_chat_open,ocw_connect,ocw_connections,ocw_connector_find,ocw_file_send,ocw_memory_list,ocw_memory_propose,ocw_memory_read,ocw_memory_save,ocw_memory_search,ocw_memory_write,ocw_mission_propose,ocw_notice,ocw_profile_propose,ocw_react,ocw_recall,ocw_reminder_cancel,ocw_reminder_create,ocw_reminder_list,ocw_research_start,ocw_search,ocw_settings,ocw_skill_draft,ocw_skill_find,ocw_skill_read,ocw_start_work_zone,ocw_task_continue,ocw_task_finish,ocw_task_start,ocw_teammate,ocw_web_read,ocw_web_search,ocw_work_project_create,ocw_work_project_targets,ocw_work_project_update,ocw_work_status,ocw_work_zone_control,ocw_work_zone_projects,ocw_work_zone_read]",
     );
     await expect(sam.page.getByTestId("agent-chat-menu-button")).toBeVisible();
     await bothThemes(sam.page, `bot-settings-dm-${tag}`);
@@ -330,7 +337,7 @@ test("admin: Settings › Bot policy turns internet off for personal bots; the o
     await ask(
       sam.page,
       "anything new today?",
-      "[turn tools: ocw_agent_card,ocw_api_draft,ocw_ask,ocw_automation_manage,ocw_automation_propose,ocw_chat_open,ocw_connect,ocw_connections,ocw_connector_find,ocw_file_send,ocw_memory_list,ocw_memory_propose,ocw_memory_read,ocw_memory_save,ocw_memory_search,ocw_memory_write,ocw_mission_propose,ocw_notice,ocw_profile_propose,ocw_react,ocw_recall,ocw_reminder_cancel,ocw_reminder_create,ocw_reminder_list,ocw_search,ocw_skill_draft,ocw_skill_read,ocw_start_work_zone,ocw_task_continue,ocw_task_finish,ocw_task_start,ocw_work_project_create,ocw_work_project_targets,ocw_work_project_update,ocw_work_status,ocw_work_zone_control,ocw_work_zone_projects,ocw_work_zone_read]",
+      "[turn tools: ocw_agent_card,ocw_api_draft,ocw_approval_answer,ocw_ask,ocw_automation_manage,ocw_automation_propose,ocw_chat_open,ocw_connect,ocw_connections,ocw_connector_find,ocw_file_send,ocw_memory_list,ocw_memory_propose,ocw_memory_read,ocw_memory_save,ocw_memory_search,ocw_memory_write,ocw_mission_propose,ocw_notice,ocw_profile_propose,ocw_react,ocw_recall,ocw_reminder_cancel,ocw_reminder_create,ocw_reminder_list,ocw_search,ocw_settings,ocw_skill_draft,ocw_skill_find,ocw_skill_read,ocw_start_work_zone,ocw_task_continue,ocw_task_finish,ocw_task_start,ocw_teammate,ocw_work_project_create,ocw_work_project_targets,ocw_work_project_update,ocw_work_status,ocw_work_zone_control,ocw_work_zone_projects,ocw_work_zone_read]",
     );
     // The same gated web call is no longer even offered to the bot.
     await ask(

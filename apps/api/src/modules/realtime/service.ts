@@ -11,6 +11,7 @@ import {
 import { type TenantCtx, type TenantDb, type Tx, tenantOf } from "@ocw/db";
 import { sql } from "drizzle-orm";
 import type { AuthContext } from "../../core";
+import { HttpError } from "../../lib/errors";
 import type { RedisBus } from "../../lib/redis";
 import { flushShareChanges } from "../../lib/share-changes";
 
@@ -123,12 +124,19 @@ export interface RealtimeService {
   authorizeEphemeral(auth: AuthContext, frame: EphemeralFrame): Promise<boolean>;
   /** Register who may subscribe to topics with this prefix (B1: `conv`, B3: `ws`, …). Last one wins. */
   registerTopicAuthorizer(prefix: TopicPrefix, authorizer: TopicAuthorizer): void;
+  /**
+   * Decide a subscription. An authorizer that fails (the database is restarting) rejects: nothing is granted, and the
+   * caller must not report it as a denial, which clients rightly never ask again. An authorizer that answers with our
+   * own 4xx (a mini app's "unavailable") has decided: that is a denial.
+   */
   authorizeTopic(auth: AuthContext, topic: string): Promise<boolean>;
   replay(ctx: TenantCtx, topic: string, afterSeq: number): Promise<ReplayResult>;
   /** Register the payload rewrite of replayed events on topics with this prefix (07.10-07, LO-02). Last one wins. */
   registerReplayMapper(prefix: TopicPrefix, mapper: ReplayMapper): void;
   /** A session-bound stream must be authorized inside the replay transaction before and after loading. */
   registerReplayGuard(prefix: TopicPrefix, guard: ReplayGuard): void;
+  /** Runs when frames may have been lost between API and Redis: whoever holds a cursor must resume from it. */
+  onGap(listener: () => void): () => void;
   /** Low-level fan-out subscription (used by the /ws gateway and server-side consumers). */
   listen(topic: string, listener: (frame: ServerFrame) => void): Promise<() => Promise<void>>;
   /**
@@ -349,8 +357,9 @@ export function createRealtimeService(deps: { db: TenantDb; bus: RedisBus }): Re
       if (!fn) return false;
       try {
         return (await fn(auth, parsed.id)) === true;
-      } catch {
-        return false;
+      } catch (err) {
+        if (err instanceof HttpError && err.statusCode < 500) return false;
+        throw err;
       }
     },
 
@@ -442,6 +451,8 @@ export function createRealtimeService(deps: { db: TenantDb; bus: RedisBus }): Re
         return { events, lastSeq, truncated };
       });
     },
+
+    onGap: (listener) => deps.bus.onGap(listener),
 
     async listen(topic, listener) {
       return deps.bus.subscribe(topicChannel(topic), (msg) => {

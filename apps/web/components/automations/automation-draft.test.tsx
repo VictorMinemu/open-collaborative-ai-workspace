@@ -2,7 +2,8 @@ import type { ApprovalDetail, AutomationDraftView } from "@ocw/contracts";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { automationDraftOf, draftConversationName } from "@/lib/automation-queries";
-import { DraftBanner, DraftGone } from "./automation-editor-sheet";
+import { DraftBanner, DraftGone, editorSectionsOf } from "./automation-editor-sheet";
+import { WatchFields, type WatchValue, watchOf, watchValueOf } from "./watch-fields";
 
 /**
  * The editor's `?draft=<approvalId>` mode (07.6-23, AUTO-03, D-07, UI-SPEC Surface 5, R5): a bot's proposal, read
@@ -17,6 +18,14 @@ const ANA = "0190d5e2-7c3a-7cc2-9d2e-6a1b2c3d4e52";
 const SALES = "0190d5e2-7c3a-7cc2-9d2e-6a1b2c3d4e53";
 const ROOT = "0190d5e2-7c3a-7cc2-9d2e-6a1b2c3d4e54";
 const AUTOMATION = "0190d5e2-7c3a-7cc2-9d2e-6a1b2c3d4e55";
+
+const PERSONAL_RUN = {
+  action: "agent_turn",
+  personal: true,
+  triggerKind: "schedule",
+  whenKind: "repeats",
+  targetKind: "dm",
+} as const;
 
 type Draft = AutomationDraftView["draft"];
 
@@ -151,6 +160,22 @@ describe("automationDraftOf: a proposal's approval view as the editor's form (R5
     });
   });
 
+  it("ADR-0157: a proposed watch opens with its own settings, and saving it keeps it a watch", () => {
+    const watch = { quiet: { from: "21:00", to: "08:00" }, alertsPerDay: 5, summaryAt: "08:30" };
+    const d = automationDraftOf(
+      detailOf({
+        watch,
+        target: { kind: "dm", label: "Your DM with Scout" },
+        instructions: "Look at the mail.",
+      }),
+    );
+    expect(d.state === "ready" && d.defaults.watch).toEqual(watch);
+    const plain = automationDraftOf(detailOf());
+    expect(plain.state === "ready" && plain.defaults.watch).toBeNull();
+    expect(editorSectionsOf({ ...PERSONAL_RUN, watch: true })).toEqual(["basics", "when", "watch", "run_as"]);
+    expect(watchOf(watchValueOf(watch))).toEqual(watch);
+  });
+
   it("a thread keeps its root; the DM keeps the bot's DM", () => {
     const thread = automationDraftOf(
       detailOf({
@@ -228,5 +253,45 @@ describe("the draft banner (UI-SPEC § Copy › Editor banners)", () => {
     const created = renderToStaticMarkup(<DraftGone automationId={AUTOMATION} onClose={() => undefined} />);
     expect(text(created)).toContain("Open automation");
     expect(created).toContain(`href="/bots/automations?edit=${AUTOMATION}"`);
+  });
+});
+
+describe("a watch's settings in the editor (ADR-0157)", () => {
+  const on: WatchValue = {
+    alertsPerDay: "5",
+    summary: true,
+    summaryAt: "08:30",
+    quiet: true,
+    from: "21:00",
+    to: "08:00",
+  };
+
+  it("saves what is on, and says what to fix", () => {
+    expect(watchOf({ ...on, summary: false, quiet: false })).toEqual({
+      alertsPerDay: 5,
+      summaryAt: null,
+      quiet: null,
+    });
+    expect(watchOf({ ...on, alertsPerDay: "0" })).toMatchObject({ alertsPerDay: 0, summaryAt: "08:30" });
+    for (const [wrong, words] of [
+      [{ alertsPerDay: "21" }, "from 0 to 20"],
+      [{ alertsPerDay: "" }, "from 0 to 20"],
+      [{ alertsPerDay: "0", summary: false }, "at least one alert"],
+      [{ from: "08:00" }, "different start and end"],
+      [{ summaryAt: "" }, "Enter a time"],
+    ] as const)
+      expect(watchOf({ ...on, ...wrong })).toContain(words);
+  });
+
+  it("shows a time only while its switch is on, and its error by the field", () => {
+    const render = (value: WatchValue, error?: string) =>
+      renderToStaticMarkup(<WatchFields value={value} onChange={() => undefined} error={error} />);
+    const all = render(on);
+    for (const label of ["Summary time", "Quiet from", "Quiet until"]) expect(all).toContain(label);
+    const off = render({ ...on, summary: false, quiet: false }, "Enter a time");
+    expect(off).not.toContain("Summary time");
+    expect(off).not.toContain("Quiet from");
+    expect(off).toContain('role="alert"');
+    expect(text(off)).toContain("stays quiet when nothing does");
   });
 });

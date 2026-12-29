@@ -154,7 +154,7 @@ export default function App() {
     );
   if (!runtime)
     return (
-      <Page title="OCW" testID="ocw.starting">
+      <Page title="Tandem" testID="ocw.starting">
         <Copy live>Starting…</Copy>
       </Page>
     );

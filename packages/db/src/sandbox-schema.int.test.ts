@@ -516,7 +516,7 @@ describe("browser contexts, sessions and sign-in requests (D-06, D-08, BRW-01/03
     });
     await refused(signin(o, ctx, { reason: "" }), { constraint: "browser_signin_requests_reason_check" });
     const first = (await signin(o, ctx, { reason: "x".repeat(200) })).rows[0].id as string;
-    await refused(signin(o, ctx), { constraint: "browser_signin_requests_event_uq" });
+    await refused(signin(o, ctx), { constraint: "browser_signin_requests_live_uq" });
     // Another turn may ask again on the same context.
     await signin(o, ctx, { event: randomUUID() });
     const status = await db.query("select status from app.browser_signin_requests where id = $1", [first]);
@@ -533,6 +533,95 @@ describe("browser contexts, sessions and sign-in requests (D-06, D-08, BRW-01/03
       db.query("update app.browser_signin_requests set host = 'Panel.autofy.app' where id = $1", [first]),
       { constraint: "browser_signin_requests_host_check" },
     );
+  });
+});
+
+describe("sign-in steps and their placeholder session (ADR-0152)", () => {
+  /** A page being signed in to: its placeholder session, a sealed draft and a live request that wrote something. */
+  async function running(o: Org) {
+    const site = await session(o, { site: "autofy.app" });
+    const holder = await session(o, { site: "autofy.app", user: randomUUID() });
+    await db.query("update app.browser_sessions set pending = true, user_id = $2 where id = $1", [
+      holder,
+      o.ana,
+    ]);
+    const draft = (
+      await db.query(
+        "insert into app.secrets (organization_id, name, kind, ciphertext, iv, tag, created_by) values ($1, 'd', 'signin_profile', 'c', 'i', 't', $2) returning id",
+        [o.id, o.ana],
+      )
+    ).rows[0].id as string;
+    const ctx = await context(o, { session: holder });
+    const request = (await signin(o, ctx, { session: holder })).rows[0].id as string;
+    await db.query(
+      `update app.browser_signin_requests set filled_at = now(), draft_secret_id = $2, step_no = 2, step = '{"kind":"code"}' where id = $1`,
+      [request, draft],
+    );
+    const holderSecret = (
+      await db.query("select secret_id from app.browser_sessions where id = $1", [holder])
+    ).rows[0].secret_id as string;
+    return { site, holder, draft, ctx, request, holderSecret };
+  }
+  const page = async (id: string) =>
+    (
+      await db.query(
+        "select state, end_reason, private_close_pending, session_id from app.browser_contexts where id = $1",
+        [id],
+      )
+    ).rows[0];
+
+  it("a request that ends without success closes the page and takes the placeholder and the draft with it", async () => {
+    for (const end of [
+      "update app.browser_signin_requests set status = 'skipped' where id = $1",
+      "update app.browser_signin_requests set status = 'expired' where id = $1",
+      "update app.browser_signin_requests set status = 'stopped' where id = $1",
+      "delete from app.browser_signin_requests where id = $1",
+    ]) {
+      const o = await seedOrg();
+      const r = await running(o);
+      await db.query(end, [r.request]);
+      expect(await page(r.ctx), end).toEqual({
+        state: "ended",
+        end_reason: "access_lost",
+        private_close_pending: true,
+        session_id: null,
+      });
+      expect(await count("app.browser_sessions where id = $1", [r.holder]), end).toBe(0);
+      expect(await count("app.secrets where id = any($1)", [[r.holderSecret, r.draft]]), end).toBe(0);
+      expect(await count("app.browser_sessions where id = $1", [r.site]), "the site's own stays").toBe(1);
+      const left = await db.query(
+        "select step, draft_secret_id, session_id from app.browser_signin_requests where id = $1",
+        [r.request],
+      );
+      for (const row of left.rows)
+        expect(row).toEqual({ step: null, draft_secret_id: null, session_id: null });
+    }
+  });
+
+  it("a success moved the page to the site's session first: the page stays open and only the draft goes", async () => {
+    const o = await seedOrg();
+    const r = await running(o);
+    await db.query("update app.browser_contexts set session_id = $2 where id = $1", [r.ctx, r.site]);
+    await db.query(
+      "update app.browser_signin_requests set session_id = $2, status = 'signed_in' where id = $1",
+      [r.request, r.site],
+    );
+    expect(await page(r.ctx)).toMatchObject({ state: "live", session_id: r.site });
+    expect(await count("app.secrets where id = $1", [r.draft])).toBe(0);
+    expect(await count("app.browser_sessions where id = $1", [r.site])).toBe(1);
+  });
+
+  it("lists open signed-in pages by id only, never a page whose sign-in is still running", async () => {
+    const o = await seedOrg();
+    const r = await running(o);
+    const open = await context(o, { session: r.site });
+    await context(o);
+    const rows = (
+      await db.query("select * from app.browser_signed_in_pages(null, 500) where organization_id = $1", [
+        o.id,
+      ])
+    ).rows;
+    expect(rows).toEqual([{ organization_id: o.id, user_id: o.ana, context_id: open }]);
   });
 });
 

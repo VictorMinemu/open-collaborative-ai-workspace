@@ -6,6 +6,7 @@ import { z } from "zod";
 import type { Docker } from "./docker";
 import type { Egress } from "./egress-attach";
 import { relayChild } from "./messaging-link";
+import { createBotNetwork } from "./networks.ts";
 import { type DockerRuntime, NAMESPACE_RE } from "./spec";
 
 export interface MessagingConfig {
@@ -216,7 +217,8 @@ export function createMessagingBroker(c: MessagingConfig) {
       const { network, container } = names(ns, g);
       // A pre-existing name is never adopted or removed by a provision request.
       if ((await inspect(g, "network")) || (await inspect(g, "container"))) throw quarantined();
-      const created = await docker.request("POST", "/networks/create", {
+      // ADR-0136: on a sandboxd /28 subnet once Docker's default pools run out (personal workers, phase 34).
+      const created = await createBotNetwork((method, path, body) => docker.request(method, path, body), {
         Name: network,
         Internal: true,
         CheckDuplicate: true,

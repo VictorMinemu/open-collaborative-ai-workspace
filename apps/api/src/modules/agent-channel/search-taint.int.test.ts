@@ -70,7 +70,7 @@ it("nothing withheld or outside the answer's limit can taint the turn", async ()
 it("automation items, imports and replies from a tainted generation taint both search and recall", async () => {
   const origin = await searchTurn(s);
   await s.su.query("update app.agent_turns set tainted=true where event_id=$1", [origin.eventId]);
-  for (const kind of ["import", "automation_item", "mention"] as const) {
+  for (const kind of ["import", "automation_item", "person_request", "mention"] as const) {
     const query = `untrusted${kind.replace("_", "")}`;
     const id = await s.message(s.conv.dm, query);
     await s.su.query("update app.messages set origin_kind=$1,turn_event_id=$2 where id=$3", [

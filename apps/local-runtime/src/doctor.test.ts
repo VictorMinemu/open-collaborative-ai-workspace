@@ -899,7 +899,7 @@ describe("ocw-runtime doctor says what serves each runtime (07.18.1 D-12, D-13)"
     const report = await runDoctor(withSources({ source: "update_needed" }));
     const claude = check(report, "claude-code");
     expect(claude.status).toBe("warn");
-    expect(claude.summary).toContain("Update OCW on this device to use the account pool");
+    expect(claude.summary).toContain("Update Tandem on this device to use the account pool");
     expect(check(report, "runtimes").status).toBe("fail");
   });
 

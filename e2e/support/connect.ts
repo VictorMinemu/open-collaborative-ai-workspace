@@ -65,7 +65,10 @@ export async function seedNotionCatalog(admin: APIRequestContext): Promise<Notio
   return { id, name, safeName };
 }
 
-/** The member's only personal agent, recreated, named `name`, its interview skipped (the owner route). */
+/**
+ * The member's only personal agent, recreated and named `name`. `freshPersonalBot` already ended its interview through
+ * the e2e seed (D-16: the owner cannot skip it), so every turn is an ordinary owner turn.
+ */
 export async function freshConnectAgent(
   user: Actor,
   api: APIRequestContext,
@@ -75,8 +78,6 @@ export async function freshConnectAgent(
   const agent = await freshPersonalBot(user, userId);
   const named = await api.patch(`/api/v1/agents/${agent.id}`, { data: { name } });
   expect(named.ok(), `name ${name}: ${named.status()} ${await named.text()}`).toBe(true);
-  const skipped = await api.post(`/api/v1/agents/${agent.id}/onboarding`, { data: { action: "skip" } });
-  expect(skipped.ok(), `skip the interview: ${skipped.status()} ${await skipped.text()}`).toBe(true);
   return agent;
 }
 
@@ -106,6 +107,10 @@ export async function connectCard(page: Page): Promise<Locator> {
   await card.scrollIntoViewIfNeeded();
   return card;
 }
+
+/** Who can use an account for oneself, as a chat's card says it: only you, and what the agent may read in private. */
+export const privateAudience = (language: ConnectLanguage): string =>
+  `${connectText(language, "audience_me")}. ${connectText(language, "private_reads")}`;
 
 /** The chat message id that carries `card` (its `[data-testid="message"]` row). */
 export async function cardMessageId(card: Locator): Promise<string> {
@@ -341,9 +346,12 @@ export async function tapCard(page: Page, testId: string): Promise<number> {
   return count;
 }
 
-/** No word the person reads on `card` (its text and every control's accessible name) is a technical one (D-05). */
+/**
+ * No word the person reads on `card` (its text and every control's accessible name) is a technical one (D-05). An
+ * account's address (ADR-0166) is the person's own at the service, never our wording: here the fake's `@fake-mcp.test`.
+ */
 export async function expectPlainWords(card: Locator): Promise<void> {
-  const text = await card.innerText();
+  const text = (await card.innerText()).replace(/\S+@\S+/g, "");
   expect(hasForbiddenConnectWord(text), `a technical word in: ${text}`).toBe(false);
   for (const name of await card
     .locator("button, a, [aria-label]")

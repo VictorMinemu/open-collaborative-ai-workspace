@@ -45,7 +45,8 @@ export function AgentPagePane({
     | "files"
     | "import"
     | "follow-ups"
-    | "missions";
+    | "missions"
+    | "whatsapp";
   agentName?: string;
   icon: LucideIcon;
   title: string;

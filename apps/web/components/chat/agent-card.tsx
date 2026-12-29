@@ -14,6 +14,8 @@ import {
   Id,
   type Message,
   researchPill,
+  revealInvisible,
+  SETTINGS_CHANGE_KIND,
   taskCardStatus,
   taskStatusLabel,
   type WorkZoneProposalView,
@@ -45,6 +47,7 @@ import {
   LockKeyhole,
   LogIn,
   type LucideIcon,
+  MessageCircle,
   MessageCircleQuestionMark,
   Package,
   PencilLine,
@@ -91,18 +94,25 @@ import { matchesPrivateReview, QuorumProgress } from "@/components/approvals/quo
 import { sessionChangeFailed } from "@/components/approvals/session-change";
 import { UntrustedText } from "@/components/approvals/untrusted-text";
 import {
+  askAgainText,
   DeviceState,
   deviceStateOf,
   failedStartText,
+  fixedInDeviceSettings,
   liveStartBlock,
   PROPOSAL_MODE,
-  proposalStartText,
   startBlockedText,
+  waitingForOwnerText,
 } from "@/components/approvals/work-zone-proposal-view";
 import { HostChip } from "@/components/browser/host-chip";
 import type { LiveBot } from "@/components/browser/live-store";
 import { SignInCardBody, SignInPill, signInStatusOf } from "@/components/browser/sign-in-card-body";
 import { CARD_ACTIONS, CARD_STATUS } from "@/components/chat/agent-card-styles";
+import {
+  cardLanguageOf,
+  WhatsAppLinkCard,
+  whatsappCardPill,
+} from "@/components/messaging/personal/link-card";
 import { ResearchQuestion } from "@/components/research/research-body";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -119,14 +129,17 @@ import { Label } from "@/components/ui/label";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { RUNTIMES } from "@/components/work-zone/meta";
+import { accountName } from "@/lib/account-name";
 import { isMiniAppCard, openTargetOf } from "@/lib/agent-cards";
 import { errorMessage, isApiError } from "@/lib/api";
 import { useApproval } from "@/lib/approval-queries";
 import { decideCard, followCard, refreshCard, useAgentCard, workCardSource } from "@/lib/card-queries";
+import { clockFormat } from "@/lib/clock";
 import { useMe, useMembers } from "@/lib/queries";
-import { useSkillDraftDiff } from "@/lib/skill-chat-queries";
+import { useSkillDraftDiff, useUndoSkillDraft } from "@/lib/skill-chat-queries";
 import { cn } from "@/lib/utils";
 import { useDevices, useWorkZoneOrgSync } from "@/lib/workzone-queries";
+import { AllowedByMessage, ChatReceipt } from "./chat-receipt";
 import {
   ConnectCard,
   connectKindLabelOf,
@@ -135,6 +148,7 @@ import {
   connectPillOf,
   connectShownState,
   isCompactConnection,
+  isInlineConnection,
 } from "./connect-card";
 import { connectorOfferPillOf } from "./connector-offer-body";
 import { ConnectorOfferCard } from "./connector-offer-card";
@@ -142,6 +156,8 @@ import { ConnectorSetupCard, connectorSetupPillOf } from "./connector-setup-card
 import { HrCard } from "./hr-card";
 import { McpLogo, mcpSource } from "./mcp-logo";
 import { MiniAppCard } from "./mini-app-card";
+import { PersonRequestCard, personRequestPillOf } from "./person-request-body";
+import { PersonTrustReceipt } from "./person-trust-receipt";
 import { MailFields, type MailPreview, MailSource, PrivateMailEditor, privateMail } from "./private-mail";
 import { ProfileCard, type ProfileLocal, profilePillOf, withProfileLocal } from "./profile-card";
 import { ProjectCard, projectPill } from "./project-card";
@@ -151,10 +167,12 @@ import {
   SkillDraftCard,
   skillCardPill,
   skillCardShownState,
+  skillUndoneText,
 } from "./skill-draft-card";
 import { SkillDraftDiffDialog } from "./skill-draft-diff-dialog";
 import { SkillSuggestionCard, skillSuggestionPillOf } from "./skill-suggestion-body";
 import { isActiveTask, TaskCard } from "./task-card";
+import { sendLanguageOf, sendPillOf, WhatsAppSendCard, WhatsAppSendView } from "./whatsapp-send-view";
 import {
   WorkCardNotice,
   WorkSessionCard,
@@ -201,6 +219,11 @@ const KIND: Record<AgentCardKind, { label: string; icon: ComponentType<{ classNa
   connect: { label: "Connection", icon: Plug },
   // Phase 07.45 (D-25): the platform-owned skill suggestion card (body: `SkillSuggestionBody`, 07.45-16).
   skill_suggestion: { label: "Skills", icon: Puzzle },
+  // Phase 34 (D-05): the platform-owned personal WhatsApp card (body: plan 34-18).
+  whatsapp: { label: "WhatsApp", icon: MessageCircle },
+  // ADR-0151: a colleague's message through their agent (body: `PersonRequestCard`).
+  person_request: { label: "Message", icon: MessageCircle },
+  person_trust: { label: "Message", icon: MessageCircle },
 };
 
 /** Status pill colours: text at AA contrast on its tint in light and dark. */
@@ -237,7 +260,7 @@ const STATUS: Record<AgentCardStatus, { label: string; tone: string; dot: string
   },
 };
 
-const decidedFmt = new Intl.DateTimeFormat("en", {
+const decidedFmt = clockFormat("en", {
   month: "short",
   day: "numeric",
   hour: "numeric",
@@ -391,6 +414,13 @@ function DecisionButtons({
 function approvalLinkOf(card: AgentCard): AgentCardApprovalLink | null {
   return card.platformOwned === true && card.approval ? card.approval : null;
 }
+
+/** ADR-0154: a started session that the device's owner has to allow. Its card stays, because it says so. */
+const waitsForOwner = (link: AgentCardApprovalLink) =>
+  link.kind === "work_zone.start" && link.status === "approved";
+const isReceipt = (link: AgentCardApprovalLink) =>
+  link.consent?.scope !== "answer" &&
+  (link.status === "applied" || (link.status === "approved" && !waitsForOwner(link)));
 
 /** Pill labels from the approval's status (UI-SPEC Status and notices); text at AA contrast in light and dark. */
 const APPROVAL_STATUS: Record<
@@ -660,6 +690,7 @@ function LinkedDecisionButtons({
   const hr = card.kind === "hr";
   const project = card.kind === "work_project" || card.kind === "work_project_update";
   const session = link.kind === "work_zone.change";
+  const settings = link.kind === SETTINGS_CHANGE_KIND;
   const ask = (outcome: "approved" | "denied") => {
     setNote("");
     setAsking(outcome);
@@ -720,26 +751,30 @@ function LinkedDecisionButtons({
         >
           <DialogHeader>
             <DialogTitle>
-              {hr || project
+              {hr || project || settings
                 ? `${approving ? approveLabel : denyLabel}?`
                 : approving
                   ? "Approve and apply?"
                   : "Deny this proposal?"}
             </DialogTitle>
             <DialogDescription>
-              {project || session
+              {settings
                 ? approving
-                  ? `“${card.title}” runs once with your permissions.`
-                  : session
-                    ? "The session will stay as it is."
-                    : "Nothing changes if you cancel this proposal."
-                : hr
+                  ? "The settings on this card change now, with your permissions."
+                  : "The settings stay as they are."
+                : project || session
                   ? approving
-                    ? `“${card.title}” is applied once and recorded in the HR log.`
-                    : `Nothing changes. Everyone in this conversation sees that you chose “${denyLabel}”.`
-                  : approving
-                    ? `“${card.title}” is saved to ${scopeText(card)}.${readers ? ` ${readers}` : ""}`
-                    : `Nothing changes in ${scopeText(card)}. Everyone in this conversation sees that you denied it.`}
+                    ? `“${card.title}” runs once with your permissions.`
+                    : session
+                      ? "The session will stay as it is."
+                      : "Nothing changes if you cancel this proposal."
+                  : hr
+                    ? approving
+                      ? `“${card.title}” is applied once and recorded in the HR log.`
+                      : `Nothing changes. Everyone in this conversation sees that you chose “${denyLabel}”.`
+                    : approving
+                      ? `“${card.title}” is saved to ${scopeText(card)}.${readers ? ` ${readers}` : ""}`
+                      : `Nothing changes in ${scopeText(card)}. Everyone in this conversation sees that you denied it.`}
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-2">
@@ -784,7 +819,7 @@ function LinkedDecisionButtons({
               onClick={() => void confirm()}
             >
               {busy ? <Spinner /> : approving ? <Check /> : <X />}
-              {hr || project
+              {hr || project || settings
                 ? approving
                   ? approveLabel
                   : denyLabel
@@ -882,8 +917,8 @@ function linkedKindOf(link: AgentCardApprovalLink | null): LinkedKind | null {
   return null;
 }
 
-const clockFmt = new Intl.DateTimeFormat("en", { hour: "numeric", minute: "2-digit" });
-const fullFmt = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short" });
+const clockFmt = clockFormat("en", { hour: "numeric", minute: "2-digit" });
+const fullFmt = clockFormat("en", { dateStyle: "medium", timeStyle: "short" });
 /** "10:33 AM". */
 const clockOf = (iso: string) => clockFmt.format(new Date(iso));
 
@@ -1205,7 +1240,8 @@ function CardDecision({
   link: AgentCardApprovalLink;
   approve: { label: string; icon: LucideIcon; testId: string; disabledBy?: string | null } | null;
   deny: { label: string; testId: string };
-  copy: Record<"approved" | "denied", DialogCopy>;
+  /** Without `approved`, approving takes one press: the card already says everything the dialog would (ADR-0154). */
+  copy: { approved?: DialogCopy; denied: DialogCopy };
   onDecided: (outcome: "approved" | "denied", decided: AgentCard, scope: ApprovalScope) => void;
 }) {
   const qc = useQueryClient();
@@ -1215,22 +1251,24 @@ function CardDecision({
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [scope, setScope] = useState<ApprovalScope>("once");
-  const c = asking ? copy[asking] : null;
+  const c = asking ? (copy[asking] ?? null) : null;
   const ask = (outcome: "approved" | "denied") => {
+    if (!copy[outcome]) {
+      void confirm(outcome);
+      return;
+    }
     setNote("");
     setScope("once");
     setAsking(outcome);
   };
-  const confirm = async () => {
-    if (!asking) return;
-    const outcome = asking;
+  const confirm = async (outcome: "approved" | "denied") => {
     setBusy(true);
     try {
       const decided = await decideCard(qc, messageId, {
         outcome,
         actionHash: link.actionHash,
         ...scopeRequest(outcome, scope),
-        note: copy[outcome].note ? note.trim() || undefined : undefined,
+        note: copy[outcome]?.note ? note.trim() || undefined : undefined,
       });
       setAsking(null);
       onDecided(outcome, decided, scope);
@@ -1256,12 +1294,13 @@ function CardDecision({
           size="sm"
           className="max-lg:h-11 max-sm:flex-1 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
           data-testid={approve.testId}
+          disabled={busy}
           onFocus={revealAction}
           aria-disabled={approve.disabledBy ? true : undefined}
           aria-describedby={approve.disabledBy ?? undefined}
           onClick={() => (approve.disabledBy ? undefined : ask("approved"))}
         >
-          <ApproveIcon />
+          {busy && !asking ? <Spinner /> : <ApproveIcon />}
           {approve.label}
         </Button>
       ) : null}
@@ -1270,6 +1309,7 @@ function CardDecision({
         variant="outline"
         className="max-lg:h-11 max-sm:flex-1"
         data-testid={deny.testId}
+        disabled={busy}
         onFocus={revealAction}
         onClick={() => ask("denied")}
       >
@@ -1342,7 +1382,7 @@ function CardDecision({
               disabled={busy}
               data-testid="agent-card-confirm-submit"
               onFocus={revealAction}
-              onClick={() => void confirm()}
+              onClick={() => (asking ? void confirm(asking) : undefined)}
             >
               {busy ? <Spinner /> : asking === "approved" ? <ApproveIcon /> : <X />}
               {c?.confirm}
@@ -1416,7 +1456,11 @@ const BROWSER_DONE: Record<NonNullable<AgentCardApprovalLink["browser"]>["action
   press: "pressed",
   scroll: "done",
   open: "opened",
+  publish: "published",
 };
+
+/** ADR-0167: a publication's own fields (`browserActionView`): the exact text in as many parts as it needs. */
+const PUBLISHED_FIELD = /^(?:Text(?: \d+ of \d+)?|Files|For)$/;
 
 function ToolCallCard({
   privateChat,
@@ -1463,17 +1507,19 @@ function ToolCallCard({
   // 07.8 (UI-SPEC Surface 6, R8): a browser action's card is Action, Element, Page and Session, then what it types.
   const browser = link.browser ?? null;
   const browserVerb = browser ? BROWSER_DONE[browser.action] : null;
+  const publishes = browser?.action === "publish";
+  const isValue = (label: string) => (publishes ? PUBLISHED_FIELD.test(label) : label === "Value");
   const actionCount =
     display === "summary" ? card.fields.length : Math.min(link.actionFields ?? 2, card.fields.length);
   const actionFields = browser
     ? display === "summary"
       ? card.fields
-      : card.fields.filter((f) => f.label !== "Value")
+      : card.fields.filter((f) => !isValue(f.label))
     : card.fields.slice(0, actionCount);
   const valueFields = browser
     ? display === "summary"
       ? []
-      : card.fields.filter((f) => f.label === "Value")
+      : card.fields.filter((f) => isValue(f.label))
     : card.fields.slice(actionCount);
   const expires = link.expiresAt ? (
     <time dateTime={link.expiresAt} title={fullFmt.format(new Date(link.expiresAt))}>
@@ -1483,7 +1529,7 @@ function ToolCallCard({
   const useByPassed = !!link.useBy && new Date(link.useBy).getTime() < now;
   const person = summaryRequester(card);
   const account = requester && display === "exact" ? link.account : undefined;
-  const name = account && "name" in account ? account.name : null;
+  const name = account && "name" in account ? accountName(account) : null;
   const gone = account && "removed" in account;
   const accountFact = link.account ? (
     <dl className="grid gap-x-3 gap-y-1 text-sm @[26rem]:grid-cols-[minmax(0,7.5rem)_minmax(0,1fr)]">
@@ -1525,7 +1571,11 @@ function ToolCallCard({
       case "applied":
         return (
           <CardLine testId="agent-card-state-line" icon={CircleCheck}>
-            {link.usedAt ? `Ran once at ${clockOf(link.usedAt)}.` : "Ran once."}
+            {publishes
+              ? `Approved${link.usedAt ? ` at ${clockOf(link.usedAt)}` : ""}. ${bot} could publish only this, for 10 minutes.`
+              : link.usedAt
+                ? `Ran once at ${clockOf(link.usedAt)}.`
+                : "Ran once."}
           </CardLine>
         );
       case "expired":
@@ -1583,15 +1633,19 @@ function ToolCallCard({
             {valueFields.length > 0 ? (
               <div className="grid gap-2 border-t pt-3">
                 <SectionLabel>
-                  {privateChat
-                    ? browser
-                      ? "Text to enter"
-                      : "What will be sent"
-                    : browser
-                      ? `What ${bot} will type`
-                      : `What ${bot} will send`}
+                  {publishes
+                    ? privateChat
+                      ? "What will be published"
+                      : `What ${bot} will publish`
+                    : privateChat
+                      ? browser
+                        ? "Text to enter"
+                        : "What will be sent"
+                      : browser
+                        ? `What ${bot} will type`
+                        : `What ${bot} will send`}
                 </SectionLabel>
-                <ToolFieldList fields={valueFields} section="value" />
+                <ToolFieldList fields={valueFields} section="value" clamp={!publishes} />
               </div>
             ) : null}
           </>
@@ -1822,7 +1876,7 @@ function WorkZoneProposalCard({
   bot: string;
 }) {
   const me = useMe({ enabled: false }).data?.user.id ?? null;
-  const now = useNow(link.expiresAt);
+  const now = useNow(link.status === "approved" ? link.useBy : link.expiresAt);
   const after = useFocusAfterDecision(!!card.decision);
   const reasonId = useId();
   const devices = useDevices().data;
@@ -1832,6 +1886,9 @@ function WorkZoneProposalCard({
   const mayDecide = (card.viewerCan ?? []).includes("decide");
   const requester = me !== null && link.requestedForUserId === me;
   const pending = link.status === "pending" && !card.decision;
+
+  // ADR-0154: Start was pressed and the owner of the device has to allow it.
+  const waiting = link.status === "approved" && !!link.waitingFor;
 
   const project = fieldOf(card, "Project") ?? "";
   const deviceField = fieldOf(card, "Device");
@@ -1884,7 +1941,9 @@ function WorkZoneProposalCard({
   const onDecided = (outcome: "approved" | "denied", decided: AgentCard) => {
     const status = decided.approval?.status;
     if (outcome === "denied") toast("Proposal dismissed");
-    else if (status === "applied" || status === "approved") toast.success(`Session started on ${deviceName}`);
+    else if (status === "applied") toast.success(`Session started on ${deviceName}`);
+    else if (status === "approved")
+      toast(waitingForOwnerText(decided.approval?.waitingFor ?? "the owner", deviceName));
     else toast.error(failedStartText(decided.approval?.resultCode, proposal));
     after.arm();
   };
@@ -1939,18 +1998,30 @@ function WorkZoneProposalCard({
               data-testid="agent-card-wz-prompt"
               className="min-w-0 rounded-lg bg-muted/50 px-3 py-2 text-sm dark:bg-white/[0.03]"
             >
-              <UntrustedText text={prompt} clampLines={4} />
+              {/* Open while someone has to read it to decide (ADR-0154); a decided card folds a long prompt. */}
+              <UntrustedText text={prompt} {...(pending ? {} : { clampLines: 4 })} />
             </div>
           </div>
         ) : null}
         {link.status === "pending" || link.status === "approved" ? (
           <p data-testid="agent-card-wz-mode-line" className="text-muted-foreground text-xs leading-4">
+            {requester ? "It runs as you. " : ""}
             {PROPOSAL_MODE.hint} Bots never choose Full access.
           </p>
         ) : null}
         {showButtons && block ? (
           <CardLine testId="agent-card-wz-blocked" id={reasonId} icon={Info}>
             {startBlockedText(block, proposal, deviceState)}
+          </CardLine>
+        ) : null}
+        {waiting ? (
+          <CardLine testId="agent-card-wz-waiting" icon={Hourglass}>
+            {waitingForOwnerText(link.waitingFor ?? "the owner", deviceName)}{" "}
+            {link.useBy ? (
+              <time dateTime={link.useBy} title={fullFmt.format(new Date(link.useBy))}>
+                {cardExpiresIn(link.useBy, now)}
+              </time>
+            ) : null}
           </CardLine>
         ) : null}
         {link.status === "expired" ? (
@@ -1991,17 +2062,6 @@ function WorkZoneProposalCard({
                 }}
                 deny={{ label: "Dismiss", testId: "agent-card-dismiss" }}
                 copy={{
-                  approved: {
-                    title: "Start this session?",
-                    body: proposalStartText({
-                      runtime: runtimeLabel || "The runtime",
-                      bot,
-                      project,
-                      device: deviceName,
-                    }),
-                    confirm: "Start session",
-                    note: false,
-                  },
                   denied: {
                     title: "Dismiss this proposal?",
                     body: `No session starts. ${bot} is told you dismissed it.`,
@@ -2025,7 +2085,7 @@ function WorkZoneProposalCard({
             <DecidedBlock
               decision={card.decision}
               display={link.display}
-              verbs={{ approved: "Started", denied: "Dismissed" }}
+              verbs={{ approved: waiting ? "Requested" : "Started", denied: "Dismissed" }}
               focusRef={after.ref}
             />
           ) : null}
@@ -2034,8 +2094,18 @@ function WorkZoneProposalCard({
               data-testid="agent-card-wz-followup"
               className="min-w-0 text-muted-foreground text-xs leading-4"
             >
-              Ask {bot} again when it's fixed.
+              {askAgainText(bot, link.resultCode)}
             </p>
+          ) : null}
+          {fixedInDeviceSettings(block ?? link.resultCode, !!live && live.ownerUserId === me) && requester ? (
+            <Link
+              href="/settings/devices"
+              data-testid="agent-card-wz-devices"
+              className={cn(buttonVariants({ size: "sm", variant: "outline" }), "max-lg:h-11 max-sm:w-full")}
+            >
+              Open devices
+              <ArrowRight />
+            </Link>
           ) : null}
           {resultRoute ? (
             <Link
@@ -2415,17 +2485,19 @@ function OrdinaryAgentCard({
   // 07.45-16 (D-25): the skill suggestion card with its per-viewer view renders as `SkillSuggestionCard`; without the
   // view the generic frame shows the stored summary.
   const skillSuggestion = plain && card.kind === "skill_suggestion" ? (card.skillSuggestion ?? null) : null;
+  // ADR-0151: a colleague's request with its recipient's view; without the view the generic frame shows the summary.
+  const personRequest = plain && card.kind === "person_request" ? (card.personRequest ?? null) : null;
   const connectOpen =
     connect?.viewerIsAsker === true && (connect.state === "idle" || connect.state === "failed");
   const connectNow = useNow(connectOpen ? connect.expiresAt : null);
   const compactConnection = !!connect && !card.notices?.length && isCompactConnection(connect);
-  const quietConnectionStatus =
-    compactConnection ||
-    (connect?.viewerIsAsker === true &&
-      connect.widget === "sign_in" &&
-      connectShownState(connect, connectNow) === "idle");
-  // An idle sign-in already names the service and the action. Put its shield beside the button.
-  const inlineSignIn = !compactConnection && quietConnectionStatus && !card.notices?.length;
+  // An open question already says what it waits for: its shield sits beside it, without the status row.
+  const inlineConnection =
+    !!connect &&
+    !compactConnection &&
+    !card.notices?.length &&
+    isInlineConnection(connect, connectShownState(connect, connectNow));
+  const quietConnectionStatus = compactConnection || inlineConnection;
 
   const genericConnection = !!connect && connect.widget !== "waiting_admin" && connect.widget !== "turn_on";
   const viewerId = useMe({ enabled: false }).data?.user.id ?? null;
@@ -2456,7 +2528,7 @@ function OrdinaryAgentCard({
           profileNow,
         )
       : skillDraft
-        ? skillCardPill(skillCardShownState(skillDraft, skillNow), skillAsker)
+        ? skillCardPill(skillCardShownState(skillDraft, skillNow), skillAsker, skillDraft.undone)
         : connectorOffer
           ? connectorOfferPillOf(connectorOffer)
           : connectorSetup
@@ -2465,7 +2537,9 @@ function OrdinaryAgentCard({
               ? connectPillOf(connect, connectNow)
               : skillSuggestion
                 ? skillSuggestionPillOf(skillSuggestion)
-                : null);
+                : personRequest
+                  ? personRequestPillOf(personRequest)
+                  : null);
   // One body of the 07.26 kinds: it shows its own lines, so the frame's notices, fields and approval parts stay out.
   const own = !!ownPill;
   const projectedPill = questionPill ?? ownPill ?? (research ? researchPill(research.phase) : null);
@@ -2488,10 +2562,95 @@ function OrdinaryAgentCard({
         platformOwned={!!listed.platformOwned}
       />
     );
+  // Phase 34 (D-05, UI-SPEC § 1): the platform `whatsapp` card (no approval link) renders the link card in its own
+  // frame: its pill follows the live state the body derives, and the stored header is never shown as a field.
+  const whatsappLink = platform && card.kind === "whatsapp" && !link;
+  const whatsappSend = platform && link?.kind === "whatsapp.send";
+  if (whatsappLink || whatsappSend) {
+    const waLanguage = whatsappSend ? sendLanguageOf(card.title) : cardLanguageOf(card.title);
+    const waHeader = (pill: { status: AgentCardStatus; label: string | undefined }) => (
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 gap-y-1.5">
+        <span className="flex min-w-0 flex-wrap items-center gap-1.5 gap-y-1 font-medium text-muted-foreground text-xs">
+          <KindIcon className="size-3.5 shrink-0" aria-hidden />
+          <span className="shrink-0 truncate" data-testid="agent-card-kind">
+            {kind.label}
+          </span>
+          <WorkspaceBadge id={`${summaryId}-workspace`} compact={!!privateConversationId} />
+        </span>
+        <StatusPill key={`${pill.status}:${pill.label ?? ""}`} status={pill.status} label={pill.label} />
+      </div>
+    );
+    return (
+      <article
+        data-testid="agent-card"
+        data-kind={card.kind}
+        data-version={card.version}
+        aria-labelledby={`${summaryId}-title`}
+        aria-describedby={summaryId}
+        className={
+          privateConversationId
+            ? "@container mt-1 w-full max-w-[36rem] overflow-hidden rounded-2xl border border-foreground/10 bg-card text-card-foreground shadow-(--shadow-raised)"
+            : "@container mt-1 w-full max-w-[34rem] overflow-hidden rounded-xl border bg-card text-card-foreground shadow-xs"
+        }
+      >
+        <p id={summaryId} className="sr-only">
+          {summary}
+        </p>
+        <h3 id={`${summaryId}-title`} className="sr-only">
+          {card.title}
+        </h3>
+        {whatsappSend && link && card.whatsappSend ? (
+          // Phase 34 (D-03, UI-SPEC § 6): one press on the shown hash sends; the owner alone gets the view.
+          <WhatsAppSendView
+            view={card.whatsappSend}
+            language={waLanguage}
+            actionHash={link.actionHash}
+            canDecide={link.status === "pending" && can.includes("decide")}
+            decide={(d) => decideCard(qc, messageId, d)}
+            refresh={() => void refreshCard(qc, messageId)}
+            sentAt={card.updatedAt}
+            header={(state) => waHeader(sendPillOf(state, waLanguage))}
+          />
+        ) : whatsappSend && link ? (
+          // 34-16/34-20: the card stores no name or text; the owner's view comes from `GET /me/whatsapp/sends/:id`.
+          <WhatsAppSendCard
+            approvalId={link.id}
+            language={waLanguage}
+            sentAt={card.updatedAt}
+            header={(state) => waHeader(sendPillOf(state, waLanguage))}
+            onChange={() => void refreshCard(qc, messageId)}
+            fallback={
+              <div className="grid gap-2.5 px-3.5 pt-3 pb-3.5">
+                {waHeader({ status: card.status, label: card.statusLabel })}
+                <p aria-hidden className="break-words font-semibold text-[15px] leading-snug">
+                  {card.title}
+                </p>
+              </div>
+            }
+          />
+        ) : whatsappLink && card.whatsapp ? (
+          <WhatsAppLinkCard
+            messageId={messageId}
+            view={card.whatsapp}
+            language={waLanguage}
+            agentId={author?.id ?? null}
+            header={(state) => waHeader(whatsappCardPill(state, waLanguage))}
+          />
+        ) : (
+          <div className="grid gap-2.5 px-3.5 pt-3 pb-3.5">
+            {waHeader({ status: card.status, label: card.statusLabel })}
+            <p aria-hidden className="break-words font-semibold text-[15px] leading-snug">
+              {card.title}
+            </p>
+          </div>
+        )}
+      </article>
+    );
+  }
   const notices = platform && !linkedKind && !signIn && !question && !own ? (card.notices ?? []) : [];
   const agent = author ? { id: author.id, name: author.name } : null;
 
-  return (
+  const article = (
     <article
       data-testid="agent-card"
       data-kind={card.kind}
@@ -2503,8 +2662,8 @@ function OrdinaryAgentCard({
       className={
         compactConnection
           ? "@container mt-1 flex w-full max-w-[34rem] items-start gap-2 py-1"
-          : inlineSignIn
-            ? "@container mt-1 flex w-full max-w-[34rem] items-start gap-2 rounded-xl border bg-card p-3.5 text-card-foreground"
+          : inlineConnection
+            ? "@container mt-1 flex w-full max-w-[34rem] items-start gap-2 rounded-xl border bg-card p-3 text-card-foreground"
             : privateConversationId
               ? "@container mt-1 w-full max-w-[36rem] overflow-hidden rounded-2xl border border-foreground/10 bg-card text-card-foreground shadow-(--shadow-raised)"
               : "@container mt-1 w-full max-w-[34rem] overflow-hidden rounded-xl border bg-card text-card-foreground shadow-xs"
@@ -2517,8 +2676,10 @@ function OrdinaryAgentCard({
         className={
           compactConnection
             ? "mt-0.5 shrink-0"
-            : inlineSignIn
-              ? "mt-2.5 shrink-0"
+            : inlineConnection
+              ? connect.widget === "sign_in"
+                ? "mt-2.5 shrink-0"
+                : "shrink-0"
               : signIn
                 ? "grid gap-2.5 px-3.5 pt-3"
                 : linkedKind || live || task || hr || question || own
@@ -2658,6 +2819,11 @@ function OrdinaryAgentCard({
           <ChangePreview text={summary} />
         ) : null}
         {linkedKind || own ? null : link?.warnings.map((w) => <WarningLine key={w} text={w} />)}
+        {link?.consent && (link.consent.scope === "answer" || waitsForOwner(link)) ? (
+          <p className="text-[13px] text-muted-foreground leading-5">
+            <AllowedByMessage href={reportLinkFor?.(link.consent.messageId)} />
+          </p>
+        ) : null}
       </div>
       {signIn ? (
         <SignInCardBody
@@ -2742,10 +2908,12 @@ function OrdinaryAgentCard({
           card={card}
           view={connect}
           now={connectNow}
-          compact={compactConnection || inlineSignIn}
+          compact={compactConnection || inlineConnection}
         />
       ) : skillSuggestion ? (
         <SkillSuggestionCard messageId={messageId} view={skillSuggestion} />
+      ) : personRequest ? (
+        <PersonRequestCard messageId={messageId} view={personRequest} />
       ) : hasActions || card.decision ? (
         <div data-testid="agent-card-actions" className={CARD_ACTIONS}>
           {openTarget ? (
@@ -2806,9 +2974,83 @@ function OrdinaryAgentCard({
       ) : null}
     </article>
   );
+  if (plain && card.kind === "person_trust")
+    return <PersonTrustReceipt messageId={messageId} title={card.title} view={card.personTrust ?? null} />;
+  // ADR-0150: a message of the person allowed it, so there was never a question to show.
+  const consent = link?.consent;
+  const result = AgentCardRoute.safeParse(link?.resultRoute).data;
+  if (link && consent && isReceipt(link) && skillDraft)
+    return (
+      <SkillReceipt
+        messageId={messageId}
+        title={card.title}
+        view={skillDraft}
+        messageHref={reportLinkFor?.(consent.messageId)}
+      >
+        {article}
+      </SkillReceipt>
+    );
+  // ADR-0166: the account is always said, only to the person whose account it is.
+  const owned = viewerId !== null && link?.requestedForUserId === viewerId && link.display === "exact";
+  const used = owned && link.account && "name" in link.account ? accountName(link.account) : null;
+  return link && consent && isReceipt(link) ? (
+    <ChatReceipt
+      title={mail?.action ?? automation?.title ?? card.title}
+      note={
+        used ? (
+          <p data-testid="chat-receipt-account" className="wrap-anywhere">
+            With your account {used}
+          </p>
+        ) : null
+      }
+      running={link.status === "approved"}
+      messageHref={reportLinkFor?.(consent.messageId)}
+      openHref={result}
+    >
+      {article}
+    </ChatReceipt>
+  ) : (
+    article
+  );
 }
 
 // ---------------------------------------------------------------- 07.27-34: the skill_draft card, wired
+
+/** ADR-0160: a skill the person changed by saying so. The line says what changed and takes it back. */
+function SkillReceipt({
+  messageId,
+  title,
+  view,
+  messageHref,
+  children,
+}: {
+  messageId: string;
+  title: string;
+  view: NonNullable<AgentCard["skillDraft"]>;
+  messageHref?: string | undefined;
+  children: ReactNode;
+}) {
+  const undo = useUndoSkillDraft(messageId, view);
+  const note = view.undone ? skillUndoneText(view) : view.changelog && revealInvisible(view.changelog);
+  return (
+    <ChatReceipt
+      title={title}
+      note={
+        note ? (
+          <p data-testid="skill-receipt-note" className="wrap-anywhere line-clamp-3">
+            {note}
+          </p>
+        ) : null
+      }
+      running={false}
+      messageHref={messageHref}
+      openHref={view.skillId && !(view.undone && view.mode === "new") ? `/skills/${view.skillId}` : undefined}
+      undo={view.mayUndo ? { busy: undo.isPending, run: () => undo.mutate() } : undefined}
+    >
+      {children}
+    </ChatReceipt>
+  );
+}
 
 const SKILL_SAVE_FAILED = "Couldn't save the skill. Try again.";
 const SKILL_DISCARD_FAILED = "Couldn't discard the draft. Try again.";
@@ -2868,6 +3110,7 @@ function SkillDraftCardHost({
   const [busy, setBusy] = useState<"save" | "discard" | null>(null);
   const [already, setAlready] = useState(false);
   const [diffOpen, setDiffOpen] = useState(false);
+  const undo = useUndoSkillDraft(messageId, view);
   const diff = useSkillDraftDiff(view, diffOpen);
   const now = useMinuteClock(view.state === "pending" || view.state === "blocked" || view.state === "stale");
   const shown = skillCardShownState(view, now);
@@ -2962,6 +3205,8 @@ function SkillDraftCardHost({
         onSave={() => void decide("approved")}
         onEdit={onEdit}
         onDiscard={() => void decide("denied")}
+        onUndo={() => undo.mutate()}
+        undoing={undo.isPending}
         onShowChanges={() => setDiffOpen(true)}
       />
       {view.mode === "update" && view.current ? (

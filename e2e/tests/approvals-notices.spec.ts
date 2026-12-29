@@ -1,10 +1,5 @@
-import {
-  type APIRequestContext,
-  type BrowserContext,
-  expect,
-  type Locator,
-  type Page,
-} from "@playwright/test";
+import { type BrowserContext, expect, type Locator, type Page } from "@playwright/test";
+import { waitForTransitions } from "../support/a11y";
 import { apiAs, BASE_URL, ensureMember, openAs, SAM, userIdOf } from "../support/actors";
 import {
   answeredChat,
@@ -73,24 +68,6 @@ import { ADMIN } from "./env";
  * 44 px targets below 1024, light and dark) and the 3-second states with `captureHeld` (clock paused): the 16 `0724-*`
  * review names of UI-SPEC § Screenshots (Approvals and questions rows) at 390 and 1440.
  */
-
-/**
- * 07.26 (D-01, D-44): a new personal agent starts its onboarding interview by itself. This spec is not about the
- * interview, so the owner skips it right after creating the agent (`POST /agents/:id/onboarding { action: "skip" }`):
- * the start job then finds no running interview and starts no turn of its own in the agent's first chat.
- */
-async function skipInterview(api: APIRequestContext, agentId: string): Promise<void> {
-  const res = await api.post(`/api/v1/agents/${agentId}/onboarding`, { data: { action: "skip" } });
-  expect(res.ok(), `skip the interview: ${res.status()}`).toBe(true);
-  expect(((await res.json()) as { status: string | null }).status).toBe("skipped");
-}
-
-/** `samWithFreshAgent` with the new agent's interview skipped (above). */
-async function samWithQuietAgent(): Promise<Awaited<ReturnType<typeof samWithFreshAgent>>> {
-  const fresh = await samWithFreshAgent();
-  await skipInterview(fresh.sam, fresh.agent.id);
-  return fresh;
-}
 
 const DEVICE = "Studio Mac";
 const PROJECT = "invoices-api";
@@ -171,7 +148,7 @@ test("tracer: Sam approves a pending memory proposal from Approvals and the card
   test.setTimeout(150_000);
   test.skip(!cellToken(), "OCW_CELL_TOKEN is not configured");
 
-  const { sam, agent } = await samWithQuietAgent();
+  const { sam, agent } = await samWithFreshAgent();
   await clearPendingApprovals(sam);
   await clearOpenQuestions(sam);
   const cell = await startCell();
@@ -233,7 +210,7 @@ test.describe("Approvals", () => {
   }, info) => {
     test.setTimeout(240_000);
     const w = width(info.project.name);
-    const { sam, agent } = await samWithQuietAgent();
+    const { sam, agent } = await samWithFreshAgent();
     const admin = await apiAs(ADMIN);
     await clearPendingApprovals(sam);
     await clearOpenQuestions(sam);
@@ -284,7 +261,7 @@ test.describe("Approvals", () => {
     browser,
   }, info) => {
     test.setTimeout(300_000);
-    const { sam, agent } = await samWithQuietAgent();
+    const { sam, agent } = await samWithFreshAgent();
     await clearPendingApprovals(sam);
     await clearOpenQuestions(sam);
     const cell = await startCell();
@@ -347,7 +324,7 @@ test.describe("Approvals", () => {
     browser,
   }, info) => {
     test.setTimeout(240_000);
-    const { sam, agent } = await samWithQuietAgent();
+    const { sam, agent } = await samWithFreshAgent();
     const admin = await apiAs(ADMIN);
     await clearPendingApprovals(sam);
     await clearOpenQuestions(sam);
@@ -401,7 +378,7 @@ test.describe("Approvals", () => {
     browser,
   }, info) => {
     test.setTimeout(240_000);
-    const { sam, agent } = await samWithQuietAgent();
+    const { sam, agent } = await samWithFreshAgent();
     await clearPendingApprovals(sam);
     await clearOpenQuestions(sam);
     const cell = await startCell();
@@ -429,6 +406,12 @@ test.describe("Approvals", () => {
       const nav = await agentNav(page);
       await expect(nav.getByTestId("nav-agent-needs-you")).toBeVisible();
       await expect(nav).toHaveAccessibleName(/1 waiting for you/);
+      if (!mobile) {
+        // The open chat's proposal card fades in; axe reads its pill mid-fade unless the fade has finished.
+        const pill = page.getByTestId("agent-card-status").first();
+        await expect(pill).toBeVisible({ timeout: 15_000 });
+        await waitForTransitions(pill);
+      }
       await reviewScreen(page, "0724-nav-needs-you", mobile ? { touch: "[data-mobile-nav]" } : {});
       await closeDrawer(page);
 
@@ -456,7 +439,7 @@ test.describe("Approvals", () => {
     browser,
   }, info) => {
     test.setTimeout(300_000);
-    const { sam, agent } = await samWithQuietAgent();
+    const { sam, agent } = await samWithFreshAgent();
     await clearPendingApprovals(sam);
     await clearOpenQuestions(sam);
     await clearNotices(sam);
@@ -516,7 +499,7 @@ test.describe("Approvals", () => {
     browser,
   }, info) => {
     test.setTimeout(420_000);
-    const { sam, samId, agent } = await samWithQuietAgent();
+    const { sam, samId, agent } = await samWithFreshAgent();
     const admin = await apiAs(ADMIN);
     await clearPendingApprovals(sam);
     await clearOpenQuestions(sam);
@@ -644,7 +627,7 @@ test.describe("Approvals", () => {
     browser,
   }, info) => {
     test.setTimeout(180_000);
-    const { sam } = await samWithQuietAgent();
+    const { sam } = await samWithFreshAgent();
     await clearPendingApprovals(sam);
     await clearOpenQuestions(sam);
     const { context, page } = await openAs(browser, SAM, info.project.name);
@@ -772,7 +755,7 @@ test.describe("Questions", () => {
     browser,
   }, info) => {
     test.setTimeout(240_000);
-    const { sam, agent } = await samWithQuietAgent();
+    const { sam, agent } = await samWithFreshAgent();
     await clearPendingApprovals(sam);
     await clearOpenQuestions(sam);
     const cell = await startCell();
@@ -890,7 +873,7 @@ test.describe("Questions", () => {
     browser,
   }, info) => {
     test.setTimeout(240_000);
-    const { sam, agent } = await samWithQuietAgent();
+    const { sam, agent } = await samWithFreshAgent();
     await clearPendingApprovals(sam);
     await clearOpenQuestions(sam);
     const cell = await startCell();
@@ -961,7 +944,7 @@ test.describe("Questions", () => {
     browser,
   }, info) => {
     test.setTimeout(240_000);
-    const { sam, agent } = await samWithQuietAgent();
+    const { sam, agent } = await samWithFreshAgent();
     await clearPendingApprovals(sam);
     await clearOpenQuestions(sam);
     const cell = await startCell();
@@ -1003,7 +986,7 @@ test.describe("Questions", () => {
     browser,
   }, info) => {
     test.setTimeout(240_000);
-    const { sam, agent } = await samWithQuietAgent();
+    const { sam, agent } = await samWithFreshAgent();
     await clearPendingApprovals(sam);
     await clearOpenQuestions(sam);
     const cell = await startCell();

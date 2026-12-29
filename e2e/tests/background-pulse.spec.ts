@@ -47,10 +47,6 @@ test("Pulse previews, checks free work and reserves the one shared allowance bef
   try {
     const a = await freshNamedAgent(sam, samId, "Mara", "rose");
     const b = await addAgent(sam, "Vera", "sky");
-    for (const { id } of [a, b])
-      expect((await sam.post(`/api/v1/agents/${id}/onboarding`, { data: { action: "skip" } })).ok()).toBe(
-        true,
-      );
     const first = pulse(sam, a.id),
       other = pulse(sam, b.id);
     const chatIds = async () => (await chatsOf(sam, a.id)).map((c) => c.id);

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { INSTALLED_WORKSPACE_ORIGIN as origin } from "@ocw/contracts";
+import { INSTALLED_WORKSPACE_ORIGIN as origin, PRODUCT_NAME } from "@ocw/contracts";
 import { BrowserWindow, dialog, protocol, type Session, session } from "electron";
 import { z } from "zod";
 import { WorkspaceChannels as WORKSPACE_IPC } from "../shared/channels";
@@ -345,7 +345,7 @@ export async function openWorkspaceLogin(server: string, mode: "installed" | "of
     server,
     api: deriveApiUrl(server),
     role: mode === "offline" ? "offline" : "login",
-    options: { title: "OCW", width: 1100, height: 760 },
+    options: { title: PRODUCT_NAME, width: 1100, height: 760 },
     live: () => active === binding.win,
   });
   active = binding.win;

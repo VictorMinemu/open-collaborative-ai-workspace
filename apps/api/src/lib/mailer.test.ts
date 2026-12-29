@@ -20,7 +20,7 @@ describe("mailer (AUTH-04)", () => {
   it("is absent without OCW_SMTP_URL", () => {
     const e = env({});
     expect(e.OCW_SMTP_URL).toBeUndefined();
-    expect(e.OCW_MAIL_FROM).toBe("Open Collaborative AI Workspace <no-reply@localhost>");
+    expect(e.OCW_MAIL_FROM).toBe("Tandem <no-reply@localhost>");
     expect(createMailer(e)).toBeNull();
     // compose passes unset variables as empty strings
     expect(env({ OCW_SMTP_URL: "", OCW_MAIL_FROM: "" }).OCW_MAIL_FROM).toBe(e.OCW_MAIL_FROM);

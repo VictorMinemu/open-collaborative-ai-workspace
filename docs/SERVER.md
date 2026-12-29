@@ -26,7 +26,7 @@ run as root, and no `ocw-runtime service` command runs as root.
 ## Prepare a Linux host
 
 The server installer prepares the host by default on Ubuntu and Debian. For an existing or separate
-runtime host, download the release's server installer from [OCW releases](https://github.com/VictorMinemu/open-collaborative-ai-workspace/releases/latest).
+runtime host, download the release's server installer from [Tandem releases](https://github.com/VictorMinemu/open-collaborative-ai-workspace/releases/latest).
 From a trusted administrator-owned directory, run the following with your existing runtime account name.
 
 ```bash
@@ -353,7 +353,7 @@ organization sets the level in Settings › Work Zone policy › Runtime updates
 [INSTALL.md](INSTALL.md#keep-claude-code-and-codex-up-to-date-on-devices).
 
 The runtime itself updates from the browser (Phase 07.17.1, [ADR-0040](adr/0040-runtime-self-update.md)). In
-**Settings › Devices** › the server's card › **Runtime updates**, the **OCW runtime** row shows the installed version
+**Settings › Devices** › the server's card › **Runtime updates**, the **Tandem runtime** row shows the installed version
 and build (`0.3.1 · 1a2b3c4d5e6f`) and the one your workspace serves. When they differ, press **Update**. The device
 owner and admins can do it. The organization's level applies here too:
 
@@ -369,8 +369,8 @@ What an update does:
 2. It installs the new version beside the running one, under `~/.ocw/runtime/versions/`, with the same fixed `npm ci`
    as the install command.
 3. It waits until no session has a turn running on the server. Running turns are never cut. New prompts wait and say
-   "Restarting the OCW runtime on this device… your turn starts when it is back". If turns are still running after 30
-   minutes, it gives up without changing anything: the waiting prompts run ("The OCW runtime update did not run; your
+   "Restarting the Tandem runtime on this device… your turn starts when it is back". If turns are still running after 30
+   minutes, it gives up without changing anything: the waiting prompts run ("The Tandem runtime update did not run; your
    turn continues") and the run reads as failed. Press **Update** again when they finish.
 4. It switches `~/.ocw/runtime/current` and exits, so systemd or launchd restarts it on the new version. Prompts that
    were waiting run after the restart.

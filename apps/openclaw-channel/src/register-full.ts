@@ -10,6 +10,7 @@ import { registerBoardTool } from "./board-tool.js";
 import { registerBrowserTools } from "./browser-tools.js";
 import { registerCardTool } from "./card-tool.js";
 import { registerChatOpenTool } from "./chat-open-tool.js";
+import { withChatPermission } from "./chat-permission.js";
 import { registerConnectTools } from "./connect-tools.js";
 import { registerConnectorFindTool } from "./connector-find-tool.js";
 import { registerConnectorTools } from "./connector-tools.js";
@@ -35,8 +36,11 @@ import { registerSkillDraftTool } from "./skill-draft-tool.js";
 import { registerSkillFindTool } from "./skill-find-tool.js";
 import { registerSkillTool } from "./skill-tool.js";
 import { registerTaskTools } from "./task-tools.js";
+import { registerTeammateTool } from "./teammate-tool.js";
 import { sharedToolGuardClient, type ToolGuard, toolGuard } from "./tool-guard.js";
+import { registerWatchReportTool } from "./watch-report-tool.js";
 import { registerWebTools } from "./web-tools.js";
+import { registerWhatsAppTools } from "./whatsapp-tools.js";
 import { registerWorkSessionTools } from "./work-session-tools.js";
 import { registerWorkZoneTools } from "./work-zone-tools.js";
 import { registerWorkspaceTools } from "./workspace-tools.js";
@@ -52,7 +56,7 @@ import { registerWorkspaceTools } from "./workspace-tools.js";
  * `ocw_automation_propose` (automation-tool.ts) and `ocw_record_update` (record-tool.ts), the 07.7 consult tool
  * `ocw_consult_agent` (consult-tool.ts), the 07.17 fan-out tool `ocw_conversation_open` (conversation-open-tool.ts),
  * the 07.23 personal bot's chat-open tool `ocw_chat_open` (chat-open-tool.ts), the 07.24 question tool `ocw_ask`
- * (ask-tool.ts), personal bot's notice tool `ocw_notice` (notice-tool.ts) and reminder tools
+ * (ask-tool.ts), personal bot's notice tool `ocw_notice` (notice-tool.ts), a watch's `ocw_watch_report` (watch-report-tool.ts) and reminder tools
  * `ocw_reminder_create|list|cancel` (reminder-tools.ts), the 07.25 file tool `ocw_file_send` (file-send-tool.ts),
  * the 07.26 bootstrap tools `ocw_profile_propose` (profile-tool.ts), `ocw_skill_read` (skill-tool.ts) and
  * `ocw_connector_find` (connector-find-tool.ts), the 07.27 skill draft tool `ocw_skill_draft` (skill-draft-tool.ts),
@@ -65,11 +69,13 @@ import { registerWorkspaceTools } from "./workspace-tools.js";
  * index.ts so it is testable without the OpenClaw runtime.
  */
 export function registerFull(
-  api: OpenClawPluginApi,
+  host: OpenClawPluginApi,
   guard: ToolGuard = toolGuard,
   client: () => AgentChannelClient | null = sharedToolGuardClient,
   autostart: AutostartGuardDeps = {},
 ): void {
+  // ADR-0150: tools that may post a card also say which message of the person already allowed the action.
+  const api = withChatPermission(host, guard);
   registerMemoryTool(api, { guard, client });
   registerMemoryFileTools(api, { guard, client });
   registerCardTool(api, { guard, client });
@@ -94,6 +100,8 @@ export function registerFull(
   registerAskTool(api, { guard, client });
   registerReactTool(api, { guard, client });
   registerNoticeTool(api, { guard, client });
+  // ADR-0157: a watch's run says what it found; the API decides what is told.
+  registerWatchReportTool(api, { guard, client });
   // 07.25 (D-06, D-46): any bot attaches a text file it wrote to its reply. The API decides.
   registerFileSendTool(api, { guard, client });
   // 07.26 (D-06, D-22, D-25, D-36): personal agents propose their owner's profile card; any bot reads OCW's listed skills
@@ -101,6 +109,9 @@ export function registerFull(
   registerProfileTool(api, { guard, client });
   registerSkillTool(api, { guard, client });
   registerContextReadTool(api, { guard, client });
+  // Phase 34 (D-03): a personal agent reads its owner's allowed WhatsApp chats and drafts what the owner decides.
+  // Thin callers: offered only on turns whose tool list carries them; the API decides each call.
+  registerWhatsAppTools(api, { guard, client });
   registerConnectorFindTool(api, { guard, client });
   // 07.27 (D-11): any bot drafts a skill for the turn's asker as a card they save. Thin caller: the API decides.
   registerSkillDraftTool(api, { guard, client });
@@ -116,6 +127,7 @@ export function registerFull(
   // 07.24 (D-19): personal bots set, list and cancel their owner's reminders and scheduled tasks. The API decides.
   registerReminderTools(api, { guard, client });
   registerWorkspaceTools(api, { guard, client });
+  registerTeammateTool(api, { guard, client }); // ADR-0151
   registerTaskTools(api, { guard, client });
   registerBackgroundTools(api, { guard, client });
   registerHrTools(api, { guard, client });

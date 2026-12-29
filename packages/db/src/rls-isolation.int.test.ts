@@ -428,6 +428,20 @@ async function seedOrg(c: pg.Client, org: string) {
     org,
     user,
   ]);
+  // ADR-0159: the member's own sidebar (an open section, a group and the chat in it), owner-only.
+  const sidebarGroup = randomUUID();
+  await q(
+    "insert into app.sidebar_sections (organization_id, user_id, key, open) values ($1, $2, 'wz:personal', true)",
+    [org, user],
+  );
+  await q(
+    "insert into app.sidebar_groups (id, organization_id, user_id, area, name, position) values ($1, $2, $3, 'chats', 'Clients', 0)",
+    [sidebarGroup, org, user],
+  );
+  await q(
+    "insert into app.sidebar_group_items (organization_id, user_id, conversation_id, group_id) values ($1, $2, $3, $4)",
+    [org, user, conv, sidebarGroup],
+  );
   await q(
     "insert into app.ai_generations (id, organization_id, conversation_id, assistant_message_id, requester_user_id, backend, provider, model_id, status, instance_id, finished_at) values ($1, $2, $3, $4, $5, 'org_key', 'anthropic', 'claude-sonnet-5-5', 'completed', 'api-1', now())",
     [completedGen, org, conv, assistant, user],
@@ -1029,6 +1043,44 @@ async function seedOrg(c: pg.Client, org: string) {
     "insert into app.messaging_outbox(organization_id,link_id,thread_id,generation_id,message_id,assignment,policy_revision,epoch,digest) values($1,$2,$3,$4,$5,1,1,1,'opaque')",
     [org, linkId, threadId, generationId, externalInput],
   );
+  // Phase 34 (D-01, D-02): the member's own linked WhatsApp with one allowed chat (an HMAC handle, no chat id), one
+  // message, a follow-up cursor of the scheduled automation and a pending draft: owner-only rows. The organization
+  // switch is tenant-only.
+  await q("insert into app.messaging_org_settings(organization_id, personal_whatsapp) values ($1, true)", [
+    org,
+  ]);
+  const personalLinkId = randomUUID(),
+    personalChatId = randomUUID();
+  await q(
+    "insert into app.messaging_links(id,organization_id,provider,mode,label,created_by,owner_user_id) values($1,$2,'whatsapp','personal','WhatsApp',$3,$3)",
+    [personalLinkId, org, user],
+  );
+  await q("insert into app.messaging_personal(organization_id,link_id,owner_user_id) values ($1,$2,$3)", [
+    org,
+    personalLinkId,
+    user,
+  ]);
+  await q(
+    "insert into app.messaging_personal_chats(id,organization_id,link_id,owner_user_id,handle,allowed,allowed_at) values ($1,$2,$3,$4,$5,true,now())",
+    [personalChatId, org, personalLinkId, user, "a".repeat(64)],
+  );
+  await q(
+    "insert into app.messaging_personal_messages(organization_id,link_id,chat_id,owner_user_id,provider_key,from_me,kind,body,sent_at,source,expires_at) values ($1,$2,$3,$4,$5,true,'text','Fixture',now(),'live',now()+interval '14 days')",
+    [org, personalLinkId, personalChatId, user, "b".repeat(64)],
+  );
+  await q(
+    "insert into app.messaging_personal_cursors(organization_id,automation_id,chat_id,owner_user_id,last_seq) values ($1,$2,$3,$4,1)",
+    [org, scheduled, personalChatId, user],
+  );
+  await q(
+    "insert into app.messaging_personal_drafts(organization_id,link_id,chat_id,owner_user_id,agent_id,event_id,body,digest) values ($1,$2,$3,$4,$5,$6,'Fixture',$7)",
+    [org, personalLinkId, personalChatId, user, personal, randomUUID(), "c".repeat(64)],
+  );
+  // 34-01 security follow-up: a group sender's phone id handle mapped to its lid handle (opaque HMACs only).
+  await q(
+    "insert into app.messaging_personal_aliases(organization_id,link_id,owner_user_id,alias_handle,canonical_handle) values ($1,$2,$3,$4,$5)",
+    [org, personalLinkId, user, "d".repeat(64), "e".repeat(64)],
+  );
   // Phase 07.31. These five rows are confidential even from a tenant job with no acting user.
   const approvalChild = randomUUID();
   const scopedTool = "m1234abcd__write_note";
@@ -1377,6 +1429,8 @@ async function seedOrg(c: pg.Client, org: string) {
     "insert into app.notices (organization_id, user_id, agent_id, kind, source, source_ref_type, source_ref_id, title, body, link_kind, link_conversation_id) values ($1, $2, $3, 'agent.notice', 'agent', 'agent_turn', $4, 'Mine sent you a notice', 'The report is ready.', 'conversation', $5)",
     [org, user, personal, eventId, dm],
   );
+  // ADR-0163: the company's look.
+  await q("insert into app.organization_appearance (organization_id, accent) values ($1, '#0f766e')", [org]);
   await q(
     "insert into app.person_preferences (organization_id, user_id, time_zone) values ($1, $2, 'Europe/Madrid')",
     [org, user],
@@ -1425,6 +1479,10 @@ async function seedOrg(c: pg.Client, org: string) {
   );
   await q(
     "insert into app.work_project_proposals(organization_id,requested_by,agent_id,conversation_id,event_id,payload) values ($1,$2,$3,$4,$5,'{}')",
+    [org, user, agent, conv, randomUUID()],
+  );
+  await q(
+    "insert into app.settings_proposals(organization_id,requested_by,agent_id,conversation_id,event_id,payload) values ($1,$2,$3,$4,$5,'{}')",
     [org, user, agent, conv, randomUUID()],
   );
 
@@ -1901,6 +1959,21 @@ const WORK_ZONE_EVERYONE_TABLES = ["app.work_project_creations", "app.invitation
 const AGENT_SECTION_TABLES = ["app.agent_chats"] as const;
 
 /**
+ * Phase 34 (D-01, D-02, D-06): a member's own WhatsApp. The six personal tables (the sender aliases of the 34-01
+ * security follow-up included) carry the owner pair (tenant AND owner,
+ * strict: not even a user-less session reads them); `messaging_org_settings` (the organization switch) is tenant-only.
+ */
+const PERSONAL_WHATSAPP_TABLES: readonly string[] = [
+  "app.messaging_personal",
+  "app.messaging_personal_chats",
+  "app.messaging_personal_messages",
+  "app.messaging_personal_cursors",
+  "app.messaging_personal_drafts",
+  "app.messaging_personal_aliases",
+];
+const PERSONAL_WHATSAPP_TENANT_TABLES = ["app.messaging_org_settings"] as const;
+
+/**
  * Phase 07.24: a person's notices, preferences and mutes, and the agents' questions (tenant policy from the generic
  * loop; plan 07.24-07's owner and audience policies on top: two policies each).
  */
@@ -2194,6 +2267,8 @@ describe("tenant isolation (RLS)", () => {
       "app.mini_app_releases",
       "app.mini_app_heads",
       "app.mini_app_collections",
+      // 34-01 security follow-up: the sender mapping is written only by `app.personal_sender`.
+      "app.messaging_personal_aliases",
       ...PRIVATE_WRITES.map((name) => `app.${name}`),
     ]);
     const left = await seedDelgTenant(migrator);
@@ -2232,6 +2307,48 @@ describe("tenant isolation (RLS)", () => {
         "insert into app.coordination_source_proofs (organization_id,user_id,case_id,agent_id,source_kind,source_id,case_version) select $1,$2,id,$3,'board',uuidv7(),1 from app.coordination_cases where organization_id=$1 and sender_id=$2",
         [org, owner, actor],
       );
+      // ADR-0151: a relayed case and the recipient's trust in its sender.
+      await migrator.query(
+        "insert into app.person_requests (id,organization_id,sender_id,recipient_id,kind,to_agent_id) select id,$1,sender_id,recipient_id,kind,$2 from app.coordination_cases where organization_id=$1 and sender_id=$3",
+        [org, actor, owner],
+      );
+      await migrator.query(
+        "insert into app.person_trust (organization_id,owner_id,person_id,level,set_via) values ($1,$2,$3,'always','settings')",
+        [org, reader, owner],
+      );
+      const visible = (user: string, table: string) =>
+        inTenant(org, async () => (await app.query(`select 1 from ${table}`)).rowCount, user);
+      expect(await visible(owner, "app.person_requests"), "the sender").toBe(1);
+      expect(await visible(reader, "app.person_requests"), "the recipient").toBe(1);
+      expect(await visible(admin, "app.person_requests"), "an admin").toBe(0);
+      expect(await visible(reader, "app.person_trust"), "the owner of the trust").toBe(1);
+      expect(await visible(owner, "app.person_trust"), "the trusted person").toBe(0);
+      expect(await visible(admin, "app.person_trust"), "an admin").toBe(0);
+      // Nobody gives themselves somebody else's trust, not even with an upsert.
+      for (const user of [owner, admin]) {
+        await expect(
+          inTenant(
+            org,
+            () =>
+              app.query(
+                "insert into app.person_trust (organization_id,owner_id,person_id,level,set_via) values ($1,$2,$3,'always','chat') on conflict (organization_id,owner_id,person_id) do update set level='always'",
+                [org, reader, owner],
+              ),
+            user,
+          ),
+        ).rejects.toThrow(/row-level security/);
+      }
+      await expect(
+        inTenant(
+          org,
+          () =>
+            app.query(
+              "insert into app.person_trust (organization_id,owner_id,person_id,level,set_via) values ($1,$2,$2,'always','chat')",
+              [org, owner],
+            ),
+          owner,
+        ),
+      ).rejects.toThrow(/person_trust_self_ck/);
       const device = randomUUID(),
         project = randomUUID(),
         request = randomUUID(),
@@ -2312,6 +2429,8 @@ describe("tenant isolation (RLS)", () => {
       const scoped =
         tbl === "app.coordination_cases" ||
         tbl === "app.coordination_drafts" ||
+        tbl === "app.person_requests" ||
+        tbl === "app.person_trust" ||
         tbl === "app.coordination_source_proofs" ||
         tbl === "app.preparation_grants" ||
         tbl === "app.company_procedures" ||
@@ -2361,6 +2480,9 @@ describe("tenant isolation (RLS)", () => {
                   tbl === "app.work_browser_signins" ||
                   tbl === "app.work_session_follows" ||
                   tbl === "app.work_zone_user_preferences" ||
+                  tbl === "app.sidebar_sections" ||
+                  tbl === "app.sidebar_groups" ||
+                  tbl === "app.sidebar_group_items" ||
                   tbl === "app.dictation_user_preferences" ||
                   tbl === "app.notices" ||
                   tbl === "app.saved_files" ||
@@ -2397,6 +2519,7 @@ describe("tenant isolation (RLS)", () => {
                     "app.approval_subagent_turns",
                   ].includes(tbl) ||
                   tbl === "app.connector_member_notes" ||
+                  PERSONAL_WHATSAPP_TABLES.includes(tbl) ||
                   tbl === "app.memory_growth_evidence" ||
                   tbl === "app.memory_growth_runs" ||
                   tbl === "app.memory_growth_settings" ||
@@ -2406,6 +2529,7 @@ describe("tenant isolation (RLS)", () => {
                   tbl === "app.skill_growth_evaluations" ||
                   tbl === "app.skill_growth_examples" ||
                   tbl === "app.work_project_proposals" ||
+                  tbl === "app.settings_proposals" ||
                   tbl.startsWith("app.local_folder") ||
                   BACKGROUND_TABLES.includes(tbl) ||
                   tbl.startsWith("app.mini_app") ||
@@ -2462,7 +2586,7 @@ describe("tenant isolation (RLS)", () => {
       const cols = (
         await migrator.query(
           `select a.attname from pg_attribute a where a.attrelid = $1::regclass and a.attnum > 0
-             and not a.attisdropped and a.attgenerated = '' order by a.attnum`,
+             and not a.attisdropped and a.attgenerated = '' and a.attidentity <> 'a' order by a.attnum`,
           [tbl],
         )
       ).rows.map((r) => `"${r.attname}"`);
@@ -2904,6 +3028,8 @@ describe("tenant isolation (RLS)", () => {
     expect((await cardWith("report", "succeeded", "approved")).rowCount).toBe(1);
     // Phase 07.45 (D-25, D-36): the platform-owned skill suggestion card.
     expect((await cardWith("skill_suggestion", "info", null)).rowCount).toBe(1);
+    // ADR-0151: a colleague's request.
+    expect((await cardWith("person_request", "pending", null)).rowCount).toBe(1);
     await expect(cardWith("poll", "pending", null)).rejects.toThrow(/message_cards_kind_check/);
     await expect(cardWith("report", "done", null)).rejects.toThrow(/message_cards_status_check/);
     await expect(cardWith("report", "pending", "maybe")).rejects.toThrow(/message_cards_decision_check/);
@@ -3375,7 +3501,7 @@ describe("tenant isolation (RLS)", () => {
       const cols = (
         await migrator.query(
           `select a.attname from pg_attribute a where a.attrelid = $1::regclass and a.attnum > 0
-             and not a.attisdropped and a.attgenerated = '' order by a.attnum`,
+             and not a.attisdropped and a.attgenerated = '' and a.attidentity <> 'a' order by a.attnum`,
           [tbl],
         )
       ).rows.map((r) => `"${r.attname}"`);
@@ -3416,6 +3542,10 @@ describe("tenant isolation (RLS)", () => {
         "memory_files",
         "memory_proposals",
         "memory_scopes",
+        // ADR-0159: a person's sidebar.
+        "sidebar_group_items",
+        "sidebar_groups",
+        "sidebar_sections",
         "vault_items",
         "work_browser_signins",
         "work_zone_user_preferences",
@@ -4046,7 +4176,7 @@ describe("tenant isolation (RLS)", () => {
       const cols = (
         await migrator.query(
           `select a.attname from pg_attribute a where a.attrelid = $1::regclass and a.attnum > 0
-             and not a.attisdropped and a.attgenerated = '' order by a.attnum`,
+             and not a.attisdropped and a.attgenerated = '' and a.attidentity <> 'a' order by a.attnum`,
           [tbl],
         )
       ).rows.map((r) => `"${r.attname}"`);
@@ -4108,7 +4238,7 @@ describe("tenant isolation (RLS)", () => {
       const cols = (
         await migrator.query(
           `select a.attname from pg_attribute a where a.attrelid = $1::regclass and a.attnum > 0
-             and not a.attisdropped and a.attgenerated = '' order by a.attnum`,
+             and not a.attisdropped and a.attgenerated = '' and a.attidentity <> 'a' order by a.attnum`,
           [tbl],
         )
       ).rows.map((r) => `"${r.attname}"`);
@@ -4307,7 +4437,7 @@ describe("tenant isolation (RLS)", () => {
       const cols = (
         await migrator.query(
           `select a.attname from pg_attribute a where a.attrelid = $1::regclass and a.attnum > 0
-             and not a.attisdropped and a.attgenerated = '' order by a.attnum`,
+             and not a.attisdropped and a.attgenerated = '' and a.attidentity <> 'a' order by a.attnum`,
           [tbl],
         )
       ).rows.map((r) => `"${r.attname}"`);
@@ -5081,6 +5211,55 @@ describe("tenant isolation (RLS)", () => {
       randomUUID(),
     );
     expect(other.rows[0].n).toBe(0);
+  });
+
+  it("Phase 34: personal WhatsApp tables are org-scoped, forced, seeded, their owner's alone (strict) and never truncated; the switch is tenant-wide", async () => {
+    const scoped = new Map((await orgScopedTables()).map((t) => [t.tbl, t]));
+    const ownerOf = async (org: string) =>
+      (
+        await migrator.query("select owner_user_id from app.messaging_personal where organization_id = $1", [
+          org,
+        ])
+      ).rows[0].owner_user_id as string;
+    const owners = { [A]: await ownerOf(A), [B]: await ownerOf(B) };
+    const count = (org: string, tbl: string, as: string | null, where = "true", values: unknown[] = []) =>
+      inTenant(
+        org,
+        async () =>
+          (await app.query(`select count(*)::int as n from ${tbl} where ${where}`, values)).rows[0]
+            .n as number,
+        as,
+      );
+    for (const tbl of [...PERSONAL_WHATSAPP_TABLES, ...PERSONAL_WHATSAPP_TENANT_TABLES]) {
+      const name = tbl.slice("app.".length);
+      const owned = PERSONAL_WHATSAPP_TABLES.includes(tbl);
+      expect(scoped.get(tbl), tbl).toMatchObject({ rls: true, force: true, policies: owned ? 3 : 1 });
+      const policies = await migrator.query(
+        "select policyname, permissive from pg_policies where schemaname = 'app' and tablename = $1 order by policyname",
+        [name],
+      );
+      expect(policies.rows, `${tbl} policies`).toEqual([
+        ...(owned
+          ? [
+              { policyname: `${name}_owner_only`, permissive: "PERMISSIVE" },
+              { policyname: `${name}_owner_restrict`, permissive: "RESTRICTIVE" },
+            ]
+          : []),
+        { policyname: "tenant_isolation", permissive: "PERMISSIVE" },
+      ]);
+      for (const org of [A, B]) {
+        expect(await count(org, tbl, owners[org] as string), `${tbl} own row in ${org}`).toBe(1);
+        // Strict: another member and a user-less session of the same tenant read nothing; the switch is for everyone.
+        expect(await count(org, tbl, randomUUID()), `${tbl} another member in ${org}`).toBe(owned ? 0 : 1);
+        expect(await count(org, tbl, null), `${tbl} user-less in ${org}`).toBe(owned ? 0 : 1);
+      }
+      for (const as of [null, owners[B] as string, owners[A] as string])
+        expect(await count(B, tbl, as, "organization_id = $1", [A]), `${tbl} cross-tenant as ${as}`).toBe(0);
+      await expect(
+        inTenant(A, () => app.query(`truncate ${tbl}`)),
+        `truncate ${tbl}`,
+      ).rejects.toThrow(/permission denied/);
+    }
   });
 
   it("Phase 07.23: agent chats are org-scoped, forced, seeded, invisible across tenants with or without a user, their owner's alone (row and conversation), and never truncated (D-02)", async () => {

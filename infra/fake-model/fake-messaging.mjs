@@ -27,6 +27,10 @@ const peerEvents = new Set([
   "refresh",
   "reconnect",
   "history",
+  // Phase 34 (34-06 worker signals): the phone accepts the pairing code, a personal history set, one personal text.
+  "pair_code",
+  "personal_history",
+  "personal_text",
 ]);
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 async function bodyOf(req) {

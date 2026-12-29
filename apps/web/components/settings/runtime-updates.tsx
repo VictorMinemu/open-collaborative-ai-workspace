@@ -57,7 +57,7 @@ export const METHOD_LABEL: Record<InstallMethod, string> = {
   mise: "mise",
   asdf: "asdf",
   project_local: "Project dependency",
-  sdk_bundled: "Bundled with OCW",
+  sdk_bundled: "Bundled with Tandem",
   windows: "Windows",
   unknown: "Unknown",
   not_installed: "Not installed",
@@ -445,8 +445,8 @@ function MethodLine({ status: s }: { status: RuntimeMaintenanceStatus }) {
     return (
       <p className="text-muted-foreground text-xs">
         {s.canUpdate
-          ? "OCW installs it with the official installer."
-          : "The account that runs OCW can't write to its own home folder, so OCW can't install it."}
+          ? "Tandem installs it with the official installer."
+          : "The account that runs Tandem can't write to its own home folder, so Tandem can't install it."}
       </p>
     );
   }

@@ -1,38 +1,29 @@
-import { type APIRequestContext, expect, test } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import { apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
-import { freshPersonalAgent } from "../support/agent-section";
+import { freshPersonalAgent, newChat } from "../support/agent-section";
 import { ADMIN } from "./env";
 
 /**
  * The open agent chat's header (07.23-23, D-04, D-05, AGS-03, AGS-04; UI-SPEC § 5.1, § 5.2, § 6). The owner renames the
  * chat in place (Escape cancels, the title persists), picks its emoji from the closed grid with the keyboard (focus
  * starts on the current emoji, arrows by 1 and 6, Home/End, Enter picks and returns focus to the tile, Escape changes
- * nothing), pins it from the chat menu, opens the picker from the menu, and archives it: the chat moves away, the toast
- * offers Undo, and Undo brings it back. On a phone the picker is a bottom sheet titled "Choose an icon" with 44 px
+ * nothing), pins it from the chat menu, opens the picker from the menu, and archives another one: the chat moves away, the
+ * toast offers Undo, and Undo brings it back. On a phone the picker is a bottom sheet titled "Choose an icon" with 44 px
  * options. No messages are needed: the agent's first chat (its DM) has the same menu.
  */
 
 test.describe.configure({ mode: "serial" });
 
-/**
- * 07.26 (D-01, D-44): a new personal agent starts its onboarding interview by itself. This spec is not about the
- * interview, so the owner skips it right after creating the agent (`POST /agents/:id/onboarding { action: "skip" }`):
- * the start job then finds no running interview and posts nothing in the first chat.
+/*
+ * Phase 35 (D-16, the fixtures rule): the owner can no longer skip the interview. This spec is not about it, so the
+ * agent comes from the shared `freshPersonalAgent`, which ends the interview right after the create (35-16's
+ * `endInterview`): the start job then finds no running interview and posts nothing in the first chat.
  */
-async function skipInterview(api: APIRequestContext, agentId: string): Promise<void> {
-  const res = await api.post(`/api/v1/agents/${agentId}/onboarding`, { data: { action: "skip" } });
-  expect(res.ok(), `skip the interview: ${res.status()}`).toBe(true);
-  expect(((await res.json()) as { status: string | null }).status).toBe("skipped");
-}
-
 async function samWithFreshAgent() {
   const admin = await apiAs(ADMIN);
   const samId = await ensureMember(admin, SAM, "developer");
   await admin.dispose();
   const agent = await freshPersonalAgent(SAM, samId);
-  const sam = await apiAs(SAM);
-  await skipInterview(sam, agent.id);
-  await sam.dispose();
   return agent;
 }
 
@@ -117,8 +108,8 @@ test("the owner renames in place, picks an emoji with the keyboard, pins, and ar
     await expect(menuButton).toHaveAccessibleName("Chat options");
     await menuButton.click();
     const menu = page.getByTestId("agent-chat-menu");
+    // The agent's first chat always stays: no Archive here (ADR-0156).
     await expect(menu.getByRole("menuitem")).toHaveText([
-      "Archive",
       "Pin to top",
       "Rename",
       "Change icon",
@@ -140,15 +131,22 @@ test("the owner renames in place, picks an emoji with the keyboard, pins, and ar
     await page.keyboard.press("Escape");
     await expect(picker).toBeHidden();
 
-    // ---- Archive: the chat moves away (no other chat: New chat), Undo brings it back
+    // ---- Archive another chat: it moves away to the newest one left, Undo brings it back
+    const api = await apiAs(SAM);
+    const other = await newChat(api, agent.id, "Plan the team offsite");
+    await api.dispose();
+    const otherRow = page.locator(`[data-testid="agent-chat-row"][data-chat-id="${other}"]`);
+    await page.goto(`${BASE_URL}/agent/${agent.id}/c/${other}`);
+    await expect(otherRow).toBeVisible();
     await menuButton.click();
+    await expect(menu.getByRole("menuitem").first()).toHaveText("Archive");
     await page.getByTestId("agent-chat-archive").click();
-    await expect(page).toHaveURL(`${BASE_URL}/agent/${agent.id}/new`);
-    await expect(page.getByText("Chat archived")).toBeVisible();
-    await expect(row).toHaveCount(0);
-    await page.getByRole("button", { name: "Undo" }).click();
     await expect(page).toHaveURL(`${BASE_URL}/agent/${agent.id}/c/${agent.dmId}`);
-    await expect(row).toBeVisible();
+    await expect(page.getByText("Chat archived")).toBeVisible();
+    await expect(otherRow).toHaveCount(0);
+    await page.getByRole("button", { name: "Undo" }).click();
+    await expect(page).toHaveURL(`${BASE_URL}/agent/${agent.id}/c/${other}`);
+    await expect(otherRow).toBeVisible();
     await expect(page.getByTestId("agent-chat-archived-badge")).toHaveCount(0);
   } finally {
     await sam.context.close();
@@ -189,7 +187,7 @@ test("on a phone the picker is a bottom sheet with 44 px options, and a tap pick
     const menu = page.getByTestId("agent-chat-menu");
     await expect(menu).toBeVisible();
     await expect(menu.getByRole("heading", { name: "First chat" })).toBeVisible();
-    await expect(page.getByTestId("agent-chat-archive")).toBeVisible();
+    await expect(page.getByTestId("agent-chat-archive")).toHaveCount(0);
     await expect(page.getByTestId("agent-chat-export")).toHaveText("Export conversation");
   } finally {
     await sam.context.close();

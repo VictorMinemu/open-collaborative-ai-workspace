@@ -16,7 +16,7 @@ export const SKILL_CATALOG_READ_ONLY = "skill_catalog_read_only" as const;
 
 /** The one refusal for a content write on a catalog skill. */
 export const catalogReadOnly = (): HttpError =>
-  new HttpError(409, SKILL_CATALOG_READ_ONLY, "Built-in OCW skills cannot be changed");
+  new HttpError(409, SKILL_CATALOG_READ_ONLY, "Built-in Tandem skills cannot be changed");
 
 /** Whether `base` is a built-in catalog skill. */
 export function isCatalogSkill(base: { catalogKey: string | null }): boolean {

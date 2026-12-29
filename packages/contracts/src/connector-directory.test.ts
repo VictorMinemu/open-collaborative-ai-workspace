@@ -10,7 +10,7 @@ import { isAllowedInjectionHeader, VaultInjectionScheme } from "./keychain";
 
 const ids = (q: string) => findDirectoryEntries(q).map((e) => e.id);
 
-describe("the curated OCW directory (07.26 D-25 step 3, D-59)", () => {
+describe("the curated Tandem directory (07.26 D-25 step 3, D-59)", () => {
   it("at least 15 entries, unique ids and unique normalised URLs, every URL https", () => {
     expect(CONNECTOR_DIRECTORY.length).toBeGreaterThanOrEqual(15);
     expect(CONNECTOR_DIRECTORY.filter((e) => e.kind === "mcp")).toHaveLength(27);

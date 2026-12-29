@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { type APIRequestContext, expect, test } from "@playwright/test";
 import { BROWSER_TOOL_NAMES, SANDBOX_TOOL_NAMES } from "../../packages/contracts/src/bot-capabilities";
 import { apiAs, BASE_URL, ensureMember, SAM } from "../support/actors";
+import { endInterview } from "../support/interview-seed";
 import {
   enableBotSandbox,
   enableSandboxOrg,
@@ -293,6 +294,8 @@ async function freshPersonalBot(api: APIRequestContext, ownerId: string, name: s
   });
   expect(res.ok(), `create ${name}`).toBe(true);
   const body = (await res.json()) as { agent: { id: string }; dmId: string };
+  // D-16: the owner cannot skip the interview, and the D-17 gate holds a running one, so the bot is made normal here.
+  expect(await endInterview(body.agent.id)).toBe("skipped");
   return { id: body.agent.id, dm: body.dmId };
 }
 

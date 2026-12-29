@@ -76,7 +76,7 @@ async function signIn() {
   return account;
 }
 
-it("checks the key, reuses a managed config, and binds the account to its toolkit and OCW user", async () => {
+it("checks the key, reuses a managed config, and binds the account to its toolkit and Tandem user", async () => {
   await provider.testKey(key);
   expect(fake.state().hits).toEqual({ "GET /auth_configs": 1 });
   const account = await signIn();

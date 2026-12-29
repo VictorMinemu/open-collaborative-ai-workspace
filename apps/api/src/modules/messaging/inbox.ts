@@ -16,12 +16,12 @@ import {
   type Tx,
   messagingThreads as threads,
 } from "@ocw/db";
-import { and, desc, eq, gt, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import type { z } from "zod";
 import { type App, authOf, tenant } from "../../core";
 import { badRequest, forbidden, notFound } from "../../lib/errors";
 import { orgResource } from "../organization";
-import { access, type Deps, inboxAccess, mayAssign, mayManageLink, userRoute } from "./access";
+import { access, type Deps, inboxAccess, mayAssign, mayManageLink, orgLinkOnly, userRoute } from "./access";
 import { hasInbound, needsReview, unreviewedDelivery } from "./delivery-review";
 import { lockThread } from "./handoff";
 import { decodePage, encodePage, pageKey } from "./inbox-page";
@@ -240,7 +240,7 @@ async function list(
   const rows = await tx
     .select({ t: threads, l: links, key: pageKey(sql`${threads.updatedAt}`) })
     .from(threads)
-    .innerJoin(links, eq(threads.linkId, links.id))
+    .innerJoin(links, and(eq(threads.linkId, links.id), ne(links.mode, "personal")))
     .where(
       and(
         where,
@@ -293,7 +293,7 @@ export function registerInboxRoutes(app: App, d: Deps) {
       d.core.db.withTenant(tenant(req), async (tx) => {
         await d.perms.assertCan(req, tx, "org.read");
         const { l, t } = await lockThread(tx, req.params.id);
-        return detail(tx, d, l, t, authOf(req).userId, req.query);
+        return detail(tx, d, orgLinkOnly(l), t, authOf(req).userId, req.query);
       }),
   );
 }

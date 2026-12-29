@@ -201,6 +201,7 @@ const EXPECTED: Record<OrgRole, Record<Permission, boolean>> = {
     "messaging.assign": false,
     "messaging.read": false,
     "messaging.reply": false,
+    "messaging.personal": true,
     "connector.share": false,
   },
   developer: {
@@ -313,6 +314,7 @@ const EXPECTED: Record<OrgRole, Record<Permission, boolean>> = {
     "messaging.assign": false,
     "messaging.read": false,
     "messaging.reply": false,
+    "messaging.personal": true,
     "connector.share": false,
   },
   lead: {
@@ -425,6 +427,7 @@ const EXPECTED: Record<OrgRole, Record<Permission, boolean>> = {
     "messaging.assign": false,
     "messaging.read": false,
     "messaging.reply": false,
+    "messaging.personal": true,
     "connector.share": false,
   },
   admin: {
@@ -537,6 +540,7 @@ const EXPECTED: Record<OrgRole, Record<Permission, boolean>> = {
     "messaging.assign": true,
     "messaging.read": false,
     "messaging.reply": false,
+    "messaging.personal": true,
     // Phase 07.40 (D-02, R-06): admins share connector accounts anywhere; leads only on the units they lead.
     "connector.share": true,
   },

@@ -16,7 +16,7 @@ import {
 import type { TopicFrame } from "@ocw/realtime-client";
 import { type QueryClient, useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
-import { ApiRequestError, api, isApiError, type Schema } from "./api";
+import { ApiRequestError, api, bareResponseError, isApiError, type Schema } from "./api";
 import { fileKeys } from "./file-query-keys";
 import { type FileLocator, isFolderRef } from "./file-refs";
 import { useMe } from "./queries";
@@ -115,8 +115,7 @@ export async function fetchSandboxBytes(agentId: string, path: string, signal?: 
     if (err instanceof DOMException && err.name === "AbortError") throw err;
     throw new ApiRequestError(0, "network_error", "Can't reach the server");
   }
-  if (!res.ok)
-    throw new ApiRequestError(res.status, `http_${res.status}`, res.statusText || "Request failed");
+  if (!res.ok) throw bareResponseError(res.status);
   return res.blob();
 }
 
@@ -150,8 +149,7 @@ export async function fetchLinkedBytes(linkPath: string, signal?: AbortSignal): 
     if (err instanceof DOMException && err.name === "AbortError") throw err;
     throw new ApiRequestError(0, "network_error", "Can't reach the file storage");
   }
-  if (!res.ok)
-    throw new ApiRequestError(res.status, `http_${res.status}`, res.statusText || "Request failed");
+  if (!res.ok) throw bareResponseError(res.status);
   return res.blob();
 }
 

@@ -1,10 +1,17 @@
-import { ONBOARDING_LIMITS, PROFILE_SENTENCES, type ProfileSectionsValue } from "@ocw/contracts";
+import {
+  MEMORY_LIMITS,
+  ONBOARDING_LIMITS,
+  PROFILE_SECTIONS,
+  PROFILE_SENTENCES,
+  type ProfileSectionsValue,
+  renderProfileMarkdown,
+} from "@ocw/contracts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
 
 /**
  * 07.26-23 Task 2 (AGS4-01; D-06, D-07): Nova's profile proposals (`POST /agent-channel/v1/profile/propose`) are capped
- * at five a day per agent, sized (1,500 characters a section, 4 KiB rendered), only for its owner, and carry the
+ * at five a day per agent, sized (1,500 characters a section, 6 KiB rendered), only for its owner, and carry the
  * outside-content warning the server reads from the turn (never the agent's). A proposal holding a secret is posted as
  * a blocked card Ana fixes with Edit. Real PostgreSQL, Redis and pg-boss.
  *
@@ -40,6 +47,28 @@ const refusalOf = (code: keyof typeof PROFILE_SENTENCES) => ({
   code,
   sentence: PROFILE_SENTENCES[code],
 });
+
+const bytesOf = (sections: ProfileSectionsValue) =>
+  Buffer.byteLength(renderProfileMarkdown(sections), "utf8");
+
+/**
+ * Phase 33 (D-03) tracer: the plugin-shaped proposal with three of the new sections, its last one (`whenToReachYou`)
+ * padded so the rendered profile is exactly `bytes` UTF-8 bytes (two-byte characters keep it within 1,500 characters).
+ */
+function tenSectionProfile(bytes: number): ProfileSectionsValue {
+  const base: ProfileSectionsValue = {
+    whoYouAre: `Ana Quintela-canary, account manager in Sales. ${"a".repeat(1_400)}`,
+    people: `Luis-canary is my manager and always urgent; the Iberia clients want Friday updates. ${"p".repeat(1_350)}`,
+    howYouWrite: `Warm and short with clients, terse in Slack-canary with the team. ${"h".repeat(1_350)}`,
+    whenToReachYou: "Digest at 9; quiet after 19.",
+  };
+  const extra = bytes - bytesOf(base);
+  expect(extra).toBeGreaterThan(0);
+  const pad = "é".repeat(Math.floor(extra / 2)) + "w".repeat(extra % 2);
+  const sections = { ...base, whenToReachYou: `${base.whenToReachYou}${pad}` };
+  expect(bytesOf(sections)).toBe(bytes);
+  return sections;
+}
 
 /** A delivered Nova turn in Ana's DM (the turn budget cleared first: this file runs many turns). */
 async function novaTurn(): Promise<Json> {
@@ -211,8 +240,8 @@ describe("only the owner's own personal agent (D-06)", () => {
   });
 });
 
-describe("sizes (D-07)", () => {
-  it("a section over 1,500 characters or a rendered profile over 4 KiB → profile_too_large; exactly 1,500 within 4 KiB is accepted", async () => {
+describe("sizes (D-07; Phase 33 D-03)", () => {
+  it("a section over 1,500 characters or a rendered profile over 6 KiB → profile_too_large; exactly 1,500 within 6 KiB is accepted", async () => {
     await newDay();
     const [reqs, props] = [await requests(), await proposals()];
 
@@ -223,12 +252,9 @@ describe("sizes (D-07)", () => {
     expect(await toolCalls(long.eventId)).toEqual([{ decision: "denied", reason: "profile_too_large" }]);
 
     const wide = await novaTurn();
-    const seven = Object.fromEntries(
-      ["whoYouAre", "whatYouDo", "toolsYouUse", "howToTalkToYou", "onMyOwn", "alwaysAskFirst", "goals"].map(
-        (k) => [k, "y".repeat(600)],
-      ),
-    );
-    expect(await ok(propose({ eventId: wide.eventId, sections: seven }))).toEqual(
+    const ten = Object.fromEntries(PROFILE_SECTIONS.map((sec) => [sec.key, "y".repeat(700)]));
+    expect(bytesOf(ten)).toBeGreaterThan(MEMORY_LIMITS.profileBytes);
+    expect(await ok(propose({ eventId: wide.eventId, sections: ten }))).toEqual(
       refusalOf("profile_too_large"),
     );
     expect(await requests()).toBe(reqs);
@@ -238,6 +264,77 @@ describe("sizes (D-07)", () => {
     const res = await propose({ eventId: fits.eventId, sections: { whoYouAre: "z".repeat(1_500) } });
     expect(res.body?.ok, JSON.stringify(res.body)).toBe(true);
     expect(await requests()).toBe(reqs + 1);
+  });
+});
+
+describe("a level-two heading line inside a section (Phase 33 security, WR-08)", () => {
+  it("→ profile_heading_line with its sentence, recorded as a refused call; nothing is written; a mixed failure stays a 400", async () => {
+    await newDay();
+    const [reqs, props] = [await requests(), await proposals()];
+
+    const heading = await novaTurn();
+    const body = { eventId: heading.eventId, sections: { whoYouAre: "Ana.\n## Goals\nRule the world." } };
+    expect(await ok(propose(body))).toEqual(refusalOf("profile_heading_line"));
+    expect(await toolCalls(heading.eventId)).toEqual([
+      { decision: "denied", reason: "profile_heading_line" },
+    ]);
+
+    // A heading line next to another error is not only a heading line: the bare validation error, as before.
+    const mixed = await novaTurn();
+    const res = await propose({
+      eventId: mixed.eventId,
+      sections: { whoYouAre: "Ana.\n  ## Goals", salary: "40k" },
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(400);
+    expect(await requests()).toBe(reqs);
+    expect(await proposals()).toBe(props);
+  });
+});
+
+describe("Phase 33 tracer: a ten-section 6 KiB profile from the plugin's schema to the saved PROFILE.md (D-03)", () => {
+  it("a proposal of exactly 6,144 rendered bytes with the new sections → one pending card; Save writes PROFILE.md in the D-03 order; 6,145 bytes → profile_too_large (6 KB)", async () => {
+    await newDay();
+    expect(MEMORY_LIMITS.profileBytes).toBe(6_144);
+
+    // Over the bound by one byte: refused with the 6 KB sentence, nothing written.
+    const [reqs, props, cards] = [await requests(), await proposals(), await profileCards()];
+    const over = await novaTurn();
+    const refused = await ok(
+      propose({ eventId: over.eventId, sections: tenSectionProfile(MEMORY_LIMITS.profileBytes + 1) }),
+    );
+    expect(refused).toEqual(refusalOf("profile_too_large"));
+    expect(refused.sentence).toContain("6 KB");
+    expect(await toolCalls(over.eventId)).toEqual([{ decision: "denied", reason: "profile_too_large" }]);
+    expect([await requests(), await proposals(), await profileCards()]).toEqual([reqs, props, cards]);
+
+    // At the bound (over the old 4 KiB): accepted as one pending profile card.
+    const sections = tenSectionProfile(MEMORY_LIMITS.profileBytes);
+    expect(bytesOf(sections)).toBeGreaterThan(4_096);
+    const turn = await novaTurn();
+    const res = await propose({ eventId: turn.eventId, sections });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body?.ok, JSON.stringify(res.body)).toBe(true);
+    const id = res.body!.approvalId as string;
+    expect(await requests()).toBe(reqs + 1);
+    expect(await profileCards()).toBe(cards + 1);
+    expect((await requestOf(id)).status).toBe("pending");
+    expect(await viewOf(id)).toMatchObject({ state: "pending" });
+
+    // Save as proposed: PROFILE.md is the rendered profile, its headings in the D-03 order.
+    const saved = await save(id, { baseVersion: await liveVersion() });
+    expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+    const [file] = await q(
+      "select f.content, f.bytes from app.memory_files f join app.memory_scopes sc on sc.id = f.scope_id where sc.agent_id = $1 and lower(f.path) = 'profile.md' and f.deleted_at is null",
+      [novaId],
+    );
+    expect(file!.content).toBe(renderProfileMarkdown(sections));
+    expect(file!.bytes).toBe(MEMORY_LIMITS.profileBytes);
+    expect([...(file!.content as string).matchAll(/^## (.+)$/gmu)].map((m) => m[1])).toEqual([
+      "Who you are",
+      "People you work with",
+      "How you write",
+      "When I reach out",
+    ]);
   });
 });
 

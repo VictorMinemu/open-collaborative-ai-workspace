@@ -116,7 +116,7 @@ export async function exerciseExternalConsent(browser: Browser, project: string)
       if (!recipient) throw Error("No conversation for the negative write control");
       const settings = admin.page.getByRole("region", { name: "Local client · Off", exact: true });
       const enabled = admin.page.getByRole("region", { name: "Local client · Enabled", exact: true });
-      const access = member.page.getByRole("region", { name: "Connected OCW clients" });
+      const access = member.page.getByRole("region", { name: "Connected Tandem clients" });
       const connect = access.getByRole("button", { name: "Connect a client" });
       const revoke = access.getByRole("button", { name: "Revoke access" });
       const scope = "Identify the acting member";
@@ -131,7 +131,7 @@ export async function exerciseExternalConsent(browser: Browser, project: string)
         admin.page.getByRole("region", { name: "Other local client · Off", exact: true }),
       ).toBeVisible();
       const consent = async (page: Page, capture: boolean) => {
-        const panel = page.getByRole("region", { name: "Connected OCW clients" });
+        const panel = page.getByRole("region", { name: "Connected Tandem clients" });
         const start = panel.getByRole("button", { name: "Connect a client" });
         await page.goto(`${BASE_URL}/settings/security`);
         await expect(start).toHaveCount(1);

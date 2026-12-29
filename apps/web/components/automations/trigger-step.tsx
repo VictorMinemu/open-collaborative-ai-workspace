@@ -71,6 +71,8 @@ export interface TriggerForm {
   endsOnError?: string | undefined;
   /** 07.24 (D-16): a reminder is always a schedule, so the Webhook and Mail cards are not offered. */
   reminder?: boolean;
+  /** ADR-0157: a watch is always a repeating schedule, so only its schedule is offered. */
+  watch?: boolean;
   /**
    * 07.24 (D-17, D-34): Before a date's fields, the bot whose target options list the boards, and whether it is a
    * personal agent (its board is only the source). Absent = no Before a date fields.
@@ -121,7 +123,7 @@ export function TriggerStep({
 
   return (
     <div className="grid gap-4" data-testid="trigger-step" data-last-save={lastSave ? "yes" : undefined}>
-      {form.reminder ? null : (
+      {form.reminder || form.watch ? null : (
         <fieldset className="grid gap-2">
           <legend className="sr-only">When</legend>
           <div className="grid gap-2 sm:grid-cols-3">
@@ -240,7 +242,7 @@ function ScheduleWhen({ form, locked }: { form: TriggerForm; locked: boolean }) 
       minMinutes={form.minMinutes}
     />
   );
-  if (!form.whenKind) return builder;
+  if (!form.whenKind || form.watch) return builder;
   const endsOn = form.endsOn ?? "";
   return (
     <div className="grid gap-4">

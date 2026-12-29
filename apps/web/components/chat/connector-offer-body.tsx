@@ -21,6 +21,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip } from "@/components/ui/tooltip";
+import { clockFormat } from "@/lib/clock";
 import { cn } from "@/lib/utils";
 
 /**
@@ -48,7 +49,7 @@ const PER_GROUP = 5;
 /** One action of the card: full width below 640, 44 px below 1024. */
 const ACTION = "max-sm:w-full max-lg:h-11";
 
-const proposedFmt = new Intl.DateTimeFormat("en", {
+const proposedFmt = clockFormat("en", {
   month: "short",
   day: "numeric",
   hour: "numeric",
@@ -107,9 +108,9 @@ function shownIndices(candidates: readonly ConnectorOfferCandidate[]): number[] 
 /** Checked by OCW (our reviewed list) or Not reviewed (the public registry); the words carry the meaning (N5). */
 export function SourceBadge({ checked }: { checked: boolean }) {
   return checked ? (
-    <Tooltip content="In OCW's reviewed list of official servers.">
+    <Tooltip content="In Tandem's reviewed list of official servers.">
       <Badge variant="success" data-testid="connector-source-badge" data-checked="true">
-        <BadgeCheck aria-hidden /> Checked by OCW
+        <BadgeCheck aria-hidden /> Checked by Tandem
       </Badge>
     </Tooltip>
   ) : (

@@ -41,8 +41,8 @@ describe("the onboarding window's update panel (07.13.1, D-09)", () => {
     });
   });
 
-  it("offers Move OCW to Applications, with the release link when an update is known", () => {
-    const label = "Move OCW to Applications to get automatic updates";
+  it("offers Move Tandem to Applications, with the release link when an update is known", () => {
+    const label = "Move Tandem to Applications to get automatic updates";
     const button = { label, action: "moveToApplications", tone: "primary" };
     expect(updatePanel({ kind: "move", label })).toEqual({ button });
     const link = { label: "Update available (v0.5.2)", url: URL };

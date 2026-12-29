@@ -22,8 +22,8 @@ import {
 } from "@ocw/db";
 import { and, asc, count, eq, inArray, ne, sql } from "drizzle-orm";
 import type { Core } from "../../core";
-import { conflict } from "../../lib/errors";
-import type { ApprovalKind, ApprovalRow, ApprovalService } from "../approval";
+import { conflict, HttpError } from "../../lib/errors";
+import { type ApprovalKind, type ApprovalRow, type ApprovalService, wholeOnCard } from "../approval";
 import { orgResource, unitResource } from "../organization";
 import {
   composeWorkProjectCard,
@@ -141,7 +141,10 @@ async function propose(
     .select({ approvalId: workProjectProposals.approvalId })
     .from(workProjectProposals)
     .where(and(eq(workProjectProposals.eventId, turn.eventId), eq(workProjectProposals.payload, payload)));
-  if (existing?.approvalId) return { approvalId: existing.approvalId, created: false };
+  if (existing?.approvalId) {
+    await deps.approvals.consentPending(tx, existing.approvalId);
+    return { approvalId: existing.approvalId, created: false };
+  }
   const [today] = await tx
     .select({ n: count() })
     .from(approvalRequests)
@@ -170,7 +173,7 @@ async function propose(
     .select({ threadId: messages.threadId })
     .from(messages)
     .where(eq(messages.id, turn.messageId));
-  const { id, cardMessageId } = await deps.approvals.request(tx, {
+  const { id } = await deps.approvals.request(tx, {
     kind,
     resourceId: proposal.id,
     requestedByAgentId: agentId,
@@ -182,11 +185,13 @@ async function propose(
       inReplyToMessageId: turn.messageId,
       threadRootMessageId: message?.threadId ?? null,
     },
+    async linked(current, r) {
+      await current
+        .update(workProjectProposals)
+        .set({ approvalId: r.id, messageId: r.cardMessageId })
+        .where(eq(workProjectProposals.id, proposal.id));
+    },
   });
-  await tx
-    .update(workProjectProposals)
-    .set({ approvalId: id, messageId: cardMessageId })
-    .where(eq(workProjectProposals.id, proposal.id));
   await deps.core.audit.record(tx, {
     action: "work_project.proposed_by_agent",
     resourceType: "work_project_proposal",
@@ -206,15 +211,29 @@ async function load(tx: Tx, row: ApprovalRow) {
     throw conflict("This proposal is no longer available", "proposal_gone");
   return { p, action: ProjectAction.parse(p.payload) };
 }
+const givesAccess = (a: ProjectAction) => a.kind === "work_project_update" || a.extraTeams.length > 0;
 function projectKind(deps: Deps, kind: "work_project.create" | "work_project.update"): ApprovalKind {
   return {
     kind,
     resourceType: "work_project_proposal",
     mode: "server_apply",
     ttlMs: 24 * 60 * 60 * 1000,
+    async sameAction(tx, row) {
+      return (await load(tx, row)).action;
+    },
     async hashInput(tx, row) {
       const { p, action } = await load(tx, row);
       return [p.requestedBy, p.agentId, p.conversationId, p.eventId, JSON.stringify(action)];
+    },
+    // ADR-0150: these open a project or a folder to more people, so the person sees which first.
+    needsCard: async (tx, row) => givesAccess((await load(tx, row)).action),
+    // The card names a repository by its host only, and scrolls a long prompt.
+    async answerable(tx, row, { outside }) {
+      const { action } = await load(tx, row);
+      if (!outside) return true;
+      return action.kind === "work_project" && !givesAccess(action) && !action.gitUrl
+        ? wholeOnCard(action.firstPrompt ?? "")
+        : false;
     },
     async canDecide(tx, userId, row) {
       if (userId !== row.requestedForUserId) return false;
@@ -347,7 +366,8 @@ export function registerWorkProjectKinds(deps: Deps): ProjectToolService {
 }
 
 /** Only the device's success creates a unit. Each optional follow-up has its own savepoint, so a
- * newly-revoked right or an unavailable runtime leaves the project and the other granted teams intact. */
+ * newly-revoked right or an unavailable runtime leaves the project and the other granted teams intact.
+ * Why the first session did not start stays on the creation, so its card can say it. */
 export async function finishProjectProposal(
   tx: Tx,
   deps: Pick<Deps, "core" | "perms" | "service">,
@@ -385,6 +405,7 @@ export async function finishProjectProposal(
     if (result) granted.push(teamUnitId);
   }
   let firstSessionId: string | null = null;
+  let errorCode: string | null = null;
   if (creation.firstPrompt) {
     const prompt = creation.firstPrompt,
       approvalId = creation.approvalId;
@@ -398,12 +419,20 @@ export async function finishProjectProposal(
           { approvalId, proposedByAgentId: proposal.agentId },
         ),
       (r) => r.ok,
-    ).catch(() => null);
-    if (result?.ok) firstSessionId = result.session.id;
+    ).catch((err: unknown) => {
+      if (err instanceof HttpError && err.statusCode < 500) return { ok: false as const, code: err.code };
+      deps.core.log.warn(
+        { creationId: creation.id, error: err instanceof Error ? err.name : "unknown" },
+        "The first session of a new project did not start",
+      );
+      return { ok: false as const, code: "internal_error" };
+    });
+    if (result.ok) firstSessionId = result.session.id;
+    else errorCode = result.code;
   }
   await tx
     .update(workProjectCreations)
-    .set({ firstSessionId, extraTeamUnitIds: granted })
+    .set({ firstSessionId, errorCode, extraTeamUnitIds: granted })
     .where(eq(workProjectCreations.id, creation.id));
   await updateWorkProjectCard(tx, deps.core, creation.cardMessageId);
 }

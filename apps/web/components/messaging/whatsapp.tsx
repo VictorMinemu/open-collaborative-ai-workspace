@@ -1,12 +1,12 @@
 "use client";
-import { MessagingAccount, MessagingChallenge, MessagingQrFrame } from "@ocw/contracts";
+import { MessagingAccount, MessagingChallenge } from "@ocw/contracts";
 import { AlertTriangle, RefreshCw, ScanLine } from "lucide-react";
-import { QRCodeCanvas } from "qrcode.react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from "@/components/ui/dialog";
 import { api } from "@/lib/api";
 import type { EditorProps } from "./accounts";
+import { cancelPair, type PairChallenge, PairQr, type PairStatus } from "./pair-qr";
 import { accountPath, actionClass, bodyClass, Failure, note, rowClass, useAction } from "./private";
 export function RiskText() {
   return (
@@ -16,21 +16,8 @@ export function RiskText() {
     </p>
   );
 }
-export const usableFrame = (f: MessagingQrFrame, after: number, now = Date.now()) =>
-  f.frame > after && Date.parse(f.expiresAt) > now;
-export function LocalCode({ value }: { value: string }) {
-  return (
-    <div className="mx-auto w-full max-w-72 bg-white" aria-hidden="true">
-      <QRCodeCanvas
-        value={value}
-        size={288}
-        marginSize={4}
-        level="M"
-        style={{ display: "block", width: "100%", height: "auto" }}
-      />
-    </div>
-  );
-}
+export { LocalCode, usableFrame } from "./pair-qr";
+
 const help = new Map([
   ["logout", "The phone signed out. Link again from WhatsApp."],
   ["different_account", "This account belongs to a different number."],
@@ -40,20 +27,20 @@ const help = new Map([
   ["lost", "The worker disconnected. Wait for it to stop before reconnecting."],
   ["unavailable", "The WhatsApp Web worker is unavailable."],
 ]);
-type Pair = MessagingChallenge & { revision: number };
-function cancelPair(id: string, c: Pair) {
-  return api
-    .post(`${accountPath(id)}/pair/cancel`, {
-      body: { expectedRevision: c.revision, challengeId: c.challengeId, epoch: c.epoch, after: 0 },
-      schema: MessagingAccount,
-    })
-    .catch(() => null);
-}
+type Pair = PairChallenge;
 export function shouldCancelPair(account: MessagingAccount, revision: number, pairingSeen: boolean) {
   return (
     revision !== account.revision ||
     (pairingSeen && (account.status === "attention" || account.status === "disconnected"))
   );
+}
+/** The org account's state for an open pair, in `PairQr`'s terms (the same rules `shouldCancelPair` states). */
+export function orgPairStatus(account: MessagingAccount, revision: number): PairStatus {
+  if (account.status === "syncing" || account.status === "connected") return "linked";
+  if (account.status === "pairing" && revision === account.revision) return "pairing";
+  if (shouldCancelPair(account, revision, false)) return "stale";
+  if (shouldCancelPair(account, revision, true)) return "lost";
+  return "waiting";
 }
 function CodeDialog({
   account,
@@ -66,97 +53,40 @@ function CodeDialog({
   close: (expired: boolean) => void;
   refresh: () => void;
 }) {
-  const [frame, setFrame] = useState<MessagingQrFrame | null>(null);
-  const confirmed = account.status === "syncing" || account.status === "connected";
-  const complete = useRef(false);
-  const pairingSeen = useRef(false);
-  const ended = useRef(false);
-  const leave = useCallback(
-    (expired: boolean) => {
-      if (ended.current) return;
-      ended.current = true;
-      setFrame(null);
-      close(expired);
-      if (!complete.current) void cancelPair(account.id, pair).then(refresh);
-    },
-    [close, account.id, pair, refresh],
-  );
-  useEffect(() => {
-    if (confirmed) {
-      complete.current = true;
-      leave(false);
-    } else if (account.status === "pairing" && pair.revision === account.revision) {
-      pairingSeen.current = true;
-    } else if (shouldCancelPair(account, pair.revision, pairingSeen.current)) leave(true);
-  }, [confirmed, leave, account, pair.revision]);
-  useEffect(() => {
-    if (ended.current) return;
-    const controller = new AbortController(),
-      { signal } = controller;
-    let poll: ReturnType<typeof setTimeout> | undefined,
-      expire: ReturnType<typeof setTimeout> | undefined,
-      after = 0;
-    const hide = () => leave(true);
-    const deadline = window.setTimeout(hide, Math.max(0, Date.parse(pair.expiresAt) - Date.now()));
-    const read = async () => {
-      if (document.hidden || signal.aborted || ended.current) return;
-      try {
-        const next = await api.post(`${accountPath(account.id)}/qr`, {
-          body: { expectedRevision: pair.revision, epoch: pair.epoch, challengeId: pair.challengeId, after },
-          schema: MessagingQrFrame.nullable(),
-          signal,
-        });
-        if (signal.aborted || ended.current) return;
-        if (next && usableFrame(next, after)) {
-          clearTimeout(expire);
-          after = next.frame;
-          setFrame(next);
-          expire = setTimeout(() => setFrame(null), Math.max(0, Date.parse(next.expiresAt) - Date.now()));
-        }
-        poll = setTimeout(read, 1000);
-      } catch {
-        if (!signal.aborted) hide();
-      }
-    };
-    void read();
-    window.addEventListener("blur", hide);
-    window.addEventListener("pagehide", hide);
-    document.addEventListener("visibilitychange", hide);
-    return () => {
-      controller.abort();
-      window.clearTimeout(deadline);
-      clearTimeout(poll);
-      clearTimeout(expire);
-      window.removeEventListener("blur", hide);
-      window.removeEventListener("pagehide", hide);
-      document.removeEventListener("visibilitychange", hide);
-    };
-  }, [account.id, pair, leave]);
-  if (confirmed) return null;
   return (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open) leave(false);
-      }}
+    <PairQr
+      basePath={accountPath(account.id)}
+      pair={pair}
+      status={orgPairStatus(account, pair.revision)}
+      onEnd={close}
+      onCancelled={refresh}
     >
-      <DialogContent>
-        <DialogTitle>Link number</DialogTitle>
-        <DialogDescription>
-          On your signed-in phone, choose WhatsApp → Linked devices → Link a device. Scan the code on this
-          second screen.
-        </DialogDescription>
-        <p role="status">
-          {frame ? "A fresh code is ready. It expires shortly." : "Waiting for a fresh code…"}
-        </p>
-        {frame && usableFrame(frame, 0) && <LocalCode key={frame.frame} value={frame.value} />}
-        <DialogFooter>
-          <Button variant="outline" className={actionClass} onClick={() => leave(false)}>
-            Cancel
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+      {({ frame, code, leave }) => (
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open) leave(false);
+          }}
+        >
+          <DialogContent>
+            <DialogTitle>Link number</DialogTitle>
+            <DialogDescription>
+              On your signed-in phone, choose WhatsApp → Linked devices → Link a device. Scan the code on this
+              second screen.
+            </DialogDescription>
+            <p role="status">
+              {frame ? "A fresh code is ready. It expires shortly." : "Waiting for a fresh code…"}
+            </p>
+            {code}
+            <DialogFooter>
+              <Button variant="outline" className={actionClass} onClick={() => leave(false)}>
+                Cancel
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
+    </PairQr>
   );
 }
 export function WhatsAppPairing({ account, refresh }: EditorProps) {
@@ -173,7 +103,7 @@ export function WhatsAppPairing({ account, refresh }: EditorProps) {
   }, []);
   useEffect(
     () => () => {
-      if (active.current) void cancelPair(account.id, active.current);
+      if (active.current) void cancelPair(accountPath(account.id), active.current);
     },
     [account.id],
   );

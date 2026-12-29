@@ -10,6 +10,7 @@ import {
 } from "@ocw/contracts";
 import type { Tx } from "@ocw/db";
 import { type TestClient, WEB_ORIGIN } from "./testing";
+import { endInterviewForTest } from "./testing-onboarding";
 import type { SandboxStack } from "./testing-sandbox";
 import { ok } from "./testing-tool-approvals";
 
@@ -18,7 +19,7 @@ export async function exportPersona(f: SandboxStack) {
     (await f.sam.request("POST", "/api/v1/agents/personal", {})).body,
   );
   await ok(f.cell(`/agents/${agent.id}/status`, { status: "ready" }));
-  await ok(f.sam.request("POST", `/api/v1/agents/${agent.id}/onboarding`, { action: "skip" }));
+  await endInterviewForTest(f.su, agent.id);
   return { agentId: agent.id, dmId };
 }
 export async function exportMemory(f: SandboxStack, agentId: string) {

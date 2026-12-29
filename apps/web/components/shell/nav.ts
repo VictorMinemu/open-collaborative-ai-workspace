@@ -131,6 +131,25 @@ export function isVisible(item: NavItem, me: MeResponse): boolean {
   return item.visible ? item.visible(me) : true;
 }
 
+/**
+ * The entries a member sees in one group of the rail and drawer (Phase 35, D-09): the main group, or the bottom group with
+ * `secondary`. One rule for NavList and the guided tour, so the tour never names an entry the rail does not show. `can`
+ * is the organization-scope decision from `/me/permissions`; it is cosmetic, every route re-decides on the server.
+ */
+export function visibleNavItems(
+  can: (permission: Permission) => boolean,
+  me: MeResponse,
+  { secondary = false, items = NAV_ITEMS }: { secondary?: boolean; items?: readonly NavItem[] } = {},
+): NavItem[] {
+  return items.filter(
+    (i) =>
+      !!i.secondary === secondary &&
+      (!i.permission || can(i.permission)) &&
+      (!i.anyOf || i.anyOf.some(can)) &&
+      isVisible(i, me),
+  );
+}
+
 /** "Agent, 3 unread chats" · "Agent, 1 unread chat" (07.23 UI-SPEC § Accessibility, nav entry); 99+ like the badge. */
 export function agentUnreadLabel(label: string, n: number): string {
   if (n <= 0) return label;
@@ -145,4 +164,12 @@ export function agentNavName(label: string, unread: number, waiting: number): st
   const name = agentUnreadLabel(label, unread);
   if (waiting <= 0) return name;
   return `${name}, ${waiting > 99 ? "99+" : String(waiting)} waiting for you`;
+}
+
+/**
+ * Phase 35 (D-01): the onboarding stage at `/agent/<botId>/welcome` takes the whole screen (no rail, no top bar). Only
+ * that exact route is immersive; anything below or beside it keeps the shell.
+ */
+export function immersiveRoute(pathname: string): boolean {
+  return /^\/agent\/[^/]+\/welcome$/.test(pathname);
 }

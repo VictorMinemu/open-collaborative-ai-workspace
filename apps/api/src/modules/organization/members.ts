@@ -192,6 +192,9 @@ export function registerMemberRoutes(
         // 07.25-26 (D-07, D-38): their Saved files go with them, rows now, objects once this commits.
         const purged = await core.savedFilesPurge?.(tx, userId);
         if (purged && purged.count > 0) afterCommit(purged.removeObjects);
+        // Phase 34 (D-06): their personal WhatsApp goes too, rows now, the worker logged out once this commits.
+        const personal = await core.personalWhatsAppPurge?.(tx, userId);
+        if (personal?.linkId) afterCommit(personal.stop);
         await core.audit.record(tx, {
           action: "member.deactivated",
           resourceType: "member",

@@ -170,7 +170,7 @@ export class DesktopEnrollment {
       return this.view();
     }
     const view = this.view();
-    if (args.action === "status" || view.state !== "ready" || view.intent !== args.intent) return view;
+    if (args.action !== "start" || view.state !== "ready" || view.intent !== args.intent) return view;
     const { apiUrl, webUrl } = this.store.config;
     if (!apiUrl || !webUrl) return { ...view, failure: "refused" };
     const { deviceName, intent } = args;
@@ -220,6 +220,16 @@ export class DesktopEnrollment {
       }
     })();
     return this.view();
+  }
+
+  /** The code on screen and the page where its owner reviews it, from this app's own request; null when none waits. */
+  approval(): { userCode: string; url: string } | null {
+    const view = this.view();
+    const { webUrl } = this.store.config;
+    if (view.state !== "waiting" || !webUrl) return null;
+    const url = new URL("/settings/devices", webUrl);
+    url.searchParams.set("pair", view.userCode);
+    return { userCode: view.userCode, url: url.href };
   }
 
   settled() {

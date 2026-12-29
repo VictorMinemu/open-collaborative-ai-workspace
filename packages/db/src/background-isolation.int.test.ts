@@ -113,3 +113,24 @@ it("keeps every dispatch ordinal spent after completion even under a fresh event
   for (const ordinal of [0, 1, 6]) await expect(insert(ordinal)).rejects.toThrow();
   expect((await insert(2)).rows).toHaveLength(1);
 });
+it("a watch forgets an item's words once it is told, and only its owner's personal agent has a memory", async () => {
+  const run = (stmt: ReturnType<typeof sql>) => app.withTenant(asOwner, (tx) => tx.execute(stmt));
+  // Told, but with its words still there.
+  await expect(
+    run(sql`update app.automation_watch_items set told_at=now(),told_run_id=${data.run}`),
+  ).rejects.toThrow();
+  // Waiting, but with nothing to tell later.
+  await expect(run(sql`update app.automation_watch_items set held_reason=null`)).rejects.toThrow();
+  const told = await run(
+    sql`update app.automation_watch_items set told_at=now(),told_run_id=${data.run},held_title=null,held_reason=null returning id`,
+  );
+  expect(told.rows).toHaveLength(1);
+  const insert = (over: { user?: string; key?: string }) =>
+    run(sql`insert into app.automation_watch_items(organization_id,user_id,agent_id,automation_id,kind,key_hash,told_at,told_run_id)
+     values (${org},${over.user ?? owner},${bot},${data.automation},'service',${over.key ?? "d".repeat(64)},now(),${data.run})`);
+  await expect(insert({ user: peer })).rejects.toThrow();
+  await expect(insert({ key: "message-id-in-clear" })).rejects.toThrow();
+  await insert({});
+  await expect(insert({})).rejects.toThrow();
+  await expect(run(sql`truncate app.automation_watch_items`)).rejects.toThrow();
+});

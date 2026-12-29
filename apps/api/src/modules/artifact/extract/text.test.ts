@@ -4,6 +4,7 @@ import {
   attachmentKindOf,
   cutChars,
   decodeText,
+  isRecording,
   labelName,
   TEXT_EXTENSIONS,
   untrustedFileBlock,
@@ -54,6 +55,23 @@ describe("attachmentKindOf", () => {
     ["a file without an extension", file("Makefile", OCTET, OCTET), "other"],
   ] as const)("%s → %s", (_label, row, kind) => {
     expect(attachmentKindOf(row)).toBe(kind);
+  });
+
+  it("reads subtitle files as text (ADR-0164)", () => {
+    for (const name of ["talk.srt", "talk.vtt", "captions.sbv"])
+      expect(attachmentKindOf(file(name, OCTET, OCTET))).toBe("text");
+  });
+
+  it.each([
+    ["a video", file("demo.mp4", "video/mp4", "video/mp4"), true],
+    ["a voice note", file("note.ogg", "audio/ogg", "audio/ogg"), true],
+    ["Ogg as its container type", file("note.ogg", OCTET, "application/ogg"), true],
+    ["a declared MP3 the sniffer did not know", file("a.mp3", "audio/mpeg", OCTET), true],
+    ["TypeScript declared as MPEG-TS", file("index.ts", "video/mp2t", OCTET), false],
+    ["a zip declared as audio", file("a.mp3", "audio/mpeg", "application/zip"), false],
+    ["a PDF", file("a.pdf", "application/pdf", "application/pdf"), false],
+  ] as const)("isRecording: %s → %s", (_label, row, yes) => {
+    expect(isRecording(row)).toBe(yes);
   });
 
   it("allow-lists the documented text extensions", () => {

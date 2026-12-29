@@ -8,9 +8,10 @@ import {
   connectText,
   type InboxItem,
   type InboxWhere,
+  SETTINGS_CHANGE_KIND,
 } from "@ocw/contracts";
-
 import {
+  Archive,
   ArrowUpRight,
   ChevronRight,
   FolderPlus,
@@ -21,12 +22,14 @@ import {
   type LucideIcon,
   Mail,
   MailOpen,
+  MessageCircle,
   MessageCircleQuestionMark,
   NotebookPen,
   Package,
   Plug,
   PlugZap,
   Puzzle,
+  Settings2,
   SquareTerminal,
   TriangleAlert,
   Wallet,
@@ -47,10 +50,12 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useIsDesktop } from "@/hooks/use-media-query";
 import { ADVANCED_SETTINGS_HREF } from "@/lib/advanced-queries";
-import { usePersonalAgents } from "@/lib/agent-queries";
+import { usePersonalAgents, useUpdateAgentChat } from "@/lib/agent-queries";
 import { useApproval } from "@/lib/approval-queries";
+import { clockFormat } from "@/lib/clock";
 import { cn } from "@/lib/utils";
 import { useDevices } from "@/lib/workzone-queries";
+import { agentChatActions } from "../agent-chat-menu";
 import { AgentColorDot } from "../agent-color-dot";
 import {
   ApprovalItemDecision,
@@ -75,6 +80,7 @@ export function kindMeta(kind: string): { label: string; icon: LucideIcon } {
   if (kind === "work_project.update") return { label: "Project", icon: FolderSync };
   if (kind === "work_zone.start" || kind === "work_zone.change")
     return { label: "Work Zone", icon: SquareTerminal };
+  if (kind === SETTINGS_CHANGE_KIND) return { label: "Settings", icon: Settings2 };
   if (kind === "question") return { label: "Question", icon: MessageCircleQuestionMark };
   // 07.26 (D-61, UI-SPEC § 2.5, § 7.5).
   if (kind === "memory.profile") return { label: "Profile", icon: IdCard };
@@ -82,6 +88,8 @@ export function kindMeta(kind: string): { label: string; icon: LucideIcon } {
   // 07.27 (D-27, D-46, UI-SPEC § 6.4): a skill to save (its card) or to publish (its review sheet).
   if (kind === "skill.save" || kind === "skill.publish") return { label: "Skill", icon: Puzzle };
   if (kind.startsWith("hr.")) return { label: "HR", icon: Wallet };
+  // Phase 34 (D-03): a send to the member's own WhatsApp.
+  if (kind === "whatsapp.send") return { label: "WhatsApp", icon: MessageCircle };
   return { label: "Request", icon: Hand };
 }
 
@@ -120,7 +128,7 @@ export function itemAge(iso: string, now: number): string {
   return `${days} ${days === 1 ? "day" : "days"} ago`;
 }
 
-const fullFmt = new Intl.DateTimeFormat("en", { dateStyle: "full", timeStyle: "short" });
+const fullFmt = clockFormat("en", { dateStyle: "full", timeStyle: "short" });
 
 /** A question was posted `expiryDays` before it expires (D-11); the view carries only its expiry. */
 const QUESTION_LIFETIME_MS = ASK_LIMITS.expiryDays * DAY;
@@ -246,6 +254,41 @@ function ItemChips({ chips, approvalId }: { chips: ItemChip[]; approvalId: strin
   );
 }
 
+/** Archives the chat an item waits in, with the same toast and Undo as the chat's own Archive. */
+function ArchiveChatButton({
+  chatId,
+  agentId,
+  onArchived,
+}: {
+  chatId: string;
+  agentId: string;
+  onArchived: () => void;
+}) {
+  const { mutateAsync, isPending } = useUpdateAgentChat();
+  const { toggleArchive } = agentChatActions(
+    { agentId, pinnedAt: null, unread: false, archived: false },
+    {
+      update: (patch) => mutateAsync({ chatId, agentId, patch }),
+      markRead: async () => undefined,
+      markUnread: async () => undefined,
+      onArchived,
+    },
+  );
+  return (
+    <Button
+      variant="ghost"
+      size="sm"
+      data-testid="approval-item-archive"
+      disabled={isPending}
+      className="text-muted-foreground max-lg:h-11"
+      onClick={() => void toggleArchive()}
+    >
+      <Archive />
+      Archive chat
+    </Button>
+  );
+}
+
 /**
  * One entry of the Approvals page (07.24 D-02, D-03; UI-SPEC § 3.2): who asked and what kind, where it was raised (only
  * with a pointer, D-36), how long it has waited or that it expires within the hour, the title as plain text (never
@@ -325,6 +368,27 @@ export function ApprovalItem({
         <ArrowUpRight />
         View conversation
       </Link>
+    ) : null;
+  // ADR-0156: put the chat away from here too. An agent's first chat always stays, and a deleted agent's has no list.
+  const bot = personal.data?.bots.find((b) => b.id === facts.agent?.id);
+  const archiveChat =
+    pointer &&
+    item.type !== "connection_request" &&
+    pointer.where.kind === "agent_chat" &&
+    bot &&
+    bot.dmId !== pointer.conversationId ? (
+      <ArchiveChatButton
+        chatId={pointer.conversationId}
+        agentId={bot.id}
+        onArchived={() => announce("Chat archived. Nothing was decided.")}
+      />
+    ) : null;
+  const links =
+    goToMessage || archiveChat ? (
+      <div className="flex min-w-0 flex-wrap items-center gap-1.5 max-md:w-full max-md:[&>*]:flex-1">
+        {goToMessage}
+        {archiveChat}
+      </div>
     ) : null;
   // Focus lands on the outcome line when this item's own decision was refused (the pressed button is gone).
   const outcomeRef = useRef<HTMLDivElement>(null);
@@ -493,11 +557,11 @@ export function ApprovalItem({
           <div className="flex min-w-0 flex-wrap items-center gap-1.5">
             <ItemOutcome ref={outcomeRef} outcome={outcome} id={facts.id} />
           </div>
-        ) : goToMessage || decisions ? (
+        ) : links || decisions ? (
           <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-            {desktop ? goToMessage : null}
+            {desktop ? links : null}
             {decisions}
-            {desktop ? null : goToMessage}
+            {desktop ? null : links}
           </div>
         ) : null}
       </article>

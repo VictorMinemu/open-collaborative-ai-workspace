@@ -538,7 +538,7 @@ describe("an empty Yours or Available group shows its tab's empty state (UI-SPEC
   type Group = { id: string; rows: SkillRowView[]; empty?: ReactNode };
   const groupsOf = () => (h.skillList as { groups: Group[] }).groups;
   const html = (node: ReactNode) => renderToStaticMarkup(node as ReactElement).replaceAll("&#x27;", "'");
-  const BUILT_IN = row({ id: null, name: "about-ocw", title: "About OCW", scope: { kind: "builtin" } });
+  const BUILT_IN = row({ id: null, name: "about-ocw", title: "About Tandem", scope: { kind: "builtin" } });
 
   it("My skills with no own skill: Yours holds the empty state with New skill and Explore, In use still lists", () => {
     h.permissions = ["skill.use", "skill.create"];

@@ -262,7 +262,7 @@ jobs:
           (cd out && sha256sum -- "${assets[@]}" > SHA256SUMS)
           assets+=(SHA256SUMS)
           printf '%s\n' "${assets[@]}" | LC_ALL=C sort > "$RUNNER_TEMP/expected"
-          args=(--draft --verify-tag --title "OCW $TAG")
+          args=(--draft --verify-tag --title "Tandem $TAG")
           if [[ -f "source/docs/releases/$TAG.md" ]]; then
             [[ ! -L "source/docs/releases/$TAG.md" ]]
             args+=(--notes-file "source/docs/releases/$TAG.md")

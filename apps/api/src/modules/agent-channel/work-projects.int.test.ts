@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { AgentCard, ApprovalDetail } from "@ocw/contracts";
+import { AgentCard, ApprovalDetail, CHAT_CONSENT_HEADER } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import {
@@ -16,6 +16,7 @@ import {
   connectWithProject,
   invite,
   pairDevice,
+  shareDevice,
 } from "../../testing-workzone";
 
 const token = "ocw-test-cell-token-work-projects-0123456789";
@@ -100,15 +101,19 @@ async function turn() {
   );
   return { agentId, eventId };
 }
-async function call(action: string, input: object) {
+async function call(action: string, input: object, claim?: string) {
   const r = await fetch(s.baseUrl + "/agent-channel/v1/work-projects/" + action, {
     method: "POST",
-    headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+    headers: {
+      authorization: "Bearer " + token,
+      "content-type": "application/json",
+      ...(claim ? { [CHAT_CONSENT_HEADER]: claim } : {}),
+    },
     body: JSON.stringify(input),
   });
   const data = (await r.json()) as Record<string, unknown>;
   expect(r.status, JSON.stringify(data)).toBe(200);
-  return data;
+  return claim ? { ...data, consent: r.headers.get(CHAT_CONSENT_HEADER) } : data;
 }
 async function request(action: string, input: object) {
   const answer = await call(action, { ...(await turn()), ...input });
@@ -188,6 +193,53 @@ it("binds every proposal to one owner decision, creates the folder first and sta
     ),
   ).not.toContain("Invoices");
 });
+it("keeps why the first session did not start on a colleague's server that has not allowed it", async () => {
+  const paired = await pairDevice(s, admin, "Sam's server");
+  const { device: server } = await connectWithProject(
+    s,
+    admin,
+    paired.token,
+    { localId: "lp_server", name: "Server ledger" },
+    { host: "service", projectCreate: { version: 1, root: true, clone: true } },
+  );
+  try {
+    server.capabilities([CLAUDE_CATALOG, CODEX_CATALOG], false);
+    await eventually(
+      async () =>
+        (await db.query("select runtime_catalog from app.devices where id=$1", [paired.deviceId])).rows[0]
+          .runtime_catalog?.length === 2,
+    );
+    await shareDevice(admin, paired.deviceId, owner);
+    const p = await request("create", {
+      name: "Renewals",
+      deviceId: paired.deviceId,
+      teamUnitId,
+      firstPrompt: "List the renewals",
+    });
+    await ok(p.decide(ana));
+    const { id } = (await db.query("select id from app.work_project_creations where approval_id=$1", [p.id]))
+      .rows[0];
+    server.answerProjectCreate(id, { localId: "lp_renewals", name: "Renewals" }, "renewals");
+    server.ack(id);
+    const done = await eventually(async () => {
+      const c = await p.card();
+      return c.workProject?.state === "created" ? c.workProject : undefined;
+    });
+    expect(done).toMatchObject({
+      firstSessionId: null,
+      error: null,
+      partial: { teamsNotAdded: [], sessionFailed: true, sessionError: "host_consent_required" },
+    });
+    // The project itself worked: its creation reports no error, and nothing was asked of the owner yet.
+    expect(await ok(ana.request("GET", "/api/v1/work-projects/creations/" + id))).toMatchObject({
+      state: "done",
+      error: null,
+    });
+    expect((await ok(admin.request("GET", "/api/v1/work-admissions"))).requests).toEqual([]);
+  } finally {
+    await server.close();
+  }
+});
 it("detects a changed field before apply", async () => {
   const p = await request("create", { name: "Original", deviceId, teamUnitId });
   await db.query(
@@ -255,6 +307,45 @@ it("refuses a new team grant and rechecks a pending one when its creator loses m
   await ok(next.decide(ana));
   expect((await next.card()).workProjectUpdate?.state).toBe("done");
   expect((await next.decide(ana)).status).toBe(409);
+});
+
+it("creates what Ana asked for at once, but opens a project to another team only from its card (ADR-0150)", async () => {
+  const t = await turn();
+  const claim = `${t.eventId};current;once`;
+  const input = { ...t, deviceId, teamUnitId };
+  const shared = await call("create", { ...input, name: "Shared", extraTeamUnitIds: [secondary] }, claim);
+  expect(shared).toMatchObject({ approvalId: expect.any(String), consent: "card;action" });
+  const plain = await call("create", { ...input, name: "Mine" }, claim);
+  expect(plain.consent).toMatch(/^applied;/u);
+  const project = await ok(
+    ana.request("POST", "/api/v1/work-projects", { parentId: teamUnitId, name: "Closed to others" }),
+  );
+  const assign = { ...t, action: "assign_team", projectUnitId: project.id, teamUnitId: secondary };
+  expect((await call("update", assign, claim)).consent).toBe("card;action");
+  const link = { ...t, action: "link_folder", projectUnitId: project.id, folderProjectId: folder };
+  expect((await call("update", link, claim)).consent ?? "refused").not.toMatch(/^applied/u);
+  await db.query("update app.approval_requests set expires_at = now() where status = 'pending'");
+});
+
+it("after outside content a yes in words needs a first prompt that the card shows whole (ADR-0150)", async () => {
+  const reply = async (firstPrompt: string) => {
+    const p = await request("create", { name: "Yes in words", deviceId, teamUnitId, firstPrompt });
+    const t = await turn();
+    const r = await fetch(s.baseUrl + "/agent-channel/v1/approvals/answer", {
+      method: "POST",
+      headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+      body: JSON.stringify({ ...t, outcome: "approved", approvalId: p.id }),
+    });
+    expect(r.status).toBe(200);
+    return { body: (await r.json()) as Record<string, unknown>, status: (await p.card()).approval?.status };
+  };
+  await db.query("update app.agent_turns set tainted = true where event_id = $1", [(await turn()).eventId]);
+  const long = await reply(`${"Read the ledger. ".repeat(20)}Then delete it.`);
+  expect(long).toMatchObject({ body: { ok: false }, status: "pending" });
+  await db.query("update app.approval_requests set expires_at = now() where status = 'pending'");
+  expect((await reply("Read the ledger.")).body).toMatchObject({ ok: true });
+  await db.query("update app.agent_turns set tainted = false");
+  await db.query("update app.approval_requests set expires_at = now() where status = 'pending'");
 });
 
 it("refuses the old review when a recipient changes name before the decision", async () => {

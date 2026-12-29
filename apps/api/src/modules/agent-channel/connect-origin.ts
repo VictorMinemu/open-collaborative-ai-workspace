@@ -215,7 +215,8 @@ export async function liveWorkPrompt(
       (p.id === prompt.id || p.steeredInto === prompt.id) &&
       p.authorUserId === userId &&
       !p.authorAgentId &&
-      !p.proposedByAgentId,
+      !p.proposedByAgentId &&
+      !p.sourceSessionId,
   );
   if (!allTheirs) return null;
   const facts = await sessionFacts(tx, userId, s);

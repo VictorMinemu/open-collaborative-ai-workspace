@@ -646,6 +646,30 @@ describe("BrowserManager lifecycle, server frames and the shim (07.13-12 Task 3:
     }
   });
 
+  it("a watched page is never closed for inactivity; the 10 minutes count from when nobody watches (ADR-0153)", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const t = scripted();
+      t.turn();
+      await t.tools.call("open", { url: "http://localhost:3000/" });
+      const watch = (on: boolean) =>
+        t.manager.onServerFrame({ type: "browser.frames", sessionId: t.sid, on });
+      // The API says so every few seconds while someone watches.
+      for (let i = 0; i < 25 * 12; i++) {
+        await watch(true);
+        await vi.advanceTimersByTimeAsync(5_000);
+      }
+      expect(closedFrames(t)).toEqual([]);
+      await watch(false);
+      await vi.advanceTimersByTimeAsync(9 * 60_000);
+      expect(closedFrames(t)).toEqual([]);
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(closedFrames(t)).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("browser.close closes that session's page only; endSession closes the rest", async () => {
     const a = scripted();
     a.turn();

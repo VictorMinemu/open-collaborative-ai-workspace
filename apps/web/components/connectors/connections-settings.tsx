@@ -1215,7 +1215,7 @@ function ConnectorRow({
               className="mt-1 text-muted-foreground text-xs"
               data-testid={`connector-desktop-hint-${c.serverId}`}
             >
-              Opens your browser, where you're signed in to OCW.
+              Opens your browser, where you're signed in to Tandem.
             </p>
           ) : null}
         </div>

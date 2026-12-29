@@ -2,6 +2,7 @@
 
 import type { AgentChatSummary } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
+import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Composer, type ComposerApi } from "@/components/chat/composer";
@@ -26,7 +27,8 @@ import {
   useQuickBridge,
 } from "@/lib/quick-chat";
 import { cn } from "@/lib/utils";
-import { chatTitle } from "./model";
+import { chatTitle, welcomePath } from "./model";
+import { InterviewGateNotice, useInterviewGate } from "./onboarding/interview-gate";
 import { QuickChatHeader, QuickChatStateView } from "./quick-chat-parts";
 
 interface FirstMessage {
@@ -136,6 +138,9 @@ function QuickSession({
   const chat = useAgentChat(module === "on" ? (created?.id ?? null) : null);
   const current = chat.data ?? created;
   const create = useCreateAgentChat(agent?.id ?? "");
+  // Phase 35 (D-17): while the chosen agent's interview runs, quick chat points back to it instead of a new chat.
+  const router = useRouter();
+  const interview = useInterviewGate(module === "on" ? (agent?.id ?? null) : null);
   const expanded = !!(created || draft) && module === "on" && !!agent && !agents.isError;
   useEffect(() => setExpanded(expanded), [expanded, setExpanded]);
   if (module === "off") return <QuickChatStateView state="off" />;
@@ -187,6 +192,27 @@ function QuickSession({
         : {})}
     />
   );
+  const gate = interview.decide(
+    current ? { kind: "chat", botId: agent.id, chatId: current.id } : { kind: "new", botId: agent.id },
+  );
+  if (gate === "pending") return <QuickLoading />;
+  if (gate === "stage") {
+    const interviewChat = interview.conversationId;
+    return (
+      <>
+        {header}
+        <InterviewGateNotice
+          compact
+          agentName={agent.name}
+          agentId={agent.id}
+          onContinue={() => {
+            if (bridge && interviewChat) void bridge.openInApp(interviewChat);
+            else router.push(welcomePath(agent.id));
+          }}
+        />
+      </>
+    );
+  }
   const off = agent.status === "disabled";
   const inactive = <InactiveLine kind="agent">{agent.name} is turned off.</InactiveLine>;
   if (current)

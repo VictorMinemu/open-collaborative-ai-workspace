@@ -19,6 +19,8 @@ test.describe.configure({ mode: "serial" });
 
 const SCOUT = "Scout";
 const LEDGER = "Ledger";
+/** The tree names a scope's main file by what it is, then by its file name. */
+const MAIN_FILE = "Long-term memory, MEMORY.md";
 const NOTEBOOK = `# Scout notebook
 
 Researches pump suppliers for the Ventas team and keeps short notes.
@@ -258,7 +260,7 @@ test("Sam opens his bot's page: its notebook in place, his private memory in the
 
       // ---- his private MEMORY.md renders in the same pane; the URL stays on the bot page
       await treeRow(page, SCOUT, `You and ${SCOUT}, private memory`).click();
-      await treeRow(page, SCOUT, "MEMORY.md", privateScopeId).click();
+      await treeRow(page, SCOUT, MAIN_FILE, privateScopeId).click();
       await expect(file).toContainText("My favourite colour is teal");
       await expect(file.getByTestId("memory-file-meta")).toContainText("Private");
       await expect(page).toHaveURL(new RegExp(`/bots/${scout.id}$`));
@@ -283,12 +285,12 @@ test("Sam opens his bot's page: its notebook in place, his private memory in the
         ).toBeGreaterThanOrEqual(44);
       }
       await expect(agentPage.getByTestId("memory-file")).toHaveCount(0);
-      await expect(treeRow(page, SCOUT, "MEMORY.md", scout.notebookScopeId)).toBeVisible();
+      await expect(treeRow(page, SCOUT, MAIN_FILE, scout.notebookScopeId)).toBeVisible();
       await noSidewaysScroll(page, "agent page 390");
       await review(page, "memory", w);
 
       // ---- tapping a file opens the viewer's file screen
-      await treeRow(page, SCOUT, "MEMORY.md", scout.notebookScopeId).click();
+      await treeRow(page, SCOUT, MAIN_FILE, scout.notebookScopeId).click();
       await expect(page).toHaveURL(new RegExp(`/memory/${scout.notebookScopeId}/MEMORY\\.md$`));
       await expect(page.getByTestId("memory-file")).toContainText("Compare at least three suppliers");
       await page.goBack();
@@ -349,7 +351,7 @@ test("An admin sees a team bot's notebook and nobody's private memory; a persona
   if (project !== "mobile") {
     await expect(agentPage.getByTestId("memory-file")).toContainText("Quarter goal: 12 renewals.");
   } else {
-    await expect(treeRow(page, LEDGER, "MEMORY.md", ledger.notebookScopeId)).toBeVisible();
+    await expect(treeRow(page, LEDGER, MAIN_FILE, ledger.notebookScopeId)).toBeVisible();
   }
   await expect(agentPage).not.toContainText("Sam prefers weekly pipeline summaries");
 

@@ -617,10 +617,10 @@ describe("RuntimeSelfRow", () => {
       /data-testid="runtime-self-served"[^>]*>Your workspace serves 0\.3\.2 · abcdef012345</,
     );
     expect(row).toMatch(/data-testid="runtime-self-status"[^>]*>0\.3\.2 available</);
-    expect(updateButton(row)).toContain('aria-label="Update the OCW runtime"');
+    expect(updateButton(row)).toContain('aria-label="Update the Tandem runtime"');
     expect(updateButton(row)).not.toMatch(DISABLED);
     expect(row).toMatch(
-      /data-testid="runtime-self-history"[^>]*aria-label="OCW runtime update history"|aria-label="OCW runtime update history"[^>]*data-testid="runtime-self-history"/,
+      /data-testid="runtime-self-history"[^>]*aria-label="Tandem runtime update history"|aria-label="Tandem runtime update history"[^>]*data-testid="runtime-self-history"/,
     );
   });
 
@@ -691,7 +691,7 @@ describe("RuntimeSelfRow", () => {
   });
 });
 
-describe("the OCW runtime's history", () => {
+describe("the Tandem runtime's history", () => {
   it("lists a run with both builds", () => {
     const html = render(
       <RunList
@@ -723,12 +723,12 @@ describe("the OCW runtime's history", () => {
         }}
       />,
     );
-    expect(html).toContain("OCW runtime");
+    expect(html).toContain("Tandem runtime");
     expect(html).toContain(`0.3.1 · ${INSTALLED} → 0.3.2 · ${SERVED}`);
   });
 
   it("titles the sheet with the target's label", () => {
-    expect(runtimeHistoryTitle("ocw-runtime")).toBe("OCW runtime · newest first");
+    expect(runtimeHistoryTitle("ocw-runtime")).toBe("Tandem runtime · newest first");
     expect(runtimeHistoryTitle("codex")).toBe("Codex · newest first");
     expect(runtimeHistoryTitle(undefined)).toBe("All coding agents · newest first");
   });

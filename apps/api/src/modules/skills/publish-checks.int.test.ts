@@ -8,6 +8,7 @@ import {
   seedCanarySkills,
   seedSkill,
   startSkillsStack,
+  syncCatalogFor,
 } from "../../testing-skills";
 
 /**
@@ -116,5 +117,25 @@ describe("publish checks in the access view (D-26, D-28, UI-SPEC § 6.1)", () =>
       name: "lia-clean",
     });
     expect((await ok(req(s.lia, "GET", `/skills/${clean.skillId}/access`))).publishFindings).toEqual([]);
+  });
+
+  it("a built-in catalog skill does not take the company's name (ADR-0131, skills_scoped_name_uq)", async () => {
+    // Last in the file: the catalog rows it syncs stay out of the tests above.
+    await syncCatalogFor(s, s.orgA);
+    const builtIn = await s.su.query(
+      "select 1 from app.skills where organization_id = $1 and catalog_key = 'brand-voice' and scope = 'org'",
+      [s.orgA],
+    );
+    expect(builtIn.rows).toHaveLength(1);
+    const samBrand = await seedSkill(s.su, {
+      org: s.orgA,
+      ownerUserId: s.samId,
+      scope: "personal",
+      name: "brand-voice",
+    });
+    expect((await ok(req(s.sam, "GET", `/skills/${samBrand.skillId}/access`))).publishTargets).toMatchObject({
+      org: true,
+      orgNameTaken: false,
+    });
   });
 });

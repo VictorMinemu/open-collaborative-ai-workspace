@@ -3,8 +3,8 @@
 
 export const LOCAL_RUNTIME_SENTENCES = {
   restarting: "This computer's runtime is restarting. Try again in a moment.",
-  stopped: "This computer's runtime is paused. Start it from the OCW menu, then try again.",
-  unavailable: "This computer's runtime is unavailable. Check its status in the OCW menu, then try again.",
+  stopped: "This computer's runtime is paused. Start it from the Tandem menu, then try again.",
+  unavailable: "This computer's runtime is unavailable. Check its status in the Tandem menu, then try again.",
 } as const;
 export type LocalRuntimeReason = keyof typeof LOCAL_RUNTIME_SENTENCES;
 

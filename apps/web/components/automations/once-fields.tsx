@@ -4,6 +4,7 @@ import { isKnownTimeZone, ONCE_MAX_DAYS, ONCE_MIN_LEAD_MINUTES, onceInstant } fr
 import { calendarDayLabel, inPersonZone, localDateOf } from "@/components/agent/time";
 import { describedBy, FormField } from "@/components/ui/form-field";
 import { Input } from "@/components/ui/input";
+import { wallTimeText } from "@/lib/clock";
 import { TimeZoneField } from "./schedule-builder";
 
 /** Run once (07.24 D-13, UI-SPEC § 8.2): a local date and time in an IANA zone, as the person typed them. */
@@ -82,7 +83,7 @@ export function oncePreview(v: OnceValue, opts: { reminder?: boolean; now?: Date
   const year = isKnownTimeZone(v.timeZone)
     ? Number(localDateOf(opts.now ?? new Date(), v.timeZone).slice(0, 4))
     : undefined;
-  const when = `${calendarDayLabel(v.date, year)} at ${v.time}`;
+  const when = `${calendarDayLabel(v.date, year)} at ${wallTimeText(v.time)}`;
   return opts.reminder ? `Reminds you once on ${when}.` : `Runs once on ${when}.`;
 }
 

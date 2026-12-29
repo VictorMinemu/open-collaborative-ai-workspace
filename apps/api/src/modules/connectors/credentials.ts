@@ -834,6 +834,43 @@ async function deleteAccount(tx: Tx, row: { id: string }): Promise<void> {
   await tx.delete(connectorAccounts).where(eq(connectorAccounts.id, row.id));
 }
 
+/**
+ * Removes one of a member's own accounts with its sealed secret and ends its shares, audited once. The caller holds the
+ * row, settles the default and revokes the grant at its issuer.
+ */
+export async function removeMemberAccount(
+  tx: Tx,
+  core: Core,
+  row: Pick<MemberAccountRow, "id" | "serverId" | "secretId" | "userId">,
+  how: { method: "provider"; replacedBy?: string } | { revoked: boolean },
+): Promise<void> {
+  await deleteAccount(tx, row);
+  if (row.secretId) await core.secrets.remove(tx, row.secretId);
+  const shares = await tx
+    .update(memberAccountShares)
+    .set({ revokedAt: new Date().toISOString() })
+    .where(
+      and(
+        eq(memberAccountShares.userId, row.userId),
+        eq(memberAccountShares.resourceKind, "connector"),
+        eq(memberAccountShares.resourceId, row.id),
+        isNull(memberAccountShares.revokedAt),
+      ),
+    )
+    .returning({ id: memberAccountShares.id });
+  await core.audit.record(tx, {
+    action: "method" in how ? "connector.account_disconnected" : "connector.disconnected",
+    resourceType: "connector_connection",
+    resourceId: row.id,
+    metadata: {
+      serverId: row.serverId,
+      accountId: row.id,
+      ...how,
+      ...(shares.length > 0 ? { sharesRevoked: shares.length } : {}),
+    },
+  });
+}
+
 /** Makes one of a member's own accounts their default. */
 async function makeMemberDefault(tx: Tx, accountId: string): Promise<void> {
   await tx
@@ -1987,33 +2024,9 @@ export async function disconnect(
     if (row && row.updatedAt !== found.updatedAt)
       throw conflict("This account changed. Try again.", "connection_changed");
     if (!row) return null;
-    await deleteAccount(tx, row);
+    await removeMemberAccount(tx, core, row, found.ref ? { method: "provider" } : { revoked });
     const next = rows.find((r) => r.id !== row.id && (row.isDefault || r.isDefault));
     if (row.isDefault && next) await makeMemberDefault(tx, next.id);
-    if (row.secretId) await core.secrets.remove(tx, row.secretId);
-    const shares = await tx
-      .update(memberAccountShares)
-      .set({ revokedAt: new Date().toISOString() })
-      .where(
-        and(
-          eq(memberAccountShares.userId, p.userId),
-          eq(memberAccountShares.resourceKind, "connector"),
-          eq(memberAccountShares.resourceId, row.id),
-          isNull(memberAccountShares.revokedAt),
-        ),
-      )
-      .returning({ id: memberAccountShares.id });
-    await core.audit.record(tx, {
-      action: found.ref ? "connector.account_disconnected" : "connector.disconnected",
-      resourceType: "connector_connection",
-      resourceId: row.id,
-      metadata: {
-        serverId: p.serverId,
-        accountId: row.id,
-        ...(found.ref ? { method: "provider" } : { revoked }),
-        ...(shares.length > 0 ? { sharesRevoked: shares.length } : {}),
-      },
-    });
     return { revoked, defaultAccountId: next?.id ?? null };
   });
   if (removed && found.ref) removed.revoked = await revokeProviderAccount(core, ctx, p.serverId, found.ref);

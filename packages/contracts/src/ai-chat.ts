@@ -7,6 +7,7 @@ import { Id, IsoDateTime, MemberKind, OrgRole } from "./common";
 import { UNREAD_CAP } from "./notifications";
 import { Permission, UnitKind } from "./permissions";
 import { TitleSource } from "./session-title";
+import { ChatIdsFilter } from "./sidebar";
 
 /**
  * Phase 5 Direct AI Chat contracts (P-01). An AI chat is a private `ai_chat` conversation with exactly one
@@ -360,6 +361,8 @@ export const AiChatListQuery = CursorQuery.extend({
     .default("false")
     .transform((v) => v === "true"),
   scope: AiChatListScope.default("mine"),
+  /** ADR-0159: only these chats (a personal group's), whatever their activity. */
+  ids: ChatIdsFilter.optional(),
 });
 export type AiChatListQuery = z.infer<typeof AiChatListQuery>;
 

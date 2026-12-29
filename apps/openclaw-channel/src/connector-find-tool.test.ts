@@ -256,7 +256,7 @@ describe("ocw_connector_find: a thin, closed caller of /connectors/find", () => 
     expect(out).toContain(
       "- io.github.someone/holded-sync · holded-sync.example · sign-in not stated · not reviewed",
     );
-    expect(out).toContain("- Holded · mcp.holded.com · OAuth sign-in · checked by OCW");
+    expect(out).toContain("- Holded · mcp.holded.com · OAuth sign-in · checked by Tandem");
     expect(out).toContain("- Holded CRM · connected");
     expect(out).toContain("- Holded API key · you may use it here");
     // The parsed answer drops the free text before it reaches the tool, too.
@@ -270,8 +270,8 @@ describe("ocw_connector_find: a thin, closed caller of /connectors/find", () => 
         "Connectors for that search:",
         "In your organization:",
         "- Holded CRM · connected",
-        "In OCW's reviewed list:",
-        "- Holded · mcp.holded.com · OAuth sign-in · checked by OCW",
+        "In Tandem's reviewed list:",
+        "- Holded · mcp.holded.com · OAuth sign-in · checked by Tandem",
         "In the public MCP registry:",
         "- io.github.someone/holded-sync · holded-sync.example · sign-in not stated · not reviewed",
         "Your keys:",

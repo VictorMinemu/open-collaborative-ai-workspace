@@ -53,13 +53,13 @@ function ReadChip({ source }: { source: AiReadSource }) {
         ? `Read from an archived copy of ${formatDate(archivedAt)}.`
         : "Read from an archived copy.",
     },
-    blocked: { icon: Ban, word: "blocked", hint: "The site blocked OCW's reader." },
+    blocked: { icon: Ban, word: "blocked", hint: "The site blocked Tandem's reader." },
     needs_browser: {
       icon: AppWindow,
       word: "needs a browser",
       hint: "This page only works in a browser. AI chats don't have one.",
     },
-    failed: { icon: Ban, word: "couldn't open", hint: "OCW couldn't open this page." },
+    failed: { icon: Ban, word: "couldn't open", hint: "Tandem couldn't open this page." },
   }[outcome];
   return (
     <a

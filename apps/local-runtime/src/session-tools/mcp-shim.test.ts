@@ -79,6 +79,7 @@ async function relayBehindSocket(): Promise<{ home: string; relay: SessionToolRe
   const home = scratchHome();
   const relay: SessionToolRelay = new SessionToolRelay({
     send: (frame) => {
+      if (frame.type === "session.child") return false;
       queueMicrotask(() =>
         relay.onServerFrame(
           frame.type === "session.settle"

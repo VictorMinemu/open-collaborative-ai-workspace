@@ -361,7 +361,7 @@ test("a standard member creates a project for her team on the company server, wi
   // ---- on the server's disk: one git repository with one commit by the fixed OCW identity (D-06), next to the folder
   // someone else left there (never adopted)
   const folder = join(e.realRoot, teamFolder, `${SLUG}-2`);
-  expect(commitAuthors(folder)).toEqual(["OCW <ocw@localhost.invalid>"]);
+  expect(commitAuthors(folder)).toEqual(["Tandem <ocw@localhost.invalid>"]);
   expect(existsSync(join(e.realRoot, teamFolder, SLUG, "KEEP.txt")), "the other folder is untouched").toBe(
     true,
   );

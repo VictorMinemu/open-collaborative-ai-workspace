@@ -153,6 +153,7 @@ function describe(ctx: Context, run: DepartmentRun) {
     withdrawn: say("retirado", "withdrawn"),
     delivered: say("entregado", "delivered"),
     acknowledged: say("recibido", "acknowledged"),
+    answered: say("contestado", "answered"),
   };
   const status = {
     active: say("En curso", "Active"),

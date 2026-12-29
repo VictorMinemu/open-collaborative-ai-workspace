@@ -1,10 +1,12 @@
 import { z } from "zod";
 import { AdaptiveReview } from "./adaptive-review";
+import { AgentCardRoute } from "./agent-card-route";
 import { ApprovalScope, ApprovalSubagent, ReusableScopes, ShadowPrediction } from "./approval-consent";
 import { AutomationDraftView } from "./automations";
 import { Id, IsoDateTime } from "./common";
 import { DELEGATE_KIND, DelegationReview } from "./delegation";
 import { MemoryProposalView } from "./memory";
+import { PersonalSendView } from "./personal-whatsapp";
 import { QuorumProgress } from "./quorum";
 import { RuntimeId } from "./session-events";
 import { ApprovalOrigin, ToolCallApprovalView } from "./tool-approvals";
@@ -56,6 +58,9 @@ export const MINI_APP_APPROVAL_KINDS = [
   "mini_app.public",
 ] as const;
 
+/** ADR-0161: applies the settings change a person's agent proposed. Its review shows every value before and after. */
+export const SETTINGS_CHANGE_KIND = "settings.change";
+
 /** The full action inbox is one fixed filter, shared by the page and its nav badge. */
 export const ACTION_APPROVAL_KINDS = [
   "tool.call",
@@ -64,6 +69,9 @@ export const ACTION_APPROVAL_KINDS = [
   ...MINI_APP_APPROVAL_KINDS,
   "work_connector.call",
   WORK_ZONE_CHANGE_KIND,
+  // Phase 34 (D-03): a send to the member's own WhatsApp, approved by that member.
+  "whatsapp.send",
+  SETTINGS_CHANGE_KIND,
 ] as const;
 export const KNOWN_APPROVAL_KINDS = [
   "memory.write",
@@ -79,6 +87,8 @@ export const KNOWN_APPROVAL_KINDS = [
   DELEGATE_KIND,
   "work_connector.call",
   WORK_ZONE_CHANGE_KIND,
+  "whatsapp.send",
+  SETTINGS_CHANGE_KIND,
 ] as const;
 export type KnownApprovalKind = (typeof KNOWN_APPROVAL_KINDS)[number];
 
@@ -138,6 +148,11 @@ export const ApprovalHeadline = z.object({
   /** Who asked ("Scout for Sam Lee"). */
   requester: z.string().max(200),
   tags: z.array(ApprovalTag).max(8),
+  /**
+   * The page that shows and decides it, for a kind whose review has no decision of its own (HR's). Only for a viewer who
+   * may open that page: absent, there is nothing to link.
+   */
+  open: z.strictObject({ label: z.string().trim().min(1).max(40), target: AgentCardRoute }).optional(),
   // Phase 07.5 (UI-SPEC Surface 2 rows): optional, so 07.2 headlines still parse.
   /** The bot that asked (row avatar). */
   agent: z
@@ -230,6 +245,14 @@ export const ApprovalWorkCall = z.strictObject({
 });
 export type ApprovalWorkCall = z.infer<typeof ApprovalWorkCall>;
 
+/**
+ * Phase 34 (D-03, UI-SPEC § 6): the `whatsapp.send` body as its owner sees it on the card and on the review: the send
+ * view plus the draft it edits (`PATCH /me/whatsapp/drafts/:id`). Composed by the API for the owner only; strict, so
+ * never a chat id, a JID or a number.
+ */
+export const WhatsAppSendCardView = PersonalSendView.extend({ draftId: Id });
+export type WhatsAppSendCardView = z.infer<typeof WhatsAppSendCardView>;
+
 /** What the approver is shown: a kind-specific view, or the generic title-and-fields view any later kind can use. */
 export const ApprovalView = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("adaptive"), review: AdaptiveReview }),
@@ -255,6 +278,8 @@ export const ApprovalView = z.discriminatedUnion("type", [
       .optional(),
     /** ADR-0129 (`work_zone.change`): the whole text of a proposed change to a session, for its owner only. */
     sessionChange: WorkZoneChangeText.optional(),
+    /** Phase 34 (`whatsapp.send`): the draft and its state, for its owner only. */
+    whatsappSend: WhatsAppSendCardView.optional(),
     /** Only for a viewer who may decide it. Absent = this kind does not say which fields are sent. */
     sent: ApprovalSent.optional(),
     /** Only for a viewer who reads the session, before and after the decision. */

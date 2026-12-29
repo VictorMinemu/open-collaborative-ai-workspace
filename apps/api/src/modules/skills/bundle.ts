@@ -37,7 +37,7 @@ export const SKILL_BUNDLE_TOP = "ocw";
 
 /** The plugin name Claude Code namespaces the skills under (`/ocw:<name>`). */
 const PLUGIN_NAME = "ocw";
-const PLUGIN_DESCRIPTION = "Skills from your OCW workspace";
+const PLUGIN_DESCRIPTION = "Skills from your Tandem workspace";
 /** The contract's cap on `SessionSkillsField.names`. */
 const MAX_NAMES = 200;
 /** A per-skill file a runtime must never read (Codex tool dependencies, RESEARCH Q2): dropped from every bundle. */

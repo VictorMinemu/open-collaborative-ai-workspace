@@ -23,6 +23,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/u
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { isApiError } from "@/lib/api";
+import { useThisDeviceId } from "@/lib/desktop";
 import { useCan } from "@/lib/permissions";
 import {
   forgetDeviceFolders,
@@ -179,6 +180,7 @@ export function NewProjectForm({
   targetsLoading,
   targetsFailed = false,
   deviceId,
+  thisDeviceId = null,
   draft,
   onDraftChange,
   canManageWorkZone,
@@ -201,6 +203,8 @@ export function NewProjectForm({
   targetsFailed?: boolean;
   /** The resolved device (`draft.deviceId` when listed, else `defaultWhere`). */
   deviceId: string | null;
+  /** The computer the desktop app runs on. */
+  thisDeviceId?: string | null;
   draft: NewProjectDraft;
   onDraftChange: (patch: Partial<NewProjectDraft>) => void;
   canManageWorkZone: boolean;
@@ -213,7 +217,7 @@ export function NewProjectForm({
   onCreateWithoutFolder: () => void;
   creatingWithoutFolder: boolean;
 }) {
-  const rows = whereRows(targets?.devices ?? [], { personal });
+  const rows = whereRows(targets?.devices ?? [], { personal, thisDeviceId });
   const where = rows.find((r) => r.deviceId === deviceId && !r.disabled) ?? null;
   const busy = pending || creatingWithoutFolder;
   const team = personal ? PERSONAL_LABEL : (parent?.name ?? null);
@@ -443,6 +447,7 @@ export function NewProjectDialog({
   const create = useCreateWorkProject();
   const createWithoutFolder = useCreateProjectWithoutFolder();
   const canManageWorkZone = useCan("work_zone.manage");
+  const thisDeviceId = useThisDeviceId();
   const [draft, setDraft] = useState<NewProjectDraft>(EMPTY_DRAFT);
   const [stored] = useState(() => readNewProjectPrefs().deviceId ?? null);
   const [formError, setFormError] = useState<string | undefined>();
@@ -469,10 +474,10 @@ export function NewProjectDialog({
   const parent = choice === PERSONAL_PARENT ? null : choice;
   const teamName = personal ? PERSONAL_LABEL : (parent?.name ?? "");
   const devices = targets.data?.devices ?? [];
-  const rows = whereRows(devices, { personal });
+  const rows = whereRows(devices, { personal, thisDeviceId });
   const deviceId = rows.some((r) => r.deviceId === draft.deviceId && !r.disabled)
     ? draft.deviceId
-    : defaultWhere(devices, stored, { personal });
+    : defaultWhere(devices, stored, { personal, thisDeviceId });
   const canClone = deviceCanClone(devices, deviceId);
   const pending = create.isPending || creationId !== null;
 
@@ -725,6 +730,7 @@ export function NewProjectDialog({
               targetsLoading={targets.isLoading}
               targetsFailed={targets.isError}
               deviceId={deviceId}
+              thisDeviceId={thisDeviceId}
               draft={draft}
               onDraftChange={patch}
               canManageWorkZone={canManageWorkZone}

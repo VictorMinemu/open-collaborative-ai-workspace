@@ -17,7 +17,7 @@ import {
 import { useAgentNeedsYou } from "@/lib/inbox-queries";
 import { usePermissionCheck } from "@/lib/permissions";
 import { cn } from "@/lib/utils";
-import { agentNavName, agentUnreadLabel, isActive, isVisible, NAV_ITEMS, type NavItem } from "./nav";
+import { agentNavName, agentUnreadLabel, isActive, type NavItem, visibleNavItems } from "./nav";
 import { useShellPrefs } from "./shell-context";
 
 /** The count of a nav item that declares a badge (07.2-13, 07.5, 07.23): live, `Badge brand`, hidden at 0. */
@@ -187,13 +187,7 @@ export function NavList({
   onNavigate?: () => void;
 }) {
   const can = usePermissionCheck();
-  const items = NAV_ITEMS.filter(
-    (i) =>
-      !!i.secondary === secondary &&
-      (!i.permission || can(i.permission)) &&
-      (!i.anyOf || i.anyOf.some(can)) &&
-      isVisible(i, me),
-  );
+  const items = visibleNavItems(can, me, { secondary });
   const folded = useShellPrefs((s) => s.toolsCollapsed);
   const toggle = useShellPrefs((s) => s.toggleTools);
   const tools = items.filter((item) => !item.primary && !item.secondary);
@@ -204,6 +198,8 @@ export function NavList({
     <button
       type="button"
       data-testid="workspace-tools"
+      // The tour's Tools step: a hole tight to this 32 px header, so its ring never covers the Skills row under it.
+      data-tour-pad="0"
       aria-label="Tools"
       aria-expanded={!folded}
       onClick={toggle}

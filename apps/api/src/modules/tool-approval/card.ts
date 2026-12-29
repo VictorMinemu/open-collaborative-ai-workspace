@@ -40,8 +40,12 @@ function browserPreview(args: Record<string, unknown>): PreviewResult {
   const raw = typeof args.value === "string" ? args.value : "";
   return {
     fields: v.fields.map((f) => ({ key: f.label.toLowerCase(), label: f.label, value: f.value })),
-    truncated: raw.length > 500,
-    notices: { hiddenCharacters: false, maskedSecret: raw !== "" && maskForDisplay(raw).masked },
+    // ADR-0167: a publication's text takes as many fields as it needs, so its card shows all of it.
+    truncated: v.browser.action === "publish" ? v.cutOff : raw.length > 500,
+    notices: {
+      hiddenCharacters: v.browser.action === "publish" && v.fields.some((f) => f.value.includes("⟨U+")),
+      maskedSecret: raw !== "" && maskForDisplay(raw).masked,
+    },
   };
 }
 
@@ -175,7 +179,11 @@ export async function composeToolCallCard(
   const bot = await agentName(tx, t.agentId);
   const { display, actionFields, preview } = await cardDisplayOf(tx, t);
   const open = { kind: "open" as const, label: CARD_LABELS.open, target: `/approvals/${row.id}` };
-  const warnings: string[] = t.tainted ? [TAINT_WARNING(bot)] : [];
+  // Only three fit, and what the site itself says comes first (ADR-0167).
+  const site = isBrowserActionTool(t.tool)
+    ? browserActionView(parseArgs(t)).browser.publication?.warning
+    : undefined;
+  const warnings: string[] = [...(site ? [site] : []), ...(t.tainted ? [TAINT_WARNING(bot)] : [])];
 
   if (display === "summary") {
     const requesterName = (await memberName(tx, t.requestedForUserId)) ?? "Former member";

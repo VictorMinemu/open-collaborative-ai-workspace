@@ -137,7 +137,7 @@ describe("strip row lines (UI-SPEC Copy › Indicator / strip)", () => {
       "Paused: Víctor Ruiz needs to reconnect ERP.",
     );
     expect(watchLine(watch({ lastStatus: "unreachable", checkedAt: ago(2 * HOUR) }), NOW).rest).toBe(
-      "Last check failed 2 hours ago. OCW tries again at the next check.",
+      "Last check failed 2 hours ago. Tandem tries again at the next check.",
     );
   });
 
@@ -319,7 +319,7 @@ describe("watch dialog rules (UI-SPEC 7a)", () => {
     });
     expect(watchRefusal(err(502, "unreadable"), ctx)).toEqual({
       at: "form",
-      text: "ERP returned something OCW can't read.",
+      text: "ERP returned something Tandem can't read.",
     });
     expect(watchRefusal(err(400, "agent_not_member"), ctx)).toEqual({
       at: "bot",

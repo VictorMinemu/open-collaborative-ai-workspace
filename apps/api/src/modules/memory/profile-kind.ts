@@ -182,6 +182,10 @@ export function createMemoryProfileKind(deps: MemoryProfileKindDeps): ApprovalKi
     resourceType: MEMORY_PROPOSAL_RESOURCE,
     ttlMs: TTL_MS,
 
+    async sameAction(tx, row) {
+      const p = await loadProposal(tx, row);
+      return p && !p.growthSuggestionId ? [p.scopeId, p.baseVersion, p.content, p.reason] : [row.id];
+    },
     async hashInput(tx, row) {
       const p = await loadProposal(tx, row);
       if (!p) throw conflict(GONE_COPY, "scope_gone");

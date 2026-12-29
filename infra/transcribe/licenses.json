@@ -1,0 +1,23 @@
+[
+  {
+    "name": "av",
+    "version": "19.1.0",
+    "license": "BSD-3-Clause AND LGPL-3.0-or-later AND GPL-3.0-or-later",
+    "source": "pypi",
+    "repo": "https://github.com/PyAV-Org/PyAV"
+  },
+  {
+    "name": "transcribe-cpp",
+    "version": "0.6.0",
+    "license": "MIT",
+    "source": "pypi",
+    "repo": "https://github.com/handy-computer/transcribe.cpp"
+  },
+  {
+    "name": "transcribe-cpp-native",
+    "version": "0.6.0",
+    "license": "MIT",
+    "source": "pypi",
+    "repo": "https://github.com/handy-computer/transcribe.cpp"
+  }
+]

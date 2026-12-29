@@ -409,7 +409,7 @@ test("the OCW runtime row for a service server: behind, then waiting", async ({ 
       const update = self.getByTestId("runtime-self-update-now");
       await expect(update).toBeVisible();
       await expect(update).toBeEnabled();
-      await expect(update).toHaveAccessibleName("Update the OCW runtime");
+      await expect(update).toHaveAccessibleName("Update the Tandem runtime");
       await checkSelfView(page, block, "behind", info);
 
       // ---- waiting (D-04): a turn runs on the server; the row says so and offers no enabled Update
@@ -419,7 +419,7 @@ test("the OCW runtime row for a service server: behind, then waiting", async ({ 
       await expect(self).toHaveAttribute("data-view", "busy");
       await expect(self.getByTestId("runtime-self-status")).toHaveText("Waiting for sessions to finish");
       await expect(self.locator('[data-testid="runtime-self-update-now"]:enabled')).toHaveCount(0);
-      await expect(self.getByRole("button", { name: "Update the OCW runtime" })).toHaveCount(0);
+      await expect(self.getByRole("button", { name: "Update the Tandem runtime" })).toHaveCount(0);
       await checkSelfView(page, block, "waiting", info);
     },
   );

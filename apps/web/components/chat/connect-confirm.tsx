@@ -18,10 +18,11 @@ import {
   ACTION,
   audienceNames,
   BODY,
+  bodyOf,
   copyNodes,
   errorKey,
-  FOOTER,
   FOOTER_ROW,
+  footerOf,
   joinNames,
   localErrorOf,
 } from "./connect-parts";
@@ -155,10 +156,12 @@ export function ConnectConfirm({
   host,
   view,
   shown,
+  compact = false,
 }: {
   host: ConnectHost;
   view: ConfirmView;
   shown: ConnectState;
+  compact?: boolean;
 }) {
   const language = view.language;
   const leadId = useId();
@@ -175,7 +178,7 @@ export function ConnectConfirm({
 
   return (
     <div className="min-w-0" aria-busy={busy || undefined}>
-      <div className="grid min-w-0 gap-2 px-3.5 pb-3.5">
+      <div className={bodyOf(compact)}>
         <p id={leadId} tabIndex={-1} className={cn(BODY, "outline-none")}>
           {effect ?? copyNodes(language, "confirm_unnamed")}
         </p>
@@ -187,7 +190,7 @@ export function ConnectConfirm({
         ) : null}
       </div>
       {canRetry ? (
-        <div className={FOOTER}>
+        <div className={footerOf(compact)}>
           <div className={FOOTER_ROW}>
             <Button
               type="button"

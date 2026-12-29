@@ -76,7 +76,7 @@ export function blockedReason(item: SkillImportItemView): string {
       return `Can't import: a program (${finding.path}).`;
     case "allowed_tools_unknown":
       // The finding carries no tool name (a finding never carries matched text).
-      return "Can't import: allowed-tools names a tool OCW doesn't offer.";
+      return "Can't import: allowed-tools names a tool Tandem doesn't offer.";
     default:
       return `Can't import: ${finding.path} ${findingSentence(finding.code)}`;
   }

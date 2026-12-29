@@ -18,10 +18,12 @@ import {
   type AutomationTargetOptions,
   type AutomationTargetView,
   type AutomationViewerAction,
+  type AutomationWatch,
   type CreateAutomationRequest,
   type CreateAutomationResponse,
   type CronSchedule,
   EventTypes,
+  followUpIssues,
   type InboundConfig,
   isCronSchedule,
   isKnownTimeZone,
@@ -50,6 +52,7 @@ import {
 import { and, asc, count, desc, eq, gte, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { HttpError } from "../../lib/errors";
+import { findAgent } from "../agent";
 import type { ApprovalService } from "../approval";
 import { currentTurnTools, effectiveDailyLimit, loadPolicy, readCapabilities } from "../bot-capabilities";
 import type { ConversationAccess } from "../chat";
@@ -80,16 +83,10 @@ import { checkEditedAutomation } from "./growth-drafts";
 import { mailTrigger } from "./mailboxes";
 import { checkAutomationModel, storedModel } from "./model";
 import { bindReviewedRoutine, checkRoutineEdit, reviewedRoutine } from "./routines";
-import {
-  endReasonOf,
-  firstRunAt,
-  gridOf,
-  nextInstant,
-  nextRuns,
-  storedSchedule,
-  validateSchedule,
-} from "./schedule";
+import { endReasonOf, firstRunAt, gridOf, nextRuns, storedSchedule, validateSchedule } from "./schedule";
 import { boardDateFields } from "./targets";
+import { forgetWatch } from "./watch";
+import { nextFire, watchPlan } from "./watch-clock";
 import { webhookTrigger } from "./webhooks";
 
 /**
@@ -164,6 +161,8 @@ export interface AutomationService {
   targetOptions(tx: Tx, actor: AutomationActor, agentId: string): Promise<AutomationTargetOptions>;
   preview(tx: Tx, input: SchedulePreviewRequest): Promise<SchedulePreviewResponse>;
   caps(tx: Tx): Promise<AutomationCaps>;
+  /** ADR-0157: the most runs a day a watch of this agent may plan: never more than the turns the agent has. */
+  watchRunsCap(tx: Tx, agentId: string, caps: AutomationCaps): Promise<number>;
   toDto(tx: Tx, row: AutomationRow, viewer: AutomationActor): Promise<Automation>;
   /** `toDto` for many rows in one batched read, in their order (07.24-18: the Scheduled page). */
   toDtos(tx: Tx, rows: readonly AutomationRow[], viewer: AutomationActor): Promise<Automation[]>;
@@ -216,6 +215,9 @@ const notAllowed = () => new HttpError(403, "not_allowed", "You can't create aut
 const notFound = () => new HttpError(404, "not_found", NOT_FOUND);
 const runsPerDayError = (max: number) =>
   new HttpError(400, "bad_request", `Use a whole number from 1 to ${max}`, { max });
+/** ADR-0157: more checks a day than the agent has turns. */
+const watchTooOften = (max: number) =>
+  new HttpError(400, "watch_too_often", `This agent can check at most ${max} times a day`, { max });
 const versionConflict = () =>
   new HttpError(409, "version", "This automation changed while you were editing. Reload it.");
 /** 07.23 (D-15): "A new chat each run" asked for off a personal agent's DM target (or `same` off any DM target). */
@@ -394,6 +396,12 @@ function boardColumnFits(target: AutomationTarget, scheduleKind: AutomationRow["
   }
 }
 
+/** ADR-0157: a watch looks at its owner's own sources, so it is a repeating schedule of their personal agent. */
+const watchNotAllowed = () =>
+  new HttpError(400, "watch_not_allowed", "A watch repeats in the chat of your own agent");
+const watchNeverRuns = () =>
+  new HttpError(400, "watch_never_runs", "Its quiet hours cover every check. Change them or the schedule");
+
 const fanOutNotAllowed = () =>
   new HttpError(
     400,
@@ -411,14 +419,33 @@ export function fanOutAllowed(p: {
   triggerKind: AutomationRow["triggerKind"];
   targetKind: AutomationTargetKind;
   scheduleKind?: AutomationRow["scheduleKind"] | undefined;
+  /** Phase 34 (D-04): a follow-up opens its new chats with its owner (`dm`). */
+  sourceKind?: AutomationRow["sourceKind"] | undefined;
 }): boolean {
   return (
     p.actionKind === "agent_turn" &&
     p.triggerKind === "schedule" &&
     p.scheduleKind !== "board_date" &&
-    (p.targetKind === "channel" || p.targetKind === "board")
+    (p.targetKind === "channel" ||
+      p.targetKind === "board" ||
+      (p.targetKind === "dm" && p.sourceKind === "personal_whatsapp"))
   );
 }
+
+/** Phase 34 (D-04): a follow-up exists only by its owner's confirmation of their personal agent's proposal. */
+const followUpNeedsProposal = () =>
+  new HttpError(
+    400,
+    "follow_up_needs_proposal",
+    "Ask your personal agent for a WhatsApp follow-up; it shows you a card to confirm.",
+  );
+/** Phase 34 (D-04): a follow-up keeps its shape (every 5 to 15 minutes, a new chat per matching message). */
+const followUpShape = () =>
+  new HttpError(
+    400,
+    "follow_up_shape",
+    "A WhatsApp follow-up checks every 5 to 15 minutes and opens a new chat for each matching message.",
+  );
 
 /**
  * The settings as audit metadata (07.17 PD-17): the switch, the two caps and how many escalation targets: counts only,
@@ -783,6 +810,29 @@ export function createAutomationService(
     };
   }
 
+  async function watchRunsCap(tx: Tx, agentId: string, caps: AutomationCaps): Promise<number> {
+    const agent = await findAgent(tx, agentId);
+    if (!agent) return caps.maxRunsPerDayCap;
+    const turns = effectiveDailyLimit(agent.scope, readCapabilities(agent), await loadPolicy(tx));
+    return Math.min(caps.maxRunsPerDayCap, turns);
+  }
+
+  /** ADR-0157: a watch's next run and run limit, or the refusal of its settings. */
+  async function watchColumns(
+    tx: Tx,
+    agentId: string,
+    s: AutomationSchedule | null,
+    watch: AutomationWatch,
+    caps: AutomationCaps,
+  ) {
+    const cap = await watchRunsCap(tx, agentId, caps);
+    const plan = watchPlan(s, watch, cap);
+    if (plan === "watch_not_allowed") throw watchNotAllowed();
+    if (plan === "watch_never_runs") throw watchNeverRuns();
+    if (plan === "runs_per_day") throw watchTooOften(cap);
+    return { nextRunAt: plan.next.toISOString(), maxRunsPerDay: plan.maxRunsPerDay };
+  }
+
   /** The person's display names, by user id ("Former member" once they left). */
   async function names(tx: Tx, ids: readonly string[]) {
     const unique = [...new Set(ids)];
@@ -958,6 +1008,9 @@ export function createAutomationService(
         ...scheduleView,
         // 07.24 (D-16): a reminder's note (its owner's own words); null for every other action.
         reminderNote: row.actionKind === "reminder" ? row.reminderNote : null,
+        // Phase 34 (D-04): a follow-up of the owner's personal WhatsApp; null for every other automation.
+        source: row.sourceKind ?? null,
+        watch: row.watch,
         version: row.version,
         createdAt: new Date(row.createdAt).toISOString(),
         updatedAt: new Date(row.updatedAt).toISOString(),
@@ -976,6 +1029,7 @@ export function createAutomationService(
     },
 
     caps: loadCaps,
+    watchRunsCap,
     announce,
     announceRun,
     ownCount,
@@ -1072,6 +1126,14 @@ export function createAutomationService(
           },
         );
       }
+      // Phase 34 (D-04, T-34-13-02): only the `automation.create` kind's own apply of a stored proposal creates a
+      // follow-up (never a form, an edited proposal or any other caller), and only in its exact shape.
+      const sourceKind = input.source ?? null;
+      if (sourceKind) {
+        if (!opts.fromApproval || opts.fromApproval.edited || actionKind !== "agent_turn")
+          throw followUpNeedsProposal();
+        if (followUpIssues({ ...input, actionKind }).length > 0) throw followUpShape();
+      }
       const routine = opts.fromApproval
         ? await reviewedRoutine(tx, core, opts.fromApproval.approvalId, input)
         : null;
@@ -1083,6 +1145,7 @@ export function createAutomationService(
           triggerKind: trigger.kind,
           targetKind: input.target.kind,
           scheduleKind: trigger.kind === "schedule" ? trigger.schedule.kind : undefined,
+          sourceKind,
         })
       ) {
         throw fanOutNotAllowed();
@@ -1127,6 +1190,14 @@ export function createAutomationService(
         actionKind,
       });
       if (!delivery.ok) throw deliveryNeedsDm();
+      const watch = input.watch ?? null;
+      if (watch && (!decided.personal || delivery.dmDelivery !== "new_chat" || trigger.kind !== "schedule"))
+        throw watchNotAllowed();
+      if (watch && input.preapprovedTools?.length) throw watchNotAllowed();
+      const watched =
+        watch && trigger.kind === "schedule"
+          ? await watchColumns(tx, input.agentId, trigger.schedule, watch, caps)
+          : null;
       const model = await decideModel(tx, {
         agentId: input.agentId,
         model: input.model ?? null,
@@ -1173,6 +1244,8 @@ export function createAutomationService(
             dmDelivery: delivery.dmDelivery,
             modelProvider: model?.provider ?? null,
             modelId: model?.modelId ?? null,
+            sourceKind,
+            ...(watched ? { watch, ...watched } : {}),
           })
           .returning(),
       );
@@ -1257,9 +1330,26 @@ export function createAutomationService(
               : input.trigger.kind === "schedule"
                 ? (input.trigger.schedule.kind ?? "cron")
                 : undefined,
+          sourceKind: before.sourceKind,
         })
       ) {
         throw fanOutNotAllowed();
+      }
+      // Phase 34 (D-04): a follow-up stays one (its source is fixed at creation): the resulting row is re-checked.
+      if (before.sourceKind === "personal_whatsapp") {
+        const stored = storedSchedule(before);
+        const issues = followUpIssues({
+          actionKind: before.actionKind,
+          trigger:
+            input.trigger ??
+            (stored ? { kind: "schedule", schedule: stored } : { kind: before.triggerKind as "webhook" }),
+          target: input.target ?? { kind: before.targetKind },
+          dmDelivery: input.dmDelivery ?? before.dmDelivery,
+          fanOut: { enabled: input.fanOut?.enabled ?? before.fanOutEnabled },
+          // A follow-up never becomes a watch (the contracts refuse a source on an edit, so no watch gains one).
+          watch: input.watch ?? before.watch,
+        });
+        if (issues.length > 0) throw followUpShape();
       }
       if (before.actionKind === "digest") {
         throw new HttpError(400, "bad_request", "Change the digest in its own settings");
@@ -1383,6 +1473,30 @@ export function createAutomationService(
         actionKind: before.actionKind,
       });
       if (!delivery.ok) throw deliveryNeedsDm();
+      // ADR-0157: a watch stays one (its own agent, repeating, in its own chat), and nothing else becomes one.
+      const watch = input.watch ?? before.watch;
+      if (
+        watch &&
+        (!before.watch ||
+          !decided.personal ||
+          kind !== "schedule" ||
+          delivery.dmDelivery !== "new_chat" ||
+          !!input.preapprovedTools?.length)
+      )
+        throw watchNotAllowed();
+      const watched =
+        watch && (input.watch || trigger)
+          ? await watchColumns(
+              tx,
+              agentId,
+              trigger?.kind === "schedule" ? trigger.schedule : storedSchedule(before),
+              watch,
+              caps,
+            )
+          : null;
+      // What it told, and its chat, belong to the agent it had.
+      const moved = before.watch !== null && agentId !== before.agentId;
+      if (moved) await forgetWatch(tx, before.id);
       // 07.24 (D-15, D-24): absent = kept, and decided again for the resulting bot, target and delivery; null = the
       // agent's model.
       const model = await decideModel(tx, {
@@ -1418,7 +1532,13 @@ export function createAutomationService(
         inboundAskBot: inbound?.askBot ?? true,
         inboundConfig: inbound?.config ?? {},
         // 07.24 (D-22): a one-off is one run of its own automation.
-        maxRunsPerDay: timing.scheduleKind === "once" ? 1 : (input.maxRunsPerDay ?? before.maxRunsPerDay),
+        maxRunsPerDay:
+          timing.scheduleKind === "once"
+            ? 1
+            : watch
+              ? before.maxRunsPerDay
+              : (input.maxRunsPerDay ?? before.maxRunsPerDay),
+        ...(watched ? { watch, ...watched } : {}),
         ...(fanOut ? fanOutColumns(fanOut) : {}),
         ...(input.escalation ? { escalationTargets: input.escalation } : {}),
         dmDelivery: delivery.dmDelivery,
@@ -1426,7 +1546,7 @@ export function createAutomationService(
         modelId: model?.modelId ?? null,
         // The run log root is a message of the target conversation (its key carries both): another conversation
         // starts a new thread on its next fan-out run. Turning fan-out off and on again keeps it (PD-05).
-        ...(decided.conversationId !== before.conversationId ? { runLogMessageId: null } : {}),
+        ...(moved || decided.conversationId !== before.conversationId ? { runLogMessageId: null } : {}),
       });
       // R3: the trigger's entity changes with the automation, in this transaction.
       // An edit invalidates the previous standing order. A human may choose the tools again here.
@@ -1525,7 +1645,7 @@ export function createAutomationService(
       // stays ended (no next run); one whose schedule has no instant left (a once whose time passed while paused, an
       // end date gone by) ends now, like the tick would.
       const schedule = row.endedAt === null ? storedSchedule(row) : null;
-      const next = schedule ? nextInstant(schedule, new Date()) : null;
+      const next = schedule ? nextFire(schedule, row.watch, new Date()) : null;
       const endReason = schedule && !next ? endReasonOf(schedule, true) : null;
       const after = await bump(tx, row, {
         status: "active",

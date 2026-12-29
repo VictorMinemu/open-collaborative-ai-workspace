@@ -43,7 +43,7 @@ function permissionOf(os: NativePlatform, info: Notifications.NotificationPermis
 }
 async function androidChannel() {
   const result = await Notifications.setNotificationChannelAsync(channel, {
-    name: "OCW inbox",
+    name: "Tandem inbox",
     importance: Notifications.AndroidImportance.DEFAULT,
     lockscreenVisibility: Notifications.AndroidNotificationVisibility.PRIVATE,
     enableVibrate: false,

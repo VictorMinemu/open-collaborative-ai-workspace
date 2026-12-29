@@ -7,6 +7,7 @@ import {
   type PoolCredentialReason,
   type PoolStrategy,
 } from "@ocw/contracts";
+import { timeText } from "./clock";
 import { relativeTime } from "./utils";
 
 /**
@@ -27,7 +28,7 @@ export function poolTime(
   const at = new Date(iso);
   const now = new Date(opts.now ?? Date.now());
   const zone = opts.timeZone ? { timeZone: opts.timeZone } : {};
-  const time = at.toLocaleTimeString(opts.locale ?? [], {
+  const time = timeText(at, opts.locale ?? [], {
     hour: "2-digit",
     minute: "2-digit",
     hourCycle: "h23",

@@ -53,11 +53,14 @@ export const PALETTE = {
 
 const mix = (v: string, pct: number) => `color-mix(in oklch, ${v} ${pct}%, transparent)`;
 
+/** A size that follows the text size chosen in Settings (ADR-0163); CodeMirror's own styles skip the build's scaling. */
+export const scaled = (px: number) => `calc(${px}px * var(--ocw-text-scale, 1))`;
+
 /** The shared look of every memory CodeMirror surface: app fonts and colours, 14/22 text, primary caret. */
 export const memoryTheme: Extension = EditorView.theme({
-  "&": { color: "var(--foreground)", backgroundColor: "transparent", fontSize: "14px", height: "100%" },
+  "&": { color: "var(--foreground)", backgroundColor: "transparent", fontSize: scaled(14), height: "100%" },
   "&.cm-focused": { outline: "none" },
-  ".cm-scroller": { fontFamily: "inherit", lineHeight: "22px", overflow: "auto" },
+  ".cm-scroller": { fontFamily: "inherit", lineHeight: scaled(22), overflow: "auto" },
   ".cm-content": { padding: "16px 0", caretColor: "var(--primary)" },
   ".cm-line": { padding: "0 16px" },
   ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--primary)", borderLeftWidth: "2px" },
@@ -193,8 +196,8 @@ export function goToLine(view: EditorView, line: number): void {
 
 /** Code and text files: 13/20 text (the host sets `font-mono`) and a muted line-number gutter (UI-SPEC § 4.1). */
 const plainTheme: Extension = EditorView.theme({
-  "&": { fontSize: "13px" },
-  ".cm-scroller": { lineHeight: "20px" },
+  "&": { fontSize: scaled(13) },
+  ".cm-scroller": { lineHeight: scaled(20) },
   ".cm-gutters": { backgroundColor: "transparent", border: "none", color: "var(--muted-foreground)" },
   ".cm-lineNumbers .cm-gutterElement": { padding: "0 4px 0 12px" },
   ".cm-activeLineGutter": { backgroundColor: "transparent", color: "var(--foreground)" },

@@ -90,6 +90,20 @@ test("queues peer events by account and epoch and counts only bounded synthetic 
   assert.equal(stats.calls, 1);
   assert.equal(stats.leaks, 0);
 });
+test("queues the personal peer signals only for an attached account (34-20)", async (t) => {
+  const { rpc, post, key } = await setup(t),
+    id = randomUUID();
+  const signals = ["pair_code", "personal_history", "personal_text"];
+  const auth = { authorization: `Bearer ${key}` };
+  assert.equal((await post("/__messaging", { op: "events", id, items: signals }, auth)).status, 404);
+  await rpc({ op: "attach", id, epoch: 2 });
+  await rpc({ op: "events", id, items: signals, slot: 3 });
+  const batch = (await rpc({ op: "pull", id, epoch: 2 })).events;
+  assert.deepEqual(
+    batch.map((e) => [e.kind, e.slot]),
+    signals.map((kind) => [kind, 3]),
+  );
+});
 test("independent run keys never reuse the fixed synthetic account after a clean restart", async (t) => {
   const first = await setup(t),
     second = await setup(t);

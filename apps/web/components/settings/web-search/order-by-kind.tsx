@@ -160,8 +160,8 @@ export function OrderByKind({ off, providers, order }: ChainProps & { off?: bool
           </TabsContent>
         ))}
         <p className="text-muted-foreground text-xs">
-          OCW reorders providers inside a layer from the last 7 days, never across layers. Switch a provider
-          off to skip it.
+          Tandem reorders providers inside a layer from the last 7 days, never across layers. Switch a
+          provider off to skip it.
         </p>
       </Tabs>
     </section>

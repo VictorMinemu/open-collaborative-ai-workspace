@@ -107,11 +107,13 @@ export const PLATFORM_SERVICE_NAMES = [
   "otel-collector",
   "sandboxd",
   "sandbox-egress",
-  // Optional profiles (`pii`, `whisper`): refused by name even when the operator left their URL unset (07.13.1.1.5
+  // Optional profiles (`pii`, `whisper`, `transcribe`): refused by name even when the operator left their URL unset (07.13.1.1.5
   // review IN-02), since the service then still sits on the API's network.
   "presidio",
   "whisper",
   "whisper-model",
+  "transcribe",
+  "transcribe-model",
 ] as const;
 
 /** Lowercase, no brackets, no zone id, no trailing dot. */

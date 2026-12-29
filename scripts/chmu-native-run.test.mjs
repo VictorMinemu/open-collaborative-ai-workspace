@@ -370,7 +370,7 @@ test("checks actual package metadata for both compiled targets before any instal
     "package: name='" +
     application +
     "' versionCode='1' compileSdkVersion='37' compileSdkVersionCodename='17'\n" +
-    "sdkVersion:'26'\ntargetSdkVersion:'36'\napplication-label:'OCW Test'";
+    "sdkVersion:'26'\ntargetSdkVersion:'36'\napplication-label:'Tandem Test'";
   checkApk(apk);
   for (const changed of [
     apk.replace(".synthetic", ""),

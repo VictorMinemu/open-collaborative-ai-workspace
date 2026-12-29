@@ -11,6 +11,7 @@ import {
   type SandboxStack,
   startSandboxStack,
 } from "../../testing-sandbox";
+import { keepForSite, sealSession } from "../browser/sessions";
 import { createSandboxEventsConsumer, type SandboxdClient } from "../sandbox";
 
 /**
@@ -294,21 +295,21 @@ describe("a bot opens a page and reads it through the Control Plane (tracer)", (
 
 // ---------------------------------------------------------------- Task 2: acting, the signed-in floor, holds, D-13
 
-/** A sealed browser session row for (member, bot, site) (21 builds the real path; the secret holds no real state). */
+/** A sealed session of (member, bot, site), through the module's own seal, as the member. */
 async function seedSession(userId: string, agentId: string, site: string): Promise<string> {
-  const secret = (
-    await s.su.query(
-      "insert into app.secrets (organization_id, name, kind, ciphertext, iv, tag) values ($1, $2, 'browser_session', 'x', 'x', 'x') returning id",
-      [s.orgA, `browser-session-${randomUUID().slice(0, 8)}`],
-    )
-  ).rows[0].id as string;
-  return (
-    await s.su.query(
-      `insert into app.browser_sessions (organization_id, user_id, agent_id, site_key, secret_id, expires_at)
-       values ($1, $2, $3, $4, $5, now() + interval '30 days') returning id`,
-      [s.orgA, userId, agentId, site, secret],
-    )
-  ).rows[0].id as string;
+  const { core } = s.stack.built;
+  const kept = keepForSite(
+    JSON.stringify({
+      cookies: [{ name: "fake_session", value: "seeded", domain: site, path: "/", expires: 2_000_000_000 }],
+      origins: [],
+    }),
+    site,
+  );
+  if (!kept) throw new Error("no state");
+  const { sessionId } = await core.db.withTenant({ organizationId: s.orgA, userId }, (tx) =>
+    sealSession(tx, core, { userId, agentId, siteKey: site, kept, contextId: null }),
+  );
+  return sessionId;
 }
 
 const approvalRow = async (id: string) =>
@@ -517,28 +518,18 @@ describe("a member's session loaded: every action needs the requester's approval
       opened.contextId,
       await seedSession(s.samId, bot.id, "panel.fake.test"),
     ]);
-    const r = await browser(
-      "act",
-      ev,
-      { action: "type", ref: "r3", text: "sam@example.test" },
-      { agentId: bot.id },
-    );
+    const r = await browser("act", ev, { action: "click", ref: "r4" }, { agentId: bot.id });
     expect(codeOf(r)).toBe("approval_required");
     const id = r.body?.error.details.approval.id as string;
     const v = await view(s.sam, id);
-    expect(v.view.title).toBe("Type into “Password” on panel.fake.test");
-    expect(v.view.browser).toMatchObject({ action: "type", value: "sam@example.test" });
+    expect(v.view.title).toBe("Click “Sign in” on panel.fake.test");
+    expect(v.view.browser).toMatchObject({ action: "click" });
     await decideApproval(s.sam, id, "approved");
-    // The page changed meanwhile (signed in): the field is gone.
+    // The page changed meanwhile (signed in): the button is gone.
     await control("/browser/signed-in", { contextId: opened.contextId });
     const rerun = await rerunOf(id);
     const actsBefore = s.sandboxd.stats().calls.contextAct ?? 0;
-    const gone = await browser(
-      "act",
-      rerun,
-      { action: "type", ref: "r3", text: "sam@example.test" },
-      { agentId: bot.id },
-    );
+    const gone = await browser("act", rerun, { action: "click", ref: "r4" }, { agentId: bot.id });
     expect(gone.status).toBe(409);
     expect(codeOf(gone)).toBe("element_gone");
     expect(s.sandboxd.stats().calls.contextAct ?? 0).toBe(actsBefore);

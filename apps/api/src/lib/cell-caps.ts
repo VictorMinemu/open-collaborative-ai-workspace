@@ -1,6 +1,7 @@
 import type { CellCaps } from "@ocw/contracts";
 import type { Core } from "../core";
 
+const titlesKey = (org: string) => `ocw:cell:${org}:titles`;
 /** Only authenticated subscriptions count. Presence refreshes the lease, including on other API instances. */
 export const cellCapsKey = (org: string) => `ocw:cell:${org}:steer`;
 export const CELL_LEASE_MS = 60_000;
@@ -9,9 +10,21 @@ export async function recordCellCaps(redis: Redis, org: string, id: string, caps
   // Store legacy subscriptions too. A rolling upgrade cannot target a capable connection on a shared stream.
   await redis.zAdd(cellCapsKey(org), { score: Date.now(), value: `${id}:${caps?.steer ?? 0}` });
   await redis.expire(cellCapsKey(org), 120);
+  if (!caps?.titles) return;
+  await redis.zAdd(titlesKey(org), { score: Date.now(), value: id });
+  await redis.expire(titlesKey(org), 120);
 }
 export async function clearCellCaps(redis: Redis, org: string, id: string) {
   await redis.zRem(cellCapsKey(org), [`${id}:0`, `${id}:1`]);
+  await redis.zRem(titlesKey(org), id);
+}
+/** ADR-0156: a connected cell can name a chat. A request nobody hears waits on the stream and is asked again later. */
+export async function cellNamesChats(core: Core, org: string) {
+  try {
+    return (await core.bus.pub.zCount(titlesKey(org), Date.now() - CELL_LEASE_MS, "+inf")) > 0;
+  } catch {
+    return false;
+  }
 }
 export async function cellSteerable(core: Core, org: string) {
   try {

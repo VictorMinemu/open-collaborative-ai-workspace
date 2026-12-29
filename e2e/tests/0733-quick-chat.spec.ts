@@ -2,7 +2,8 @@ import { expect, test } from "@playwright/test";
 import { BASE_URL } from "../support/actors";
 import { heldTurn } from "../support/agent-dock";
 import { addAgent, removePersonalAgents } from "../support/agent-section";
-import { botChat, review, sendText, skipInterview } from "../support/chat-ergonomics";
+import { botChat, review, sendText } from "../support/chat-ergonomics";
+import { endInterview } from "../support/interview-seed";
 
 test("quick chat starts a private chat, keeps follow-ups there and starts again only on New", async ({
   browser,
@@ -17,7 +18,7 @@ test("quick chat starts a private chat, keeps follow-ups there and starts again 
     });
     expect(enable.ok()).toBe(true);
     const other = await addAgent(sam, "Atlas", "sky");
-    await skipInterview(sam, other.id);
+    expect(await endInterview(other.id), "Atlas is a normal agent outside the interview").toBe("skipped");
     const disable = await sam.patch(`/api/v1/agents/${other.id}`, { data: { enabled: false } });
     expect(disable.ok()).toBe(true);
     await page.goto(`${BASE_URL}/agent/quick`);

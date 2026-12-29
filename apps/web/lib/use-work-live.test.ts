@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { EventTypes, type LiveStateFrame, WorkLiveClientFrame } from "@ocw/contracts";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { liveSocketUrl } from "@/components/browser/live-socket";
 import { api, errorMessage } from "./api";
 import { queryKeys } from "./queries";
 import {
@@ -13,7 +14,6 @@ import {
   workShowsFrames,
   workUiStateOf,
 } from "./use-work-live";
-import { workLiveSocketUrl } from "./work-browser-queries";
 import { canSubmitSessionText } from "./work-session-rights";
 import { currentCheckoutViewer, onWorkRightsFrame, wzKeys } from "./workzone-queries";
 
@@ -24,6 +24,7 @@ import { currentCheckoutViewer, onWorkRightsFrame, wzKeys } from "./workzone-que
  */
 
 const SID = "0199f1c2-7a4b-7c3d-9e8f-123456789abc";
+const TARGET = { kind: "work_browser" as const, id: SID };
 
 describe("private Work Session notices", () => {
   const me = { organization: { id: "org" }, user: { id: "reader" }, sessionId: "login" };
@@ -268,7 +269,7 @@ function start(notify?: (text: string) => void) {
     SID,
     "Claude Code",
     {
-      url: workLiveSocketUrl(SID, "https://api.example"),
+      url: liveSocketUrl(TARGET, "https://api.example"),
       getToken: async () => "jwt",
       WebSocketCtor: FakeSocket as never,
     },
@@ -282,12 +283,12 @@ afterEach(() => {
   FakeSocket.all = [];
 });
 
-describe("workLiveSocketUrl", () => {
+describe("liveSocketUrl of a session", () => {
   it("is the API's work-browser live route on ws(s)", () => {
-    expect(workLiveSocketUrl(SID, "https://api.example")).toBe(
+    expect(liveSocketUrl(TARGET, "https://api.example")).toBe(
       `wss://api.example/api/v1/live/work-browser/${SID}`,
     );
-    expect(workLiveSocketUrl(SID, "http://localhost:4000/")).toBe(
+    expect(liveSocketUrl(TARGET, "http://localhost:4000/")).toBe(
       `ws://localhost:4000/api/v1/live/work-browser/${SID}`,
     );
   });
@@ -420,7 +421,7 @@ describe("takeover (D-20, D-22)", () => {
   it("take() sends { type: take }, then a lease and the controlling state hold the countdown", async () => {
     const { live, ws } = await controllable();
     live.take();
-    expect(ws.sent).toEqual([{ type: "take" }]);
+    expect(ws.sent).toEqual([{ type: "take", resume: null }]);
     expect(live.getView().pending).toBe("take");
     ws.json({ type: "lease", expiresAt: "2026-11-25T10:10:00.000Z" });
     ws.json(state({ state: "controlling", controller: "self" }));
@@ -470,7 +471,12 @@ describe("takeover (D-20, D-22)", () => {
     live.input(key);
     live.input({ type: "text", text: "hunter2" });
     live.keep();
-    expect(ws.sent).toEqual([{ type: "take" }, key, { type: "text", text: "hunter2" }, { type: "keep" }]);
+    expect(ws.sent).toEqual([
+      { type: "take", resume: null },
+      key,
+      { type: "text", text: "hunter2" },
+      { type: "keep" },
+    ]);
     live.stop();
   });
 
@@ -494,7 +500,7 @@ describe("takeover (D-20, D-22)", () => {
     expect(ws.sent).toEqual([]);
     ws.json({ type: "viewerCan", watch: true, control: true });
     ws.json(state({ state: "paused", pausedFor: "signin" }));
-    expect(ws.sent).toEqual([{ type: "take" }]);
+    expect(ws.sent).toEqual([{ type: "take", resume: null }]);
     expect(live.getView()).toMatchObject({ wantControl: false, pending: "take" });
     live.stop();
   });
@@ -513,13 +519,19 @@ describe("takeover (D-20, D-22)", () => {
   });
 
   it("Take control is offered only with viewerCan.control on a page that is there (never idle or private)", () => {
-    const can = { viewerCan: { watch: true, control: true } };
+    const can = { viewerCan: { watch: true, control: true }, server: null };
     expect(workCanTake(can, "live")).toBe(true);
     expect(workCanTake(can, "paused")).toBe(true);
     for (const s of ["idle", "connecting", "private", "controlling", "ended", "error"] as const) {
       expect(workCanTake(can, s)).toBe(false);
     }
-    expect(workCanTake({ viewerCan: { watch: true, control: false } }, "live")).toBe(false);
+    // ADR-0153: unless the page waits for this very person, whose connection dropped.
+    const waiting = {
+      ...can,
+      server: state({ state: "private", privateReason: "takeover", resumable: true }),
+    };
+    expect(workCanTake(waiting, "private")).toBe(true);
+    expect(workCanTake({ viewerCan: { watch: true, control: false }, server: null }, "live")).toBe(false);
   });
 });
 

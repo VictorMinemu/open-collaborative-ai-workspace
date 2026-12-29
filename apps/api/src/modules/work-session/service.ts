@@ -24,6 +24,7 @@ import {
   minMode,
   NO_GIT_WORKTREE_MESSAGE,
   onlyRelativePaths,
+  PendingRuntime,
   PermissionMode,
   POOL_LIMITS,
   POOL_PROVIDER_OF_RUNTIME,
@@ -170,6 +171,7 @@ import { ArtifactDelivery, prepareArtifactCommand } from "./artifact-command";
 import { finalizeArtifact } from "./artifact-commit";
 import { botLayerForSession } from "./bot-profile";
 import { type BrowserAsker, browserGrantFor, browserRequestOf, browserStateOf } from "./browser-grant";
+import { childAgents, sourceNote } from "./child-sessions";
 import { type AgentControlsLayer, loadControlsContext, type SessionAgentLayer } from "./context";
 import {
   buildRuntimeControls,
@@ -187,6 +189,7 @@ import { allowedPromptFiles } from "./file-authority";
 import { assertFolderGeneration, folderApprovalPrompt, folderClosed, folderModeAllowed } from "./folder-gate";
 import { announceDisconnect, announceFollowUpdate } from "./follow-notices";
 import { recordCompletedFeedback } from "./growth-feedback";
+import { lastSwitch, ranSince, sessionHistory } from "./history-pack";
 import { type ReferenceSnapshot, referenceSnapshot, validateReferences } from "./host-files";
 import { hydratePromptImages, imageIdsOf, type PromptImagesPlan, preparePromptImages } from "./images";
 import { closeLaunch, type LaunchContext, type LaunchDelivery, launchTurnAllowed } from "./launch-context";
@@ -206,8 +209,10 @@ import {
   settleInterrupts,
   transitionIdentity,
 } from "./prompt-identity";
+import type { ProposalStarts } from "./proposal-starts";
 import { publishQueue, queueOrder, waitingFor } from "./queue-order";
 import { canDeliverResults, enqueueResults } from "./results";
+import { applySwitch } from "./runtime-switch";
 import { resumeScratchDeletes, scratchRecap } from "./scratch";
 import { authorMaySettle } from "./settle";
 import {
@@ -579,7 +584,11 @@ function turnAuthors(authorUserId: string, authorAgentId?: string | null) {
 }
 
 /** 07.13 (PD-10): `work_approvals.request` with the optional browser part (absent on every other approval). */
-export type StoredApprovalRequest = ApprovalRow["request"] & { browser?: WorkBrowserApprovalRequest };
+export type StoredApprovalRequest = ApprovalRow["request"] & {
+  browser?: WorkBrowserApprovalRequest;
+  /** ADR-0160: it is also about a path outside the project, which is never stored. */
+  pathsLeftOut?: true;
+};
 
 export { ACTIVE_STATES, IN_FLIGHT } from "./states";
 
@@ -704,6 +713,9 @@ export class WorkSessionService implements DeviceSessionHandler {
       });
     });
   }
+
+  /** ADR-0154: the proposals behind private requests to a device's owner (null without approvals). */
+  proposalStarts: ProposalStarts | null = null;
 
   /** 07.18: the account pool `createWorkSession` selects from (null = no pool: the device's own login). */
   get pool(): AccountPoolPort | null {
@@ -885,6 +897,8 @@ export class WorkSessionService implements DeviceSessionHandler {
           completedAt: iso(s.completedAt),
           title: s.title,
           titleSource: s.titleSource,
+          pendingRuntime: PendingRuntime.nullable().catch(null).parse(s.pendingRuntime),
+          parentSessionId: s.parentSessionId,
           // 07.13.1.1.2 (D-01, ADR-0049): one session-level state, viewer-neutral like the title (null = not settled).
           settledAt: iso(s.settledAt),
           createdBy: s.createdBy,
@@ -1354,7 +1368,7 @@ export class WorkSessionService implements DeviceSessionHandler {
     if (ACTIVE_STATES.includes(s.status)) {
       await this.requeueUnstarted(tx, s);
       await this.failInFlight(tx, s, "The runtime was retired.");
-      await this.setStatus(tx, s, "host_offline");
+      if (s.status !== "provisioning") await this.setStatus(tx, s, "host_offline");
       await this.restart(tx, s);
     }
     return true;
@@ -1860,6 +1874,8 @@ export class WorkSessionService implements DeviceSessionHandler {
         ),
       }),
     );
+    if (row.sourceSessionId && ["completed", "failed", "cancelled"].includes(row.status))
+      await this.syncChildResult(tx, row.organizationId, row.workSessionId);
   }
 
   async emitApproval(tx: Tx, row: ApprovalRow): Promise<void> {
@@ -2074,20 +2090,40 @@ export class WorkSessionService implements DeviceSessionHandler {
     // debounce of record (one pending wake per session): standard pg-boss queues do not dedupe by key (Pitfall 4). The
     // 3 s delay absorbs an `idle → running` flip of the same dispatch; the handler decides on the state it then reads.
     if (entered) await this.syncBotCard(tx, s);
+    // ADR-0158: a child that ended without running what its parent asked still answers.
+    if (entered && s.parentSessionId && ["failed", "completed", "archived"].includes(status))
+      await this.syncChildResult(tx, s.organizationId, s.id);
+    if (entered && status === "idle") await this.syncWaitingAnswers(tx, s);
     await this.emitSession(tx, s.id);
+  }
+
+  /** ADR-0158: a parent is free again; answers it could not take while it worked (no right to queue) are tried now. */
+  private async syncWaitingAnswers(tx: Tx, parent: SessionRow) {
+    const { rows } = await tx.execute<{ id: string }>(sql`
+      select c.id from app.work_sessions c
+       where c.organization_id=${parent.organizationId}::uuid and c.parent_session_id=${parent.id}::uuid
+         and c.status<>'archived'
+         and (select count(*) from app.work_prompts p where p.organization_id=c.organization_id
+                and p.work_session_id=c.id and p.source_session_id=${parent.id}::uuid
+                and p.status in ('completed','failed','cancelled'))
+           > (select count(*) from app.work_prompts p where p.organization_id=c.organization_id
+                and p.work_session_id=${parent.id}::uuid and p.source_session_id=c.id)`);
+    for (const { id } of rows) await this.syncChildResult(tx, parent.organizationId, id);
+  }
+
+  /** ADR-0158: something the parent asked of this child may have ended. The job reads what is still to be answered. */
+  private async syncChildResult(tx: Tx, organizationId: string, workSessionId: string) {
+    await this.deps.jobs?.sendInTx(tx, "work_session.child_result", { organizationId, workSessionId });
   }
 
   /**
    * 07.16 (D-12, PD-16): a bot's session changed what its live card shows (its state, or its mode or model without a
    * state change: code review WR-07): one pending `work_session.bot_sync` per session. The handler refreshes the card
    * only when its fields changed and wakes the bot only for a wake-worthy state not woken yet, so a settings change
-   * alone never wakes it. A person's session does nothing.
+   * alone never wakes it. A person's session does nothing, unless their assistant follows it (ADR-0160).
    */
-  async syncBotCard(
-    tx: Tx,
-    s: Pick<SessionRow, "id" | "organizationId" | "startedByAgentId">,
-  ): Promise<void> {
-    if (!s.startedByAgentId || !this.deps.jobs) return;
+  async syncBotCard(tx: Tx, s: Pick<SessionRow, "id" | "organizationId">): Promise<void> {
+    if (!this.deps.jobs) return;
     const flipped = await tx.execute(sql`
       update app.bot_work_sessions set wake_pending = true
        where work_session_id = ${s.id} and not wake_pending
@@ -2110,6 +2146,11 @@ export class WorkSessionService implements DeviceSessionHandler {
   async folderFields(tx: Tx, s: SessionRow, actor?: string) {
     const folderGeneration = await this.folderGeneration(tx, s, actor);
     return folderGeneration ? { folderGeneration } : {};
+  }
+
+  /** ADR-0158: what a change of agent works with, for the routes. */
+  get runtimeSwitch(): WorkSessionDeps {
+    return this.deps;
   }
 
   /** A queue drain, hello or proxy request must stop quietly at a closed
@@ -2149,7 +2190,11 @@ export class WorkSessionService implements DeviceSessionHandler {
     let resumeId = s.runtimeSessionId;
     // Codex allocates an id before the first turn creates its on-disk history.
     // Keep the OCW session and queue. Never discard a thread that may have run.
-    if (resumeId && s.runtime === "codex") {
+    const move = resumeId && s.runtime === "codex" ? await lastSwitch(tx, s.id) : null;
+    // ADR-0158: turns of the agent the session came from say nothing about this thread.
+    if (move) {
+      if (!(await ranSince(tx, s.id, move.seq))) resumeId = null;
+    } else if (resumeId && s.runtime === "codex") {
       const [prior] = await tx
         .select({ id: workPrompts.id })
         .from(workPrompts)
@@ -2508,7 +2553,12 @@ export class WorkSessionService implements DeviceSessionHandler {
           eq(deviceCommands.status, "acked"),
           sql`${deviceCommands.payload}->>'checkoutProjectId'=${projects.id}::text`,
           sql`${deviceCommands.payload}->>'projectLocalId'=${projects.localId}`,
-          sql`${deviceCommands.payload}->>'runtime'=${s.runtime}`,
+          // ADR-0158: the project may have been admitted for the agent the session started on. The thread is always the
+          // current agent's (a switch clears it), and that agent must have started here too.
+          sql`exists (select 1 from app.device_commands own where own.organization_id=${s.organizationId}
+            and own.work_session_id=${s.id} and own.device_id=${s.deviceId} and own.kind='session.start'
+            and own.status='acked' and own.payload->>'runtime'=${s.runtime}
+            and own.payload->>'projectLocalId'=${projects.localId})`,
           sql`coalesce(${deviceCommands.payload}->>'worktree','false')=${String(s.worktree)}`,
         ),
       )
@@ -2524,6 +2574,10 @@ export class WorkSessionService implements DeviceSessionHandler {
   ): Promise<void> {
     const source = purpose === "reopen" ? "reopen" : "platform";
     if (s.status !== "provisioning" && !mayTransition(s.status, "provisioning", source)) return;
+    // ADR-0158: no process holds the session here, so a waiting change of agent needs no fence of its own.
+    // One that is refused now leaves its reason on the session.
+    const refused =
+      !!s.pendingRuntime && !s.checkoutConflict && !(await applySwitch(tx, this.deps, this, s, "ended"));
     if (s.checkoutConflict || (await reconcileAllowances(tx, this.deps, s)).pending) return;
     if ((await sessionAdmission(tx, this.deps.perms, s, s.createdBy, s.permissionMode, true)) !== "allowed") {
       if (purpose === "admit")
@@ -2554,7 +2608,7 @@ export class WorkSessionService implements DeviceSessionHandler {
       kind: "session.start",
       payload: await this.startPayload(tx, s, grant, purpose === "admit" ? "admit" : "restart"),
     });
-    await this.setStatus(tx, s, "provisioning", { lastError: null }, false, source);
+    await this.setStatus(tx, s, "provisioning", refused ? {} : { lastError: null }, false, source);
   }
 
   /** Do not replay an old command or overtake an unresolved turn after owner review. */
@@ -2615,7 +2669,11 @@ export class WorkSessionService implements DeviceSessionHandler {
     s: SessionRow,
     userId: string,
     agentId: string | null | undefined,
-    action: "work_session.prompt" | "work_session.queue" | "work_session.reorder_queue",
+    action:
+      | "work_session.prompt"
+      | "work_session.queue"
+      | "work_session.reorder_queue"
+      | "work_session.archive",
   ) {
     const human = await sessionFacts(tx, userId, s);
     const principal = agentId
@@ -2918,6 +2976,8 @@ export class WorkSessionService implements DeviceSessionHandler {
     checked?: string | { snapshot: ReferenceSnapshot; accepted: boolean },
   ): Promise<PromptRow | null> {
     if (!(await this.readyForTurn(tx, s))) return null;
+    // ADR-0158: a change of agent takes effect here, between turns. The queue waits for the replacement.
+    if (s.pendingRuntime && (await applySwitch(tx, this.deps, this, s, "live"))) return null;
     let account: AccountCheck | undefined;
     let skillsChecked = false;
     for (;;) {
@@ -4381,10 +4441,22 @@ export class WorkSessionService implements DeviceSessionHandler {
     const browser = await this.prepareBrowser(tx, cmd);
     const sessionTools = await this.prepareSessionTools(tx, cmd);
     const personalSetup = await this.preparePersonalSetup(tx, cmd);
-    const recap =
-      cmd.kind === "prompt" && cmd.workSessionId && typeof cmd.payload.promptId === "string"
-        ? await scratchRecap(tx, cmd.workSessionId, cmd.payload.promptId)
-        : "";
+    // ADR-0158: the first prompt after a change of agent carries the session's history; a steer joins a turn that has it.
+    // A prompt another session's agent wrote says so, steered or not.
+    let recap = "";
+    if (cmd.kind === "prompt" && !launch && cmd.workSessionId && typeof cmd.payload.promptId === "string") {
+      const { workSessionId } = cmd;
+      const { promptId, text, delivery } = cmd.payload;
+      if (delivery !== "steer")
+        recap =
+          (await sessionHistory(
+            tx,
+            workSessionId,
+            promptId,
+            reference?.text ?? (typeof text === "string" ? text : ""),
+          )) || (await scratchRecap(tx, workSessionId, promptId));
+      recap += await sourceNote(tx, workSessionId, promptId);
+    }
     if (
       images === undefined &&
       account === undefined &&
@@ -4428,23 +4500,21 @@ export class WorkSessionService implements DeviceSessionHandler {
   private async prepareSessionTools(tx: Tx, cmd: DeviceCommandRow): Promise<SessionToolsGrant | undefined> {
     const sessionId = cmd.workSessionId;
     if (!sessionId || (cmd.kind !== "session.start" && cmd.kind !== "prompt")) return undefined;
-    const [s] = await tx
-      .select({
-        id: workSessions.id,
-        createdBy: workSessions.createdBy,
-        deviceId: workSessions.deviceId,
-        titleSource: workSessions.titleSource,
-        projectId: workSessions.projectId,
-        permissionMode: workSessions.permissionMode,
-      })
-      .from(workSessions)
-      .where(eq(workSessions.id, sessionId));
+    const [s] = await tx.select().from(workSessions).where(eq(workSessions.id, sessionId));
     if (!s) return undefined;
     const rename = s.titleSource !== "user";
     const fullAccess = cmd.payload.permissionMode === "fullAccess" || s.permissionMode === "fullAccess";
     const author = cmd.kind === "session.start" ? s.createdBy : await this.promptAuthor(tx, sessionId, cmd);
     const settle = author !== null && (await authorMaySettle(tx, this.deps.perms, s, author));
-    return { rename, namingRules: rename && !fullAccess ? await namingRulesFor(tx, s) : null, settle };
+    // ADR-0158: a bot's turn has the Work Zone tools of its own channel, never these.
+    const children =
+      author !== null && !s.startedByAgentId ? await childAgents(tx, this.deps, s, author) : null;
+    return {
+      rename,
+      namingRules: rename && !fullAccess ? await namingRulesFor(tx, s) : null,
+      settle,
+      children,
+    };
   }
 
   /**
@@ -4463,6 +4533,7 @@ export class WorkSessionService implements DeviceSessionHandler {
         owner: devices.ownerUserId,
         createdBy: workSessions.createdBy,
         startedByAgentId: workSessions.startedByAgentId,
+        parentSessionId: workSessions.parentSessionId,
         taintedAt: workSessions.taintedAt,
       })
       .from(workSessions)
@@ -4479,7 +4550,7 @@ export class WorkSessionService implements DeviceSessionHandler {
     };
     if (await inSession(eq(workPrompts.tainted, true))) return false;
     if (cmd.kind === "session.start") {
-      if (s.startedByAgentId !== null || s.createdBy !== s.owner) return false;
+      if (s.startedByAgentId !== null || s.parentSessionId !== null || s.createdBy !== s.owner) return false;
       return !(await inSession(isNotNull(workPrompts.proposedByAgentId)));
     }
     const promptId = cmd.payload.promptId;
@@ -4489,11 +4560,13 @@ export class WorkSessionService implements DeviceSessionHandler {
         userId: workPrompts.authorUserId,
         agentId: workPrompts.authorAgentId,
         proposedByAgentId: workPrompts.proposedByAgentId,
+        // ADR-0158: words another session's agent wrote are not the owner's either.
+        sourceSessionId: workPrompts.sourceSessionId,
         version: workPrompts.version,
       })
       .from(workPrompts)
       .where(and(eq(workPrompts.id, promptId), eq(workPrompts.workSessionId, sessionId)));
-    if (!p || p.agentId !== null || p.proposedByAgentId !== null) return false;
+    if (!p || p.agentId !== null || p.proposedByAgentId !== null || p.sourceSessionId !== null) return false;
     if (p.userId !== s.owner) return false;
     if (p.version === 1) return true;
     const [byBot] = await tx
@@ -4700,7 +4773,7 @@ export class WorkSessionService implements DeviceSessionHandler {
         ? await hydratePromptImages(this.deps.storage ?? null, cmd, images)
         : cmd.payload;
     const payload = reference
-      ? { ...current, text: reference.text }
+      ? { ...current, text: `${recap ?? ""}${reference.text}` }
       : recap && typeof current.text === "string"
         ? { ...current, text: recap + current.text }
         : current;
@@ -6499,7 +6572,7 @@ export class WorkSessionService implements DeviceSessionHandler {
       if (this.deps.storage && event.type === "assistant.message" && event.text.includes("OCW-Results/")) {
         await enqueueResults(tx, this.deps, s, event.text, this.promptFileCeiling());
       }
-      await this.apply(tx, device, s, event, issued === true ? undefined : issued, target);
+      await this.apply(tx, device, s, event, issued === true ? undefined : issued, target, ev);
       if (current && !current()) throw new Error("Device link replaced");
       return frame.localSeq;
     });
@@ -6794,6 +6867,8 @@ export class WorkSessionService implements DeviceSessionHandler {
     ev: SessionEvent,
     ownTurn: ExecutionGrant | undefined,
     target: ApprovalTurn | null,
+    /** As the device sent it. */
+    raw: SessionEvent,
   ): Promise<void> {
     switch (ev.type) {
       case "session.started": {
@@ -6941,6 +7016,7 @@ export class WorkSessionService implements DeviceSessionHandler {
           summary: ev.summary,
           paths: ev.paths,
           ...(browser ? { browser } : {}),
+          ...(raw.type === ev.type && raw.paths.length > ev.paths.length ? { pathsLeftOut: true } : {}),
         };
         if (!target) return;
         const [row] = await tx
@@ -7240,6 +7316,7 @@ export function toPrompt(
     tainted: r.tainted,
     // 07.13.1.1.4 (D-01, D-03): the in-flight prompt this one was steered into (null for every other prompt).
     steeredInto: r.steeredInto,
+    sourceSessionId: r.sourceSessionId,
   };
 }
 

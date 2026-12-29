@@ -654,7 +654,9 @@ describe("bootstrap schema (07.26 D-02, D-20, D-27, D-29, D-38)", () => {
       "task",
       "work_session",
       "workspace_mcp",
-    ];
+      // ADR-0151: a colleague's request.
+      "person_request",
+    ].sort();
     expect(await checkLiterals("app.messages", "messages_origin_kind_check")).toEqual(origins);
     expect(await checkLiterals("app.agent_turns", "agent_turns_origin_kind_check")).toEqual(origins);
     expect(await checkLiterals("app.message_cards", "message_cards_kind_check")).toEqual(
@@ -684,6 +686,11 @@ describe("bootstrap schema (07.26 D-02, D-20, D-27, D-29, D-38)", () => {
         "connect",
         // Phase 07.45 (D-25, D-36): the skill suggestion card.
         "skill_suggestion",
+        // Phase 34 (ADR-0145): the personal WhatsApp card (offer, link, chats, follow-up and send widgets).
+        "whatsapp",
+        // ADR-0151: a colleague's request, and what the person allows them.
+        "person_request",
+        "person_trust",
       ].sort(),
     );
     /** Phase 07.27 (D-46): the four skill kinds, all mutable, appended after 07.26's. */
@@ -723,11 +730,13 @@ describe("bootstrap schema (07.26 D-02, D-20, D-27, D-29, D-38)", () => {
         "digest.daily",
         "follow_up.due",
         "approval.waiting",
+        // ADR-0154: a kind nobody can mute, so it is not in the mutes check below.
+        "work_session.host_request",
         ...newNoticeKinds,
         ...skillNoticeKinds,
       ].sort(),
     );
-    expect(await checkLiterals("app.notices", "notices_kind_check")).toHaveLength(30);
+    expect(await checkLiterals("app.notices", "notices_kind_check")).toHaveLength(31);
     expect(await checkLiterals("app.notice_mutes", "notice_mutes_kind_check")).toEqual(
       [
         "agent.notice",
@@ -749,6 +758,7 @@ describe("bootstrap schema (07.26 D-02, D-20, D-27, D-29, D-38)", () => {
       "dm",
       "human",
       "import",
+      "person",
     ]);
 
     await inTx(async (q) => {

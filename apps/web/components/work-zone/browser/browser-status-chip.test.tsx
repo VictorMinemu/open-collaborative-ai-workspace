@@ -43,10 +43,10 @@ describe("BrowserStatusChip (D-19)", () => {
       "A workspace admin can allow it in Settings › Work Zone policy",
     );
     expect(BROWSER_CHIP_COPY.off_device.tip).toBe(
-      "The device's owner can allow it from the OCW desktop app or with ocw-runtime browser on",
+      "The device's owner can allow it from the Tandem desktop app or with ocw-runtime browser on",
     );
     expect(BROWSER_CHIP_COPY.update_device.tip).toBe(
-      "The device's owner can update the OCW desktop app or the runtime on that device",
+      "The device's owner can update the Tandem desktop app or the runtime on that device",
     );
     for (const status of ["available", "off_policy", "off_device", "update_device"] as const) {
       const html = chip({ status, live: false });

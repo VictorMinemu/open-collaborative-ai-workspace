@@ -3,10 +3,12 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { AppWindow, ArrowUpRight, PanelRightClose, X } from "lucide-react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { type ReactNode, type Ref, useCallback } from "react";
 import { AgentColorDot } from "@/components/agent/agent-color-dot";
 import { AgentChatGlyph } from "@/components/agent/agent-emoji-tile";
-import { agentChatPath, agentColorVar, chatTitle } from "@/components/agent/model";
+import { agentChatPath, agentColorVar, chatTitle, welcomePath } from "@/components/agent/model";
+import { InterviewGateNotice, useInterviewGate } from "@/components/agent/onboarding/interview-gate";
 import { TurnActivityLine } from "@/components/agent/turn-activity-line";
 import { PrivateBotChatView } from "@/components/chat/private-bot-chat-view";
 import { FileDock } from "@/components/files/file-dock";
@@ -155,7 +157,10 @@ function AgentChatDock({
   const chat = useAgentChat(chatId);
   const agents = usePersonalAgents();
   const openWindow = useOpenChatWindow();
+  const router = useRouter();
   useForgetReportedReadOnHold(chatId);
+  // Phase 35 (D-17): while the agent's interview runs, the dock shows the gate notice for any of its other chats.
+  const gate = useInterviewGate(agentId).decide({ kind: "chat", botId: agentId, chatId });
 
   const agent = agents.data?.bots.find((b) => b.id === agentId) ?? null;
   const row = chat.data && chat.data.agentId === agentId ? chat.data : null;
@@ -291,11 +296,29 @@ function AgentChatDock({
         </div>
       );
     }
-    if (!row || !agent) {
+    if (!row || !agent || gate === "pending") {
       return (
         <div className="flex flex-1 items-center justify-center text-muted-foreground" aria-busy>
           <Spinner />
         </div>
+      );
+    }
+    if (gate === "stage") {
+      // The action opens the stage in the main view; the phone sheet closes first so the stage is not under it.
+      const sheet = chrome.mode === "sheet";
+      return (
+        <InterviewGateNotice
+          agentName={agent.name}
+          agentId={agentId}
+          {...(sheet
+            ? {
+                onContinue: () => {
+                  chrome.onClose();
+                  router.push(welcomePath(agentId));
+                },
+              }
+            : {})}
+        />
       );
     }
     return (

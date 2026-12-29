@@ -10,7 +10,7 @@ policy (`GET /agent-channel/v1/cell`), and the cell applies it from the next tur
 | Strict summaries | off | Refuses a summary that drops required facts (headings, the latest ask, identifiers). A long conversation whose required facts outgrow the summary can then get stuck on every message. | `agents.defaults.compaction.qualityGuard.enabled` |
 | Keep exact identifiers in summaries | off | Asks summaries to keep ids, codes and order numbers word for word; summaries get longer. | `agents.defaults.compaction.identifierPolicy` (`strict` / `off`) |
 | Recent history kept | 20 000 tokens (2 000 to 100 000) | How much of the latest conversation is kept word for word rather than summarized. | `agents.defaults.compaction.keepRecentTokens` |
-| Start a fresh session when a summary fails | on | When OpenClaw still cannot summarize, the bot starts that conversation over in a fresh session, once per message, and answers from the recent messages of the chat. If that fails too, it says so and asks for a new thread. | The OCW plugin (`deleteSessionEntry`, transcript archived) |
+| Start a fresh session when a summary fails | on | When OpenClaw still cannot summarize, the bot starts that conversation over in a fresh session, once per message, and answers from the recent messages of the chat. If that fails too, it says so and asks for a new thread. | The Tandem plugin (`deleteSessionEntry`, transcript archived) |
 
 The cell always summarizes in chunks (`compaction.mode: "safeguard"`) and never runs a background memory flush
 (`compaction.memoryFlush.enabled: false`). Until the cell has read the policy (right after it starts), it uses the

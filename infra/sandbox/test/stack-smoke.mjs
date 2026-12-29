@@ -718,7 +718,14 @@ async function stepFull() {
   ok(fakeStats().collect === collectBefore, "the blocked host was never reached");
   const passed = await okPost(
     "/v1/browsers/contexts/act",
-    { target: tA, contextId: locked, action: "click", ref: exportRef, allowCrossSite: true },
+    {
+      target: tA,
+      contextId: locked,
+      action: "click",
+      ref: exportRef,
+      allowCrossSite: true,
+      crossSiteHost: EVIL,
+    },
     "act allowCrossSite",
   );
   ok(
@@ -756,6 +763,33 @@ async function stepFull() {
     "a new context works after the restart (the proxy policy too)",
   );
   ok((await api("GET", "/v1/info")).body?.browserSandbox === posture, "info reports the posture again");
+
+  log("== the browser's container dies: the next one starts signed in with the exported state (ADR-0152)");
+  const loginsBefore = fakeStats().logins;
+  const diedAt = inspect(nameFor("brw", A)).State.StartedAt;
+  docker("kill", nameFor("brw", A));
+  ok(inspect(nameFor("brw", A)).State.Running === false, "A's brw container is dead");
+  await okPost("/v1/browsers/ensure", { target: tA }, "browserEnsure A after the kill");
+  ok(inspect(nameFor("brw", A)).State.StartedAt !== diedAt, "A's brw is another start");
+  const bare = await openContext(tA);
+  await navigate(tA, bare, `http://${PANEL}/login`);
+  const form = await snapshot(tA, bare);
+  const typed = await post("/v1/browsers/contexts/act", {
+    target: tA,
+    contextId: bare,
+    action: "type",
+    ref: form.nodes.find((n) => n.secret)?.ref,
+    text: "x",
+  });
+  ok(codeOf(typed) === "secret_field", `the bot can't type in the password field (${codeOf(typed)})`);
+  const back = await openContext(tA, {
+    memberId: randomUUID(),
+    storageState: state.storageState,
+    siteLock: PANEL,
+  });
+  await navigate(tA, back, `http://${PANEL}/app`);
+  ok(await waitText(tA, back, "Welcome"), "the new browser is signed in");
+  ok(fakeStats().logins === loginsBefore, "nobody signed in again");
 
   log("== kill switch: killOrg stops every sbx and brw of the organization");
   const killed = await okPost("/v1/orgs/kill", { orgId: ORG }, "killOrg");

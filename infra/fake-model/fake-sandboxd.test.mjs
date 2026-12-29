@@ -806,10 +806,12 @@ const REQUIRED = {
   contextClose: ["closed"],
   contextHold: ["held"],
   contextLock: ["locked"],
+  contextSignIn: ["ok"],
   contextTakeover: ["active"],
   contextResize: ["ok"],
   contextInput: ["accepted"],
   contextDownload: ["name", "size", "mimeType", "data"],
+  contextFile: ["size"],
 };
 const NODE_KEYS = ["ref", "role", "name", "value", "redacted", "depth"];
 function shaped(opName, body) {
@@ -957,6 +959,42 @@ describe("fake sandboxd: browser ops", () => {
     await ctxOp("navigate", A, fresh, { url: "https://panel.fake.test/app" });
     assert.equal((await stats()).browser.contexts.find((c) => c.contextId === fresh).signedIn, true);
     assert.match((await ctxOp("snapshot", A, fresh)).body.title, /signed in/i);
+  });
+
+  it("ADR-0152: a scripted sign-in asks step by step, keeps the bot out until the lock, and can be forgotten", async () => {
+    const ctx = await browser(A);
+    await ctxOp("navigate", A, ctx, { url: "https://id.steps.test/login" });
+    const step = async (body) => shaped("contextSignIn", (await ctxOp("signin", A, ctx, body)).body);
+    assert.equal((await step({ action: "read" })).step.kind, "unknown", "no script: the live view's");
+    await control("flow", {
+      host: "id.steps.test",
+      landing: "app.steps.test",
+      steps: [
+        { kind: "credentials", accept: { password: "right-one" }, error: "Wrong password" },
+        { kind: "code", accept: { code: "123456" }, hint: "Sent to ••42" },
+      ],
+    });
+    const first = (await step({ action: "read" })).step;
+    assert.deepEqual([first.kind, first.fields.map((f) => f.id)], ["credentials", ["username", "password"]]);
+    const fill = (values, origin = "https://id.steps.test") =>
+      step({ action: "fill", origin, values, remember: true });
+    assert.deepEqual(await fill({ password: "right-one" }, "https://evil.test"), {
+      ok: false,
+      code: "origin",
+    });
+    assert.equal((await fill({ username: "a", password: "no" })).step.error, "Wrong password");
+    assert.equal((await fill({ username: "a", password: "right-one" })).step.kind, "code");
+    assert.equal((await ctxOp("snapshot", A, ctx)).body.error.code, "paused");
+    assert.equal((await fill({ code: "123456" })).step.kind, "none");
+    const lock = { siteLock: "steps.test", siteLockSubdomains: true, linkedHosts: [] };
+    assert.equal((await ctxOp("lock", A, ctx, { memberId: randomUUID(), ...lock })).status, 200);
+    assert.match((await ctxOp("snapshot", A, ctx)).body.title, /signed in at app\.steps\.test/);
+    const { storageState } = (await ctxOp("export-state", A, ctx)).body;
+    await control("expire");
+    const late = await browser(A, randomUUID(), { storageState, ...lock, memberId: randomUUID() });
+    await ctxOp("navigate", A, late, { url: "https://app.steps.test/" });
+    assert.equal((await stats()).browser.contexts.find((c) => c.contextId === late).signedIn, false);
+    assert.ok(!JSON.stringify(await stats()).includes("right-one"));
   });
 
   it("07.8-21: the signed-in cookie's value and expiry round-trip through a loaded state; lock pins the host", async () => {

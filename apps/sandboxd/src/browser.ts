@@ -11,12 +11,15 @@ import {
   type SandboxdBrowserStatus,
   type SandboxdContextAct,
   type SandboxdContextDownload,
+  type SandboxdContextExportState,
+  type SandboxdContextFile,
   type SandboxdContextHold,
   type SandboxdContextInput,
   type SandboxdContextLock,
   type SandboxdContextNavigate,
   type SandboxdContextOpen,
   type SandboxdContextResize,
+  type SandboxdContextSignIn,
   type SandboxdContextTakeover,
   type SandboxdContextWait,
   type SandboxdDownloadContent,
@@ -24,6 +27,7 @@ import {
   type SandboxdExportStateResult,
   type SandboxdFrameControl,
   type SandboxdNavigateResult,
+  type SandboxdSignInResult,
   type SandboxdTarget,
   type SandboxdWaitResult,
   type ScreenshotResult,
@@ -69,6 +73,8 @@ export const BROWSER_SWEEP_MS = 30_000;
 export const BROWSER_READY_MS: number = BROWSER_TIMEOUTS_MS.ready;
 /** Control messages a slow subscriber may have queued before it is cut off. */
 const MAX_QUEUED_CONTROLS = 32;
+/** One part of a file on its way to the agent, in base64 characters (a multiple of four). */
+const FILE_PART_CHARS = 4 * 1024 * 1024;
 
 // ---------------------------------------------------------------- frame subscribers (latest-frame-wins)
 
@@ -159,6 +165,10 @@ const AGENT_CODES: Record<string, { code: SandboxdErrorCode; status: number }> =
   exists: { code: "exists", status: 409 },
   limit_reached: { code: "limit_reached", status: 409 },
   element_gone: { code: "element_gone", status: 409 },
+  secret_field: { code: "secret_field", status: 409 },
+  content_changed: { code: "content_changed", status: 409 },
+  publish_first: { code: "publish_first", status: 409 },
+  no_file_field: { code: "no_file_field", status: 409 },
   navigation_refused: { code: "navigation_refused", status: 422 },
   timeout: { code: "timeout", status: 504 },
   invalid_request: { code: "invalid_request", status: 400 },
@@ -258,7 +268,9 @@ export interface Browsers {
   act(input: SandboxdContextAct): Promise<SandboxdActResult>;
   screenshot(input: { target: SandboxdTarget; contextId: string }): Promise<ScreenshotResult>;
   wait(input: SandboxdContextWait): Promise<SandboxdWaitResult>;
-  exportState(input: { target: SandboxdTarget; contextId: string }): Promise<SandboxdExportStateResult>;
+  exportState(input: SandboxdContextExportState): Promise<SandboxdExportStateResult>;
+  /** ADR-0152: the platform reads a sign-in step or writes the person's answer; passed through once, never kept. */
+  signIn(input: SandboxdContextSignIn): Promise<SandboxdSignInResult>;
   close(input: { target: SandboxdTarget; contextId: string }): Promise<{ closed: true }>;
   hold(input: SandboxdContextHold): Promise<{ held: boolean }>;
   /** 07.8-21: site-locks an open context in place after a member signed in to it (D-13). */
@@ -268,6 +280,8 @@ export interface Browsers {
   resize(input: SandboxdContextResize): Promise<{ ok: true }>;
   input(input: SandboxdContextInput): Promise<{ accepted: number }>;
   download(input: SandboxdContextDownload): Promise<SandboxdDownloadContent>;
+  /** ADR-0167: a file of an approved publication, handed to the page's agent in parts. */
+  file(input: SandboxdContextFile): Promise<{ size: number }>;
   /** Adds a live-view subscriber; returns its unsubscribe. 404 `no_context` for another bot's or a closed context. */
   subscribe(target: SandboxdTarget, contextId: string, sink: FrameSink): Promise<() => void>;
   /** The idle rule (contexts, then containers). */
@@ -450,6 +464,19 @@ export function createBrowsers(options: BrowsersOptions): Browsers {
 
   // ------------------------------------------------------------ lifecycle
 
+  /** The image the configured name stands for now; null when Docker cannot say (then no browser is replaced for it). */
+  async function currentImageId(): Promise<string | null> {
+    if (!options.image) return null;
+    const res = await call("GET", `/images/${encodeURIComponent(options.image)}/json`);
+    const id = res.status === 200 ? asRecord(res.body).Id : null;
+    return typeof id === "string" && id.length > 0 ? id : null;
+  }
+  const outdated = async (c: Record<string, unknown>) => {
+    if (typeof c.Image !== "string" || c.Image === "") return false;
+    const want = await currentImageId();
+    return want !== null && c.Image !== want;
+  };
+
   async function ensureLocked(target: SandboxdTarget): Promise<BotBrowser> {
     const existing = bots.get(keyOf(target));
     if (existing && !existing.link.closed && !existing.stopping) return existing;
@@ -467,13 +494,17 @@ export function createBrowsers(options: BrowsersOptions): Browsers {
     const egressAddress = await egress.attach(target, "brw", network);
 
     let c = await inspectBrowser(target);
+    // An upgrade builds a new browser image under the same name: a browser of the old one would never learn what the API
+    // now asks of it (ADR-0152). Found running here, sandboxd itself has just started and no page of it is known.
     if (
       c &&
-      asRecord(c.State).Running !== true &&
-      !egressHostsCurrent(asRecord(c.HostConfig).ExtraHosts, egressAddress)
+      ((await outdated(c)) ||
+        (asRecord(c.State).Running !== true &&
+          !egressHostsCurrent(asRecord(c.HostConfig).ExtraHosts, egressAddress)))
     ) {
-      // Stopped with a stale entry (the proxy restarted, or brw predates the entry): created again below. brw keeps
-      // nothing outside its tmpfs, so removing the stopped container loses nothing.
+      // Or stopped with a stale entry (the proxy restarted, or brw predates the entry): created again below. brw keeps
+      // nothing outside its tmpfs, so removing the container loses nothing.
+      if (asRecord(c.State).Running === true) sandboxes.expectStop(String(c.Id));
       const removed = await call("DELETE", `/containers/${encodeURIComponent(String(c.Id))}?force=1`);
       if (removed.status !== 204 && removed.status !== 404) throw down("the Docker daemon is unavailable");
       c = null;
@@ -637,6 +668,8 @@ export function createBrowsers(options: BrowsersOptions): Browsers {
       if (input.memberId !== undefined) body.memberId = input.memberId;
       if (input.storageState !== undefined) body.storageState = input.storageState;
       if (input.siteLock !== undefined) body.siteLock = input.siteLock;
+      if (input.siteLockSubdomains) body.siteLockSubdomains = true;
+      if (input.linkedHosts?.length) body.linkedHosts = input.linkedHosts;
       try {
         await bot.link.request("contextOpen", body);
       } catch (err) {
@@ -659,6 +692,7 @@ export function createBrowsers(options: BrowsersOptions): Browsers {
     navigate(input) {
       const body: Record<string, unknown> = { url: input.url };
       if (input.allowCrossSite !== undefined) body.allowCrossSite = input.allowCrossSite;
+      if (input.crossSiteHost !== undefined) body.crossSiteHost = input.crossSiteHost;
       return onContext<SandboxdNavigateResult>(input, "contextNavigate", body);
     },
 
@@ -686,7 +720,22 @@ export function createBrowsers(options: BrowsersOptions): Browsers {
       return onContext<SandboxdWaitResult>(input, "contextWait", rest);
     },
 
-    exportState: (input) => onContext<SandboxdExportStateResult>(input, "contextExportState", {}),
+    exportState: (input) =>
+      onContext<SandboxdExportStateResult>(
+        input,
+        "contextExportState",
+        { ...(input.scope ? { scope: input.scope } : {}), ...(input.passive ? { passive: true } : {}) },
+        // The API's periodic save is not use: the idle rule still closes the page.
+        { activity: input.passive !== true },
+      ),
+
+    signIn(input) {
+      const { target: _t, contextId: _c, ...rest } = input;
+      // Looking again while a phone approval waits is not use either; the hold keeps the page.
+      return onContext<SandboxdSignInResult>(input, "contextSignIn", rest, {
+        activity: input.action !== "check",
+      });
+    },
 
     async close(input) {
       const { bot, ctx } = contextOf(input.target, input.contextId);
@@ -704,12 +753,18 @@ export function createBrowsers(options: BrowsersOptions): Browsers {
       const now = clock.now();
       // Up to 15 minutes, never beyond 15 minutes after the context's last real activity.
       ctx.holdUntil = input.hold ? Math.min(now + BROWSER_HOLD_MS, ctx.lastActivity + BROWSER_HOLD_MS) : 0;
-      await onContext<unknown>(input, "contextHold", { hold: input.hold }, { activity: false });
+      await onContext<unknown>(
+        input,
+        "contextHold",
+        { hold: input.hold, reason: input.reason },
+        { activity: false },
+      );
       return { held: ctx.holdUntil > now };
     },
 
     async lock(input) {
-      await onContext<unknown>(input, "contextLock", { memberId: input.memberId, siteLock: input.siteLock });
+      const { target: _t, contextId: _c, ...rest } = input;
+      await onContext<unknown>(input, "contextLock", rest);
       return { locked: true };
     },
 
@@ -749,6 +804,24 @@ export function createBrowsers(options: BrowsersOptions): Browsers {
     },
 
     download: (input) => onContext<SandboxdDownloadContent>(input, "contextDownload", { token: input.token }),
+
+    async file(input) {
+      // The agent reads one line per request, at most 8 MiB of it. Base64 cut at a multiple of four stays base64.
+      let size = 0;
+      const total = Buffer.byteLength(input.data, "base64");
+      for (let i = 0; i < Math.max(input.data.length, 1); i += FILE_PART_CHARS) {
+        const { fileId, name, data, keep } = input;
+        ({ size } = await onContext<{ size: number }>(input, "contextFile", {
+          fileId,
+          name,
+          at: size,
+          total,
+          ...(keep ? { keep } : {}),
+          data: data.slice(i, i + FILE_PART_CHARS),
+        }));
+      }
+      return { size };
+    },
 
     async subscribe(target, contextId, sink) {
       const { bot, ctx } = contextOf(target, contextId);
