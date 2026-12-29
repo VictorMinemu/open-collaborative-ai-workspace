@@ -65,7 +65,10 @@ export async function seedNotionCatalog(admin: APIRequestContext): Promise<Notio
   return { id, name, safeName };
 }
 
-/** The member's only personal agent, recreated, named `name`, its interview skipped (the owner route). */
+/**
+ * The member's only personal agent, recreated and named `name`. `freshPersonalBot` already ended its interview through
+ * the e2e seed (D-16: the owner cannot skip it), so every turn is an ordinary owner turn.
+ */
 export async function freshConnectAgent(
   user: Actor,
   api: APIRequestContext,
@@ -75,8 +78,6 @@ export async function freshConnectAgent(
   const agent = await freshPersonalBot(user, userId);
   const named = await api.patch(`/api/v1/agents/${agent.id}`, { data: { name } });
   expect(named.ok(), `name ${name}: ${named.status()} ${await named.text()}`).toBe(true);
-  const skipped = await api.post(`/api/v1/agents/${agent.id}/onboarding`, { data: { action: "skip" } });
-  expect(skipped.ok(), `skip the interview: ${skipped.status()} ${await skipped.text()}`).toBe(true);
   return agent;
 }
 
