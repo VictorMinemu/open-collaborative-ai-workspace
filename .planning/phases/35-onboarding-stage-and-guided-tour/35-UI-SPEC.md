@@ -13,7 +13,7 @@ revised: "2026-12-28 (aligned with 35-RESEARCH ee563b9a2 and the coordinator's l
 
 > Visual and interaction contract for **Onboarding stage and guided tour** (35-CONTEXT D-01…D-15). It covers four
 > surfaces: (1) the **onboarding stage**, a full-screen route that shows one interview step at a time on the fog;
-> (2) the **entry points**: the hero CTA, the "Seguir donde lo dejé" link in the `InterviewStrip`, Exit and Skip;
+> (2) the **entry points**: the hero CTA, the "Seguir donde lo dejé" link in the `InterviewStrip` and Exit (no skip, D-16);
 > (3) the **completion moment**, which hands off to the chat; (4) the **guided tour**: coachmarks over the real UI, a
 > spotlight, a phone bottom card, and a re-run from the user menu.
 >
@@ -37,6 +37,29 @@ revised: "2026-12-28 (aligned with 35-RESEARCH ee563b9a2 and the coordinator's l
 > - The resume link lives in the `InterviewStrip`.
 > - Tour state is stored with `PUT /me/tour`.
 >
+> **Revised by the coordinator (2026-12-28, D-16 to D-19).** Where an older line below differs, this block wins:
+> - **No skip (D-16).** The stage, its drawer, the strip and the chat have no control that ends the interview. The
+>   owner's skip request answers 409 `interview_required` and is audited. The interview ends only with a saved profile
+>   or a system end (the turn-limit stop, the 14-day idle sweep). A single question can still be passed in the
+>   conversation, as the skill says.
+> - **Exit goes to Team chat.** "Salir" keeps the row `running` and calls `router.push("/chat")`. Today lives inside the
+>   Agent section, which the gate below sends back to the stage. The drawer has no "Abrir en el chat" footer.
+> - **One top bar.** Loading, live and error render inside one `StageFrame` with one `StageTopBar` instance, so focus on
+>   "Salir" survives the interview's arrival.
+> - **The question shows once.** When the lead's text equals a `question` card's question after normalization
+>   (`repeatsLead`: Markdown stripped, NFKC, whitespace collapsed, case and the edge marks `¿ ¡ ? ! . :` ignored), the
+>   lead keeps it (it is the focal display, § 1.4) and the card's own title is visually hidden (`sr-only`) but stays its
+>   accessible name. `AgentCardView` itself is unchanged.
+> - **The interview gate (D-17).** While the row is `running`, every Agent section route of that agent (its other chats,
+>   Today, files, settings and the rest) lands on the stage with `router.replace`, except the stage itself and the
+>   interview conversation. The right dock, the desktop chat window and quick chat show the gate notice (copy below)
+>   instead of any other chat of that agent. Viewer-wide pages (approvals, notices and the like) are not gated. A pending
+>   read shows the skeleton; a failed read opens. An agent with no row keeps the one-time offer and its decline,
+>   ungated (D-18). `/perfil` typed in another of the owner's chats with the agent restarts the interview there, and the
+>   gate then follows that conversation.
+> - **Voice first when dictation is available (D-19).** § 1.5. The rule is the composer's own (`useDictation`,
+>   ADR-0052); with no dictation there is no mic and no voice copy.
+>
 > **CSS this phase adds:** two tokens (`--fog-glow`, `--tour-scrim`) in the `:root` / `.dark` blocks, and **one new marked
 > block** `/* ocw-stage:start */ … /* ocw-stage:end */` (≤ 1.2 KB) holding the stage keyframes and the completion
 > rules. **The phase 33 `ocw-fog` block is not touched** (it is at its byte budget, and `fog-motion.test.ts` pins exactly
@@ -49,7 +72,7 @@ Rules this phase adds. Each rule below names the elements it governs. Rules O1�
 |---|------|-------------|
 | S1 | One step on screen | The stage shows only the current step: the agent's latest text as the **lead**, the cards posted since the person's last message, and the answer box. Everything else is in the "Ver conversación" drawer. Nothing is forked: messages, cards and the composer are the chat's own components, fed by hooks extracted from `DirectChatBody` (`useDirectChatLive`, `useDirectChatSend`), which the chat itself then uses (D-02, D-03) |
 | S2 | Progress claims nothing | One unlabelled line (option b). It shows no step names, no counts and no "n of N" anywhere. It never moves backwards and reaches 100 % only when the row is `done` (D-04) |
-| S3 | Leaving never loses anything | "Salir" and browser Back keep the interview `running`. Only "Saltar la entrevista" ends it. Only a saved profile observed **on the stage** plays the completion moment |
+| S3 | Leaving never loses anything | "Salir" and browser Back keep the interview `running`; nothing on the stage ends it (D-16). Only a saved profile observed **on the stage** plays the completion moment |
 | T1 | The tour shows only what the person can open | A step exists only when the shell's nav rule allows its area (`visibleNavItems(can, me)`, extracted from `NavList`) **and** its anchor is in the DOM when the step is reached. A missing anchor skips the step and lowers N, so the count stays true. A step is never shown pointing at nothing (D-09) |
 | T2 | The tour is a dialog, not a trap | Focus is inside the coachmark, Esc skips and the arrow keys move between steps. Clicks on the dimmed page do nothing. The tour ends in at most one action from any step |
 
@@ -70,8 +93,8 @@ Rules this phase adds. Each rule below names the elements it governs. Rules O1�
 
 Icons, each verified as an export of the pinned package with
 `grep "declare const <Name>:" node_modules/.pnpm/lucide-react@1.48.0_react@19.3.0/node_modules/lucide-react/dist/lucide-react.d.ts`
-(2026-12-28, none missing): `X` (Exit), `MessageSquareText` (View conversation), `SkipForward` (Skip the interview,
-same glyph as the 07.26 strip), `RefreshCw` (Try again), `WifiOff` (offline line), `ArrowLeft` (tour Back), `ArrowRight`
+(2026-12-28, none missing): `X` (Exit), `MessageSquareText` (View conversation), `Mic` (Answer by voice,
+D-19), `RefreshCw` (Try again), `WifiOff` (offline line), `ArrowLeft` (tour Back), `ArrowRight`
 (hero CTA, unchanged), `Compass` (user-menu "Take the tour"). `Sparkles` is not used (07.26 N4).
 
 ---
@@ -86,10 +109,10 @@ and `popover` are in the enumerated set and are used directly where no wrapper f
 
 | Component | Import path | Notes |
 |-----------|-------------|-------|
-| Button, `buttonVariants` | `@/components/ui/button` | Exit and View conversation (`ghost`), Skip (`ghost`), the strip's resume link (`default`, `STRIP_BUTTON`), tour Next/Done (`default`), Back (`outline`), Skip (`ghost`) |
+| Button, `buttonVariants` | `@/components/ui/button` | Exit and View conversation (`ghost`), Answer by voice (`default`, `lg`) and "Prefiero escribir" (`link`), the strip's resume link (`default`, `STRIP_BUTTON`), tour Next/Done (`default`), Back (`outline`), Skip (`ghost`) |
 | Sheet (`side="right"` / `"bottom"`) | `@/components/ui/sheet` | The "Ver conversación" drawer only. The tour's phone card is **not** a Sheet |
 | Skeleton | `@/components/ui/skeleton` | Stage loading |
-| Spinner | `@/components/ui/spinner` | Skip busy, the typing line, hero CTA busy (unchanged) |
+| Spinner | `@/components/ui/spinner` | The typing line, hero CTA busy (unchanged) |
 | Popover (Root, Portal with `container`, Positioner with `anchor`, Popup with `initialFocus`/`finalFocus`, Arrow) | `@base-ui/react/popover` | Tour coachmark from 768 px |
 | Progress (Root, Track, Indicator) | `@base-ui/react/progress` | Stage progress line; gives `role="progressbar"` |
 | DropdownMenuItem | `@/components/ui/dropdown-menu` | User menu "Ver tutorial" |
@@ -101,11 +124,11 @@ and `popover` are in the enumerated set and are used directly where no wrapper f
 | `useTypers`, `TypingIndicator` / `useLiveActivity` | `@/components/chat/typing`, `@/components/browser/bot-activity` | The typing line and the activity line (§ 1.4) |
 | `FogBackground`, `FogOrb` | `@/components/agent/onboarding/{fog-background,onboarding-hero}` | Stage fog (`variant="hero"`), **unchanged**; orb in waiting and completion |
 | InterviewStrip | `@/components/agent/onboarding/interview-strip` | Gains the "Seguir donde lo dejé" link (§ 3.2) |
-| `useOnboarding`, `useOnboardingAction`, `useOnboardingPending`, `useProfileSave` | `@/lib/onboarding-queries` | Stage state, Skip, completion trigger (D-02) |
+| `useOnboarding`, `useOnboardingAction`, `useOnboardingPending`, `useProfileSave` | `@/lib/onboarding-queries` | Stage state, the interview gate (D-17), completion trigger (D-02) |
 | `useConnectionMeta` | `@/components/shell/connection-dot` | Offline line |
 | `visibleNavItems`, `NAV_ITEMS`, `usePermissionCheck` | `@/components/shell/nav`, `@/lib/permissions` | Tour step filter (T1); one rule shared with `NavList` |
 | ShellContext `openMobileNav()` / `closeMobileNav()` | `@/components/shell/shell-context` | Phone drawer steps (`openMobileNav` is new beside the existing `closeMobileNav`) |
-| `toast` | `sonner` | Skip, "ended elsewhere", the chat-finish toast with "Ver tutorial" |
+| `toast` | `sonner` | "Ended elsewhere", the chat-finish toast with "Ver tutorial" |
 
 New components and modules:
 - `components/agent/onboarding/stage/onboarding-stage.tsx`: `OnboardingStage({ botId })`, the route body (§ 1).
@@ -174,7 +197,7 @@ items-center`.
 
 | Slot | Content | Behaviour |
 |------|---------|-----------|
-| Left | `Button variant="ghost"` `data-testid="stage-exit"`: `X` (`size-4`) + "Salir" / "Exit"; `aria-label` "Salir y seguir más tarde" / "Exit and continue later"; `h-11` below 1024, `h-9` from 1024 | `router.push(agentChatPath(botId, conversationId))`, or `/agent` while `conversationId` is null. The row stays `running` (S3); the chat shows the strip with its resume link. Browser Back does the same through history |
+| Left | `Button variant="ghost"` `data-testid="stage-exit"`: `X` (`size-4`) + "Salir" / "Exit"; `aria-label` "Salir y seguir más tarde" / "Exit and continue later"; `h-11` below 1024, `h-9` from 1024 | `router.push("/chat")`: Team chat, which every member can open (Today lives inside the gated Agent section). The row stays `running` (S3); the interview chat still shows the strip with its resume link. Browser Back goes back in history, and a gated Agent section page there returns to the stage. One `StageTopBar` instance serves loading, live and error, so focus on Exit is never lost |
 | Centre | The agent's name, 14 px / 600, `truncate max-w-[40vw]`, plain text | Not interactive |
 | Right | `Button variant="ghost"` `data-testid="stage-conversation"`: `MessageSquareText` + "Ver conversación" / "View conversation" from 640; icon only (`size-11`, same `aria-label`) below 640 | Opens the drawer (§ 1.6); `aria-haspopup="dialog"`, `aria-expanded` |
 | Bottom edge | `StageProgress` (§ 1.3), the bar's last child, `absolute inset-x-0 bottom-0 h-1` | `role="progressbar"` |
@@ -211,28 +234,47 @@ the platform anchor card (`onboardingAnchorText`, which stays in the drawer). `h
 | **Activity line** | While the turn has a `turn.activity` label (`useLiveActivity`) | 14 px muted, under the typing line, `line-clamp-1`: the API-authored label as is (for example while it reads connected sources). Not announced (the typing line already is) |
 | Cards | Every card message in `current`, in order | `AgentCardView` exactly as in the chat (inherited frame, 13/12 px internals, footers and states). Width `w-full`; the card keeps its own `max-w-[34rem]` |
 | Routines | While the row is `running`: `<Routines agentId compact />`, as in the tray today | Unchanged disclosure ("Optional routines") |
-| Skip row | Always, while `running` | Right-aligned `Button variant="ghost"` `data-testid="stage-skip"`: `SkipForward` + "Saltar la entrevista" / "Skip the interview", 14 px, `text-muted-foreground`, `h-11` below 1024, `h-9` from 1024. One tap, as in the 07.26 strip (restartable with `/perfil`, so no confirm) |
+
+**Repeated question.** When the lead and a `question` card in `current` ask the same thing (`repeatsLead(lead, title)`:
+Markdown stripped, NFKC, whitespace collapsed, case and the edge marks `¿ ¡ ? ! . :` ignored), the question shows once:
+the lead keeps it as the display text, and the card's wrapper carries `data-repeats-lead`, which makes the card's
+`agent-card-title` `sr-only`. The card keeps its accessible name and its options. There is no skip row (D-16).
 
 **No token streaming exists** (the OpenClaw channel declares `blockStreaming: false`). "Streaming softly" (D-03) means
 the typing and activity lines; the whole message then appears with the step transition (§ 2.2). While the agent is
 typing, the lead stays and turns `text-muted-foreground` (≥ 4.92:1 on the panel), so the question remains readable.
 
 Gaps inside the panel: earlier lines → lead 16, lead → echo 16, echo → typing line 8, typing → activity line 4,
-lead/echo → first card 24, card → card 16, last block → skip row 24. Panel → composer 16.
+lead/echo → first card 24, card → card 16. Panel → composer 16.
 
 ### 1.5 The answer box
 
-- **Composer.** The existing `Composer`, unchanged, sending into the interview conversation through `useDirectChatSend`
-  (queueing, steer, attachments and retry as in the chat). Placeholder: "Escribe o dicta tu respuesta" / "Type or dictate
-  your answer". Dictation is the composer's own and appears when the dictation module allows it. The stage adds nothing
-  to it.
+- **Composer.** The existing `Composer`, sending into the interview conversation through `useDirectChatSend`
+  (queueing, steer, attachments and retry as in the chat). It gains one optional prop, `voiceLead`, used only here.
+- **Voice first (D-19).** Decided by the composer's own rule: `voiceOn = dictation.available && !dictation.disabled`
+  from `useDictation` (ADR-0052). No second availability rule exists.
+  - **With dictation, draft empty, nothing queued, dictation idle:** the answer area leads with
+    `StageVoiceLead` in the field's place. The field stays mounted but hidden, so its draft and the transcript's
+    insertion point stay.
+    - A default `Button` size `lg`, `data-testid="stage-voice-start"`, `Mic` + "Responder hablando" / "Answer by
+      voice", full width below 640. It calls the composer's dictation `toggle()`.
+    - Under it, 14 px muted: "Hablando das mucho más contexto. Cuéntamelo como se lo contarías a un compañero." /
+      "Speaking gives far more context. Tell me like you'd tell a colleague."
+    - Then `variant="link"` `data-testid="stage-voice-type"` "Prefiero escribir" / "I'd rather type". It shows and
+      focuses the field and is remembered for the rest of the interview: sessionStorage
+      `ocw.stage.typing/<agentId>/<conversationId>`, kept in memory if storage fails.
+  - **Recording and transcribing** are the existing `DictationBar` (elapsed time, stop), unchanged. The transcript
+    lands in the field for review; nothing is sent until the person presses Send.
+  - **Placeholder.** With dictation: "Escribe o dicta tu respuesta" / "Type or dictate your answer". Without:
+    "Escribe tu respuesta" / "Type your answer".
+  - **Without dictation** there is no mic, no voice copy and no dead button: the normal composer shows.
 - **Wrapper.** Sticky at the bottom of the stage, `bg-transparent` (the fog runs under it, 33 § 1.1).
   - Padding: `px-3 pb-[max(12px,env(safe-area-inset-bottom))]` below 640, `px-6 pb-6` from 640.
   - Same `max-w-[42rem] mx-auto` as the panel.
   - The Composer keeps its `bg-card` surface and `--shadow-composer`.
 - **Focus.**
   - From 1024 px the composer takes focus on mount and again when a new lead lands, but only if focus was in the composer
-    or on `<body>`.
+    or on `<body>`. While the voice lead shows, "Responder hablando" takes that focus.
   - Below 1024 it never autofocuses.
   - Below 640, focusing the composer scrolls the column so the lead's last line sits just above it
     (`lead.scrollIntoView({ block: "end" })`).
@@ -248,8 +290,7 @@ lead/echo → first card 24, card → card 16, last block → skip row 24. Panel
   - Close button: `size-11`, `aria-label` "Cerrar conversación" / "Close conversation".
 - **Body.** The conversation's `MessageList` over the same hook data, scrolled to the latest message on open. Cards are
   interactive as in the chat, and a decision taken here is the same call.
-- **Footer** (`px-4 py-3 border-t`): `Button variant="outline"` "Abrir en el chat" / "Open in the chat", which behaves
-  like Exit (S3). `h-11` below 1024.
+- **No footer.** The drawer has no "Abrir en el chat" button (removed with D-17: Exit is the only way out).
 - **Esc.** Esc and the close button close the drawer and return focus to the "Ver conversación" button. Esc on the stage
   itself does nothing.
 
@@ -270,9 +311,8 @@ lead/echo → first card 24, card → card 16, last block → skip row 24. Panel
 - When the stage opens and the row is `done`, `skipped` or `null`, it calls `router.replace` to the agent's first chat
   (`agentChatPath(botId, dmId)`), with no completion and no tour.
 - A 404 (not the owner, or a team bot) leads to `router.replace("/agent")`.
-- If the row becomes `skipped` while the stage is open, for any cause other than this stage's Skip (the 60-turn stop,
-  the 14-day idle sweep, a skip in another tab), the stage calls `router.replace` to the chat and shows the toast "La
-  entrevista ha terminado…".
+- If the row becomes `skipped` while the stage is open, for any cause (the 60-turn stop or the 14-day idle sweep; the
+  owner cannot skip), the stage calls `router.replace` to the chat and shows the toast "La entrevista ha terminado…".
 - A `done` reached while the stage is mounted, whether the Save was pressed here or in another tab, plays § 2.3.
 
 ### 1.8 Responsive
@@ -338,7 +378,7 @@ Trigger: the stage, while mounted, observes `useOnboarding` change from `running
 
 | t | What happens |
 |---|--------------|
-| 0 | `data-phase="settle"`. The composer, skip row and lines leave in the same frame. The panel's content is replaced by the completion block (`ocw-stage-in`): `FogOrb`, heading at 26/32 px / 600 "{agent} ya te conoce" / "{agent} knows you now", body at 16 px muted (with or without the tour sentence). `role="status"` announces "Perfil guardado. Abriendo el chat." Progress goes to 1. The four clouds **settle**: their animation pauses in place, with no jump |
+| 0 | `data-phase="settle"`. The composer (with its voice lead) and the lines leave in the same frame. The panel's content is replaced by the completion block (`ocw-stage-in`): `FogOrb`, heading at 26/32 px / 600 "{agent} ya te conoce" / "{agent} knows you now", body at 16 px muted (with or without the tour sentence). `role="status"` announces "Perfil guardado. Abriendo el chat." Progress goes to 1. The four clouds **settle**: their animation pauses in place, with no jump |
 | 0 → 500 ms | The fog **brightens**: `.ocw-stage__glow` runs `ocw-stage-glow`. Only this layer animates |
 | 300 → 900 ms | `data-leaving`: the whole stage fades (opacity 1 → 0), 600 ms ease-out |
 | 900 ms | `router.replace(agentChatPath(botId, conversationId))`. The chat shows the whole conversation. When `me.tour` is null, the stage first leaves the one-shot in-memory tour hand-over (§ 4.1) |
@@ -346,9 +386,8 @@ Trigger: the stage, while mounted, observes `useOnboarding` change from `running
 Under reduced motion: the completion block shows with no glow, no settle animation and no fade. `router.replace` runs at
 900 ms. If focus was on the card's Save, it moves to the completion heading (`tabIndex=-1`) for that time.
 
-**Skip** (`stage-skip`): the button is busy (Spinner + "Saltando…") → on success there is no completion moment and no
-tour: `router.replace` to the chat, with the existing skip toast. On failure, the error toast shows and the button
-re-enables.
+**No skip** (D-16): nothing on the stage ends the interview. A system end while the stage is open follows § 1.7's
+guard (no completion moment, no tour).
 
 ### 2.4 Performance
 
@@ -375,22 +414,23 @@ resume link reaches the stage.
 
 ### 3.2 "Seguir donde lo dejé" in the InterviewStrip (D-05, D-07)
 
-- **Where.** The existing `InterviewStrip` gains one link, placed before "Skip interview". The strip already shows only in
-  the interview's own conversation while the row is `running` (`interviewStripFor`), so the resume offer appears exactly
-  there and nowhere else. There is no separate banner and no Today variant.
+- **Where.** The existing `InterviewStrip` gains one link, its first action (the strip has no skip, D-16). The strip
+  already shows only in the interview's own conversation while the row is `running` (`interviewStripFor`), so the resume
+  offer appears exactly there and nowhere else. There is no separate banner and no Today variant.
 - **Look.** `Button` (default variant, the primary of the strip) with `STRIP_BUTTON` (`h-7 px-2.5 text-xs max-lg:h-11`,
   inherited 07.26 sizes), rendered as a `Link` to `welcomePath(botId)`, `data-testid="interview-resume"`.
   - Label from 640: "Seguir donde lo dejé" / "Continue where I left off".
-  - Below 640: "Seguir" / "Continue", with the full label as `aria-label` (the same pattern as "Skip interview" / "Skip").
+  - Below 640: "Seguir" / "Continue", with the full label as `aria-label` (the strip's short-label pattern).
 - **Language.** The link follows `connectLanguage(navigator.language)`. The strip's other words stay as 07.26 wrote them.
 - **D-07 holds with no change.** The subtle tray fog is keyed on that same running strip, so it shows when someone
   continues the interview in the chat and disappears with the strip.
 
-### 3.3 Exit and skip
+### 3.3 Exit (no skip)
 
-These are summarised from § 1.2 and § 2.3. **Exit**, Back and "Abrir en el chat" keep the row `running` and land in the
-interview chat, with the strip and its resume link. **Skip** ends the interview, lands in the chat and shows a toast. **Esc**
-on the stage does nothing. A reload of `/agent/<botId>/welcome` restores the same step: the URL is shareable and
+These are summarised from § 1.2 and § 2.3. **Exit** keeps the row `running` and lands in Team chat (`/chat`); Back goes
+back in history. The interview chat keeps the strip and its resume link, and every other Agent section page of the agent
+returns to the stage while the interview runs (D-17). Nothing ends the interview but a saved profile or a system end
+(D-16). **Esc** on the stage does nothing. A reload of `/agent/<botId>/welcome` restores the same step: the URL is shareable and
 restorable, and all state comes from the server.
 
 ### 3.4 Finishing in the chat instead of the stage
@@ -416,7 +456,7 @@ the toast writes nothing; the user menu still offers the tour.
   stage passes a one-shot in-memory hand-over to the chat (the `lib/composer-prefill.ts` pattern: zustand, 2 min expiry,
   never in a URL or storage). The tour starts 600 ms after the chat's first paint. Nothing about a past `done` row
   triggers it, so people who finished before this phase never see it auto-start.
-- **Never automatic otherwise.** A finish in the chat shows the toast instead (§ 3.4). A Skip on the stage starts no tour.
+- **Never automatic otherwise.** A finish in the chat shows the toast instead (§ 3.4). A system end starts no tour.
 - **Re-run.** The user menu item "Ver tutorial" / "Take the tour" (`data-testid="user-menu-tour"`, `Compass` icon) sits
   after "Settings" and before "Sign out", in the language from `connectLanguage(navigator.language)`. On a page with none
   of the steps' anchors, it first navigates to `/agent`, then starts at step 1.
@@ -553,7 +593,7 @@ Declared values (multiples of 4), the same scale as 33:
 | xs | 4px | Typing → activity line; coachmark title → body; icon-to-label (from `buttonVariants`) |
 | sm | 8px | Echo → typing line; coachmark count → title; footer button gap; spotlight padding; skeleton gap |
 | md | 16px | Panel → composer; earlier lines → lead; lead → echo; card → card; coachmark padding ≥ 768 and footer margin; column top < 640 |
-| lg | 24px | Panel padding 640–1023; lead → first card; last block → skip row; composer bottom ≥ 640; column side ≥ 640 |
+| lg | 24px | Panel padding 640–1023; lead → first card; composer bottom ≥ 640; column side ≥ 640 |
 | xl | 32px | Panel padding ≥ 1024; column side ≥ 1024; column top 640–1023 |
 | 2xl | 48px | Top bar height < 640; column top ≥ 1024 |
 | 3xl | 64px | Not used |
@@ -575,7 +615,7 @@ The same four sizes as 33: **14, 16, 26, 32**.
 
 | Role | Size | Weight | Line Height |
 |------|------|--------|-------------|
-| Label (top-bar name at 600, echo, typing and activity lines, skip, coachmark count and body, offline line) | 14px | 400 / 600 | 1.5 |
+| Label (top-bar name at 600, echo, typing and activity lines, the voice line, coachmark count and body, offline line) | 14px | 400 / 600 | 1.5 |
 | Body (long lead, earlier lines, waiting and error bodies, completion body; drawer and coachmark titles at 600) | 16px | 400 / 600 | 1.625 (titles 1.5) |
 | Heading (display lead at 400; waiting and completion headings at 600; < 640) | 26px | 400 / 600 | 1.25, `tracking-tight` |
 | Display (the same, ≥ 640) | 32px | 400 / 600 | 1.25, `tracking-tight` |
@@ -594,7 +634,7 @@ the stage uses 13 or 12 px.
 | Secondary (30%) | The fog: `--fog-indigo`, `--fog-violet`, `--fog-blue`, `--fog-warm` (33), plus **`--fog-glow`** (completion only) | Background clouds, orb, glow; never text (O1) |
 | Accent (10%) | `--primary` / `--primary-text` | See reserved list |
 | Scrim | **`--tour-scrim`** | The dimmed area around the spotlight only |
-| Destructive | `--destructive-text` | The "No se ha enviado." echo only (text, no fill). No destructive action exists in this phase; Skip can be restarted with `/perfil` |
+| Destructive | `--destructive-text` | The "No se ha enviado." echo only (text, no fill). No destructive action exists in this phase; nothing on the stage ends the interview (D-16) |
 
 New tokens (`globals.css`, `:root` / `.dark`, next to the fog group; not inside either marked block):
 
@@ -611,7 +651,7 @@ Accent is reserved for:
 5. The spotlight outline and focus rings (`--ring`).
 6. The indigo cloud, the orb and the dark glow (decorative).
 
-Accent is never used for Exit, Skip, headings or the typing and activity lines.
+Accent is never used for Exit, "Prefiero escribir", headings or the typing and activity lines.
 
 ### Contrast (WCAG 2.x)
 
@@ -622,7 +662,7 @@ gains these rows:
 | Pair | Light | Dark | Requirement |
 |------|-------|------|-------------|
 | `--foreground` on panel (lead, headings) | 15.78 | 15.17 | ≥ 4.5 |
-| `--muted-foreground` on panel (muted lead while typing, echo, lines, skip, top bar) | 4.92 | 5.90 | ≥ 4.5 |
+| `--muted-foreground` on panel (muted lead while typing, echo, lines, the voice line, top bar) | 4.92 | 5.90 | ≥ 4.5 |
 | `--primary-text` on panel (lead links) | 5.33 | 4.81 | ≥ 4.5 |
 | Progress fill `--primary-text` vs track (`foreground/10` on panel) | 4.36 | 3.66 | ≥ 3 (non-text) |
 | Dark `--primary` vs the same track | — | 2.68 | **fails → the fill uses `--primary-text`** |
@@ -649,15 +689,17 @@ the agent's name, rendered as plain text and truncated. Placeholders are in `{}`
 | Drawer button | Ver conversación | View conversation |
 | Progress label | Progreso de la entrevista | Interview progress |
 | Progress `aria-valuetext` | Entrevista en curso · Entrevista terminada | Interview in progress · Interview finished |
-| Composer placeholder | Escribe o dicta tu respuesta | Type or dictate your answer |
+| Composer placeholder, dictation available | Escribe o dicta tu respuesta | Type or dictate your answer |
+| Composer placeholder, no dictation | Escribe tu respuesta | Type your answer |
+| Voice lead button (D-19) | Responder hablando | Answer by voice |
+| Voice lead line (D-19) | Hablando das mucho más contexto. Cuéntamelo como se lo contarías a un compañero. | Speaking gives far more context. Tell me like you'd tell a colleague. |
+| Voice lead, type instead (D-19) | Prefiero escribir | I'd rather type |
+| Recording and transcribing | The existing `DictationBar` copy, unchanged | The existing `DictationBar` copy, unchanged |
 | Earlier messages link | Ver {n} mensajes anteriores | See {n} earlier messages |
 | Echo prefix | Tú · {text} | You · {text} |
 | Echo, failed send | No se ha enviado. · Reintentar envío | Not sent. · Retry sending |
 | Typing line | {agent} está escribiendo… | {agent} is writing… |
 | Activity line | The API's label, as is | The API's label, as is |
-| Skip / busy | Saltar la entrevista / Saltando… | Skip the interview / Skipping… |
-| Skip toast | Entrevista saltada. Escribe /perfil cuando quieras retomarla. | Interview skipped. Type /profile any time to start it again. |
-| Skip failure toast | No he podido saltar la entrevista. Inténtalo de nuevo. | Couldn't skip the interview. Try again. |
 | Ended elsewhere toast | La entrevista ha terminado. Escribe /perfil cuando quieras retomarla. | The interview has ended. Type /profile any time to start it again. |
 | Loading (`sr-only`) | Cargando la entrevista… | Loading the interview… |
 | Waiting heading | {agent} se está preparando | {agent} is getting ready |
@@ -673,7 +715,18 @@ the agent's name, rendered as plain text and truncated. Placeholders are in `{}`
 | Completion body, tour already stored | Te llevo al chat. | Taking you to the chat. |
 | Completion status (`role="status"`) | Perfil guardado. Abriendo el chat. | Profile saved. Opening the chat. |
 | Drawer title / description | Conversación con {agent} / Solo tú puedes leerla. | Conversation with {agent} / Only you can read it. |
-| Drawer footer / close | Abrir en el chat / Cerrar conversación | Open in the chat / Close conversation |
+| Drawer close | Cerrar conversación | Close conversation |
+
+Removed with D-16 and D-17: the stage's skip button, its busy label, its toast and its failure toast, and the drawer
+footer "Abrir en el chat".
+
+### Interview gate (D-17)
+
+| Key | ES | EN |
+|-----|----|----|
+| Notice heading | {agent} todavía te está conociendo | {agent} is still getting to know you |
+| Notice body | Termina la entrevista y tendrás el resto de sus chats. | Finish the interview to use its other chats. |
+| Notice action | Seguir la entrevista | Continue the interview |
 
 ### Strip and chat
 
@@ -701,7 +754,7 @@ the agent's name, rendered as plain text and truncated. Placeholders are in `{}`
 | Primary CTA | Hero: "Preparar mi Alter" (unchanged). Stage: the composer's send. Strip: "Seguir donde lo dejé". Tour: "Siguiente" / "Listo" |
 | Empty state | The `waiting` state: "{agent} se está preparando" + body, with the composer ready |
 | Error state | "No he podido cargar la entrevista." + "Reintentar la carga"; the agent-unavailable line + "Abrir el chat"; the offline line |
-| Destructive confirmation | None. Skip ends the interview but can be restarted with `/perfil`, as in 07.26 |
+| Destructive confirmation | None. No control ends the interview (D-16); `/perfil` restarts one a system end closed |
 
 Removed: the hero success toast "{name} está listo. Empezamos en el chat." / "{name} is ready. Let's start in the chat."
 
@@ -749,7 +802,8 @@ Applicable state considerations resolved: 22 covered, 7 backstop, 0 unresolved.
 
 - **Stage.** A `section` labelled by the `sr-only` h2. The fog, the glow and the orb are `aria-hidden`.
   - Focus order follows DOM order: Exit → View conversation → links in the lead → card controls → "Ver {n} mensajes
-    anteriores" → Skip → composer (textarea, dictation, send).
+    anteriores" → the voice lead ("Responder hablando", "Prefiero escribir") while it shows → composer (textarea,
+    dictation, send).
   - There are no positive `tabIndex` values.
 - **Live regions on the stage.**
   - One `sr-only` `aria-live="polite"` region receives "{agent}: {plain text of the lead}" **once per new lead id**, never

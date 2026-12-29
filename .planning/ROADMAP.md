@@ -3737,10 +3737,10 @@ Plans:
 
 ### Phase 35: Onboarding stage and guided tour
 
-**Goal:** The agent's first interview runs in a dedicated, full-screen onboarding stage (fog in our colors, one step at a time, connect, WhatsApp and profile steps inline, responsive and mobile first) backed by the same agent chat and skill, the person lands in the normal chat only when the profile is saved or they skip, and then a guided tour walks them through every main area they can use, re-runnable from the user menu.
-**Requirements**: POS-01, POS-02, POS-03, POS-04, POS-05, POS-06, POS-07, POS-08, POS-09, POS-10, POS-11
+**Goal:** The agent's first interview runs in a dedicated, full-screen onboarding stage (fog in our colors, one step at a time, connect, WhatsApp and profile steps inline, responsive and mobile first) backed by the same agent chat and skill, the person lands in the normal chat only when the profile is saved or a system end closes the interview (the owner cannot skip it), and then a guided tour walks them through every main area they can use, re-runnable from the user menu.
+**Requirements**: POS-01, POS-02, POS-03, POS-04, POS-05, POS-06, POS-07, POS-08, POS-09, POS-10, POS-11, POS-12, POS-13
 **Depends on:** Phase 33 (interview, hero, fog), Phase 34 (WhatsApp step)
-**Plans:** 15 plans
+**Plans:** 27 plans
 
 Plans:
 
@@ -3755,10 +3755,22 @@ Plans:
 - [ ] 35-09-PLAN.md — Strip resume link, chat-finish toast, hand-over start in the chat (wave 4)
 - [ ] 35-10-PLAN.md — Completion moment on the stage (wave 4)
 - [ ] 35-11-PLAN.md — Existing specs follow the stage, shared tour helper (wave 4)
-- [ ] 35-12-PLAN.md — ADR-0144, the Agent section row in AGENTS.md, decisions guard (wave 5)
-- [ ] 35-13-PLAN.md — Stage browser spec: frame, states, motion, language, completion (wave 5)
+- [ ] 35-12-PLAN.md — ADR-0144 (supersedes the skip parts of ADR-0142), the Agent section row in AGENTS.md, decisions guard (wave 7)
+- [ ] 35-13-PLAN.md — Stage browser spec: frame, states, motion, language, completion, no skip, voice on and off (wave 7)
 - [ ] 35-14-PLAN.md — Tour browser spec: axe per step, keyboard, filtering, earlier finishers (wave 5)
-- [ ] 35-15-PLAN.md — Local proof on an isolated stack, cached verify, STATUS entry (wave 6)
+- [ ] 35-15-PLAN.md — Local proof on an isolated stack, cached verify, STATUS entry (wave 8)
+- [ ] 35-16-PLAN.md — Shared e2e interview seed (endInterview, expireInterview); creation helpers end the interview by default (wave 4)
+- [ ] 35-17-PLAN.md — API test helper endInterviewForTest; integration fixtures off the owner skip (wave 4)
+- [ ] 35-18-PLAN.md — Stage without skip, Exit to Team chat, one top bar (focus kept), the repeated question shown once (wave 5)
+- [ ] 35-19-PLAN.md — Interview gate: Agent section routes, dock, chat window and quick chat while the interview runs (wave 5)
+- [ ] 35-20-PLAN.md — Background, approvals, import and file-action specs off the owner skip (wave 5)
+- [ ] 35-21-PLAN.md — Connector, bot-capability, memory-growth and WhatsApp fixtures off the owner skip (wave 5)
+- [ ] 35-22-PLAN.md — Chat-ergonomics, search, mini-apps and files fixtures off the skip; direct creators end the interview (wave 5)
+- [ ] 35-23-PLAN.md — Agent section specs follow no-skip and Exit to Team chat (wave 6)
+- [ ] 35-24-PLAN.md — Strip without skip; onboarding spec and chmu helpers switched (wave 6)
+- [ ] 35-25-PLAN.md — Voice first on the stage when dictation is available (wave 6)
+- [ ] 35-26-PLAN.md — Skills specs off the skip; the last e2e skip helper removed (wave 6)
+- [ ] 35-27-PLAN.md — Server refuses the owner skip (409 interview_required, audited); the skill welcomes long spoken-style answers (wave 6)
 
 ---
 *Roadmap created: 2026-09-10*
