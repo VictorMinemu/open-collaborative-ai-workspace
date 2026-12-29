@@ -355,6 +355,11 @@ describe("disconnect and access", () => {
       ).rows[0];
     expect(await counts()).toEqual({ chats: 1, messages: 1, cursors: 1, drafts: 1, credentials: 1 });
 
+    // WR-04: sending after approval was on and the windows were changed before the disconnect.
+    await s.su.query(
+      "update app.messaging_personal set allow_send = true, history_days = 20, retention_days = 30 where link_id = $1",
+      [link.id],
+    );
     const current = await view(p.client);
     const stranger = await person();
     expect(
@@ -383,9 +388,21 @@ describe("disconnect and access", () => {
       [link.id],
     );
     expect(audit.rows).toEqual([{ user_id: p.userId, metadata: expect.anything() }]);
-    // The same row links again later, and without a running worker the phone cannot confirm.
-    const again = await linkFor(p);
+    // The same row links again later, and without a running worker the phone cannot confirm. Sending starts off
+    // again and the windows are the ones asked for now (WR-04).
+    const relinked = await call(p.client, "POST", `${me}/link`, {
+      scope: "chosen",
+      riskAcknowledged: true,
+      historyDays: 3,
+      retentionDays: 5,
+    });
+    expect(relinked.status).toBe(200);
+    const again = (relinked.body as { link: View }).link;
     expect(again.id).toBe(link.id);
+    expect(again).toMatchObject({ allowSend: false, historyDays: 3, retentionDays: 5 });
+    expect(
+      (await s.su.query("select retention_days from app.messaging_links where id = $1", [link.id])).rows[0],
+    ).toEqual({ retention_days: 5 });
     const offline = await call(p.client, "POST", `${me}/disconnect`, { expectedRevision: again.revision });
     expect(offline.body).toMatchObject({ remote: "unconfirmed" });
   });

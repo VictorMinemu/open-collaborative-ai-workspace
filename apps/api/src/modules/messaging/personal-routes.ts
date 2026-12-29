@@ -213,12 +213,23 @@ export function registerPersonalRoutes(app: App, d: Deps, c: Connections) {
               !existing.keyRevision &&
               ["setup", "disconnected"].includes(existing.status)
             ) {
-              await changeLink(tx, existing, { riskAt: now, riskBy: userId });
+              // WR-04: a re-link starts from the windows asked for now, like a new link, and sending stays off.
+              await changeLink(tx, existing, {
+                riskAt: now,
+                riskBy: userId,
+                retentionDays,
+                retentionBy: userId,
+                retentionRevision: existing.revision,
+                retentionAt: now,
+              });
               await tx
                 .update(messagingPersonal)
                 .set({
                   scope,
                   suggestRequested: !!suggest,
+                  historyDays,
+                  retentionDays,
+                  allowSend: false,
                   riskAcknowledgedAt: now,
                   revision: sql`${messagingPersonal.revision} + 1`,
                   updatedAt: now,
