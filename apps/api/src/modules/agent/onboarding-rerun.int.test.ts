@@ -151,7 +151,7 @@ describe("/perfil runs the interview again and keeps everything else (meeting 20
     // The new interview reads before it asks: the saved profile and the connection she already has.
     expect(turn.turn.onboarding.personContext.currentProfile).toBe(renderProfileMarkdown(FIRST));
     expect(turn.turn.onboarding.personContext.connectorsConnected).toEqual(["Zendesk"]);
-    expect(turn.turn.onboarding.skill.text).not.toMatch(/^OCW note: the person pressed Save/u);
+    expect(turn.turn.onboarding.skill.text).not.toMatch(/^Tandem note: the person pressed Save/u);
 
     expect(await rowOf()).toMatchObject({
       status: "running",

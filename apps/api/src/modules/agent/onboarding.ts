@@ -599,7 +599,7 @@ async function interviewSkill(
  * only the skill's "After Save" steps remain. Model-facing, English, never shown to the person.
  */
 export const ONBOARDING_AFTER_SAVE_NOTE =
-  "OCW note: the person pressed Save on the profile card, so the interview is over and their profile is saved. " +
+  "Tandem note: the person pressed Save on the profile card, so the interview is over and their profile is saved. " +
   'Do not ask interview questions or propose a profile again. Follow only the "After Save" section below, from the ' +
   "step you reached; once those steps are done, simply help them.";
 

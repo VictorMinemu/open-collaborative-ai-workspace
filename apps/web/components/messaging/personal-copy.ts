@@ -82,7 +82,7 @@ const EN = {
   "flow.expired": "This code has expired.",
   "flow.getAnother": "Get another code",
   "flow.alreadyLinked":
-    "This number is already linked in OCW, in a shared inbox or another account. Unlink it there first.",
+    "This number is already linked in Tandem, in a shared inbox or another account. Unlink it there first.",
   "flow.noDeviceSlot":
     "WhatsApp didn't accept the device. If you already have 4 linked devices, remove one on your phone and try again.",
   "flow.unavailable": "WhatsApp isn't available on this server right now. Try again later.",
@@ -190,7 +190,7 @@ const EN = {
   "page.disconnectAction": "Disconnect and delete",
   "page.disconnectKeep": "Stay connected",
   "page.disconnectedRevoked": "Done. WhatsApp removed this device.",
-  "page.disconnectedUnconfirmed": "Done in OCW. Also remove this device under Linked devices on your phone.",
+  "page.disconnectedUnconfirmed": "Done in Tandem. Also remove this device under Linked devices on your phone.",
   "page.loading": "Loading WhatsApp…",
 
   // Follow-ups (§ 5).
@@ -361,7 +361,7 @@ const ES: Readonly<Record<PersonalWaCopyKey, string>> = {
   "flow.expired": "Este código ha caducado.",
   "flow.getAnother": "Pedir otro código",
   "flow.alreadyLinked":
-    "Este número ya está vinculado en OCW, en una bandeja compartida o en otra cuenta. Desvincúlalo allí primero.",
+    "Este número ya está vinculado en Tandem, en una bandeja compartida o en otra cuenta. Desvincúlalo allí primero.",
   "flow.noDeviceSlot":
     "WhatsApp no ha aceptado el dispositivo. Si ya tienes 4 dispositivos vinculados, quita uno en tu móvil y vuelve a intentarlo.",
   "flow.unavailable": "WhatsApp no está disponible ahora en este servidor. Inténtalo más tarde.",
@@ -467,7 +467,7 @@ const ES: Readonly<Record<PersonalWaCopyKey, string>> = {
   "page.disconnectKeep": "Seguir conectado",
   "page.disconnectedRevoked": "Hecho. WhatsApp ha quitado este dispositivo.",
   "page.disconnectedUnconfirmed":
-    "Hecho en OCW. Quita también este dispositivo en Dispositivos vinculados de tu móvil.",
+    "Hecho en Tandem. Quita también este dispositivo en Dispositivos vinculados de tu móvil.",
   "page.loading": "Cargando WhatsApp…",
 
   "followUps.heading": "Seguimientos",
