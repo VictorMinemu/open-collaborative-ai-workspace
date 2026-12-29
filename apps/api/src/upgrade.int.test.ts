@@ -264,6 +264,10 @@ const PERSONAL_WHATSAPP_PREVIOUS_NAME = "20270122091000_personal_whatsapp_previo
 const SHARED_HOST_GRANTS = "20270123090000_shared_host_grants";
 /** ADR-0173: new tables only. */
 const MADE_APPS = "20270124090000_mini_apps_made_by_talking";
+/** ADR-0173: who an app is shared with, its files and the requests to share it (new tables, columns with a default). */
+const SHARED_APPS = "20270126090000_mini_apps_sharing";
+/** ADR-0173: the nightly review of an app, and sessions that only read (one column, false on every upgraded row). */
+const APP_REVIEW = "20270128090000_mini_apps_night_review";
 const POST_MIGRATE = join(
   dirname(fileURLToPath(import.meta.url)),
   "../../../packages/db/sql/post-migrate.sql",
@@ -422,6 +426,8 @@ const HEAD_ONLY = [
   PERSONAL_WHATSAPP_PREVIOUS_NAME,
   SHARED_HOST_GRANTS,
   MADE_APPS,
+  SHARED_APPS,
+  APP_REVIEW,
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -713,6 +719,8 @@ async function checkoutFacts(prior: pg.Pool, org: string) {
       // ADR-0158: null on every upgraded row.
       "pending_runtime",
       "parent_session_id",
+      // ADR-0173: false on every upgraded row.
+      "read_only",
     ],
     work_zone_policies: [
       "completed_archive_days",
@@ -2702,6 +2710,8 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         PERSONAL_WHATSAPP_PREVIOUS_NAME,
         SHARED_HOST_GRANTS,
         MADE_APPS,
+        SHARED_APPS,
+        APP_REVIEW,
       ]);
       const client = new pg.Client({ connectionString: urls.migrator });
       await client.connect();
