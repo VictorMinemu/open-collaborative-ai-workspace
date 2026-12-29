@@ -1,6 +1,14 @@
 import { randomBytes } from "node:crypto";
+import { CHAT_CONSENT_HEADER } from "@ocw/contracts";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
+import {
+  type Json,
+  ok,
+  type Res,
+  SANDBOX_CELL_TOKEN,
+  type SandboxStack,
+  startSandboxStack,
+} from "../../testing-sandbox";
 import { itemEventId } from "./fan-out";
 
 /**
@@ -245,6 +253,63 @@ describe("a follow-up is proposed by the member's own personal agent and confirm
     expect(field("Reads")).toBe("your allowed WhatsApp chats");
     expect(field("When")).toBe("Every 10 min · Europe/Madrid");
     expect(field("Deliver to")).toBe(`A new chat with ${personalName} for each matching message`);
+  });
+
+  it("a yes in words closes the identical waiting follow-up, never one in another language or without the source (ADR-0150)", async () => {
+    await s.su.query("update app.approval_requests set expires_at = now() where status = 'pending'");
+    const same = { name: "Twin follow-up", maxRunsPerDay: 144 };
+    const ask = async (extra: Json) => {
+      const ev = await s.turnOf(s.victor, victorDm, personalId);
+      const res = await propose(ev.eventId as string, personalId, { ...same, ...extra });
+      expect(res.body, JSON.stringify(res.body)).toMatchObject({ ok: true });
+      return res.body?.approvalId as string;
+    };
+    const twin = await ask({ language: "en" });
+    const spanish = await ask({ language: "es" });
+    // JSON drops `undefined`: the same schedule, rule and chat, as an ordinary automation.
+    const plain = await ask({ source: undefined });
+    const drafts = (
+      await s.su.query(
+        `select d.name, d.instructions, d.schedule_cron, d.time_zone, d.target_kind, d.max_runs_per_day,
+                d.action_kind, d.source_kind, d.source_language
+           from app.approval_requests r join app.automation_drafts d on d.id = r.resource_id
+          where r.id = any($1::uuid[]) order by array_position($1::uuid[], r.id)`,
+        [[twin, spanish, plain]],
+      )
+    ).rows as Json[];
+    const action = ({ source_kind: _k, source_language: _l, ...rest }: Json) => rest;
+    expect(drafts.map(action)).toEqual([action(drafts[0]!), action(drafts[0]!), action(drafts[0]!)]);
+    expect(drafts.map((d) => [d.source_kind, d.source_language])).toEqual([
+      ["personal_whatsapp", "en"],
+      ["personal_whatsapp", "es"],
+      [null, null],
+    ]);
+
+    const yes = await s.turnOf(s.victor, victorDm, personalId, { body: `sí, créalo: ${RULE}` });
+    const res = await fetch(`${s.stack.baseUrl}/agent-channel/v1/automations/propose`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${SANDBOX_CELL_TOKEN}`,
+        "content-type": "application/json",
+        [CHAT_CONSENT_HEADER]: `${yes.eventId};current;once`,
+      },
+      body: JSON.stringify({
+        eventId: yes.eventId,
+        agentId: personalId,
+        ...FOLLOW_UP,
+        ...same,
+        language: "en",
+      }),
+    });
+    expect(res.status, await res.clone().text()).toBe(200);
+    expect(res.headers.get(CHAT_CONSENT_HEADER)).toMatch(/^applied;/u);
+    const status = async (id: string) =>
+      (await s.su.query("select status, result_code from app.approval_requests where id = $1", [id]))
+        .rows[0] as Json;
+    expect(await status(twin)).toEqual({ status: "failed", result_code: "answered_in_chat" });
+    expect(await status(spanish)).toEqual({ status: "pending", result_code: null });
+    expect(await status(plain)).toEqual({ status: "pending", result_code: null });
+    await s.su.query("update app.approval_requests set expires_at = now() where status = 'pending'");
   });
 
   describe("the pre-check before any turn (no model while nothing is new)", () => {

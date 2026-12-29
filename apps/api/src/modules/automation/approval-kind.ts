@@ -525,6 +525,84 @@ function applyCode(code: string): string {
 }
 
 /**
+ * The `automation.create` hash tuple of a draft (see the file comment). `binding`: the memory-growth review a suggested
+ * draft came from, null for every other draft.
+ */
+export function draftHashTuple(d: DraftRow, binding: { runId: string; digest: string } | null): HashAtom[] {
+  const tuple: HashAtom[] = [
+    d.id,
+    d.agentId,
+    d.runAsUserId,
+    d.scheduleCron,
+    d.timeZone,
+    d.targetKind,
+    d.conversationId,
+    d.threadRootMessageId,
+    sha256Hex(d.instructions),
+    d.maxRunsPerDay,
+  ];
+  // Phase 34 (D-04): a follow-up binds its source and its card's language (no draft before 34-13 has either).
+  if (d.sourceKind) tuple.push("follow_up.v1", d.sourceKind, d.sourceLanguage);
+  if (d.growthSuggestionId && binding)
+    tuple.push("memory-growth-v1", d.growthSuggestionId, binding.runId, binding.digest, sha256Hex(d.name));
+  if (d.routineTemplate)
+    tuple.push(
+      "routine.v1",
+      d.routineTemplate,
+      sha256Hex(d.name),
+      "owner_access",
+      "new_chat",
+      "bot_model",
+      "no_preapprovals",
+    );
+  if (d.watch)
+    tuple.push(
+      "watch.v1",
+      d.watch.quiet?.from ?? null,
+      d.watch.quiet?.to ?? null,
+      d.watch.alertsPerDay,
+      d.watch.summaryAt,
+    );
+  // A 07.6 draft (a repeating agent turn without an end date) keeps its tuple; any 07.24 field extends it.
+  if (d.actionKind === "agent_turn" && d.scheduleKind === "cron" && d.endsOn === null) return tuple;
+  return [
+    ...tuple,
+    d.scheduleKind,
+    d.runOnceAt === null ? null : new Date(d.runOnceAt).toISOString(),
+    d.endsOn,
+    d.boardDateField,
+    d.boardDateOffsetDays,
+    d.actionKind,
+    d.reminderNote === null ? null : sha256Hex(d.reminderNote),
+  ];
+}
+
+/**
+ * ADR-0150: everything a draft does, every field `draftHashTuple` binds except the proposal's identity (its own id, and
+ * the memory-growth suggestion whose drafts are never twins), so the same action proposed twice is equal and two
+ * follow-ups that differ only in their source or their card's language are not. `approval-kind.test.ts` pins the two.
+ */
+export function draftAction(d: DraftRow): unknown[] {
+  const { name, instructions, reminderNote, actionKind, maxRunsPerDay, routineTemplate } = d;
+  const { scheduleKind, scheduleCron, timeZone, runOnceAt, endsOn, boardDateField, boardDateOffsetDays } = d;
+  const when = [scheduleKind, scheduleCron, timeZone, runOnceAt, endsOn, boardDateField, boardDateOffsetDays];
+  const where = [d.targetKind, d.conversationId, d.threadRootMessageId];
+  return [
+    name,
+    instructions,
+    reminderNote,
+    actionKind,
+    maxRunsPerDay,
+    routineTemplate,
+    when,
+    where,
+    d.watch,
+    [d.agentId, d.runAsUserId],
+    [d.sourceKind, d.sourceLanguage],
+  ];
+}
+
+/**
  * `automation.create` (`server_apply`, 24 h): see the file comment for the hash tuple and the decider rule. `apply` creates
  * the automation as the decider (who is the run-as person) through `service.create`; a refusal there (the cap reached,
  * the target gone, the bot gone, the schedule now too frequent) fails the request with that code and creates nothing.
@@ -562,89 +640,15 @@ export function automationCreateKind(deps: {
     async sameAction(tx, row) {
       const d = await visibleDraft(tx, row);
       if (!d || d.growthSuggestionId) return [row.id];
-      const { name, instructions, reminderNote, actionKind, maxRunsPerDay, routineTemplate } = d;
-      const { scheduleKind, scheduleCron, timeZone, runOnceAt, endsOn, boardDateField, boardDateOffsetDays } =
-        d;
-      const when = [
-        scheduleKind,
-        scheduleCron,
-        timeZone,
-        runOnceAt,
-        endsOn,
-        boardDateField,
-        boardDateOffsetDays,
-      ];
-      const where = [d.targetKind, d.conversationId, d.threadRootMessageId];
-      return [
-        name,
-        instructions,
-        reminderNote,
-        actionKind,
-        maxRunsPerDay,
-        routineTemplate,
-        when,
-        where,
-        d.watch,
-      ];
+      return draftAction(d);
     },
     async hashInput(tx, row) {
       const d = await visibleDraft(tx, row);
       if (!d) throw conflict(GONE_TITLE, "proposal_gone");
-      const tuple: HashAtom[] = [
-        d.id,
-        d.agentId,
-        d.runAsUserId,
-        d.scheduleCron,
-        d.timeZone,
-        d.targetKind,
-        d.conversationId,
-        d.threadRootMessageId,
-        sha256Hex(d.instructions),
-        d.maxRunsPerDay,
-      ];
-      // Phase 34 (D-04): a follow-up binds its source and its card's language (no draft before 34-13 has either).
-      if (d.sourceKind) tuple.push("follow_up.v1", d.sourceKind, d.sourceLanguage);
-      if (d.growthSuggestionId) {
-        const binding = await automationReviewBinding(tx, core, d, row);
-        if (!binding) throw conflict(GONE_TITLE, "proposal_gone");
-        tuple.push(
-          "memory-growth-v1",
-          d.growthSuggestionId,
-          binding.runId,
-          binding.digest,
-          sha256Hex(d.name),
-        );
-      }
-      if (d.routineTemplate)
-        tuple.push(
-          "routine.v1",
-          d.routineTemplate,
-          sha256Hex(d.name),
-          "owner_access",
-          "new_chat",
-          "bot_model",
-          "no_preapprovals",
-        );
-      if (d.watch)
-        tuple.push(
-          "watch.v1",
-          d.watch.quiet?.from ?? null,
-          d.watch.quiet?.to ?? null,
-          d.watch.alertsPerDay,
-          d.watch.summaryAt,
-        );
-      // A 07.6 draft (a repeating agent turn without an end date) keeps its tuple; any 07.24 field extends it.
-      if (d.actionKind === "agent_turn" && d.scheduleKind === "cron" && d.endsOn === null) return tuple;
-      return [
-        ...tuple,
-        d.scheduleKind,
-        d.runOnceAt === null ? null : new Date(d.runOnceAt).toISOString(),
-        d.endsOn,
-        d.boardDateField,
-        d.boardDateOffsetDays,
-        d.actionKind,
-        d.reminderNote === null ? null : sha256Hex(d.reminderNote),
-      ];
+      if (!d.growthSuggestionId) return draftHashTuple(d, null);
+      const binding = await automationReviewBinding(tx, core, d, row);
+      if (!binding) throw conflict(GONE_TITLE, "proposal_gone");
+      return draftHashTuple(d, binding);
     },
 
     async canDecide(tx, deciderUserId, row) {
