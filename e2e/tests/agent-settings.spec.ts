@@ -44,13 +44,19 @@ test("a person sets Human resources up by asking their agent, one approval at a 
   page.setDefaultTimeout(20_000);
   try {
     await page.goto(`${BASE_URL}/agent/${bot.id}/c/${bot.dmId}`);
+    /** What `act` sets off is over: a message sent in the same instant as the turn closes waits for the queue's sweep. */
+    const untilIdle = async (act: () => Promise<void>) => {
+      const closed = cell.doneReports.length;
+      await act();
+      await expect.poll(() => cell.doneReports.length, { timeout: 30_000 }).toBeGreaterThan(closed);
+    };
     /** The person writes; their agent answers with one real call. */
     const ask = async (text: string, args: Record<string, unknown>) => {
       const start = cell.workspaceRequests.length;
       const box = page.getByTestId("composer");
       await box.fill(`${text} [[call ocw_settings ${JSON.stringify(args)}]]`);
-      await box.press("Enter");
-      await expect.poll(() => cell.workspaceRequests.length, { timeout: 30_000 }).toBeGreaterThan(start);
+      await untilIdle(() => box.press("Enter"));
+      expect(cell.workspaceRequests.length).toBeGreaterThan(start);
       const reply = cell.workspaceRequests[start];
       expect(reply?.body, JSON.stringify(reply?.body)).toMatchObject({ ok: true });
       return reply?.body as { approvalId?: string; settings?: { missing: string[]; canChange: boolean } };
@@ -66,7 +72,8 @@ test("a person sets Human resources up by asking their agent, one approval at a 
       await pending.getByTestId("agent-card-approve").click();
       const confirm = page.getByTestId("agent-card-confirm");
       await expect(confirm).toContainText("change now, with your permissions");
-      await confirm.getByTestId("agent-card-confirm-submit").click();
+      // The agent hears the decision on a turn of its own.
+      await untilIdle(() => confirm.getByTestId("agent-card-confirm-submit").click());
       await expect(pending).toHaveCount(0);
     };
 
@@ -117,6 +124,13 @@ test("a person sets Human resources up by asking their agent, one approval at a 
     await item.getByTestId("approval-item-open").click();
     const review = page.getByTestId("settings-change-review");
     await expect(review).toContainText(zone);
+    // The Approvals page and its counter know this request too, not only the agent's own inbox.
+    const waiting = await json<{ total?: number }>(
+      admin,
+      "/approvals?role=decider&status=pending&kinds=settings.change",
+    );
+    expect(waiting.total).toBe(1);
+    if (!mobile) await expect(page.getByText("Nothing to review")).toHaveCount(0);
     await reviewScreen(page, "adr0161-settings-review", { touch: review });
     await review.getByRole("button", { name: "Apply changes" }).click();
     await page.getByRole("dialog").getByRole("button", { name: "Apply changes" }).click();
