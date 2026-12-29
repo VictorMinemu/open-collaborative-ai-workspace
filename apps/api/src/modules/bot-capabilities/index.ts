@@ -64,6 +64,7 @@ export {
   currentTurn,
   currentTurnTools,
   inChannel,
+  isWatchChat,
   memberAccountAllowed,
   memberAccountFacts,
   type NarrowByAllowedTools,
