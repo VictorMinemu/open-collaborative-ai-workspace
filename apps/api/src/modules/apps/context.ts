@@ -1,11 +1,16 @@
 import type { AppRole } from "@ocw/contracts";
 import type { Core } from "../../core";
 import { HttpError, notFound } from "../../lib/errors";
+import type { ApprovalService } from "../approval";
+import type { ObjectStorage } from "../artifact";
 import type { PermissionService } from "../organization";
 
 export interface Apps {
   core: Core;
   perms: PermissionService;
+  approvals: ApprovalService;
+  /** Null when the installation keeps no files. */
+  storage: ObjectStorage | null;
 }
 
 /** Who acts: a person, or an agent with that person's rights. */

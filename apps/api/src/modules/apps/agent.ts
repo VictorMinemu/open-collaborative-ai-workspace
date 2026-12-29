@@ -14,6 +14,8 @@ import type { z } from "zod";
 import { HttpError } from "../../lib/errors";
 import { type AppActor, type Apps, invalid } from "./context";
 import { addRow, queryRows, removeRow, summarize, updateRow } from "./rows";
+import { deleteApp, sharesOf, unshareApp } from "./share";
+import { fold, proposeShare, type ShareTurn, whom } from "./share-kind";
 import {
   appCard,
   archiveApp,
@@ -39,7 +41,11 @@ const GUIDE = `${file("guide.md")}\nCollections and names:\n\n\`\`\`json\n${file
 
 type Answer = { text: string; outside?: boolean };
 /** What outside content was read before this call: then nothing other people see changes on the agent's word. */
-export type AppToolTurn = { tainted: boolean };
+export type AppToolTurn = {
+  tainted: boolean;
+  /** The chat turn a proposal is shown and answered in. Without one nothing is shared. */
+  turn?: ShareTurn;
+};
 export type AppTools = (
   tx: Tx,
   actor: AppActor,
@@ -91,6 +97,15 @@ export function createAppTools(ctx: Apps): AppTools {
     const to = Math.min(version.source.length, from + APP_TOOL_LIMITS.answerChars);
     const about = {
       ...card,
+      ...(open.role === "owner"
+        ? {
+            sharedWith: (await sharesOf(tx, ctx, actor, appId)).shares.map(({ name, role, waiting }) => ({
+              name,
+              role,
+              ...(waiting ? { waitingForAnAdministrator: true } : {}),
+            })),
+          }
+        : {}),
       version: version.number,
       versionId: version.id,
       // Their text may repeat what others wrote, so then it is asked for on its own and this app can still be changed.
@@ -219,11 +234,52 @@ export function createAppTools(ctx: Apps): AppTools {
         const back = await restoreVersion(tx, ctx, actor, call.appId, call.versionId);
         return { text: `Done. The app is now version ${back.number} and keeps all its data.` };
       }
+      case "share": {
+        if (!turn.turn || !actor.agentId)
+          throw invalid(["Not from here. The person shares it in Tandem, on the app's own page."]);
+        const to = await whom(tx, actor, call.with);
+        const { agentId } = actor;
+        const done = await proposeShare(tx, ctx, { ...actor, agentId }, turn.turn, call.appId, to, call.role);
+        return {
+          text: {
+            already: `${to.name} already has it.`,
+            shared: `Shared with ${to.name}. It is in their Mini apps now.`,
+            waiting:
+              "Asked. One administrator of the company has to approve it, and then everybody has it. Tell the person.",
+            asked:
+              "Nobody has it yet. The person decides on the card in this chat. Say so in one short sentence.",
+          }[done],
+        };
+      }
+      case "unshare": {
+        clean(turn);
+        const { shares } = await sharesOf(tx, ctx, actor, call.appId);
+        const wanted = fold(call.with);
+        const found = shares.filter(
+          (s) => s.id === call.with || s.kind === wanted || fold(s.name) === wanted,
+        );
+        const [from] = found;
+        if (!from || found.some((s) => s.id !== from.id))
+          throw invalid([
+            `Say exactly who. It is shared with: ${shares.map((s) => `${s.name}${s.id ? ` (${s.id})` : ""}`).join("; ") || "nobody"}.`,
+          ]);
+        await unshareApp(
+          tx,
+          ctx,
+          actor,
+          call.appId,
+          from.kind === "company"
+            ? { kind: "company" }
+            : { kind: from.kind as "person" | "team", id: from.id! },
+        );
+        return { text: `${from.name} does not have it any more.` };
+      }
       case "delete":
       case "undelete": {
         clean(turn);
         const deleting = call.action === "delete";
-        await archiveApp(tx, ctx, actor, call.appId, deleting);
+        if (deleting) await deleteApp(tx, ctx, actor, call.appId);
+        else await archiveApp(tx, ctx, actor, call.appId, false);
         return {
           text: deleting
             ? "Deleted. The person can bring it back with its data for 30 days."

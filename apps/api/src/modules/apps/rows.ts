@@ -18,9 +18,11 @@ import {
   readAppValues,
 } from "@ocw/contracts";
 import { appRows, type Tx } from "@ocw/db";
-import { and, eq, isNotNull, isNull, type SQL, sql } from "drizzle-orm";
+import { and, eq, isNull, type SQL, sql } from "drizzle-orm";
 import { conflict, HttpError } from "../../lib/errors";
 import { type AppActor, type Apps, auditActor, invalid, noRight, noRow } from "./context";
+import { filesOf, keepFiles } from "./files";
+import { rowChanged } from "./live";
 import { collectionOf, type OpenApp, people, trying, violated } from "./store";
 
 type Stored = typeof appRows.$inferSelect;
@@ -189,7 +191,12 @@ export async function queryRows(tx: Tx, open: OpenApp, userId: string, query: Ap
     total = count?.n ?? 0;
   }
   const rows = found.map((r) => view(open, collection, userId, r));
-  return { rows, total, people: await named(tx, collection, rows) };
+  return {
+    rows,
+    total,
+    people: await named(tx, collection, rows),
+    files: await filesOf(tx, open.app.id, rows),
+  };
 }
 
 export async function summarize(tx: Tx, open: OpenApp, query: AppSummaryQuery): Promise<AppSummary> {
@@ -218,7 +225,9 @@ export async function summarize(tx: Tx, open: OpenApp, query: AppSummaryQuery): 
 }
 
 async function stored(tx: Tx, open: OpenApp, id: string, deleted = false) {
-  const gone = deleted ? isNotNull(appRows.deletedAt) : isNull(appRows.deletedAt);
+  const gone = deleted
+    ? sql`${appRows.deletedAt} > now() - make_interval(days => ${APP_LIMITS.restoreDays})`
+    : isNull(appRows.deletedAt);
   const [row] = await tx
     .select()
     .from(appRows)
@@ -235,7 +244,7 @@ export async function getRow(
   id: string,
 ): Promise<AppRowPage> {
   const spec = collectionOf(open, collection);
-  if (!Id.safeParse(id).success) return { rows: [], total: 0, people: [] };
+  if (!Id.safeParse(id).success) return { rows: [], total: 0, people: [], files: [] };
   const [row] = await tx
     .select()
     .from(appRows)
@@ -248,7 +257,12 @@ export async function getRow(
       ),
     );
   const rows = row ? [view(open, spec, userId, row)] : [];
-  return { rows, total: rows.length, people: await named(tx, spec, rows) };
+  return {
+    rows,
+    total: rows.length,
+    people: await named(tx, spec, rows),
+    files: await filesOf(tx, open.app.id, rows),
+  };
 }
 
 const LIMITS: Record<string, string> = {
@@ -310,7 +324,9 @@ export async function addRow(tx: Tx, ctx: Apps, actor: AppActor, open: OpenApp, 
       .returning(),
   );
   if (!row) throw conflict("This row already exists.", "app_row_exists");
+  await keepFiles(tx, collection, row);
   await agentAudit(tx, ctx, actor, "app.row_added", row);
+  await rowChanged(tx, ctx, open.app.id, collection, row.authorId);
   return view(open, collection, actor.userId, row);
 }
 
@@ -346,7 +362,9 @@ async function write(
       .returning(),
   );
   if (!after) throw changed();
+  await keepFiles(tx, collection, after, row.values as AppValues);
   await agentAudit(tx, ctx, actor, action, after);
+  await rowChanged(tx, ctx, open.app.id, collection, after.authorId);
   return view(open, collection, actor.userId, after);
 }
 

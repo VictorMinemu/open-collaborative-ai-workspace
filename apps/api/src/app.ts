@@ -811,7 +811,11 @@ export async function buildApp(
   core.inventoryTools = (tx, agentId, humanUserId) =>
     currentTurn(tx, perms, { agentId, humanUserId, conversationKind: "dm" }, core.env);
   registerPublicRoutes(app, miniApps.ctx);
-  const madeApps = createAppsModule(core, { perms });
+  const madeApps = createAppsModule(core, {
+    perms,
+    approvals: approvals.service,
+    storage: artifactModule.storage,
+  });
   const automation = createAutomationModule(core, {
     perms,
     approvals: approvals.service,

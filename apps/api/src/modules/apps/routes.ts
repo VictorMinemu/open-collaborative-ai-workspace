@@ -7,16 +7,22 @@ import {
   AppList,
   AppListQuery,
   AppOpened,
+  AppPeople,
   AppProblemReport,
   AppQuery,
   AppRename,
+  type AppRow,
   AppRowCreate,
   AppRowPage,
   AppRowRemove,
   AppRowReply,
   AppRowUpdate,
+  AppShares,
+  AppSharesPut,
   AppSummary,
   AppSummaryQuery,
+  AppTransfer,
+  AppUnshare,
   AppVersions,
   Id,
   INSTALLED_WORKSPACE_ORIGIN,
@@ -28,8 +34,10 @@ import { markDecided } from "../../authz";
 import { type App, authOf, tenant } from "../../core";
 import { appAuthority } from "../mini-apps";
 import type { AppActor, Apps } from "./context";
+import { filesOf, registerAppFileRoutes } from "./files";
 import { frameAddress, registerFrameRoute } from "./frame-route";
 import { addRow, getRow, queryRows, removeRow, restoreRow, summarize, updateRow } from "./rows";
+import { appPeople, deleteApp, shareApp, sharesOf, transferApp, unshareApp } from "./share";
 import {
   appCard,
   archiveApp,
@@ -71,6 +79,11 @@ export function registerAppRoutes(app: App, ctx: Apps) {
     appId: string,
     run: (tx: Tx, actor: AppActor, open: OpenApp) => Promise<T>,
   ) => as(req, "use", async (tx, actor) => run(tx, actor, await openApp(tx, appId)));
+
+  const reply = async (tx: Tx, open: OpenApp, row: AppRow) => ({
+    row,
+    files: await filesOf(tx, open.app.id, [row]),
+  });
 
   const paced = (kind: string, max: number) => ({
     config: {
@@ -137,7 +150,8 @@ export function registerAppRoutes(app: App, ctx: Apps) {
   ] as const)
     app.post(path, { ...write, schema: { tags, params: appParams, response: { 200: Done } } }, (req) =>
       as(req, "use", async (tx, actor) => {
-        await archiveApp(tx, ctx, actor, req.params.appId, archived);
+        if (archived) await deleteApp(tx, ctx, actor, req.params.appId);
+        else await archiveApp(tx, ctx, actor, req.params.appId, false);
         return done;
       }),
     );
@@ -216,6 +230,44 @@ export function registerAppRoutes(app: App, ctx: Apps) {
       })),
   );
 
+  app.get(
+    "/apps/:appId/people",
+    { ...read, schema: { tags, params: appParams, response: { 200: AppPeople } } },
+    (req) => within(req, req.params.appId, async (tx) => ({ people: await appPeople(tx, req.params.appId) })),
+  );
+  app.get(
+    "/apps/:appId/shares",
+    { ...read, schema: { tags, params: appParams, response: { 200: AppShares } } },
+    (req) => as(req, "use", (tx, actor) => sharesOf(tx, ctx, actor, req.params.appId)),
+  );
+  app.post(
+    "/apps/:appId/shares",
+    { ...write, schema: { tags, params: appParams, body: AppSharesPut, response: { 200: AppShares } } },
+    (req) =>
+      as(req, "use", async (tx, actor) => {
+        await shareApp(tx, ctx, actor, req.params.appId, req.body.shares);
+        return sharesOf(tx, ctx, actor, req.params.appId);
+      }),
+  );
+  app.post(
+    "/apps/:appId/shares/remove",
+    { ...write, schema: { tags, params: appParams, body: AppUnshare, response: { 200: AppShares } } },
+    (req) =>
+      as(req, "use", async (tx, actor) => {
+        await unshareApp(tx, ctx, actor, req.params.appId, req.body);
+        return sharesOf(tx, ctx, actor, req.params.appId);
+      }),
+  );
+  app.post(
+    "/apps/:appId/transfer",
+    { ...write, schema: { tags, params: appParams, body: AppTransfer, response: { 200: Done } } },
+    (req) =>
+      as(req, "use", async (tx, actor) => {
+        await transferApp(tx, ctx, actor, req.params.appId, req.body.userId);
+        return done;
+      }),
+  );
+
   app.post(
     "/apps/:appId/query",
     { ...read, schema: { tags, params: appParams, body: AppQuery, response: { 200: AppRowPage } } },
@@ -241,17 +293,17 @@ export function registerAppRoutes(app: App, ctx: Apps) {
     "/apps/:appId/rows",
     { ...write, schema: { tags, params: appParams, body: AppRowCreate, response: { 200: AppRowReply } } },
     (req) =>
-      within(req, req.params.appId, async (tx, actor, open) => ({
-        row: await addRow(tx, ctx, actor, open, req.body),
-      })),
+      within(req, req.params.appId, async (tx, actor, open) =>
+        reply(tx, open, await addRow(tx, ctx, actor, open, req.body)),
+      ),
   );
   app.patch(
     "/apps/:appId/rows/:rowId",
     { ...write, schema: { tags, params: rowParams, body: AppRowUpdate, response: { 200: AppRowReply } } },
     (req) =>
-      within(req, req.params.appId, async (tx, actor, open) => ({
-        row: await updateRow(tx, ctx, actor, open, req.params.rowId, req.body),
-      })),
+      within(req, req.params.appId, async (tx, actor, open) =>
+        reply(tx, open, await updateRow(tx, ctx, actor, open, req.params.rowId, req.body)),
+      ),
   );
   for (const [path, run] of [
     ["/apps/:appId/rows/:rowId/remove", removeRow],
@@ -261,10 +313,11 @@ export function registerAppRoutes(app: App, ctx: Apps) {
       path,
       { ...write, schema: { tags, params: rowParams, body: AppRowRemove, response: { 200: AppRowReply } } },
       (req) =>
-        within(req, req.params.appId, async (tx, actor, open) => ({
-          row: await run(tx, ctx, actor, open, req.params.rowId, req.body.version),
-        })),
+        within(req, req.params.appId, async (tx, actor, open) =>
+          reply(tx, open, await run(tx, ctx, actor, open, req.params.rowId, req.body.version)),
+        ),
     );
 
+  registerAppFileRoutes(app, ctx);
   registerFrameRoute(app, ctx);
 }

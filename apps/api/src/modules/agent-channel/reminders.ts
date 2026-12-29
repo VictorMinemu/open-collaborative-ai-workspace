@@ -551,7 +551,7 @@ export function registerReminderRoutes(scope: App, core: Core, deps: ReminderDep
           const reply = await apps(
             tx,
             { organizationId, userId, agentId, madeBy: "agent" },
-            { tainted },
+            { tainted, turn },
             tool,
             call,
           );

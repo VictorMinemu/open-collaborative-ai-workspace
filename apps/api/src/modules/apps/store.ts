@@ -23,6 +23,7 @@ import { and, desc, eq, inArray, isNull, notInArray, sql } from "drizzle-orm";
 import { conflict, forbidden, HttpError } from "../../lib/errors";
 import { appAuthority } from "../mini-apps";
 import { type AppActor, type Apps, auditActor, invalid, noApp, noRight } from "./context";
+import { accessChanged, appChanged } from "./live";
 import { pageProblems } from "./page";
 
 const DEFAULT_ICON = "🧩";
@@ -45,12 +46,12 @@ export async function people(tx: Tx, ids: Iterable<string>): Promise<Map<string,
   return new Map(rows.map((r) => [r.id, r]));
 }
 
-const role = sql<AppRole | null>`app.app_role(${apps.id})`;
+export const appRole = sql<AppRole | null>`app.app_role(${apps.id})`;
 
 /** An open app with the caller's role. Row policies decide again under every later query. */
 export async function openApp(tx: Tx, appId: string) {
   const [found] = await tx
-    .select({ app: apps, version: appVersions, role })
+    .select({ app: apps, version: appVersions, role: appRole })
     .from(apps)
     .innerJoin(appVersions, eq(appVersions.id, apps.versionId))
     .where(and(eq(apps.id, appId), isNull(apps.archivedAt)));
@@ -90,9 +91,10 @@ async function cards(
   { ids, deleted = false }: { ids?: string[]; deleted?: boolean } = {},
 ): Promise<AppCard[]> {
   const found = await tx
-    .select({ app: apps, role, rows: appUsage.rows })
+    .select({ app: apps, role: appRole, rows: appUsage.rows, left: orgMembers.deactivatedAt })
     .from(apps)
     .leftJoin(appUsage, eq(appUsage.appId, apps.id))
+    .leftJoin(orgMembers, eq(orgMembers.userId, apps.ownerId))
     .where(
       and(
         deleted
@@ -132,6 +134,7 @@ async function cards(
       reach: kinds.includes("organization") ? "company" : kinds.length ? "people" : "private",
       rows: f.role ? (f.rows ?? 0) : 0,
       updatedAt: f.app.updatedAt,
+      ownerLeft: f.left !== null,
       deletedAt: f.app.archivedAt,
     };
   });
@@ -252,6 +255,7 @@ export async function saveApp(tx: Tx, ctx: Apps, actor: AppActor, { appId, baseV
     ...auditActor(actor),
     metadata: { versionId: version.id, number: version.number, madeBy: actor.madeBy },
   });
+  appChanged(tx, ctx, id);
   return { appId: id, versionId: version.id, number: version.number, created: !appId };
 }
 
@@ -328,6 +332,7 @@ export async function restoreVersion(tx: Tx, ctx: Apps, actor: AppActor, appId: 
     ...auditActor(actor),
     metadata: { versionId: version.id, from: old.id },
   });
+  appChanged(tx, ctx, appId);
   return { versionId: version.id, number: version.number };
 }
 
@@ -350,6 +355,7 @@ export async function renameApp(
     ...auditActor(actor),
     metadata: { fields: Object.keys(change) },
   });
+  appChanged(tx, ctx, appId);
 }
 
 /** Out of everybody's list for 30 days, then gone. Only its owner deletes it or brings it back. */
@@ -357,7 +363,15 @@ export async function archiveApp(tx: Tx, ctx: Apps, actor: AppActor, appId: stri
   const [row] = await tx
     .update(apps)
     .set({ archivedAt: archived ? sql`now()` : null, updatedAt: sql`now()` })
-    .where(and(eq(apps.id, appId), eq(apps.ownerId, actor.userId)))
+    .where(
+      and(
+        eq(apps.id, appId),
+        eq(apps.ownerId, actor.userId),
+        archived
+          ? undefined
+          : sql`${apps.archivedAt} > now() - make_interval(days => ${APP_LIMITS.restoreDays})`,
+      ),
+    )
     .returning({ id: apps.id });
   if (!row) throw noApp();
   await ctx.core.audit.record(tx, {
@@ -366,6 +380,7 @@ export async function archiveApp(tx: Tx, ctx: Apps, actor: AppActor, appId: stri
     resourceId: appId,
     ...auditActor(actor),
   });
+  await accessChanged(tx, ctx, appId);
 }
 
 /** What went wrong while the page ran, for whoever changes it next. */

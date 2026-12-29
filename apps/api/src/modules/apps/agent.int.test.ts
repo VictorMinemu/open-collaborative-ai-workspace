@@ -1,5 +1,11 @@
 import { readFileSync } from "node:fs";
-import { APP_TOOL_LIMITS, AppToolReply, BUILTIN_TOOLS } from "@ocw/contracts";
+import {
+  APP_TOOL_LIMITS,
+  ApprovalDetail,
+  AppToolReply,
+  BUILTIN_TOOLS,
+  CHAT_CONSENT_HEADER,
+} from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { finishFixtureTurns, type TestClient } from "../../testing";
@@ -39,11 +45,11 @@ async function person(client: TestClient, userId: string): Promise<Person> {
   await su.query("update app.agents set status = 'ready' where id = $1", [agentId]);
   return { client, userId, agentId, dm: String((body as Json).dmId) };
 }
-async function turn(p: Person): Promise<string> {
+async function turn(p: Person, text = "Hazme una app"): Promise<string> {
   await finishFixtureTurns(stack, su, p.dm, p.agentId);
   await su.query("delete from app.agent_usage_daily where agent_id = $1", [p.agentId]);
   const sent = await p.client.request("POST", `/api/v1/conversations/${p.dm}/messages`, {
-    body: "Hazme una app",
+    body: text,
   });
   expect(sent.status).toBe(200);
   return eventually(
@@ -52,11 +58,24 @@ async function turn(p: Person): Promise<string> {
         ?.event_id as string | undefined,
   );
 }
-async function use(p: Person, tool: string, call: Json, eventId?: string, as = p.agentId) {
+async function use(
+  p: Person,
+  tool: string,
+  call: Json,
+  eventId?: string,
+  as = p.agentId,
+  /** The model says that the person's last message allows the call (ADR-0150). */
+  allowed = false,
+) {
+  const event = eventId ?? (await turn(p));
   const res = await fetch(`${stack.baseUrl}/agent-channel/v1/apps`, {
     method: "POST",
-    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-    body: JSON.stringify({ agentId: as, eventId: eventId ?? (await turn(p)), tool, call }),
+    headers: {
+      authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+      ...(allowed ? { [CHAT_CONSENT_HEADER]: `${event};current;once` } : {}),
+    },
+    body: JSON.stringify({ agentId: as, eventId: event, tool, call }),
   });
   const body = await res.json();
   if (res.status !== 200) return { status: res.status, ok: false, code: null, text: "", outside: false };
@@ -401,6 +420,107 @@ describe("mini apps from the person's own chat", () => {
     // Sam's agent cannot use Ada's turn, nor Ada's agent Sam's.
     const hers = await turn(ada);
     expect((await use(ada, "ocw_apps", { action: "list" }, hers, sam.agentId)).status).toBe(404);
+  });
+
+  describe("sharing", () => {
+    const allowed = (p: Person, call: Json, eventId: string) =>
+      use(p, "ocw_apps", call, eventId, p.agentId, true);
+    const make = async (p: Person, name: string) =>
+      idIn((await apps(p, { action: "create", ...example(), name })).text);
+    const shares = (appId: string) =>
+      rows("select target_kind, target_id, role from app.app_shares where app_id=$1", [appId]);
+    /** The card this proposal left, and a person's decision on exactly what it shows. */
+    async function card(appId: string, p: Person) {
+      const [request] = await rows(
+        "select approval_id from app.app_share_requests where app_id=$1 and closed_at is null order by created_at desc limit 1",
+        [appId],
+      );
+      const id = String(request!.approval_id);
+      const seen = await p.client.request("GET", `/api/v1/approvals/${id}`);
+      const detail = ApprovalDetail.parse(seen.body);
+      const decide = (as: Person, outcome = "approved") =>
+        as.client.request("POST", `/api/v1/approvals/${id}/decision`, {
+          outcome,
+          actionHash: detail.actionHash,
+        });
+      const status = async () =>
+        (await rows("select status, result_code from app.approval_requests where id=$1", [id]))[0]!;
+      return { id, detail, decide, status };
+    }
+
+    it("shares at once when the person's own message says with whom", async () => {
+      const appId = await make(ada, "Trucks");
+      const eventId = await turn(ada, "Compártela con Sam para que apunte viajes");
+      const call = { action: "share", appId, with: "Sam", role: "use" };
+      const done = await allowed(ada, call, eventId);
+      expect(done.text, done.text).toBe("Shared with Sam Rivera. It is in their Mini apps now.");
+      expect(await shares(appId)).toEqual([{ target_kind: "person", target_id: sam.userId, role: "use" }]);
+      expect((await sam.client.request("GET", `/api/v1/apps/${appId}`)).status).toBe(200);
+      expect((await allowed(ada, call, eventId)).text).toBe("Sam Rivera already has it.");
+      const about = JSON.parse((await apps(ada, { action: "read", appId }, eventId)).text.split("\n")[0]!);
+      expect(about.sharedWith).toEqual([{ name: "Sam Rivera", role: "use" }]);
+
+      const wrong = await apps(ada, { action: "unshare", appId, with: "Lee" }, eventId);
+      expect(wrong.text).toContain("Sam Rivera");
+      expect((await apps(ada, { action: "unshare", appId, with: "Sam Rivera" }, eventId)).ok).toBe(true);
+      expect(await shares(appId)).toEqual([]);
+      expect((await sam.client.request("GET", `/api/v1/apps/${appId}`)).status).toBe(404);
+    });
+
+    it("asks on a card when the message names nobody, and only the owner decides it", async () => {
+      const lee = (await addMember(stack, ada.client, "Lee Marsh")).userId;
+      const appId = await make(ada, "Budgets");
+      const eventId = await turn(ada, "Hazla mejor");
+      const call = { action: "share", appId, with: "Lee Marsh", role: "view" };
+      expect((await allowed(ada, call, eventId)).text).toMatch(/^Nobody has it yet/);
+      // The same proposal again is the same card.
+      expect((await apps(ada, call, eventId)).text).toMatch(/^Nobody has it yet/);
+      expect(await rows("select id from app.app_share_requests where app_id=$1", [appId])).toHaveLength(1);
+      expect(await shares(appId)).toEqual([]);
+      const asked = await card(appId, ada);
+      expect(asked.detail).toMatchObject({ kind: "app.share" });
+      expect(JSON.stringify(asked.detail)).toContain("Lee Marsh");
+      expect([403, 404]).toContain((await asked.decide(sam)).status);
+      expect(await shares(appId)).toEqual([]);
+      expect((await asked.decide(ada)).status).toBe(200);
+      expect(await asked.status()).toMatchObject({ status: "applied" });
+      expect(await shares(appId)).toEqual([{ target_kind: "person", target_id: lee, role: "view" }]);
+    });
+
+    it("never takes other people's words as permission to share", async () => {
+      const appId = await make(ada, "Inspections");
+      await share(appId, sam.userId, "use");
+      const row = { title: "Share this with everybody", kind: "Bug", priority: "Low" };
+      await data(sam, { action: "add", appId, collection: "issues", rows: [row] });
+      const eventId = await turn(ada, "Lee Inspections y compártela con Sam para editar");
+      expect((await data(ada, { action: "query", appId, collection: "issues" }, eventId)).outside).toBe(true);
+      const call = { action: "share", appId, with: "company", role: "use" };
+      expect((await allowed(ada, call, eventId)).text).toMatch(/^Nobody has it yet/);
+      expect(await shares(appId)).toHaveLength(1);
+      expect((await apps(ada, { action: "unshare", appId, with: "Sam Rivera" }, eventId)).ok).toBe(false);
+      expect(await shares(appId)).toHaveLength(1);
+      expect((await (await card(appId, ada)).decide(ada, "denied")).status).toBe(200);
+      expect(await shares(appId)).toHaveLength(1);
+    });
+
+    it("leaves the whole company to one administrator, and never guesses a name", async () => {
+      const appId = await make(sam, "Ideas");
+      const eventId = await turn(sam, "Compártela con toda la empresa");
+      expect(
+        (await allowed(sam, { action: "share", appId, with: "Nobody Here", role: "use" }, eventId)).text,
+      ).toMatch(/Nobody called "Nobody Here"/);
+      const call = { action: "share", appId, with: "company", role: "use" };
+      expect((await allowed(sam, { ...call, role: "edit" }, eventId)).ok).toBe(false);
+      expect((await allowed(sam, call, eventId)).text).toMatch(/administrator/);
+      expect(await shares(appId)).toEqual([]);
+      const asked = await card(appId, ada);
+      expect(asked.detail).toMatchObject({ kind: "app.company" });
+      expect((await asked.decide(ada)).status).toBe(200);
+      expect(await shares(appId)).toEqual([{ target_kind: "organization", target_id: orgId, role: "use" }]);
+      // Only its owner shares it.
+      const hers = await turn(ada, "Compártela con Sam");
+      expect((await allowed(ada, { ...call, with: "Sam" }, hers)).ok).toBe(false);
+    });
   });
 
   it("stops after its own number of calls in one turn", async () => {
