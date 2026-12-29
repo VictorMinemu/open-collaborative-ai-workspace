@@ -23,17 +23,17 @@ import { useDeleteWorkProject, useRemoveFolder } from "@/lib/work-project-remova
 export const DELETE_COPY = {
   section: "Delete",
   action: "Delete project",
-  hint: "Removes it from OCW for everyone in it. The files stay on the computer.",
+  hint: "Removes it from Tandem for everyone in it. The files stay on the computer.",
   title: (name: string) => `Delete ${name}?`,
-  body: "It disappears from OCW for everyone in it. The folders and their files stay where they are. On your computers its sessions are archived, and you can add the folder again. Folders on other people's computers are only unlinked.",
-  noFolders: "It disappears from OCW for everyone in it.",
+  body: "It disappears from Tandem for everyone in it. The folders and their files stay where they are. On your computers its sessions are archived, and you can add the folder again. Folders on other people's computers are only unlinked.",
+  noFolders: "It disappears from Tandem for everyone in it.",
   done: (name: string) => `${name} deleted`,
   removeAction: "Remove",
-  removeTitle: (name: string) => `Remove ${name} from OCW?`,
+  removeTitle: (name: string) => `Remove ${name} from Tandem?`,
   removeBody: (device: string) =>
     `The folder and its files stay on ${device}. Its sessions are archived, and anyone you shared it with loses access. You can add it again later.`,
   removeConfirm: "Remove folder",
-  removed: (name: string) => `${name} removed from OCW`,
+  removed: (name: string) => `${name} removed from Tandem`,
 } as const;
 
 /** A destructive confirmation: Cancel holds the focus, and nothing closes it while the request runs. */

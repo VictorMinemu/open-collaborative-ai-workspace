@@ -19,11 +19,11 @@ export const BROWSER_CHIP_COPY: Record<Status, { label: string; tip: string }> =
   },
   off_device: {
     label: "Browser off on this device",
-    tip: "The device's owner can allow it from the OCW desktop app or with ocw-runtime browser on",
+    tip: "The device's owner can allow it from the Tandem desktop app or with ocw-runtime browser on",
   },
   update_device: {
     label: "Update this device to use the browser",
-    tip: "The device's owner can update the OCW desktop app or the runtime on that device",
+    tip: "The device's owner can update the Tandem desktop app or the runtime on that device",
   },
 };
 

@@ -75,7 +75,7 @@ describe("tool bodies reuse the bots' fields and refinements (D-07, PD-06)", () 
       { action: "evaluate", ref: "e1" },
       { action: "click", ref: "button[name=buy]" },
       { action: "click", ref: "e1", selector: "#buy" },
-      { action: "type", ref: "e3", text: "x".repeat(BROWSER_LIMITS.typeMaxChars + 1) },
+      { action: "type", ref: "e3", text: "x".repeat(BROWSER_LIMITS.publishMaxChars + 1) },
     ];
     for (const bad of cases) {
       expect(WorkBrowserActInput.safeParse(bad).success, JSON.stringify(bad).slice(0, 80)).toBe(false);

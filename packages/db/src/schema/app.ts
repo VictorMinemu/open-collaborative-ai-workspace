@@ -4480,7 +4480,8 @@ const appearanceChecks = (
  * Phase 07.24 (D-08, D-18, D-32; ADR-0060): a person's own preferences in one organization. `time_zone` is the IANA
  * zone every schedule, reminder, snooze and digest of the person uses (validated by the API with `isKnownTimeZone`;
  * null = not set yet, the web sets it from the browser on first use). The daily digest is off by default, at 09:00 in
- * that zone; `last_digest_on` is the local date of the last digest composed (the sweep's idempotency).
+ * that zone; `last_digest_on` is the local date of the last digest composed (the sweep's idempotency). Phase 35 (D-11):
+ * `tour_state` and `tour_at` say how and when the person left the guided tour (both null until then, set together).
  */
 export const personPreferences = appSchema.table(
   "person_preferences",
@@ -4492,6 +4493,9 @@ export const personPreferences = appSchema.table(
     /** `HH:MM`, 24-hour, in the person's zone. */
     digestTime: text("digest_time").notNull().default("09:00"),
     lastDigestOn: date("last_digest_on", { mode: "string" }),
+    /** Phase 35 (D-11): how the person left the guided tour; null until they finish or skip it. */
+    tourState: text("tour_state", { enum: ["done", "skipped"] }),
+    tourAt: ts("tour_at"),
     /** ADR-0163: how the app looks for this person; null = the company's default. */
     ...appearanceColumns(),
     updatedAt: ts("updated_at").notNull().defaultNow(),
@@ -4504,6 +4508,11 @@ export const personPreferences = appSchema.table(
       sql`${t.timeZone} is null or char_length(${t.timeZone}) between 1 and 64`,
     ),
     check("person_preferences_digest_time_check", sql`${t.digestTime} ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$'`),
+    check(
+      "person_preferences_tour_state_check",
+      sql`${t.tourState} is null or ${t.tourState} in ('done', 'skipped')`,
+    ),
+    check("person_preferences_tour_pair_check", sql`(${t.tourState} is null) = (${t.tourAt} is null)`),
   ],
 );
 
@@ -5553,6 +5562,8 @@ export const messageCards = appSchema.table(
         // Phase 07.45 (D-25, D-36): the platform-owned skill suggestion card (`ocw_skill_find`); the DB check below
         // admits it since the 07.45 migration.
         "skill_suggestion",
+        // Phase 34 (D-03, D-05): the platform-owned personal WhatsApp card (link, chat picker, draft to send).
+        "whatsapp",
         // ADR-0151: a colleague's request.
         "person_request",
         // ADR-0151: the receipt of a trust level set by chat.
@@ -5604,7 +5615,7 @@ export const messageCards = appSchema.table(
     ),
     check(
       "message_cards_kind_check",
-      sql`${t.kind} in ('work_zone','approval','report','artifact','automation','deployment','pr','generic','browser','task','hr','question','profile','connector_offer','connector_setup','skill_draft','work_project','work_project_update','mini_app_draft','mini_app','connect','skill_suggestion','person_request','person_trust')`,
+      sql`${t.kind} in ('work_zone','approval','report','artifact','automation','deployment','pr','generic','browser','task','hr','question','profile','connector_offer','connector_setup','skill_draft','work_project','work_project_update','mini_app_draft','mini_app','connect','skill_suggestion','whatsapp','person_request','person_trust')`,
     ),
     check(
       "message_cards_status_check",
@@ -7382,6 +7393,11 @@ export const automations = appSchema.table(
      * keeps the opened rows (the dedupe history) and the run log root.
      */
     fanOutEnabled: boolean("fan_out_enabled").notNull().default(false),
+    /**
+     * Phase 34 (D-04): what a run reads before its turn. `personal_whatsapp` = new messages of the owner's allowed
+     * personal WhatsApp chats (a follow-up); it may fan out to new chats with the owner (`dm`). Null for every other.
+     */
+    sourceKind: text("source_kind", { enum: ["personal_whatsapp"] }),
     fanOutPerRun: smallint("fan_out_per_run").notNull().default(10),
     fanOutPerDay: integer("fan_out_per_day").notNull().default(100),
     /** Phase 07.17 (D-08): up to five people or teams the item turns may name when stuck (stable ids only). */
@@ -7525,11 +7541,18 @@ export const automations = appSchema.table(
           and ${t.modelProvider} is null and ${t.modelId} is null)`,
     ),
     check("automations_max_runs_per_day_check", sql`${t.maxRunsPerDay} between 1 and 288`),
-    // Phase 07.17 (D-02, D-16, PD-05): fan-out only where no outside content arrives with the trigger.
+    // Phase 07.17 (D-02, D-16, PD-05): fan-out only where no outside content arrives with the trigger. 34-13: the
+    // follow-up branch is coalesced, so a null source makes the check false (a NULL check passes).
     check(
       "automations_fan_out_check",
       sql`not ${t.fanOutEnabled} or (${t.actionKind} = 'agent_turn' and ${t.triggerKind} = 'schedule'
-          and ${t.targetKind} in ('channel','board'))`,
+          and (${t.targetKind} in ('channel','board')
+            or (coalesce(${t.sourceKind} = 'personal_whatsapp', false) and ${t.targetKind} = 'dm')))`,
+    ),
+    // Phase 34 (D-04): a follow-up reads new messages of its owner's allowed personal WhatsApp chats.
+    check(
+      "automations_source_kind_check",
+      sql`${t.sourceKind} is null or ${t.sourceKind} = 'personal_whatsapp'`,
     ),
     check("automations_fan_out_per_run_check", sql`${t.fanOutPerRun} between 1 and 25`),
     check(
@@ -8001,6 +8024,12 @@ export const automationDrafts = appSchema.table(
       .notNull()
       .default("agent_turn"),
     reminderNote: text("reminder_note"),
+    /**
+     * Phase 34 (D-04): a follow-up proposal (`personal_whatsapp`): applied with that source, to the DM, a new chat per
+     * matching message. `source_language` is the card's follow-up lines (es or en); null without a source.
+     */
+    sourceKind: text("source_kind", { enum: ["personal_whatsapp"] }),
+    sourceLanguage: text("source_language", { enum: ["es", "en"] }),
     /** ADR-0157: the proposed watch settings; null = an ordinary automation. */
     watch: jsonb("watch").$type<AutomationWatch>(),
   },
@@ -8011,6 +8040,12 @@ export const automationDrafts = appSchema.table(
           and ${t.scheduleKind} = 'cron' and ${t.targetKind} = 'dm')`,
     ),
     check("automation_drafts_origin_ck", sql`num_nonnulls(${t.eventId}, ${t.growthSuggestionId})=1`),
+    check(
+      "automation_drafts_source_ck",
+      sql`(${t.sourceKind} is null and ${t.sourceLanguage} is null)
+          or coalesce(${t.sourceKind} = 'personal_whatsapp' and ${t.targetKind} = 'dm' and ${t.actionKind} = 'agent_turn'
+            and ${t.scheduleKind} = 'cron' and ${t.sourceLanguage} in ('es','en'), false)`,
+    ),
     foreignKey({
       name: "automation_drafts_growth_fk",
       columns: [t.organizationId, t.growthSuggestionId],
@@ -13184,7 +13219,10 @@ export const messagingLinks = appSchema.table(
     organizationId: orgId(),
     createdBy: uuid("created_by").notNull(),
     provider: text("provider", { enum: ["whatsapp", "telegram"] }).notNull(),
-    mode: text("mode", { enum: ["public", "shared"] }).notNull(),
+    /** Phase 34 (D-01): `personal` is a member's own WhatsApp, linked for their personal agent only. */
+    mode: text("mode", { enum: ["public", "shared", "personal"] }).notNull(),
+    /** Phase 34: the member a personal link belongs to (null for the org inbox). Set once, never changed. */
+    ownerUserId: uuid("owner_user_id"),
     label: text("label").notNull(),
     fingerprint: text("fingerprint"),
     masked: text("masked"),
@@ -13220,6 +13258,7 @@ export const messagingLinks = appSchema.table(
   },
   (t) => [
     unique("messaging_links_org_id_uq").on(t.organizationId, t.id),
+    unique("messaging_links_owner_ref").on(t.organizationId, t.id, t.ownerUserId),
     unique("messaging_link_history").on(t.organizationId, t.provider, t.fingerprint),
     uniqueIndex("messaging_active_identity").on(t.provider, t.fingerprint).where(sql`claimed`),
     index("messaging_recovery").on(t.checkedAt, t.leaseUntil, t.id),
@@ -13235,9 +13274,22 @@ export const messagingLinks = appSchema.table(
       columns: [t.organizationId, t.riskBy],
       foreignColumns: [orgMembers.organizationId, orgMembers.userId],
     }),
+    foreignKey({
+      name: "messaging_links_owner_fk",
+      columns: [t.organizationId, t.ownerUserId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }),
+    // Phase 34: one personal link per member, reused across re-links of another number.
+    uniqueIndex("messaging_personal_owner_uq")
+      .on(t.organizationId, t.ownerUserId)
+      .where(sql`mode = 'personal'`),
     check(
       "messaging_link_transport",
-      sql`provider in ('whatsapp','telegram') and mode in ('shared','public') and char_length(label) between 1 and 80`,
+      sql`provider in ('whatsapp','telegram') and mode in ('shared','public','personal') and char_length(label) between 1 and 80`,
+    ),
+    check(
+      "messaging_link_personal",
+      sql`(mode = 'personal') = (owner_user_id is not null) and (mode <> 'personal' or provider = 'whatsapp')`,
     ),
     check(
       "messaging_link_status",
@@ -13698,6 +13750,325 @@ export const messagingOutbox = appSchema.table(
       sql`state in ('queued','attempting','submitted','delivered','failed','unknown','cancelled') and attempts >= 0 and (state not in ('submitted','delivered') or provider_key is not null)`,
     ),
     index("messaging_delivery_pending").on(t.organizationId, t.linkId, t.state, t.retryAt),
+  ],
+);
+
+// Phase 34 (D-01, D-02, D-06). A member's own WhatsApp for their personal agent. Every personal table below is the
+// owner's alone (post-migrate: tenant AND owner, strict). Chats keep an HMAC handle and a sealed address, never a
+// phone number or a chat id in clear. Message text lives at most the member's retention.
+export const messagingOrgSettings = appSchema.table(
+  "messaging_org_settings",
+  {
+    organizationId: orgId().primaryKey(),
+    /** The organization switch: members may link their own WhatsApp for their personal agent (off by default). */
+    personalWhatsapp: boolean("personal_whatsapp").notNull().default(false),
+    revision: integer("revision").notNull().default(1),
+    updatedBy: uuid("updated_by"),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    foreignKey({
+      name: "messaging_org_settings_by_fk",
+      columns: [t.organizationId, t.updatedBy],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }),
+    check("messaging_org_settings_revision_check", sql`${t.revision} > 0`),
+  ],
+);
+
+const personalLink = (
+  name: string,
+  t: { organizationId: AnyPgColumn; linkId: AnyPgColumn; ownerUserId: AnyPgColumn },
+) =>
+  foreignKey({
+    name,
+    columns: [t.organizationId, t.linkId, t.ownerUserId],
+    foreignColumns: [messagingLinks.organizationId, messagingLinks.id, messagingLinks.ownerUserId],
+  }).onDelete("cascade");
+const personalOwner = (name: string, t: { organizationId: AnyPgColumn; ownerUserId: AnyPgColumn }) =>
+  foreignKey({
+    name,
+    columns: [t.organizationId, t.ownerUserId],
+    foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+  }).onDelete("cascade");
+
+export const messagingPersonal = appSchema.table(
+  "messaging_personal",
+  {
+    ...messagingChild(),
+    ownerUserId: uuid("owner_user_id").notNull(),
+    scope: text("scope", { enum: ["all", "chosen", "none"] })
+      .notNull()
+      .default("chosen"),
+    historyDays: smallint("history_days").notNull().default(14),
+    retentionDays: smallint("retention_days").notNull().default(14),
+    allowSend: boolean("allow_send").notNull().default(false),
+    riskAcknowledgedAt: ts("risk_acknowledged_at"),
+    /** "Que Alter proponga los de trabajo": the member asked the agent to propose work chats. */
+    suggestRequested: boolean("suggest_requested").notNull().default(false),
+    /** The chat ids (`messaging_personal_chats.id`) the agent proposed, until the member decides. */
+    suggested: uuid("suggested").array(),
+    lastSyncAt: ts("last_sync_at"),
+    /**
+     * Phase 34 review CR-03: when the sync sweep last picked this link (`app.messaging_personal_due` stamps it), and
+     * how many picks in a row ended without a drained window. The sweep orders by the pick and backs off on failures,
+     * so links that keep failing or are denied rotate to the back instead of starving everyone else.
+     */
+    syncAttemptAt: ts("sync_attempt_at"),
+    syncFailures: smallint("sync_failures").notNull().default(0),
+    historyState: text("history_state", { enum: ["idle", "pending", "done", "unavailable"] })
+      .notNull()
+      .default("idle"),
+    revision: integer("revision").notNull().default(1),
+    createdAt: createdAt(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organizationId, t.linkId] }),
+    personalLink("messaging_personal_link_fk", t),
+    personalOwner("messaging_personal_owner_fk", t),
+    unique("messaging_personal_one_per_owner").on(t.organizationId, t.ownerUserId),
+    check(
+      "messaging_personal_window_check",
+      sql`${t.scope} in ('all','chosen','none') and ${t.historyDays} between 1 and 30
+        and ${t.retentionDays} between 1 and 30 and ${t.historyDays} <= ${t.retentionDays} and ${t.revision} > 0`,
+    ),
+    check(
+      "messaging_personal_history_check",
+      sql`${t.historyState} in ('idle','pending','done','unavailable')`,
+    ),
+    check(
+      "messaging_personal_suggested_check",
+      sql`${t.suggested} is null or cardinality(${t.suggested}) <= 500`,
+    ),
+    check("messaging_personal_sync_failures_check", sql`${t.syncFailures} between 0 and 100`),
+  ],
+);
+
+export const messagingPersonalChats = appSchema.table(
+  "messaging_personal_chats",
+  {
+    id: id(),
+    ...messagingChild(),
+    ownerUserId: uuid("owner_user_id").notNull(),
+    /** HMAC of the chat id (`opaque(core, "personal-chat", linkId, jid)`): lookups without the id in clear. */
+    handle: text("handle").notNull(),
+    /** The chat id, sealed (`kind: address`), needed to send and to fetch history. */
+    addressId: uuid("address_id"),
+    isGroup: boolean("is_group").notNull().default(false),
+    name: text("name"),
+    /**
+     * Where `name` came from (34 security review, finding 1): the member's `contact` name (the only one that is the
+     * member's own), a group's `subject` (set by any group member), or `push` (chosen by the other person). Null for a
+     * chat without a name and for names stored before the column.
+     */
+    nameSource: text("name_source", { enum: ["contact", "subject", "push"] }),
+    /**
+     * The name the member knew before a group's subject changed it, until they send to the group with the change shown
+     * (the send card's `name_changed` warning) or the subject changes back. Null otherwise.
+     */
+    previousName: text("previous_name"),
+    allowed: boolean("allowed").notNull().default(false),
+    allowedAt: ts("allowed_at"),
+    lastAt: ts("last_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    personalLink("messaging_personal_chats_link_fk", t),
+    personalOwner("messaging_personal_chats_owner_fk", t),
+    foreignKey({
+      name: "messaging_personal_chats_address_fk",
+      columns: [t.organizationId, t.addressId],
+      foreignColumns: [secrets.organizationId, secrets.id],
+    }),
+    unique("messaging_personal_chat_handle").on(t.organizationId, t.linkId, t.handle),
+    unique("messaging_personal_chat_ref").on(t.organizationId, t.id, t.ownerUserId),
+    unique("messaging_personal_chat_link_ref").on(t.organizationId, t.linkId, t.id, t.ownerUserId),
+    index("messaging_personal_chats_owner_idx").on(t.organizationId, t.ownerUserId, t.allowed),
+    check(
+      "messaging_personal_chat_check",
+      sql`${t.handle} ~ '^[0-9a-f]{64}$' and (${t.name} is null or char_length(${t.name}) between 1 and 100)
+        and (not ${t.allowed} or ${t.allowedAt} is not null)`,
+    ),
+    check(
+      "messaging_personal_chat_name_source_check",
+      // No tie to `name`: post-migrate's CR-04 clean-up may clear a name and leaves the source as it is.
+      sql`${t.nameSource} is null or ${t.nameSource} in ('contact', 'subject', 'push')`,
+    ),
+    check(
+      "messaging_personal_chat_previous_name_check",
+      sql`${t.previousName} is null or char_length(${t.previousName}) between 1 and 100`,
+    ),
+  ],
+);
+
+export const messagingPersonalMessages = appSchema.table(
+  "messaging_personal_messages",
+  {
+    id: id(),
+    /** Read order for follow-up cursors. `search` (a STORED tsvector) is hand-written in the migration. */
+    seq: bigint("seq", { mode: "number" }).notNull().generatedAlwaysAsIdentity(),
+    ...messagingChild(),
+    chatId: uuid("chat_id").notNull(),
+    ownerUserId: uuid("owner_user_id").notNull(),
+    /** HMAC of the provider message id, unique per chat: history and live copies of one message are one row. */
+    providerKey: text("provider_key").notNull(),
+    fromMe: boolean("from_me").notNull(),
+    senderName: text("sender_name"),
+    /** HMAC of a group sender's id (never the id or a number): edits and deletes must come from the same author. */
+    senderHandle: text("sender_handle"),
+    kind: text("kind", { enum: ["text", "photo", "video", "file"] }).notNull(),
+    body: text("body"),
+    sentAt: ts("sent_at").notNull(),
+    source: text("source", { enum: ["live", "offline", "history"] }).notNull(),
+    expiresAt: ts("expires_at").notNull(),
+    editedAt: ts("edited_at"),
+    /** A tombstone: the sender deleted it for everyone. Hidden from every reader; a later copy cannot restore it. */
+    revokedAt: ts("revoked_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "messaging_personal_messages_chat_fk",
+      columns: [t.organizationId, t.linkId, t.chatId, t.ownerUserId],
+      foreignColumns: [
+        messagingPersonalChats.organizationId,
+        messagingPersonalChats.linkId,
+        messagingPersonalChats.id,
+        messagingPersonalChats.ownerUserId,
+      ],
+    }).onDelete("cascade"),
+    // A message is its provider id AND its author (WhatsApp ids are per sender): a tombstone or a copy from another
+    // author never collides with the real message. NULLS NOT DISTINCT: one-to-one chats have no sender handle.
+    unique("messaging_personal_message_once")
+      .on(t.organizationId, t.chatId, t.providerKey, t.fromMe, t.senderHandle)
+      .nullsNotDistinct(),
+    index("messaging_personal_messages_read_idx").on(t.organizationId, t.ownerUserId, t.chatId, t.seq),
+    // 34-01 security follow-up: `app.personal_sender` reconciles one author's rows across the link.
+    index("messaging_personal_messages_sender_idx")
+      .on(t.organizationId, t.linkId, t.senderHandle)
+      .where(sql`sender_handle is not null`),
+    index("messaging_personal_messages_expiry_idx").on(t.expiresAt).where(sql`body is not null`),
+    check(
+      "messaging_personal_message_check",
+      sql`${t.providerKey} ~ '^[0-9a-f]{64}$' and ${t.kind} in ('text','photo','video','file')
+        and ${t.source} in ('live','offline','history')
+        and (${t.body} is null or char_length(${t.body}) <= 4096)
+        and (${t.senderName} is null or char_length(${t.senderName}) between 1 and 80)
+        and (${t.senderHandle} is null or ${t.senderHandle} ~ '^[0-9a-f]{64}$')
+        and (${t.revokedAt} is null or (${t.body} is null and ${t.senderName} is null))`,
+    ),
+  ],
+);
+
+export const messagingPersonalCursors = appSchema.table(
+  "messaging_personal_cursors",
+  {
+    organizationId: orgId(),
+    automationId: uuid("automation_id").notNull(),
+    chatId: uuid("chat_id").notNull(),
+    ownerUserId: uuid("owner_user_id").notNull(),
+    lastSeq: bigint("last_seq", { mode: "number" }).notNull().default(0),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.automationId, t.chatId] }),
+    foreignKey({
+      name: "messaging_personal_cursors_automation_fk",
+      columns: [t.organizationId, t.automationId],
+      foreignColumns: [automations.organizationId, automations.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "messaging_personal_cursors_chat_fk",
+      columns: [t.organizationId, t.chatId, t.ownerUserId],
+      foreignColumns: [
+        messagingPersonalChats.organizationId,
+        messagingPersonalChats.id,
+        messagingPersonalChats.ownerUserId,
+      ],
+    }).onDelete("cascade"),
+    check("messaging_personal_cursors_seq_check", sql`${t.lastSeq} >= 0`),
+  ],
+);
+
+export const messagingPersonalDrafts = appSchema.table(
+  "messaging_personal_drafts",
+  {
+    id: id(),
+    ...messagingChild(),
+    chatId: uuid("chat_id").notNull(),
+    ownerUserId: uuid("owner_user_id").notNull(),
+    agentId: uuid("agent_id").notNull(),
+    /** The turn (`agent_turns.event_id`) that drafted it. */
+    eventId: uuid("event_id").notNull(),
+    state: text("state", {
+      enum: ["pending", "queued", "attempting", "submitted", "unknown", "refused", "cancelled"],
+    })
+      .notNull()
+      .default("pending"),
+    /** The member changed the agent's text before approving it. */
+    edited: boolean("edited").notNull().default(false),
+    body: text("body"),
+    /** sha256 of the canonical text the approval is bound to. */
+    digest: text("digest").notNull(),
+    tainted: boolean("tainted").notNull().default(false),
+    providerId: text("provider_id"),
+    attemptId: uuid("attempt_id").unique(),
+    attemptedAt: ts("attempted_at"),
+    createdAt: createdAt(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    foreignKey({
+      name: "messaging_personal_drafts_chat_fk",
+      columns: [t.organizationId, t.linkId, t.chatId, t.ownerUserId],
+      foreignColumns: [
+        messagingPersonalChats.organizationId,
+        messagingPersonalChats.linkId,
+        messagingPersonalChats.id,
+        messagingPersonalChats.ownerUserId,
+      ],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "messaging_personal_drafts_agent_fk",
+      columns: [t.organizationId, t.agentId],
+      foreignColumns: [agents.organizationId, agents.id],
+    }).onDelete("cascade"),
+    index("messaging_personal_drafts_owner_idx").on(t.organizationId, t.ownerUserId, t.state),
+    check(
+      "messaging_personal_draft_check",
+      sql`${t.state} in ('pending','queued','attempting','submitted','unknown','refused','cancelled')
+        and ${t.digest} ~ '^[0-9a-f]{64}$' and (${t.body} is null or char_length(${t.body}) between 1 and 4096)
+        and (${t.providerId} is null or ${t.providerId} ~ '^[0-9A-F]{32}$')`,
+    ),
+  ],
+);
+
+/**
+ * 34-01 security follow-up: a group sender's phone id handle and the lid handle it maps to, per link, so an item that
+ * carries only one of the two ids resolves to the same author before an insert, edit or delete. Both columns are
+ * HMACs (`opaque(core, "personal-sender", linkId, jid)`), never an id or a number. Written only by the SECURITY
+ * DEFINER `app.personal_sender`, which also moves the phone id's rows (tombstones included) to the lid.
+ */
+export const messagingPersonalAliases = appSchema.table(
+  "messaging_personal_aliases",
+  {
+    ...messagingChild(),
+    ownerUserId: uuid("owner_user_id").notNull(),
+    aliasHandle: text("alias_handle").notNull(),
+    canonicalHandle: text("canonical_handle").notNull(),
+    createdAt: createdAt(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organizationId, t.linkId, t.aliasHandle] }),
+    personalLink("messaging_personal_aliases_link_fk", t),
+    personalOwner("messaging_personal_aliases_owner_fk", t),
+    check(
+      "messaging_personal_alias_check",
+      sql`${t.aliasHandle} ~ '^[0-9a-f]{64}$' and ${t.canonicalHandle} ~ '^[0-9a-f]{64}$'
+        and ${t.aliasHandle} <> ${t.canonicalHandle}`,
+    ),
   ],
 );
 

@@ -994,7 +994,7 @@ describe("the runtime picker and the account pool (07.18.1-14)", () => {
   it("update needed: disabled, with the update sentence", () => {
     const html = choice(pooled({ source: "update_needed" }));
     expect(button(html, "codex")).toMatch(/\sdisabled=""/);
-    expect(row(html, "codex")).toContain("Update OCW on this device to use the account pool");
+    expect(row(html, "codex")).toContain("Update Tandem on this device to use the account pool");
     expect(row(html, "codex")).not.toContain("Not signed in");
   });
 

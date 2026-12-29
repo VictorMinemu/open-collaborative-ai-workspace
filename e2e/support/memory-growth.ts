@@ -10,7 +10,6 @@ import { startCell } from "./agent-section";
 import { FAKE_URL, freshPersonalBot } from "./bot-tools";
 import type { FakeCellOptions } from "./fake-cell-plugin";
 import { memoryScopes } from "./memory";
-import { skipInterview } from "./skills";
 
 type Role = "owner" | "reviewer" | "outsider";
 export function growthActor(scene: string, role: Role): Actor {
@@ -92,8 +91,8 @@ export async function growthSession(
     const { owner, reviewer, outsider } = contexts;
     const cell = await startCell({ replyText: () => "I’ve noted your message.", ...opts });
     activeCell = cell;
+    // freshPersonalBot already ended Nova's interview through the e2e seed (35 D-16: the owner cannot skip it).
     const nova = await freshPersonalBot(accounts.owner, ids.owner);
-    await skipInterview(owner, nova.id);
     await received(owner.patch(`/api/v1/agents/${nova.id}`, { data: { name: "Nova" } }), "Name the agent");
     await expect
       .poll(

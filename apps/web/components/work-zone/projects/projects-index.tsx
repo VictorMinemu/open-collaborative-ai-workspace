@@ -359,7 +359,7 @@ export function PersonalRepoRow({
           variant="ghost"
           size="icon-sm"
           className="shrink-0 text-muted-foreground max-md:size-11"
-          aria-label={`Remove ${repo.name} from OCW`}
+          aria-label={`Remove ${repo.name} from Tandem`}
           title={DELETE_COPY.removeAction}
           data-testid="remove-folder"
           onClick={onRemove}

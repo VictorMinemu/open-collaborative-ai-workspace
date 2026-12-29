@@ -7,6 +7,7 @@ import {
   test,
 } from "@playwright/test";
 import {
+  MEMORY_LIMITS,
   PROFILE_FILE_NAME,
   PROFILE_SECTIONS,
   type ProfileSectionsValue,
@@ -22,13 +23,17 @@ import {
   removePersonalAgents,
   reviewScreen,
   startCell,
+  tagOf,
 } from "../support/agent-section";
 import { ANA, captureHeld } from "../support/approvals-notices";
 import { cellToken, freshTeamBot, openPersonalAgentChat } from "../support/bot-tools";
 import { postAs } from "../support/chat";
 import { seedHoldedCatalog } from "../support/connector-find";
 import type { FakeCellOptions, FakeCellPlugin, MentionPayload } from "../support/fake-cell-plugin";
+import { expireInterview } from "../support/interview-seed";
+import { captureReview } from "../support/layout";
 import { putMemoryFile } from "../support/memory";
+import { noticesOf } from "../support/notices";
 import { answerInterview, freshInterviewAgent, type InterviewStep } from "../support/onboarding";
 import { asSuperuser } from "../support/superuser";
 import { ADMIN } from "./env";
@@ -41,9 +46,12 @@ import { ADMIN } from "./env";
  * question card answered through Other…; Nova's profile proposal posts the profile card, Save writes PROFILE.md in one
  * tap and renames Nova, and the next turn lists PROFILE.md first with role `profile`; first tasks are only proposed
  * (nothing exists until Ana confirms). An agent from before the interview gets the one-time offer (Not now, then
- * Start); the slash menu lists both commands, `/perfil` restarts the interview and Skip interview ends it. Mia never
- * reaches Nova's interview, and the team bot Finanzas ignores `/perfil`. The profile card's blocked (secret, 4 KB),
- * stale and Edit states are reached against the real API, and only the card ever writes PROFILE.md.
+ * Start); the slash menu lists both commands, `/perfil` restarts the interview and the system's idle end ends it (the
+ * owner has no Skip, Phase 35 D-16: `expireInterview` runs the product's own sweep while the page watches). Mia never
+ * reaches Nova's interview, and the team bot Finanzas ignores `/perfil`. The profile card's blocked (secret, over
+ * `MEMORY_LIMITS.profileBytes`: 6 KB since Phase 33 D-03), stale and Edit states are reached against the real API, and
+ * only the card ever writes PROFILE.md. Nova proposes the ten D-03 sections. Phase 33 (D-01): the subtle fog sits in
+ * the interview chat's tray only while the interview runs.
  *
  * Interview turns are answered by the plan-17 persona (`answerInterview`): a step is a question card, a profile
  * proposal or tool calls, and a spoken step (`{ say }`, spec-local) answers in plain words. The cell runs with bare
@@ -51,9 +59,6 @@ import { ADMIN } from "./env";
  * settled screen goes through `reviewScreen` (axe, names, sideways scroll, 44 px targets below 1024, light and dark)
  * or `captureHeld` for the saved card with its toast: the 12 `0726-*` names of UI-SPEC § Screenshots of this spec.
  */
-
-/** The toast after Skip interview (UI-SPEC § 1.3). */
-const SKIPPED = "Interview skipped. Type /profile any time to start it again.";
 
 const MIA: Actor = { name: "Mia Torres", email: "mia-0726@ocw.test", password: "mia-e2e-password-123" };
 
@@ -75,7 +80,10 @@ const A1 = "I chase unpaid invoices in the morning and close the books in the af
 const A2 = "Invoices, late payments and the monthly close.";
 const A3 = "Holded and Google Sheets.";
 
-/** The seven sections of Nova's proposal; "What you do" runs past four lines, so it clamps with Show more. */
+/** The profile limit in KB, as every sentence states it (Phase 33 D-03): never a literal number. */
+const PROFILE_KB = MEMORY_LIMITS.profileBytes / 1024;
+
+/** The ten sections of Nova's proposal; "What you do" runs past four lines, so it clamps with Show more. */
 const SECTIONS: ProfileSectionsValue = {
   whoYouAre: "Ana Ruiz, accounts lead for the Iberia office. Based in Madrid.",
   whatYouDo: [
@@ -90,6 +98,10 @@ const SECTIONS: ProfileSectionsValue = {
   onMyOwn: "Draft replies, summarise threads and read invoices.",
   alwaysAskFirst: "Anything sent to a client and any payment.",
   goals: "Close every month by the 5th and halve late payments this quarter.",
+  people:
+    "Reports to Luis (finance director). Works daily with Marta in collections and the Holded support team.",
+  howYouWrite: "Short paragraphs, no greetings in chat, numbers in tables. Signs emails «Ana».",
+  whenToReachYou: "Mornings before 10 for anything urgent; otherwise a daily summary at 17:00.",
 };
 
 /** An Anthropic-style key, assembled at run time so no scanner flags this file (never a real key). */
@@ -182,6 +194,13 @@ async function onboardingRows(agentId: string) {
 /** Deletes the agent's interview row (test-only, isolated stack): no row = the one-time offer stands (outline § 3.1). */
 async function deleteOnboardingRow(agentId: string): Promise<void> {
   await asSuperuser("delete from app.agent_onboarding where agent_id = $1", [agentId]);
+}
+
+/** The bodies of the owner's open `onboarding.paused` notices for one chat (the system end's word on how to resume). */
+async function pausedNotices(api: APIRequestContext, conversationId: string): Promise<string[]> {
+  return (await noticesOf(api))
+    .filter((n) => n.kind === "onboarding.paused" && n.link?.conversationId === conversationId)
+    .map((n) => n.body ?? "");
 }
 
 async function onboardingState(api: APIRequestContext, agentId: string) {
@@ -337,7 +356,9 @@ test.describe("the interview", () => {
       if (info.project.name === "desktop") {
         await expect(strip(page)).toContainText("Answer, skip a question or ask anything.");
       }
-      await expect(page.getByTestId("interview-skip")).toHaveAccessibleName("Skip interview");
+      // D-16: the owner cannot skip the interview; the strip's only action is the resume link.
+      await expect(page.getByTestId("interview-skip")).toHaveCount(0);
+      await expect(strip(page).getByTestId("interview-resume")).toBeVisible();
       // Nothing in the DM is Ana's: the interview started without a message of hers (D-01, D-43).
       expect((await messagesOf(ana, nova.dmId)).filter((m) => m.authorKind === "user")).toEqual([]);
       await reviewScreen(page, "0726-interview-start");
@@ -366,7 +387,7 @@ test.describe("the interview", () => {
       await expect(q4.getByTestId("question-answer-text")).toHaveText(OTHER_ANSWER, WAIT);
       await expect(userMessage(page, OTHER_ANSWER)).toBeVisible(WAIT);
 
-      // ---- (c) The answer's turn proposes the profile: a pending card with the name row and the seven sections
+      // ---- (c) The answer's turn proposes the profile: a pending card with the name row and the ten sections
       const answerTurn = await turnFor(cell, nova.dmId, OTHER_ANSWER);
       expect(answerTurn.turn?.onboarding?.skill.name).toBe("onboarding");
       const proposed = await proposalAnswer(cell, nova.id);
@@ -411,12 +432,17 @@ test.describe("the interview", () => {
       });
       expect(again.status()).toBe(409);
 
-      // ---- (c2) The next turn carries PROFILE.md first (role profile) and no interview; first tasks are proposals
+      // ---- (c2) The next turn carries PROFILE.md first (role profile) and only the skill's After Save steps (WR-01:
+      // the skill, led by the server's after-save note, for a few turns after Save); first tasks are proposals
       held.add(nova.id);
       const NEXT = "What can you take off my plate this week?";
       await postAs(ana, nova.dmId, NEXT);
       const next = await turnFor(cell, nova.dmId, NEXT);
-      expect(next.turn?.onboarding).toBeUndefined();
+      expect(next.turn?.onboarding?.skill.name).toBe("onboarding");
+      expect(next.turn?.onboarding?.skill.text).toMatch(
+        /^OCW note: the person pressed Save on the profile card/u,
+      );
+      expect(next.turn?.onboarding?.skill.text).toContain("## After Save");
       expect(next.turn?.memoryFiles?.[0]?.path).toBe(PROFILE_FILE_NAME);
       expect(next.turn?.memoryFiles?.[0]?.role).toBe("profile");
       expect(next.turn?.tools ?? []).toEqual(
@@ -578,7 +604,7 @@ test.describe("the interview", () => {
     }
   });
 
-  test("the slash menu lists both commands, /perfil restarts the interview, Skip interview ends it and import only navigates", async ({
+  test("the slash menu lists both commands, /perfil restarts the interview, the system end ends it and import only navigates", async ({
     browser,
   }, info) => {
     test.setTimeout(240_000);
@@ -595,14 +621,16 @@ test.describe("the interview", () => {
       await expect(agentMessage(page, GREETING)).toBeVisible(WAIT);
       await expect(strip(page)).toBeVisible(WAIT);
 
-      // ---- (f) Skip interview: one tap, the strip leaves, later turns carry no interview
-      await page.getByTestId("interview-skip").click();
-      await expect(toastWith(page, SKIPPED)).toBeVisible(WAIT);
-      await expect(strip(page)).toHaveCount(0);
+      // ---- (f) No Skip (D-16): the system ends the interview, the strip leaves, later turns carry no interview
+      await expect(page.getByTestId("interview-skip")).toHaveCount(0);
+      await expireInterview(ana, nova.id);
+      await expect(strip(page)).toHaveCount(0, WAIT);
       expect((await onboardingState(ana, nova.id)).status).toBe("skipped");
-      const AFTER_SKIP = "Remind me what you can do.";
-      await exchange(ana, nova.dmId, AFTER_SKIP);
-      expect((await turnFor(cell, nova.dmId, AFTER_SKIP)).turn?.onboarding).toBeUndefined();
+      // The system end says how to start again: one paused notice for this chat, naming /profile.
+      expect(await pausedNotices(ana, nova.dmId)).toEqual([expect.stringContaining("/profile")]);
+      const AFTER_END = "Remind me what you can do.";
+      await exchange(ana, nova.dmId, AFTER_END);
+      expect((await turnFor(cell, nova.dmId, AFTER_END)).turn?.onboarding).toBeUndefined();
 
       // ---- (e) "/" lists both commands, profile first
       // 07.27 (D-31, D-32): the Commands group now ends with `/compact`, followed by a Skills group with the agent's
@@ -655,15 +683,16 @@ test.describe("the interview", () => {
       ]);
       await expect(strip(page)).toBeVisible(WAIT);
 
-      // Finish the restart before Skip so its reply cannot satisfy the next exchange.
+      // Finish the restart before the end so its reply cannot satisfy the next exchange.
       await expect
         .poll(() => cell.doneReports.find((r) => r.eventId === restarted.eventId), WAIT)
         .toMatchObject({ outcome: "replied", status: 200 });
 
-      // Skip again: the turns after it carry no interview
-      await page.getByTestId("interview-skip").click();
-      await expect(toastWith(page, SKIPPED)).toBeVisible(WAIT);
-      await expect(strip(page)).toHaveCount(0);
+      // The system ends the restarted run too: the strip leaves, the run's own paused notice, no interview after it
+      await expireInterview(ana, nova.id);
+      await expect(strip(page)).toHaveCount(0, WAIT);
+      expect((await onboardingState(ana, nova.id)).status).toBe("skipped");
+      expect(await pausedNotices(ana, nova.dmId)).toHaveLength(2);
       const LATER = "Thanks, that's all for now.";
       await exchange(ana, nova.dmId, LATER);
       const later = await turnFor(cell, nova.dmId, LATER);
@@ -680,6 +709,45 @@ test.describe("the interview", () => {
       await expect(page).toHaveURL(new RegExp(`/agent/${nova.id}/import$`), WAIT);
       expect((await messagesOf(ana, nova.dmId)).map((message) => message.id)).toEqual(before);
       void box2;
+    } finally {
+      await cell.stop();
+      await closeAll(context);
+      await ana.dispose();
+      await admin.dispose();
+    }
+  });
+
+  test("the subtle fog sits in the interview chat's tray only while the interview runs and leaves when the system ends it", async ({
+    browser,
+  }, info) => {
+    test.setTimeout(240_000);
+    const { admin, ana, anaId } = await anaSetup();
+    const nova = await freshNova(ana, anaId);
+    const cell = await interviewCell([{ say: GREETING }]);
+    let context: BrowserContext | null = null;
+    try {
+      await startTurn(cell, nova.dmId, "Nova");
+      const opened = await openAs(browser, ANA, info.project.name);
+      context = opened.context;
+      const page = opened.page;
+      await openPersonalAgentChat(page, nova.id, nova.dmId);
+      await expect(agentMessage(page, GREETING)).toBeVisible(WAIT);
+      await expect(strip(page)).toBeVisible(WAIT);
+
+      // ---- Phase 33 (D-01, UI-SPEC § 3): while the strip runs, the tray (and only the tray) carries the subtle fog
+      const trayFog = page.locator("[data-chat-tray] [data-testid=fog-background][data-variant=subtle]");
+      await expect(trayFog).toHaveCount(1, WAIT);
+      await expect(trayFog).toHaveAttribute("aria-hidden", "true");
+      await expect(page.getByTestId("message-list").locator('[data-testid="fog-background"]')).toHaveCount(0);
+      await captureReview(page, `0033-interview-fog-${tagOf(info.project.name)}`);
+
+      // ---- No Skip (D-16); the system ends it: the strip leaves and the fog fades out with it (600 ms), gone within 2 s
+      await expect(page.getByTestId("interview-skip")).toHaveCount(0);
+      await expireInterview(ana, nova.id);
+      await expect(strip(page)).toHaveCount(0, WAIT);
+      await expect(trayFog).toHaveCount(0, { timeout: 2_000 });
+      await expect(page.locator('[data-chat-tray] [data-testid="fog-background"]')).toHaveCount(0);
+      expect((await onboardingState(ana, nova.id)).status).toBe("skipped");
     } finally {
       await cell.stop();
       await closeAll(context);
@@ -842,20 +910,23 @@ test.describe("profile card states", () => {
     }
   });
 
-  test("an oversize profile is refused to Nova; a save over 4 KB blocks the card with the size sentence", async ({
+  test(`an oversize profile is refused to Nova; a save over ${PROFILE_KB} KB blocks the card with the size sentence`, async ({
     browser,
   }, info) => {
     test.setTimeout(240_000);
     const { admin, ana, anaId } = await anaSetup();
     const nova = await freshNova(ana, anaId);
-    // Seven sections of 1,000 characters each: every section fits, the rendered profile is over 4,096 bytes.
+    // Ten sections of 1,000 characters each: every section fits, the rendered profile is over the profile limit.
     const big = Object.fromEntries(
       PROFILE_SECTIONS.map(({ key }, i) => [
         key,
         `${"Invoice follow-up notes ".repeat(41)}${i}`.slice(0, 1_000),
       ]),
     ) as ProfileSectionsValue;
-    expect(renderProfileMarkdown(big).length).toBeGreaterThan(4_096);
+    expect(PROFILE_SECTIONS).toHaveLength(10);
+    expect(new TextEncoder().encode(renderProfileMarkdown(big)).length).toBeGreaterThan(
+      MEMORY_LIMITS.profileBytes,
+    );
     // The start turn is held: the fake cell checks the strict contract body before sending, so the oversize proposal goes
     // straight to the route, as a model's arguments would through the real plugin, and the API's own refusal answers.
     const held = new Set<string>([nova.id]);
@@ -863,14 +934,14 @@ test.describe("profile card states", () => {
     let context: BrowserContext | null = null;
     try {
       const start = await startTurn(cell, nova.dmId, "Nova");
-      // The over-4 KB proposal never becomes a card: Nova reads the size sentence.
+      // The oversize proposal never becomes a card: Nova reads the size sentence.
       const refused = await cell.request<Record<string, unknown>>("POST", "/profile/propose", {
         eventId: start.eventId,
         sections: big,
       });
       expect(refused.status, JSON.stringify(refused.body)).toBe(200);
       expect(refused.body).toMatchObject({ ok: false, code: "profile_too_large" });
-      expect(String(refused.body.sentence)).toContain("4 KB");
+      expect(String(refused.body.sentence)).toContain(`${PROFILE_KB} KB`);
       await cell.reply(start, "That was too long. Let me try a shorter one.");
       await cell.turnDone(start, "replied");
       held.delete(nova.id);
@@ -885,9 +956,10 @@ test.describe("profile card states", () => {
       await expect(profileCards(page)).toHaveCount(1, WAIT);
       const body = profileCards(page).last().getByTestId("profile-card");
       await expect(body).toHaveAttribute("data-state", "pending", WAIT);
-      // A save whose text is over 4 KB (the card's text plus a long tail, sent to the real route): the API refuses it
-      // with 422 `profile_too_large { bytes }` and the card shows the size sentence with that size.
-      const tail = `\n## Goals\n${"Halve late payments this quarter. ".repeat(140)}`;
+      // A save whose text is over the limit (the card's text plus a tail as long as the limit itself, sent to the real
+      // route): the API refuses it with 422 `profile_too_large { bytes }` and the card shows the size sentence.
+      const filler = "Halve late payments this quarter. ";
+      const tail = `\n## Goals\n${filler.repeat(Math.ceil(MEMORY_LIMITS.profileBytes / filler.length))}`;
       await page.route("**/api/v1/memory/profile-proposals/*/save", async (route) => {
         const sent = JSON.parse(route.request().postData() ?? "{}") as { baseVersion: number | null };
         await route.continue({
@@ -908,7 +980,9 @@ test.describe("profile card states", () => {
       const size = body.getByTestId("profile-card-size");
       await expect(size).toHaveAttribute("role", "alert", WAIT);
       await expect(size).toContainText(
-        /^This profile is [\d.]+ KB, over the 4 KB limit\. Shorten it with Edit, then save\.$/,
+        new RegExp(
+          `^This profile is [\\d.]+ KB, over the ${PROFILE_KB} KB limit\\. Shorten it with Edit, then save\\.$`,
+        ),
       );
       await expect(
         profileCards(page).last().locator('[data-testid="profile-card"][data-state="blocked"]'),
@@ -1023,7 +1097,7 @@ test.describe("profile card states", () => {
       // The editor holds the current profile (version 2, this card's text kept above), not the older card's.
       await expect(editor).toContainText("## Who you are");
       await appendLine(editor, page, "Prefers calls before 10.");
-      // At the end of the document the last section's lines are rendered: the current profile's goals, then hers.
+      // At the end of the document the current profile's lines are rendered (its goals among them), then hers.
       await expect(editor).toContainText("Close every month by the 3rd.");
       await expect(editor).toContainText("Prefers calls before 10.");
       await dialog.getByTestId("profile-edit-save").click();
@@ -1043,7 +1117,7 @@ test.describe("profile card states", () => {
     }
   });
 
-  test("Edit shows the name, the editor and the size; over 4 KB it refuses and saves nothing; Not now closes the card", async ({
+  test(`Edit shows the name, the editor and the size; over ${PROFILE_KB} KB it refuses and saves nothing; Not now closes the card`, async ({
     browser,
   }, info) => {
     test.setTimeout(240_000);
@@ -1073,23 +1147,26 @@ test.describe("profile card states", () => {
       const editor = dialog.getByRole("textbox", { name: "Your profile, Markdown" });
       await expect(editor).toBeVisible(WAIT);
       await expect(editor).toContainText("## Who you are");
-      await expect(dialog).toContainText(/[\d.]+ KB of 4 KB/);
+      await expect(dialog).toContainText(new RegExp(`[\\d.]+ KB of ${PROFILE_KB} KB`));
       await expectNothingCutSideways(dialog);
       await reviewScreen(page, "0726-profile-edit", {
         root: '[data-testid="profile-edit-dialog"]',
         touch: '[data-testid="profile-edit-dialog"]',
       });
 
-      // ---- Past 4 KB: the editor refuses before any request, the draft stays, nothing is written
+      // ---- Past the limit: the editor refuses before any request, the draft stays, nothing is written
       let saves = 0;
       page.on("request", (r) => {
         if (r.url().includes("/profile-proposals/") && r.method() === "POST") saves++;
       });
-      await appendLine(editor, page, "Halve late payments this quarter. ".repeat(110), { paste: true });
+      const filler = "Halve late payments this quarter. ";
+      await appendLine(editor, page, filler.repeat(Math.ceil(MEMORY_LIMITS.profileBytes / filler.length)), {
+        paste: true,
+      });
       await dialog.getByTestId("profile-edit-save").click();
-      await expect(dialog.getByText("Profiles can be up to 4 KB. Shorten it and save again.")).toBeVisible(
-        WAIT,
-      );
+      await expect(
+        dialog.getByText(`Profiles can be up to ${PROFILE_KB} KB. Shorten it and save again.`),
+      ).toBeVisible(WAIT);
       await expect(dialog).toBeVisible();
       expect(saves).toBe(0);
       expect(await profileFile(ana, await personalScopeId(ana, nova.id))).toBeNull();

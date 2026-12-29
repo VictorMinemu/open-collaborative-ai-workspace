@@ -1,22 +1,19 @@
-import { type APIRequestContext, type Browser, expect, type Page, test } from "@playwright/test";
+import { type Browser, expect, type Page, test } from "@playwright/test";
 import { ADMIN } from "../tests/env";
 import { apiAs, BASE_URL, openAs, SAM } from "./actors";
 import { heldTurn } from "./agent-dock";
 import { freshNamedAgent, samApi, screenChecks, startCell } from "./agent-section";
 import { waitBotReady } from "./automations";
 import type { FakeCellOptions, FakeCellPlugin, MentionPayload } from "./fake-cell-plugin";
+import { endInterview } from "./interview-seed";
 import { captureReview } from "./layout";
-
-export async function skipInterview(api: APIRequestContext, id: string) {
-  const result = await api.post(`/api/v1/agents/${id}/onboarding`, { data: { action: "skip" } });
-  expect(result.ok(), "skip the personal agent interview").toBe(true);
-}
 
 export async function botChat(browser: Browser, options: Partial<FakeCellOptions> = {}) {
   const admin = await apiAs(ADMIN);
   const { sam, samId } = await samApi();
+  // Phase 35 (D-16): freshNamedAgent already ended Nova's interview (endInterview); the check keeps her a normal agent.
   const nova = await freshNamedAgent(sam, samId, "Nova", "rose");
-  await skipInterview(sam, nova.id);
+  expect(await endInterview(nova.id), "Nova is a normal agent outside the interview").toBe("skipped");
   const held = new Set<string>([nova.id]);
   const cell = await startCell({ holdAgents: held, afterStop: true, ...options });
   await waitBotReady(sam, nova.id);

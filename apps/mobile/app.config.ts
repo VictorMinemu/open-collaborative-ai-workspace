@@ -1,6 +1,6 @@
 // Build inputs are public. The account and the notification binding are never build settings.
 export function nativeProject(variant: string, origin = "") {
-  if (variant !== "sandbox" && variant !== "production") throw new Error("Unknown OCW build");
+  if (variant !== "sandbox" && variant !== "production") throw new Error("Unknown Tandem build");
   const synthetic = variant === "sandbox";
   // A build with no origin starts in a neutral configuration state.
   if (origin) {
@@ -17,7 +17,7 @@ export function nativeProject(variant: string, origin = "") {
   }
   const identifier = synthetic ? "dev.ocw.mobile.synthetic" : "dev.ocw.mobile";
   return {
-    name: synthetic ? "OCW Test" : "OCW",
+    name: synthetic ? "Tandem Test" : "Tandem",
     slug: "ocw-mobile",
     version: "0.1.0",
     platforms: ["ios", "android"],

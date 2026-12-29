@@ -1,15 +1,17 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { type APIRequestContext, expect, type Page, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
+import { CreatePersonalBotResponse } from "../../packages/contracts/src/agent";
 import { apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
 import { freshTeamBot } from "../support/bot-tools";
 import { messageRow } from "../support/chat";
 import { FakeCellPlugin } from "../support/fake-cell-plugin";
+import { expireInterview } from "../support/interview-seed";
 import { ADMIN, API_URL, shot } from "./env";
 
 /**
  * Personal bots (03.1-01, SC1), in the Agent section since 07.23 (D-01, R13, UI-SPEC § 9.1-9.2): a Developer creates a
- * personal agent by asking for it in Agent, its first chat (the old private DM) opens there, and the agent answers a
+ * personal agent in one click from Agent, its first chat (the old private DM) opens there, and the agent answers a
  * plain message (no @mention) as one flat reply. The chat is listed in the Agent section and no longer in the Chat
  * sidebar, where a team bot's DM stays; the old `/chat/dm/<id>?m=<msg>` link lands on the same message in the Agent
  * section. The fake cell (e2e/support/fake-cell-plugin.ts) stands in for OpenClaw; nobody else, the admin included,
@@ -27,17 +29,6 @@ function cellToken(): string {
   return line?.slice("OCW_CELL_TOKEN=".length).trim() ?? "";
 }
 
-/**
- * 07.26 (D-01, D-44): a new personal agent starts its onboarding interview by itself. This spec is not about the
- * interview, so the owner skips it right after creating the agent (`POST /agents/:id/onboarding { action: "skip" }`):
- * the start job then finds no running interview and posts nothing in the first chat.
- */
-async function skipInterview(api: APIRequestContext, agentId: string): Promise<void> {
-  const res = await api.post(`/api/v1/agents/${agentId}/onboarding`, { data: { action: "skip" } });
-  expect(res.ok(), `skip the interview: ${res.status()}`).toBe(true);
-  expect(((await res.json()) as { status: string | null }).status).toBe("skipped");
-}
-
 async function bothThemes(page: Page, name: string) {
   await shot(page, name);
   await page.emulateMedia({ colorScheme: "dark" });
@@ -47,7 +38,7 @@ async function bothThemes(page: Page, name: string) {
 
 test.describe.configure({ mode: "serial" });
 
-test("personal bot: asked for in Agent → its first chat → answers without @mention; out of the Chat sidebar; old links redirect; invisible to others", async ({
+test("personal bot: one click in Agent → its first chat → answers without @mention; out of the Chat sidebar; old links redirect; invisible to others", async ({
   browser,
 }, info) => {
   test.setTimeout(150_000);
@@ -80,33 +71,47 @@ test("personal bot: asked for in Agent → its first chat → answers without @m
   try {
     const { context, page } = await openAs(browser, SAM, project);
 
-    // ---- the Chat sidebar no longer offers the personal bot (D-01); Agent creates it when asked
+    // ---- the Chat sidebar no longer offers the personal bot (D-01); Agent creates it in one click
     if (mobile) await page.getByTestId("mobile-nav-trigger").click();
     await expect(page.getByTestId("dm-section")).toContainText("Direct messages");
     await expect(page.getByTestId("create-personal-bot")).toHaveCount(0);
     await page.getByTestId("nav-agent").filter({ visible: true }).first().click();
     await expect(page).toHaveURL(`${BASE_URL}/agent`);
     await expect(page.getByTestId("agent-empty")).toHaveAttribute("data-case", "create");
-    const box = page.getByTestId("composer");
-    await expect(box).toBeVisible();
+    const create = page.getByTestId("onboarding-start");
+    await expect(create).toBeVisible();
     await shot(page, `personal-bot-sidebar-empty-${tag}`);
-    await box.fill("Create my agent");
-    await box.press("Enter");
-    await expect(page.getByTestId("agent-empty")).toContainText("Shall I create it?");
-    await box.fill("Yes");
-    await box.press("Enter");
+    const created = page.waitForResponse(
+      (r) => new URL(r.url()).pathname === "/api/v1/agents/personal" && r.request().method() === "POST",
+    );
+    await create.click();
 
-    // ---- asked and confirmed → its first chat (the private DM) opens in the Agent section
-    await expect(page).toHaveURL(/\/agent\/[0-9a-f-]{36}\/c\/[0-9a-f-]{36}$/, { timeout: 15_000 });
-    const [, botId = "", dmId = ""] =
-      new URL(page.url()).pathname.match(/^\/agent\/([0-9a-f-]{36})\/c\/([0-9a-f-]{36})$/) ?? [];
-    await skipInterview(samApi, botId);
+    // ---- one click → its onboarding stage (phase 35, D-05). This spec is not about the interview and the owner cannot
+    // skip it (D-16), so it ends the way the platform ends it (35-16's `expireInterview`, the idle sweep) while the stage
+    // is open: the stage gives way to its first chat (the private DM) in the Agent section with the ended toast, and the
+    // start job posts nothing more there.
+    const result = await created;
+    expect(result.ok(), `create the personal bot: ${result.status()}`).toBe(true);
+    const { agent, dmId } = CreatePersonalBotResponse.parse(await result.json());
+    await expect(page).toHaveURL(/\/agent\/[0-9a-f-]{36}\/welcome$/, { timeout: 15_000 });
+    const [, botId = ""] = new URL(page.url()).pathname.match(/^\/agent\/([0-9a-f-]{36})\/welcome$/) ?? [];
+    expect(botId, "the stage of the created bot").toBe(agent.id);
+    await expect(page.getByTestId("onboarding-stage")).toBeVisible();
+    // The toast is short-lived, so it is awaited alongside the sweep rather than after it.
+    await Promise.all([
+      expect(
+        page.getByText("The interview has ended. Type /profile any time to start it again."),
+      ).toBeVisible({ timeout: 30_000 }),
+      expireInterview(samApi, botId),
+    ]);
+    await expect(page).toHaveURL(`${BASE_URL}/agent/${botId}/c/${dmId}`, { timeout: 15_000 });
     await expect(page.getByTestId("agent-chat-header")).toBeVisible();
     await expect(page.getByTestId("agent-chat-title")).toHaveText("First chat");
     const intro = page.getByTestId("dm-intro");
     await expect(intro).toHaveText("Only you can read this chat.");
 
     // ---- a plain message (no @) gets one flat reply from the bot
+    const box = page.getByTestId("composer");
     await box.click();
     await box.fill("hello there");
     await box.press("Enter");

@@ -218,6 +218,22 @@ const PROJECT_REMOVAL = "20270101094000_project_removal";
 const SANDBOX_LIMITS_WIDER = "20270101095000_sandbox_limits";
 /** ADR-0140: a grandfathered admission (a column and its check) and the audit index of its two marks. */
 const GRANDFATHERED_ADMISSIONS = "20270101095500_grandfathered_admissions";
+/** ADR-0145: personal WhatsApp tables and the Bots-off deny backfill for `messaging.personal`. */
+const PERSONAL_WHATSAPP = "20270102090000_personal_whatsapp";
+const PERSONAL_WHATSAPP_BACKFILL = "20270102091000_personal_whatsapp_bots_off_backfill";
+/** 34-01 security follow-up: a group sender's phone id → lid mapping per link (opaque handles) and its sender index. */
+const PERSONAL_WHATSAPP_ALIASES = "20270102092000_personal_whatsapp_sender_aliases";
+/** 34-13 (D-04): a follow-up proposal keeps its source and the language of its card lines. */
+const PERSONAL_WHATSAPP_FOLLOW_UPS = "20270102093000_personal_whatsapp_follow_up_drafts";
+/** Phase 34 review CR-03: the sync sweep stamps each pick and backs off on failures (two columns and a check). */
+const PERSONAL_WHATSAPP_SYNC_ATTEMPTS = "20270102094000_personal_whatsapp_sync_attempts";
+/** Phase 35 (D-11): the guided tour's per-person state, two nullable columns and their checks on `person_preferences`. */
+const PERSON_TOUR = "20270103090000_person_tour";
+/** Phase 34 (34-02): the same completion for `messaging.personal`, which joined the Bots module (13 → 14). */
+const PERSONAL_WHATSAPP_BACKFILL_DIR = join(
+  dirname(fileURLToPath(import.meta.url)),
+  `../../../packages/db/drizzle/${PERSONAL_WHATSAPP_BACKFILL}/migration.sql`,
+);
 /** ADR-0150: the message that approved a request (three columns, a check and the replay index). */
 const CHAT_CONSENT = "20270110090000_chat_consent";
 /** ADR-0151: messages between people through their agents, and trust per person. */
@@ -240,6 +256,10 @@ const SIDEBAR_STATE = "20270119090000_sidebar_state";
 const APPEARANCE = "20270120090000_appearance";
 /** ADR-0161: settings the owner's agent proposes to change. */
 const SETTINGS_PROPOSALS = "20270121090000_settings_proposals";
+/** Phase 34 security review, finding 1: where a personal chat's name came from (one nullable column and its check). */
+const PERSONAL_WHATSAPP_NAME_SOURCE = "20270122090000_personal_whatsapp_name_source";
+/** Follow-up of that finding: the name a group had before its subject changed (one nullable column and its check). */
+const PERSONAL_WHATSAPP_PREVIOUS_NAME = "20270122091000_personal_whatsapp_previous_name";
 const POST_MIGRATE = join(
   dirname(fileURLToPath(import.meta.url)),
   "../../../packages/db/sql/post-migrate.sql",
@@ -377,6 +397,12 @@ const HEAD_ONLY = [
   PROJECT_REMOVAL,
   SANDBOX_LIMITS_WIDER,
   GRANDFATHERED_ADMISSIONS,
+  PERSONAL_WHATSAPP,
+  PERSONAL_WHATSAPP_BACKFILL,
+  PERSONAL_WHATSAPP_ALIASES,
+  PERSONAL_WHATSAPP_FOLLOW_UPS,
+  PERSONAL_WHATSAPP_SYNC_ATTEMPTS,
+  PERSON_TOUR,
   CHAT_CONSENT,
   PERSON_REQUESTS,
   BROWSER_SIGNIN_CARDS,
@@ -388,6 +414,8 @@ const HEAD_ONLY = [
   SIDEBAR_STATE,
   APPEARANCE,
   SETTINGS_PROPOSALS,
+  PERSONAL_WHATSAPP_NAME_SOURCE,
+  PERSONAL_WHATSAPP_PREVIOUS_NAME,
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -2647,6 +2675,12 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         PROJECT_REMOVAL,
         SANDBOX_LIMITS_WIDER,
         GRANDFATHERED_ADMISSIONS,
+        PERSONAL_WHATSAPP,
+        PERSONAL_WHATSAPP_BACKFILL,
+        PERSONAL_WHATSAPP_ALIASES,
+        PERSONAL_WHATSAPP_FOLLOW_UPS,
+        PERSONAL_WHATSAPP_SYNC_ATTEMPTS,
+        PERSON_TOUR,
         CHAT_CONSENT,
         PERSON_REQUESTS,
         BROWSER_SIGNIN_CARDS,
@@ -2658,6 +2692,8 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         SIDEBAR_STATE,
         APPEARANCE,
         SETTINGS_PROPOSALS,
+        PERSONAL_WHATSAPP_NAME_SOURCE,
+        PERSONAL_WHATSAPP_PREVIOUS_NAME,
       ]);
       const client = new pg.Client({ connectionString: urls.migrator });
       await client.connect();
@@ -2747,7 +2783,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
       }
     });
 
-    it("keeps every seeded row and audits only the six new Bots denials", async () => {
+    it("keeps every seeded row and audits only the eight new Bots denials", async () => {
       const c = new pg.Client({ connectionString: urls.migrator });
       await c.connect();
       try {
@@ -2770,12 +2806,15 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
            order by r.subject_kind, r.permission`,
           [originalAuditIds, ORG_A],
         );
+        // 07.38's three delegation denials and phase 34's `messaging.personal` (34-02), for each disabled set.
         expect(added.rows).toEqual(
           ["everyone", "user"].flatMap((subject_kind) =>
-            ["bot.delegate_configure", "bot.delegate_create", "bot.delegate_propose"].map((permission) => ({
-              subject_kind,
-              permission,
-            })),
+            [
+              "bot.delegate_configure",
+              "bot.delegate_create",
+              "bot.delegate_propose",
+              "messaging.personal",
+            ].map((permission) => ({ subject_kind, permission })),
           ),
         );
         const expected = new Map(before);
@@ -2916,8 +2955,9 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
           // 5 + 1 duplicate per subject at N-1, plus the 2 added by 07.4-14, the 2 added by 07.6-01 and the
           // `agent.message` row added by 07.7-02 for each subject (22); plus the Work Zone-off rows of the team (4 + 1
           // duplicate) and of Ada (4) seeded at N-1, and the `work_project.create` row 07.22-01b adds to each (11).
-          // 07.38 completes the two previously disabled Bots sets with three direct delegation denials each.
-          rows: 39,
+          // 07.38 completes the two previously disabled Bots sets with three direct delegation denials each, and
+          // phase 34 (34-02) with one `messaging.personal` denial each.
+          rows: 41,
         });
         expect(await view(ORG_B, BEA_ADMIN)).toEqual({
           everyone: "custom",
@@ -2942,7 +2982,25 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
           await c.query(readFileSync(BACKFILL_DIR, "utf8"));
           await c.query(readFileSync(AUTOMATION_BACKFILL_DIR, "utf8"));
           await c.query(readFileSync(AGENT_MESSAGE_BACKFILL_DIR, "utf8"));
+          await c.query(readFileSync(PERSONAL_WHATSAPP_BACKFILL_DIR, "utf8"));
           expect(await n()).toBe(before);
+          // Phase 34 (34-02): `messaging.personal` is denied for org A's everyone and for Max in person, by an
+          // authorless deny row without scope, tool or folder; Bea's custom set gets none.
+          const personal = await c.query(
+            "select organization_id, scope_unit_id, subject_kind, subject_id, effect, tool, path_prefix, created_by from app.permission_rules where permission = 'messaging.personal' order by subject_kind",
+          );
+          expect(personal.rows).toEqual(
+            ["everyone", "user"].map((subject_kind) => ({
+              organization_id: ORG_A,
+              scope_unit_id: null,
+              subject_kind,
+              subject_id: subject_kind === "everyone" ? null : MAX_MEMBER,
+              effect: "deny",
+              tool: null,
+              path_prefix: null,
+              created_by: null,
+            })),
+          );
           // 07.7-02 (ADR-0027): `agent.message` is denied for org A's everyone and for Max in person, by an authorless
           // deny row without tool or folder; Bea's custom set gets none. The backfill never writes an allow row. (The
           // resolver view above reads `off` for the full Bots catalog, including 07.38's three narrow rights.)

@@ -7,6 +7,7 @@ import {
   type ConnectorAccountAudience,
   type ConnectorAccountAudienceRefusalCode,
   type ConnectRefusal,
+  composioToolkitFor,
   connectorLabelKey,
   directoryByAlias,
   hasChatSecret,
@@ -669,6 +670,9 @@ export function findStation(p: {
     if (matches.length === 1 && matches[0])
       return { pick: { source: "catalog", serverId: matches[0].serverId } };
   }
+
+  // ADR-0167: a service with a reviewed way in through advanced connections, before anything from the public list.
+  if (!entry && composioToolkitFor("", p.words)) return { stop: "advanced_not_yet" };
 
   const wordKey = keyOfWords(p.words);
   // A host longer than DNS allows can't be shown whole: it is never offered (cutting it could hide its real domain).

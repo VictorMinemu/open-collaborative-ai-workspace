@@ -1,7 +1,8 @@
+import { PRODUCT_NAME } from "@ocw/contracts";
 import { ChevronDown } from "lucide-react";
 import { useTheme } from "next-themes";
 import { type MouseEvent, useEffect, useLayoutEffect, useState } from "react";
-import { LogoMark, PRODUCT_SHORT } from "@/components/brand/logo";
+import { LogoMark } from "@/components/brand/logo";
 import type { DesktopStatus, OcwDesktopApi } from "@/lib/desktop";
 import { cn } from "@/lib/utils";
 import { type AppUpdateApi, UpdateIndicator } from "./update-indicator";
@@ -88,7 +89,7 @@ export function DesktopTitleBar() {
         style={{ paddingLeft: "calc(env(titlebar-area-x, 0px) + 8px)" }}
       >
         <span className="-translate-x-1/2 pointer-events-none absolute left-1/2 font-medium text-[12.5px] text-muted-foreground max-[560px]:hidden">
-          {PRODUCT_SHORT}
+          {PRODUCT_NAME}
         </span>
         <UpdateIndicator api={api} />
       </header>
@@ -113,13 +114,13 @@ export function DesktopTitleBar() {
     >
       <button
         type="button"
-        aria-label="OCW menu"
+        aria-label="Tandem menu"
         aria-haspopup="menu"
         onClick={openMenu}
         className="app-no-drag inline-flex h-6 shrink-0 items-center gap-1.5 rounded-md px-1.5 outline-none transition-colors hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-ring/50"
       >
         <LogoMark className="size-4 rounded-[5px] shadow-none ring-0" />
-        <span className="font-semibold text-[12.5px] text-foreground tracking-tight">{PRODUCT_SHORT}</span>
+        <span className="font-semibold text-[12.5px] text-foreground tracking-tight">{PRODUCT_NAME}</span>
         <ChevronDown aria-hidden className="size-3 text-muted-foreground" />
       </button>
       <div className="flex-1" />

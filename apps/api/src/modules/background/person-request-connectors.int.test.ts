@@ -141,7 +141,9 @@ it("keeps an answer built from the owner's own account until they send it", asyn
 }, 60_000);
 
 it("never learns which account of its owner it used", async () => {
-  await su("update app.connector_accounts set account_label='ana@firma.test' where owner_user_id=$1", [f.anaId]);
+  await su("update app.connector_accounts set account_label='ana@firma.test' where owner_user_id=$1", [
+    f.anaId,
+  ]);
   const own = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "mira mis notas" });
   expect(await ok(call(own, notes, "whoami"))).toMatchObject({ account: { address: "ana@firma.test" } });
   await ok(f.cell(`/turns/${own.eventId}/done`, { agentId: f.novaId, outcome: "replied" }));

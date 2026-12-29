@@ -424,7 +424,7 @@ describe("07.17.1-09 Task 2: who may update, which devices qualify, and the orga
     });
   });
 
-  it("the organization's `off` level never blocks the OCW runtime click, and still blocks Claude Code (07.11)", async () => {
+  it("the organization's `off` level never blocks the Tandem runtime click, and still blocks Claude Code (07.11)", async () => {
     await setLevel("off");
     try {
       await report(d, dId, selfStatus({ build: A }));

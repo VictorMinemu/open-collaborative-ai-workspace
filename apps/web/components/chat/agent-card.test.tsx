@@ -1141,7 +1141,47 @@ function browserCard(over: Partial<AgentCard> = {}, link: Partial<AgentCardAppro
 const renderBrowser = (card: AgentCard, me = ME) =>
   render(card, `${card.title}. Waiting.`, { me, authorName: "Scout" });
 
+/** ADR-0167: a publication on a network that forbids automating its website, with its whole text in two parts. */
+const publicationCard = (link: Partial<AgentCardApprovalLink> = {}, over: Partial<AgentCard> = {}) =>
+  browserCard(
+    {
+      title: "Publish on www.linkedin.com",
+      fields: [
+        { label: "Action", value: "Publish" },
+        { label: "Page", value: "www.linkedin.com" },
+        { label: "Session", value: "Signed in as you" },
+        { label: "Text 1 of 2", value: Array.from({ length: 12 }, (_, i) => `Line ${i + 1}`).join("\n") },
+        { label: "Text 2 of 2", value: "The end" },
+        { label: "Files", value: "shop.jpg" },
+        { label: "For", value: "a new post" },
+      ],
+      ...over,
+    },
+    {
+      browser: { action: "publish", host: "www.linkedin.com", secure: true, signedIn: true },
+      warnings: ["LinkedIn does not allow automated use of its website and may restrict the account."],
+      ...link,
+    },
+  );
+
 describe("AgentCardView: a signed-in browser action (07.8-20, UI-SPEC Surface 6, R8)", () => {
+  it("a publication shows the site, all of its text, the files, where it goes and the site's own rule", () => {
+    const html = renderBrowser(publicationCard());
+    expect(html).toMatch(/role="heading" aria-level="4"[^>]*>What (?:Scout )?will (?:be )?publish(?:ed)?</);
+    expect(html).toContain("Line 12");
+    expect(html).toContain("The end");
+    expect(html).not.toContain("Show more");
+    expect(html).toContain("shop.jpg");
+    expect(html).toContain("a new post");
+    expect(html).toContain("LinkedIn does not allow automated use");
+    // The text is never among the facts about the page.
+    expect(html).not.toContain('data-testid="agent-card-action-field-text-1-of-2"');
+    // Its receipt never says that it was posted: only the page can.
+    const done = renderBrowser(publicationCard({ status: "applied", usedAt: new Date().toISOString() }));
+    expect(done).toContain("could publish only this, for 10 minutes.");
+    expect(done).not.toContain("Ran once");
+  });
+
   it("exact view: Action, Element, Page as the host chip, Session, What Scout will type, the explanation and the timer", () => {
     const html = renderBrowser(browserCard());
     expect(html).toContain(">Type into “Email” on shop.fake.test<");
@@ -2020,6 +2060,7 @@ describe("AgentCardView: the 07.26 platform kinds (D-34, CD-5, UI-SPEC § 2.1, �
         "profile",
         "skill_draft",
         "skill_suggestion",
+        "whatsapp",
       ]);
     });
 
@@ -2545,5 +2586,119 @@ describe("AgentCardView: the skill suggestion card (07.45 D-25)", () => {
       status: "info",
       label: "Suggested",
     });
+  });
+});
+
+describe("AgentCardView: the personal WhatsApp card (34-18, D-05, UI-SPEC § 1)", () => {
+  const OWNER = "01a11635-d6e7-7c87-9f17-b6b1dc048d01";
+  const ALTER = { id: "01a11635-d6e7-7c87-9f17-b6b1dc048d02", name: "Alter" };
+  const header = JSON.stringify({ ownerId: OWNER, state: "offer", lang: "es" });
+  const waCard = (over: Partial<AgentCard> = {}): AgentCard => ({
+    kind: "whatsapp",
+    title: "Conectar WhatsApp",
+    fields: [{ label: "whatsapp", value: header }],
+    status: "pending",
+    statusLabel: "Te toca a ti",
+    actions: [],
+    version: 1,
+    decision: null,
+    updatedAt: "2026-12-28T09:00:00.000Z",
+    following: false,
+    viewerCan: [],
+    platformOwned: true,
+    whatsapp: { state: "offer" },
+    ...over,
+  });
+
+  it("uses MessageCircle and WhatsApp and renders the link card in the card's language", () => {
+    const html = render(waCard(), "Conectar WhatsApp", { me: OWNER, author: ALTER });
+    expect(html).toContain('data-kind="whatsapp"');
+    expect(textOf(html, "agent-card-kind")).toBe("WhatsApp");
+    expect(html).toContain("lucide-message-circle");
+    expect(html).toContain('data-testid="whatsapp-link-card"');
+    expect(html).toContain('data-state="offer"');
+    expect(html).toContain('aria-label="Status: Te toca a ti"');
+    expect(html).toContain("Conecta tu WhatsApp");
+    expect(buttons(html)).toEqual(["Ahora no", "Conectar mi WhatsApp"]);
+    // The stored header (owner id, state) is never shown as a field.
+    expect(html).not.toContain("agent-card-fields");
+    expect(html).not.toContain(OWNER);
+  });
+
+  it("an English card speaks English; a card without the view shows only its summary", () => {
+    const en = render(waCard({ title: "Connect WhatsApp" }), "Connect WhatsApp", { me: OWNER });
+    expect(en).toContain("Connect your WhatsApp");
+    const bare = render(waCard({ whatsapp: undefined }), "Conectar WhatsApp", { me: "someone-else" });
+    expect(bare).not.toContain('data-testid="whatsapp-link-card"');
+    expect(bare).not.toContain("agent-card-fields");
+    expect(bare).not.toContain(OWNER);
+    expect(buttons(bare)).toEqual([]);
+  });
+
+  it("a bot's whatsapp-kind card never renders the platform body", () => {
+    const html = render(waCard({ platformOwned: false }), "x", { me: OWNER });
+    expect(html).not.toContain('data-testid="whatsapp-link-card"');
+  });
+});
+
+describe("AgentCardView: the whatsapp.send card (34-18, D-03, UI-SPEC § 6)", () => {
+  const OWNER = "01a11635-d6e7-7c87-9f17-b6b1dc048e01";
+  const sendLink = (over: Partial<AgentCardApprovalLink> = {}): AgentCardApprovalLink => ({
+    id: "01a11635-d6e7-7c87-9f17-b6b1dc048e02",
+    actionHash: "c".repeat(64),
+    status: "pending",
+    requestedForUserId: OWNER,
+    warnings: [],
+    kind: "whatsapp.send",
+    ...over,
+  });
+  const sendCard = (over: Partial<AgentCard> = {}): AgentCard => ({
+    kind: "whatsapp",
+    title: "Borrador de WhatsApp para revisar",
+    fields: [],
+    status: "pending",
+    actions: [{ kind: "approve", label: "Enviar mensaje" }],
+    version: 1,
+    decision: null,
+    updatedAt: "2026-12-28T09:00:00.000Z",
+    following: false,
+    viewerCan: ["decide"],
+    platformOwned: true,
+    approval: sendLink(),
+    whatsappSend: {
+      draftId: "01a11635-d6e7-7c87-9f17-b6b1dc048e03",
+      chatName: "Equipo producto",
+      group: true,
+      body: "Vale, lo miro mañana.",
+      digest: "a".repeat(64),
+      tainted: true,
+      edited: false,
+      state: "pending",
+      reason: null,
+      recipientWarnings: [],
+    },
+    ...over,
+  });
+
+  it("renders the send view under the WhatsApp kind row with its own pill and no approve dialog", () => {
+    const html = render(sendCard(), "Borrador de WhatsApp para revisar", { me: OWNER });
+    expect(textOf(html, "agent-card-kind")).toBe("WhatsApp");
+    expect(html).toContain('data-testid="whatsapp-send-card"');
+    expect(html).toContain('aria-label="Status: Pendiente"');
+    expect(html).toContain("Redactado después de leer mensajes de WhatsApp");
+    expect(buttons(html)).toEqual(["Descartar borrador", "Editar mensaje", "Enviar mensaje"]);
+    expect(html).not.toContain("agent-card-approve");
+  });
+
+  it("a reader without the view gets the summary only, never the text", () => {
+    const html = render(
+      sendCard({ whatsappSend: undefined, viewerCan: [] }),
+      "Borrador de WhatsApp para revisar",
+      {
+        me: "someone-else",
+      },
+    );
+    expect(html).not.toContain('data-testid="whatsapp-send-card"');
+    expect(html).not.toContain("Vale, lo miro");
   });
 });

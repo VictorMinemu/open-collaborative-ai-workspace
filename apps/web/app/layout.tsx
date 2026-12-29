@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@ocw/contracts";
 import type { Metadata, Viewport } from "next";
 import { headers } from "next/headers";
 import { connection } from "next/server";
@@ -8,8 +9,8 @@ import { Providers } from "./providers";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: { default: "OCW", template: "%s · OCW" },
-  description: "Open Collaborative AI Workspace: where people and AI agents work together.",
+  title: { default: PRODUCT_NAME, template: `%s · ${PRODUCT_NAME}` },
+  description: `${PRODUCT_NAME}: where people and AI agents work together.`,
 };
 
 export const viewport: Viewport = {

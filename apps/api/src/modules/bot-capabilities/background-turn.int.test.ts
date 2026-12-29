@@ -3,8 +3,8 @@ import { expect, it } from "vitest";
 import { finishFixtureTurns } from "../../testing";
 import { useBackground } from "../../testing-background";
 import { missionClient } from "../../testing-missions";
+import { endInterviewForTest } from "../../testing-onboarding";
 import { withPrivateCell } from "../../testing-private";
-import { ok, type Res } from "../../testing-sandbox";
 import { deliverTaskTurn, taskEvents } from "../../testing-tasks";
 
 const f = useBackground();
@@ -17,9 +17,7 @@ it("limits proposal, progress and helper coordination to each eligible ordinary 
     handle: null,
   });
   expect(interview.turn.tools).not.toContain(T.missionPropose);
-  await ok(
-    s.sam.request("POST", `/api/v1/agents/${personal}/onboarding`, { action: "skip" }) as Promise<Res>,
-  );
+  await endInterviewForTest(s.su, personal);
   await finishFixtureTurns(s.stack, s.su, dm);
   const person = await deliverTaskTurn(s, {
     who: s.sam,

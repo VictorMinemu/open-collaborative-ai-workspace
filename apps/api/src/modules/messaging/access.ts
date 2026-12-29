@@ -3,7 +3,7 @@ import { messagingAcl, orgMembers, type Tx } from "@ocw/db";
 import { and, eq, isNull } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { authOf, type Core, tenant } from "../../core";
-import { conflict, forbidden } from "../../lib/errors";
+import { conflict, forbidden, notFound } from "../../lib/errors";
 import { orgResource, type PermissionService } from "../organization";
 import { type Link, lockLink } from "./leases";
 
@@ -27,6 +27,17 @@ export async function access(
   };
 }
 
+/**
+ * ADR-0070's routes are the organization's inbox. A member's personal link (phase 34) is never one of its accounts:
+ * every org route reaches a link through here or `orgLinkOnly`, so a personal link id answers 404, for admins too.
+ */
+export function orgLinkOnly<T extends Pick<Link, "mode">>(l: T): T {
+  if (l.mode === "personal") throw notFound();
+  return l;
+}
+export async function lockOrgLink(tx: Tx, id: string) {
+  return orgLinkOnly(await lockLink(tx, id));
+}
 export interface Deps {
   core: Core;
   perms: PermissionService;
@@ -45,7 +56,7 @@ export function accountTx<T>(
   const { userId } = authOf(req);
   return d.core.db.withTenant(tenant(req), async (tx) => {
     await d.perms.assertCan(req, tx, "messaging.manage");
-    const l = await lockLink(tx, id);
+    const l = await lockOrgLink(tx, id);
     if (operator && !(await mayManageLink(tx, d.perms, l.id, userId))) throw forbidden();
     if (revision !== undefined && revision !== l.revision)
       throw conflict("Another operator changed this account.", "changed");

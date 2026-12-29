@@ -451,6 +451,8 @@ export const CARD_VIEW_FIELDS = {
   connect: "connect",
   // Phase 07.45 (D-25): the skill suggestion card, each item's live state composed for its reader.
   skill_suggestion: "skillSuggestion",
+  // Phase 34 (D-03, D-05): the whatsapp card, viewed only by its owner.
+  whatsapp: "whatsapp",
   // ADR-0151: a colleague's request, viewed only by the person it was sent to.
   person_request: "personRequest",
   // ADR-0151: the receipt of a trust level set by chat, viewed only by the person who set it.

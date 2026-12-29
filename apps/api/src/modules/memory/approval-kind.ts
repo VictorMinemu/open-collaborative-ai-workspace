@@ -189,7 +189,7 @@ async function names(
     : p.growthSuggestionId
       ? "Memory review"
       : "workspaceReview" in p && p.workspaceReview
-        ? "OCW MCP"
+        ? "Tandem MCP"
         : SYSTEM_REQUESTER;
   return { bot: asker, person: person?.name ?? "Former member" };
 }

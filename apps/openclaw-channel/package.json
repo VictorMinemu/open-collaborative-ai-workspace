@@ -2,7 +2,7 @@
   "name": "@ocw/openclaw-channel",
   "version": "0.1.0",
   "private": true,
-  "description": "OpenClaw native channel plugin: OCW bots as OpenClaw agents over the Agent Channel API",
+  "description": "OpenClaw native channel plugin: Tandem bots as OpenClaw agents over the Agent Channel API",
   "license": "Apache-2.0",
   "type": "module",
   "main": "./dist/index.js",
@@ -39,9 +39,9 @@
     ],
     "channel": {
       "id": "ocw",
-      "label": "Open Collaborative AI Workspace",
-      "selectionLabel": "OCW Agent Channel",
-      "blurb": "Bots of an Open Collaborative AI Workspace organization, via the Agent Channel API.",
+      "label": "Tandem",
+      "selectionLabel": "Tandem Agent Channel",
+      "blurb": "Bots of a Tandem organization, via the Agent Channel API.",
       "markdownCapable": true,
       "configuredState": {
         "env": {

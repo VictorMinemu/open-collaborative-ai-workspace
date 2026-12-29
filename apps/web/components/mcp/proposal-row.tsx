@@ -65,8 +65,8 @@ export function decisionLine(
 
 const SOURCE = {
   directory: {
-    label: "Checked by OCW",
-    tooltip: "In OCW's reviewed list of official servers.",
+    label: "Checked by Tandem",
+    tooltip: "In Tandem's reviewed list of official servers.",
     variant: "success",
     icon: BadgeCheck,
   },

@@ -3682,6 +3682,96 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 ‖
 | 11. Work Zone UI | MVP 2 | 0/20 | Planning | - |
 | 12. Artifacts, Chat → Work Zone and MVP 2 Acceptance | MVP 2 | 0/35 | Planning | - |
 
+### Phase 33: Proactive onboarding
+
+**Goal:** A member without a personal agent sets one up from an animated, responsive onboarding screen in one step, and the agent's first conversation follows the researched flow: the tools the person uses, connecting them, a consented read, hypotheses the person corrects, day-to-day questions, the person's voice per channel and audience, boundaries and the proactivity contract, the confirmed profile, then follow-ups and automations proposed from what it saw ([research](research/AGENT-ONBOARDING-IDEAL.md)).
+**Requirements**: PON-01, PON-02, PON-03, PON-04, PON-05, PON-06, PON-07
+**Depends on:** Phase 07.26 (interview), 07.40–07.44 (connectors)
+**Plans:** 12 plans
+
+Plans:
+
+- [ ] 33-01-PLAN.md — Tracer: ten-section, 6 KiB profile contract and plugin mirror, proven from the propose route to PROFILE.md (wave 1)
+- [ ] 33-02-PLAN.md — Interview limits 14 / 60 and the onboarding skill v2 flow (wave 1)
+- [ ] 33-03-PLAN.md — Fog tokens, CSS and FogBackground with the contrast and motion-property proofs (wave 1)
+- [ ] 33-04-PLAN.md — OnboardingPanel: hero variants, compact form and the "Ahora no" memory (wave 1)
+- [ ] 33-05-PLAN.md — ADR-0146 and the AGENTS.md row (wave 1)
+- [ ] 33-06-PLAN.md — person_context 12 KiB so a full profile rides whole (wave 2)
+- [ ] 33-07-PLAN.md — Hero wired into AgentHome and Today, one-tap setup (wave 2)
+- [ ] 33-08-PLAN.md — Subtle fog in the interview's chat tray (wave 2)
+- [ ] 33-12-PLAN.md — Plugin profile tool, API client and the memory module's 6 KiB refusals (wave 2)
+- [ ] 33-09-PLAN.md — Profile card ten sections and the 6 KB editor (wave 3)
+- [ ] 33-10-PLAN.md — Browser specs: hero, tray fog and updated existing specs (wave 4)
+- [ ] 33-11-PLAN.md — Stack run with screenshots, cached verify and the STATUS entry (wave 5)
+
+### Phase 34: Personal WhatsApp for Alter
+
+**Goal:** A member can link their own WhatsApp (WhatsApp Web, linked device) so their personal agent reads only the chats they allow, drafts replies, sends nothing without approval, and can open a follow-up chat when a message matches a rule they agreed (ADR needed; ADR-0070 stays the organization inbox).
+**Requirements**: PWA-01, PWA-02, PWA-03, PWA-04, PWA-05, PWA-06, PWA-07, PWA-08, PWA-09, PWA-10, PWA-11
+**Depends on:** Phase 33, 07.34 (WhatsApp worker)
+**Plans:** 21 plans
+
+Plans:
+
+- [ ] 34-01-PLAN.md — Tracer: personal frames, migration, owner-only ingest (wave 1)
+- [ ] 34-02-PLAN.md — createBotNetwork, messaging.personal grain, whatsapp.send kind, running cap (wave 1)
+- [ ] 34-03-PLAN.md — Tool contracts, platform card kind, plugin relay and mirror (wave 1)
+- [ ] 34-04-PLAN.md — Copy, contrast, band fog, shared PairQr (wave 1)
+- [ ] 34-05-PLAN.md — ADR-0145, AGENTS row, MESSAGING.md section, docs guard (wave 1)
+- [ ] 34-06-PLAN.md — Worker personal mode, pairing code, on-demand history, personal send (wave 2)
+- [ ] 34-07-PLAN.md — Switch, member link, QR and code pairing without keeping the number, disconnect (wave 2)
+- [ ] 34-08-PLAN.md — Organization routes exclude personal links, bounded receipts (wave 2)
+- [ ] 34-09-PLAN.md — Personal read model and follow-up cursors (wave 2)
+- [ ] 34-10-PLAN.md — On-demand sync windows under the running cap (wave 3)
+- [ ] 34-11-PLAN.md — Retention purge, follow-up sync scheduling, deactivation purge (wave 3)
+- [ ] 34-12-PLAN.md — Tool offer, read and draft routes, platform card (wave 3)
+- [ ] 34-13-PLAN.md — Follow-ups through automation.create, pre-check, one chat per message (wave 3)
+- [ ] 34-14-PLAN.md — Web hooks, link flow, pairing code, chat picker (wave 3)
+- [ ] 34-15-PLAN.md — Scope, chats and settings routes (wave 4)
+- [ ] 34-16-PLAN.md — whatsapp.send approval and the send job (wave 4)
+- [ ] 34-17-PLAN.md — WhatsApp page, follow-ups list, entries (wave 4)
+- [ ] 34-18-PLAN.md — Link card, send card, labels, admin switch (wave 4)
+- [ ] 34-19-PLAN.md — Onboarding WhatsApp step when the switch is on (wave 4)
+- [ ] 34-20-PLAN.md — Browser spec, its support helpers and the personal-route isolation matrix (wave 5)
+- [ ] 34-21-PLAN.md — Local proof, flood check, cached verify, STATUS entry (wave 6)
+
+### Phase 35: Onboarding stage and guided tour
+
+**Goal:** The agent's first interview runs in a dedicated, full-screen onboarding stage (fog in our colors, one step at a time, connect, WhatsApp and profile steps inline, responsive and mobile first) backed by the same agent chat and skill, the person lands in the normal chat only when the profile is saved or a system end closes the interview (the owner cannot skip it), and then a guided tour walks them through every main area they can use, re-runnable from the user menu.
+**Requirements**: POS-01, POS-02, POS-03, POS-04, POS-05, POS-06, POS-07, POS-08, POS-09, POS-10, POS-11, POS-12, POS-13
+**Depends on:** Phase 33 (interview, hero, fog), Phase 34 (WhatsApp step)
+**Plans:** 27 plans
+
+Plans:
+
+- [ ] 35-01-PLAN.md — Server tour state: person_preferences columns, PUT /me/tour, MeResponse.tour, isolation tests (wave 1)
+- [ ] 35-02-PLAN.md — DirectChatBody split into useDirectChatLive and useDirectChatSend, chat unchanged (wave 1)
+- [ ] 35-03-PLAN.md — Shell rules (visibleNavItems, immersive route) and the tour core: steps, copy, reducer, store (wave 1)
+- [ ] 35-04-PLAN.md — Stage model, copy, CSS block, contrast proofs and the tour hand-over (wave 1)
+- [ ] 35-05-PLAN.md — Tour layer tracer, phone drawer spike, user menu entry, immersive shell (wave 2)
+- [ ] 35-06-PLAN.md — Stage tracer on /agent/<botId>/welcome, guards and states, hero opens the stage (wave 2)
+- [ ] 35-07-PLAN.md — Stage step, progress line, top bar and conversation drawer (wave 3)
+- [ ] 35-08-PLAN.md — Spotlight, scroll into view, missing anchors, focus return, motion (wave 3)
+- [ ] 35-09-PLAN.md — Strip resume link, chat-finish toast, hand-over start in the chat (wave 4)
+- [ ] 35-10-PLAN.md — Completion moment on the stage (wave 4)
+- [ ] 35-11-PLAN.md — Existing specs follow the stage, shared tour helper (wave 4)
+- [ ] 35-12-PLAN.md — ADR-0144 (supersedes the skip parts of ADR-0146), the Agent section row in AGENTS.md, decisions guard (wave 7)
+- [ ] 35-13-PLAN.md — Stage browser spec: frame, states, motion, language, completion, no skip, voice on and off (wave 7)
+- [ ] 35-14-PLAN.md — Tour browser spec: axe per step, keyboard, filtering, earlier finishers (wave 5)
+- [ ] 35-15-PLAN.md — Local proof on an isolated stack, cached verify, STATUS entry (wave 8)
+- [ ] 35-16-PLAN.md — Shared e2e interview seed (endInterview, expireInterview); creation helpers end the interview by default (wave 4)
+- [ ] 35-17-PLAN.md — API test helper endInterviewForTest; integration fixtures off the owner skip (wave 4)
+- [ ] 35-18-PLAN.md — Stage without skip, Exit to Team chat, one top bar (focus kept), the repeated question shown once (wave 5)
+- [ ] 35-19-PLAN.md — Interview gate: Agent section routes, dock, chat window and quick chat while the interview runs (wave 5)
+- [ ] 35-20-PLAN.md — Background, approvals, import and file-action specs off the owner skip (wave 5)
+- [ ] 35-21-PLAN.md — Connector, bot-capability, memory-growth and WhatsApp fixtures off the owner skip (wave 5)
+- [ ] 35-22-PLAN.md — Chat-ergonomics, search, mini-apps and files fixtures off the skip; direct creators end the interview (wave 5)
+- [ ] 35-23-PLAN.md — Agent section specs follow no-skip and Exit to Team chat (wave 6)
+- [ ] 35-24-PLAN.md — Strip without skip; onboarding spec and chmu helpers switched (wave 6)
+- [ ] 35-25-PLAN.md — Voice first on the stage when dictation is available (wave 6)
+- [ ] 35-26-PLAN.md — Skills specs off the skip; the last e2e skip helper removed (wave 6)
+- [ ] 35-27-PLAN.md — Server refuses the owner skip (409 interview_required, audited); the skill welcomes long spoken-style answers (wave 6)
+
 ---
 *Roadmap created: 2026-09-10*
 *Restructured: 2026-10-02 (Phase 1 → MVP 0 Multiplayer AI Chat Slice); 2026-10-04 (Phase 1 → MVP 0 Collaborative Workspace Demo Slice, requirements re-mapped after the code audit)*

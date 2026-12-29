@@ -117,6 +117,8 @@ export const PER_VIEWER_CARD_KINDS = [
   "mini_app_draft",
   "connect",
   "skill_suggestion",
+  // Phase 34 (D-05): the owner-only personal WhatsApp card.
+  "whatsapp",
   "person_request",
   "person_trust",
 ] as const;
@@ -132,6 +134,7 @@ const VIEW_FIELD = {
   mini_app_draft: "miniAppDraft",
   connect: "connect",
   skill_suggestion: "skillSuggestion",
+  whatsapp: "whatsapp",
   person_request: "personRequest",
   person_trust: "personTrust",
 } as const satisfies Record<PerViewerKind, keyof AgentCard>;

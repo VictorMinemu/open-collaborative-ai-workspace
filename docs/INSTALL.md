@@ -1,4 +1,4 @@
-# Installing Open Collaborative AI Workspace (self-hosted)
+# Installing Tandem (self-hosted)
 
 This guide takes you from a clean machine to a working MVP 1 instance. It then covers how to expose the instance,
 observe it, move its secrets to OpenBao, back it up and upgrade it. Every step is one command. The topic guides in
@@ -190,7 +190,7 @@ references, and OpenBao unseals itself from a key file in `secrets/`. Back up `s
 
 ## Sensitive-data scan (optional `pii` profile)
 
-Before anyone approves a memory proposal, OCW scans the proposed text. The built-in scan always runs. It blocks
+Before anyone approves a memory proposal, Tandem scans the proposed text. The built-in scan always runs. It blocks
 secrets and flags IBANs, cards, NIF/NIE, e-mails and phone numbers. The `pii` profile adds Microsoft Presidio in
 Spanish and English. It flags names, places and the same identifiers with more context. Its findings are shown,
 masked, on the approval card. Nothing is ever approved automatically.
@@ -219,7 +219,7 @@ Then run `docker compose up -d --build --wait`.
   approver decides knowing that. A text over 100 KB is scanned up to that point and marked **"Extended scan
   partial"**.
 - **Licences.** Presidio is MIT. The Spanish model (`es_core_news_md`) is GPL-3.0. It runs only inside this
-  separate, optional container and is never linked into OCW.
+  separate, optional container and is never linked into Tandem.
 
 Check it with `docker compose ps presidio` (healthy) and `docker compose logs presidio`. Developers can run
 `bash infra/presidio/smoke.sh`, which builds the image and tests Spanish and English under its own project, then
@@ -276,6 +276,40 @@ Check it with `docker compose ps whisper` (healthy) and `docker compose logs whi
 (verified)`). Developers can run `bash infra/whisper/smoke.sh`, which downloads the model under its own project,
 transcribes a test tone in Spanish, proves there is no egress and prints the sizes and memory, then removes everything
 it created.
+
+## Recordings to text for agents (optional `transcribe` profile)
+
+People attach an audio or video file and ask their agent for the transcript or a summary. Without this profile agents
+cannot read those files. It costs nothing per minute and the audio never leaves the host (ADR-0164).
+
+To turn it on, add these two lines to `.env`. If `COMPOSE_PROFILES` already exists, append `transcribe` to it.
+
+```dotenv
+COMPOSE_PROFILES=transcribe
+OCW_TRANSCRIBE_URL=http://transcribe:8000
+```
+
+Then run `docker compose up -d --build --wait`.
+
+- **What it runs.** Cohere Transcribe 2.0 Nano (Apache-2.0) on the CPU through transcribe.cpp (MIT). The image is built
+  locally (about 390 MB). On the first start `transcribe-model` downloads the weights once (528 MB, checked against their
+  sha256) into the `transcribe-models` volume; later starts need no internet.
+- **Languages.** Arabic, Chinese, Dutch, English, French, German, Greek, Italian, Japanese, Korean, Polish, Portuguese,
+  Spanish and Vietnamese, detected by itself. **Not Catalan**: the text would be wrong. It does not tell speakers apart.
+- **Resources and speed.** Measured on 2 cores with 2 GB: 12 to 16 times faster than real time, and 0.9 GB of RAM at
+  work (1.3 GB for an hour of audio), about 20 MB when idle. That was an Apple Silicon machine; a shared virtual server is slower. One recording at a
+  time for the whole installation; the next one waits.
+- **Options.** `OCW_TRANSCRIBE_MAX_MINUTES` (60, up to 90) is the longest recording. An agent reads at most 64,000
+  characters of one, about an hour of talk, and says so when there is more. `OCW_TRANSCRIBE_THREADS` (2) is how many cores it uses.
+- **File size.** Attachments stop at 25 MiB by default, about 50 minutes of a 64 kbps recording but less than a minute of
+  phone video. `OCW_ATTACHMENT_MAX_BYTES` raises it; the transcriber takes up to 100 MiB (`104857600`).
+- **YouTube.** Agents do not download videos or captions from YouTube or similar sites, because their terms forbid it. They
+  ask for the file or its subtitles (`.srt`, `.vtt`, `.sbv`), which they read even without this profile.
+- **Privacy.** Audio is never stored. A transcript stays in Redis for two hours so that the agent can come back to it; if
+  your Redis writes snapshots to disk, it can be in one until the next.
+
+Check it with `docker compose ps transcribe` (healthy) and `docker compose logs transcribe-model` (`ready …`). `docker
+compose logs transcribe` has one line per recording with its size and times, never its text.
 
 ## External direct messaging (optional)
 
@@ -485,7 +519,7 @@ downloads. At *Off* it makes none.
 
 The owner and admins see versions, status and history in Settings › Devices; other members see only the versions.
 
-The runtime itself follows the same level on servers: the **OCW runtime** row in the same list updates it to the
+The runtime itself follows the same level on servers: the **Tandem runtime** row in the same list updates it to the
 build your workspace serves ([SERVER.md › Updates](SERVER.md#updates)). On a desktop, the runtime ships inside the
 app and changes when you install a new app release.
 
@@ -533,7 +567,7 @@ Each installation follows one **update channel**, chosen in the tray or the Runt
 - A build installed from a staging pre-release starts on Staging; any other build starts on Stable.
 - Changing the channel checks for updates at once. The choice is locked while an update downloads or waits to restart.
 - There is no downgrade. Moving from Staging to Stable keeps the staging build until a newer stable release is out;
-  the app then says "OCW stays on this staging build until a newer stable release is out."
+  the app then says "Tandem stays on this staging build until a newer stable release is out."
 - A Staging installation follows staging builds only. To pick up a stable release, switch back to Stable.
 - The release-page notice (`.deb`, disk image) always points to stable releases, and those installs show no channel
   menu.
@@ -550,7 +584,7 @@ Headless servers have no channel. A server's runtime updates itself to the build
 
 The supplied PostgreSQL 18 image includes pgvector. It retains the PostgreSQL 18 volume layout. Back up the
 database before upgrading. Operators using external PostgreSQL must install the pgvector package for their server
-version first. In the OCW database, a database superuser runs the following before applying the migrations.
+version first. In the Tandem database, a database superuser runs the following before applying the migrations.
 
 ```sql
 CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
@@ -721,12 +755,12 @@ limited to the reviewed local test fixture. Other destinations use manual takeov
 ## Connector search and assistant imports
 
 When a person or a bot looks for a connector, the API searches the organization's catalog, the public MCP registry
-(`https://registry.modelcontextprotocol.io`) and OCW's reviewed directory. Only the words that were searched for are
+(`https://registry.modelcontextprotocol.io`) and Tandem's reviewed directory. Only the words that were searched for are
 sent to the registry, never account or organization data. Answers are cached for an hour, and every call goes through
-the API's egress guard. Registry results that OCW has not reviewed are labeled as such.
+the API's egress guard. Registry results that Tandem has not reviewed are labeled as such.
 
 For an air-gapped install, or to keep search inside your network, set `OCW_MCP_REGISTRY_URL=off`. Search then uses
-only the organization's catalog and OCW's reviewed directory. To use a mirror of the registry instead, point
+only the organization's catalog and Tandem's reviewed directory. To use a mirror of the registry instead, point
 `OCW_MCP_REGISTRY_URL` at it (an `https://` URL; the API reads `<url>/v0.1/servers`).
 
 The install also keeps its own copy of that public list, so people can connect a service by asking their agent. The

@@ -121,6 +121,8 @@ describe("ocw_automation_propose (07.6 AUTO-03, D-03, C-01): a thin caller of PO
         "name",
         "timeZone",
         "routineTemplate",
+        "source",
+        "language",
         "watch",
       ].sort(),
     );

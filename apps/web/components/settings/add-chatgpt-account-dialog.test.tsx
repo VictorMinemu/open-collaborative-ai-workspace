@@ -323,7 +323,7 @@ describe("the code view (Task 3)", () => {
     expect(signInErrorText("denied", "x", "bots")).toBe("The sign-in was declined.");
     expect(signInErrorText("cancelled", "x", "bots")).toBe("Sign-in cancelled.");
     expect(signInErrorText("runtime_too_old", "x", "device")).toBe(
-      "Update the OCW runtime on this device, then try again.",
+      "Update the Tandem runtime on this device, then try again.",
     );
     expect(signInErrorText("cell_offline", "x", "bots")).toBe(
       "The bots runtime is offline. Start it in Settings › Bots runtime, then try again.",

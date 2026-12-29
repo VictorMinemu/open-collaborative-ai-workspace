@@ -511,7 +511,7 @@ export type AccountPoolPreview = z.infer<typeof AccountPoolPreview>;
 /** A runtime the pool serves on this device. */
 export const ORG_ACCOUNT_POOL_TEXT = "Org account pool";
 /** The pool could serve this runtime, but the device's app is too old for the model proxy. */
-export const UPDATE_FOR_POOL_TEXT = "Update OCW on this device to use the account pool";
+export const UPDATE_FOR_POOL_TEXT = "Update Tandem on this device to use the account pool";
 /** No pool account is ready and the device's own login is not a fallback. */
 export const NO_POOL_ACCOUNT_TEXT = "No pool account is ready";
 const DEVICE_LOGIN_TEXT = "This device's login";

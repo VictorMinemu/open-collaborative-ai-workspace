@@ -20,7 +20,7 @@ import {
   type MentionPayload,
   type TurnToolRequest,
 } from "../support/fake-cell-plugin";
-import { seedPersonalSkill, skipInterview } from "../support/skills";
+import { seedPersonalSkill } from "../support/skills";
 import { asSuperuser } from "../support/superuser";
 import { ADMIN } from "./env";
 
@@ -33,8 +33,9 @@ import { ADMIN } from "./env";
  * program is refused line by line, and when Mia (an `edit` grantee) saves first the amber bar names her version and the
  * conflict resolves through Keep mine and Use theirs. Mia without `edit` never writes Ana's working copy.
  *
- * Every test seeds its own world (Ana's skills deleted through the API first, Nova recreated with its interview skipped,
- * D-38). Screens: the six editor names of UI-SPEC § Screenshots at 390 and 1440, light and dark.
+ * Every test seeds its own world (Ana's skills deleted through the API first, Nova recreated with its interview ended by
+ * the shared creation helper, D-16). Screens: the six editor names of UI-SPEC § Screenshots at 390 and 1440, light and
+ * dark.
  */
 
 const WAIT = { timeout: 20_000 };
@@ -114,7 +115,10 @@ async function forgetTodaysDrafts(userId: string): Promise<void> {
   );
 }
 
-/** Ana (standard, Sales) with her skills cleared and Nova recreated, named and its interview skipped (D-38). */
+/**
+ * Ana (standard, Sales) with her skills cleared and Nova recreated (its interview ended by the shared creation helper,
+ * D-16) and named.
+ */
 async function freshWorld(): Promise<World> {
   const admin = await apiAs(ADMIN);
   const anaId = await ensureMember(admin, ANA, "standard");
@@ -123,7 +127,6 @@ async function freshWorld(): Promise<World> {
   await admin.dispose();
   const nova = await freshPersonalAgent(ANA, anaId);
   const ana = await apiAs(ANA);
-  await skipInterview(ana, nova.id);
   const named = await ana.patch(`/api/v1/agents/${nova.id}`, { data: { name: "Nova", color: "rose" } });
   expect(named.ok(), `name Nova: ${named.status()} ${await named.text()}`).toBe(true);
   await clearOwnSkills(ana, anaId);

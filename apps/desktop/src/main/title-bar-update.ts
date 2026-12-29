@@ -15,12 +15,12 @@ function byHand(view: AppUpdateView): string {
     case "deb":
       return "Download the new .deb and install it. The AppImage updates itself.";
     case "dmg":
-      return "OCW cannot update itself from the disk image.";
+      return "Tandem cannot update itself from the disk image.";
     case "translocated":
     case "unwritable_outside_applications":
-      return "OCW cannot update itself from this folder.";
+      return "Tandem cannot update itself from this folder.";
     case "unwritable":
-      return "OCW may not write to this folder. Download the new version and install it.";
+      return "Tandem may not write to this folder. Download the new version and install it.";
     default:
       return "Download the new version and install it.";
   }
@@ -30,11 +30,11 @@ function requiredDetail(view: AppUpdateView): string {
   const s = view.schedule;
   const what = `v${view.version} is a required update.`;
   if (!s) return what;
-  if (s.kind !== "waiting") return `${what} OCW restarts once no session is running.`;
-  if (s.waitingFor === "unsent") return `${what} OCW restarts when there is no text you have not sent.`;
-  if (s.waitingFor === "runtime_update") return `${what} OCW restarts after a runtime update finishes.`;
-  if (s.running > 1) return `${what} OCW restarts when ${s.running} sessions finish.`;
-  return `${what} OCW restarts when ${s.running === 1 ? "1 session finishes" : "the sessions finish"}.`;
+  if (s.kind !== "waiting") return `${what} Tandem restarts once no session is running.`;
+  if (s.waitingFor === "unsent") return `${what} Tandem restarts when there is no text you have not sent.`;
+  if (s.waitingFor === "runtime_update") return `${what} Tandem restarts after a runtime update finishes.`;
+  if (s.running > 1) return `${what} Tandem restarts when ${s.running} sessions finish.`;
+  return `${what} Tandem restarts when ${s.running === 1 ? "1 session finishes" : "the sessions finish"}.`;
 }
 
 /** Null while there is nothing to do: up to date, or checking on its own. */
@@ -75,7 +75,7 @@ export function titleBarUpdate(view: AppUpdateView): TitleBarUpdate | null {
         return {
           tone: "info",
           label: "Restart to update",
-          detail: `v${version} is ready. OCW restarts once no session is running.`,
+          detail: `v${version} is ready. Tandem restarts once no session is running.`,
           primary: { action: "restart", label: "Restart" },
         };
       return {
@@ -93,11 +93,11 @@ export function titleBarUpdate(view: AppUpdateView): TitleBarUpdate | null {
       return {
         tone: "progress",
         label: waitingLabel(view),
-        detail: "OCW restarts after that. New prompts wait until then.",
+        detail: "Tandem restarts after that. New prompts wait until then.",
         secondary: { action: "cancelWait", label: "Cancel" },
       };
     case "restarting":
-      return { tone: "progress", label: "Restarting…", detail: "OCW opens again by itself." };
+      return { tone: "progress", label: "Restarting…", detail: "Tandem opens again by itself." };
     case "fallback": {
       const detail = `v${version} is out. ${byHand(view)}`;
       return canMove(view)

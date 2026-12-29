@@ -18,6 +18,7 @@ import {
   withInstalledCell,
 } from "../../scripts/background-proof-host.mjs";
 import { agreements, dateAgreement } from "../support/background-work";
+import { endInterview } from "../support/interview-seed";
 import { asSuperuser } from "../support/superuser";
 import { checkProjectActivity } from "./project-activity";
 
@@ -75,9 +76,7 @@ test("one installed bot runs private siblings independently and closes every lan
     CreatePersonalBotResponse,
   );
   const ownerBot = personal.agent.id;
-  expect((await api.post(`/api/v1/agents/${ownerBot}/onboarding`, { data: { action: "skip" } })).ok()).toBe(
-    true,
-  );
+  expect(await endInterview(ownerBot)).toBe("skipped");
   async function review(holder: InstalledHolder, reported: Reported, cancel: boolean) {
     const client = agreements(api, ownerBot);
     const nonce = randomUUID();

@@ -1092,9 +1092,9 @@ describe("the menu and onboarding views (D-06, D-09)", () => {
     ).toBe("Update available (v0.5.1): download the .deb, or use the AppImage, which updates itself");
   });
 
-  it("offers Move OCW to Applications from the disk image, a translocated path or an unwritable folder outside Applications", () => {
+  it("offers Move Tandem to Applications from the disk image, a translocated path or an unwritable folder outside Applications", () => {
     const move = {
-      label: "Move OCW to Applications to get automatic updates",
+      label: "Move Tandem to Applications to get automatic updates",
       enabled: true,
       action: "moveToApplications",
     };
@@ -1150,7 +1150,7 @@ describe("the menu and onboarding views (D-06, D-09)", () => {
     });
     expect(onboardingUpdateView(v({ fallback: "dmg" }))).toEqual({
       kind: "move",
-      label: "Move OCW to Applications to get automatic updates",
+      label: "Move Tandem to Applications to get automatic updates",
     });
     expect(
       onboardingUpdateView(
@@ -1158,7 +1158,7 @@ describe("the menu and onboarding views (D-06, D-09)", () => {
       ),
     ).toEqual({
       kind: "move",
-      label: "Move OCW to Applications to get automatic updates",
+      label: "Move Tandem to Applications to get automatic updates",
       link: { label: "Update available (v0.5.1)", url: RELEASE_URL },
     });
     expect(onboardingUpdateView(v({ notice: UPDATE_SENTENCES.checkFailed }))).toEqual({
@@ -1220,14 +1220,14 @@ describe("offeredAction (review IN-01)", () => {
 // Review WR-04: the notice after a failed install names versions only; a failed rollback says the app is not in its
 // folder any more and where to get it.
 describe("installFailureNotice", () => {
-  it("says the version stayed, and after a failed rollback that OCW must be downloaded again", () => {
+  it("says the version stayed, and after a failed rollback that Tandem must be downloaded again", () => {
     const base = { outcome: "failed" as const, version: "0.5.1", at: "2026-11-26T10:00:00.000Z" };
     expect(installFailureNotice({ ...base, reason: "swap_failed" }, "0.5.0")).toEqual({
-      title: "OCW was not updated",
-      body: "The update to v0.5.1 could not be installed. OCW is still on v0.5.0.",
+      title: "Tandem was not updated",
+      body: "The update to v0.5.1 could not be installed. Tandem is still on v0.5.0.",
     });
     const lost = installFailureNotice({ ...base, reason: "rollback_failed" }, "0.5.0");
-    expect(lost?.title).toBe("OCW was not updated");
+    expect(lost?.title).toBe("Tandem was not updated");
     expect(lost?.body).toMatch(/could not be put back/);
     expect(lost?.body).toMatch(/release page/);
     expect(lost?.body).not.toContain("/");

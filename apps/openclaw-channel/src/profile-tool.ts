@@ -7,6 +7,7 @@ import { ZodError } from "zod";
 import {
   AgentChannelProfilePropose,
   type AgentChannelProfileProposeResponse,
+  MEMORY_LIMITS,
   PROFILE_AGENT_NAME_MAX,
   PROFILE_PROPOSE_TOOL_DESCRIPTION,
   PROFILE_SECTION_MAX,
@@ -20,7 +21,7 @@ import { approvalLabel, type ToolGuard } from "./tool-guard.js";
 import { PROFILE_TOOL_NAME } from "./turn-scoped-tools.js";
 
 /**
- * `ocw_profile_propose` (07.26 D-06, D-07, D-09, D-36): a personal agent proposes its owner's profile (the seven fixed
+ * `ocw_profile_propose` (07.26 D-06, D-07, D-09, D-36): a personal agent proposes its owner's profile (the ten fixed
  * sections and, optionally, a name for itself) as a platform `profile` card the owner saves, edits or declines. Like
  * `ocw_notice` (notice-tool.ts) it is a thin, credential-free caller of the Agent Channel API that never decides
  * (principle 9):
@@ -28,7 +29,7 @@ import { PROFILE_TOOL_NAME } from "./turn-scoped-tools.js";
  *     does not offer the tool (the API offers it only on a personal agent's turns run for its owner),
  *   - it posts (`POST /agent-channel/v1/profile/propose`) only the turn's event and the model's `agentName` and
  *     `sections`. The bot never names the owner, an agent, a file or a version: the API takes the owner and the agent
- *     from the stored turn. The schema is closed: any other key, an empty or too long section, or a profile over 4 KiB
+ *     from the stored turn. The schema is closed: any other key, an empty or too long section, or a profile over 6 KiB
  *     is refused here and nothing is sent,
  *   - the route decides everything else: the personal agent, the owner turn, 5 a day, the size and the secret check,
  *     the `memory.profile` approval (one-use, hash-bound, never auto-approved), taint (D-06: allowed after outside
@@ -71,8 +72,13 @@ export const PROFILE_TOOL_SENTENCES = {
   unreadable:
     "The workspace answered in a form I can't read, so I can't tell whether the profile was posted.",
   extra_keys: "That tool only takes agentName and sections. The profile always goes to your owner.",
-  bad_sections: `sections must hold at least one of ${SECTION_KEYS.join(", ")}, each 1 to ${PROFILE_SECTION_MAX} characters, 4 KB in all, and nothing else.`,
+  bad_sections: `sections must hold at least one of ${SECTION_KEYS.join(", ")}, each 1 to ${PROFILE_SECTION_MAX} characters, ${MEMORY_LIMITS.profileBytes / 1024} KB in all, and nothing else.`,
   bad_name: `agentName must be a name of 1 to ${PROFILE_AGENT_NAME_MAX} characters, or left out.`,
+  /** WR-08: the contracts refuse a level-two heading line inside a section (`ProfileSectionText`, "heading line"). */
+  heading_line: PROFILE_SENTENCES.profile_heading_line,
+  /** IN-02: the contracts refuse a C0 control character or DEL inside a section ("control character"). */
+  control_character:
+    "Section text can't contain control characters (such as escape or null). Use plain text and propose again.",
 } as const;
 
 /** The only keys the tool takes (the turn's event is added by the tool). */
@@ -98,7 +104,17 @@ export function profileOf(
     ...(p.agentName !== undefined ? { agentName: p.agentName } : {}),
     sections: p.sections,
   });
-  if (!body.success) return { error: PROFILE_TOOL_SENTENCES.bad_sections, code: "bad_sections" };
+  if (!body.success) {
+    // Only a heading line, or only a control character, is wrong: say so plainly, so the model fixes that instead of
+    // resending the same text.
+    const only = (message: string) =>
+      body.error.issues.every((i) => i.code === "custom" && i.message === message);
+    if (only("heading line")) return { error: PROFILE_TOOL_SENTENCES.heading_line, code: "heading_line" };
+    if (only("control character")) {
+      return { error: PROFILE_TOOL_SENTENCES.control_character, code: "control_character" };
+    }
+    return { error: PROFILE_TOOL_SENTENCES.bad_sections, code: "bad_sections" };
+  }
   return { body: body.data };
 }
 
@@ -160,7 +176,7 @@ const PARAMETERS = {
       additionalProperties: false,
       minProperties: 1,
       description:
-        "What you understood about your owner, in their words where you can. Leave out what you don't know.",
+        'What you understood about your owner, in their words where you can. Leave out what you don\'t know. No line may start with "## ": use plain lines, or "###" for a sub-heading.',
       properties: Object.fromEntries(
         PROFILE_SECTIONS.map(({ key, heading }) => [
           key,

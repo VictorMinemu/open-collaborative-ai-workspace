@@ -24,12 +24,13 @@
 // (on | off; off is refused under gVisor), OCW_BROWSER_RUNTIME (runsc | runc, from sandboxd; gVisor is also detected).
 
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import os from "node:os";
 import { basename, join } from "node:path";
 import { chromium } from "playwright-core";
 import { maskedScreenshot, startScreencast } from "./capture.mjs";
 import { allowPublicOutput, privateStep } from "./private-signin.mjs";
+import { buttonNow, composerState, holds, unwritten, writtenIn } from "./publication.mjs";
 import { backendIdFromRef, isSensitive, isSensitiveField, serializeSnapshot } from "./redact.mjs";
 import { createSignInDriver, installSignInWorld, knownFrom, scrubTyped } from "./signin-form.mjs";
 import { domainMatch, filterStateForScope, hostInSite, parseStorageState } from "./site.mjs";
@@ -51,6 +52,11 @@ const LIMITS = {
   opTimeoutMs: 45_000,
   navigationTimeoutMs: 30_000,
   downloadMaxBytes: 52_428_800,
+  // ADR-0167: the files of one page's publications, in the same 256 MiB memory folder as its downloads.
+  filesMaxBytes: 100 * 1024 * 1024,
+  fileChooserMs: 5_000,
+  sentWaitMs: 3_000,
+  textMax: 3000,
   stdinLineMaxBytes: 8 * 1024 * 1024,
   stdoutHighWaterBytes: 4 * 1024 * 1024,
   titleMax: 200,
@@ -63,6 +69,7 @@ const LIMITS = {
   screenshotMaxBytes: 5_242_880,
 };
 const DOWNLOAD_DIR = "/tmp/downloads";
+const FILES_DIR = join(os.tmpdir(), "ocw-files");
 const FRAME_JPEG = 0;
 const FRAME_JSON = 1;
 
@@ -499,6 +506,15 @@ async function contextOpen(input) {
     pendingNav: new Set(),
     pendingDownloads: 0,
     downloads: new Map(),
+    /** ADR-0167: files of approved publications, and which of them this document was given. */
+    files: new Map(),
+    attached: new Set(),
+    /** Publication -> how often this page tried to send it. */
+    sent: new Map(),
+    /** The bot may have left somebody's name for a page to put in a field: it typed one, or opened an address with data. */
+    botNamed: false,
+    /** The publication whose approved press on Reply came last in this document: a name after it is the site's. */
+    answering: null,
     frames: null,
     worldScriptId: null,
     lastFocusSensitive: null,
@@ -520,6 +536,13 @@ async function contextOpen(input) {
     since = Date.now();
     ctx.cdp = await context.newCDPSession(ctx.page);
     await ctx.cdp.send("Page.enable");
+    // A new document only: a site that changes its address in place still holds the file.
+    ctx.cdp.on("Page.frameNavigated", ({ frame }) => {
+      if (!frame.parentId) {
+        ctx.attached.clear();
+        ctx.answering = null;
+      }
+    });
     await setWorldScript(ctx);
     phase("cdp", since);
     attachPage(ctx);
@@ -570,6 +593,9 @@ async function withCrossSite(ctx, { allowCrossSite, crossSiteHost }, fn) {
   }
 }
 
+/** Whether an address carries more than a path, which a page can put in its fields. */
+const hasData = (url) => /[?#]./.test(url);
+
 async function contextNavigate(input) {
   const ctx = getContext(input);
   return serialize(ctx, async () => {
@@ -578,6 +604,9 @@ async function contextNavigate(input) {
     const host = hostOf(url);
     if (!host || !/^https?:/i.test(url) || url.length > 2000) fail("invalid_request", "an http(s) URL");
     saidByBot(ctx, url);
+    // Whatever the data says: a name in it can be encoded in any way.
+    if (hasData(url)) ctx.botNamed = true;
+    ctx.answering = null;
     return withCrossSite(ctx, input, async () => {
       let response = null;
       ctx.openingHost = host;
@@ -742,6 +771,7 @@ async function closeContext(ctx, reason) {
   await stopFrames(ctx).catch(() => {});
   await ctx.context.close().catch(() => {});
   for (const d of ctx.downloads.values()) rmSync(d.path, { force: true });
+  rmSync(join(FILES_DIR, ctx.id), { recursive: true, force: true });
   emit("closed", { contextId: ctx.id, reason });
 }
 
@@ -840,22 +870,28 @@ async function mouseClick(cdp, x, y, still = () => {}) {
   });
 }
 
-const FOCUS_FOR_TYPING = `function () {
+const FOCUS_FOR_TYPING = `function (atEnd) {
   const el = this;
   const t = el.localName === "input" ? String(el.type || "text").toLowerCase() : null;
   const nonText = ["button", "checkbox", "radio", "submit", "reset", "file", "image", "range", "color", "hidden"];
   const textual = el.localName === "textarea" || el.isContentEditable || (t !== null && !nonText.includes(t));
   if (!textual || el.disabled || el.readOnly) return false;
   el.focus();
-  if (typeof el.select === "function") el.select();
+  if (atEnd && typeof el.setSelectionRange === "function") el.setSelectionRange(el.value.length, el.value.length);
+  else if (typeof el.select === "function") el.select();
   else {
     const r = document.createRange();
     r.selectNodeContents(el);
+    if (atEnd) r.collapse(false);
     const s = getSelection();
     s.removeAllRanges();
     s.addRange(r);
   }
   return true;
+}`;
+
+const VALUE_OF = `function () {
+  return String(this.isContentEditable ? this.innerText : (this.value ?? ""));
 }`;
 
 const SELECT_OPTION = `function (wanted) {
@@ -878,9 +914,12 @@ async function perform(ctx, action, backendNodeId, input, still) {
     await mouseClick(cdp, at.x, at.y, still);
   } else if (action === "type") {
     const text = String(input.text ?? "");
-    if (text.length > 2000) fail("invalid_request", "text over 2000 characters");
+    if (text.length > LIMITS.textMax) fail("invalid_request", `text over ${LIMITS.textMax} characters`);
     await boxOf(ctx, backendNodeId);
-    const ok = await callOnElement(ctx, backendNodeId, FOCUS_FOR_TYPING);
+    // The name of the person an answer goes to, which the site wrote, stays in front of the approved text.
+    const held = input.only ? await callOnElement(ctx, backendNodeId, VALUE_OF) : "";
+    const atEnd = String(held).trim() !== "" && unwritten(String(held), siteNamed(ctx, input.only));
+    const ok = await callOnElement(ctx, backendNodeId, FOCUS_FOR_TYPING, [atEnd]);
     if (ok !== true) fail("invalid_request", "the element is not editable");
     await notSecretFocus(ctx);
     still();
@@ -898,6 +937,8 @@ async function perform(ctx, action, backendNodeId, input, still) {
         windowsVirtualKeyCode: 8,
       });
     } else await cdp.send("Input.insertText", { text });
+  } else if (action === "attach") {
+    await attachFiles(ctx, backendNodeId, input.only.files, still);
   } else if (action === "select") {
     const option = String(input.option ?? "");
     if (option === "" || option.length > 200) fail("invalid_request", "an option of 1 to 200 characters");
@@ -956,7 +997,7 @@ const SECRET_FIELD = "a password or a code is the person's to give";
  * whoever told it one.
  */
 async function notSecret(ctx, action, backendNodeId, input) {
-  const picks = action === "click";
+  const picks = action === "click" || action === "attach";
   if (backendNodeId === null || !(picks || writes(action, input))) return;
   const contextId = await worldContextId(ctx);
   await ctx.cdp.send("Runtime.evaluate", { contextId, expression: `(${installSignInWorld})()` });
@@ -1039,6 +1080,143 @@ async function focusIsSecret(ctx) {
   }
 }
 
+// ---------------------------------------------------------------- an approved publication (ADR-0167)
+
+/** A file that arrived whole. */
+const fileOf = (ctx, id) => {
+  const file = ctx.files.get(id);
+  return file && file.size === file.total ? file : fail("not_found", "no such file");
+};
+
+/**
+ * Part of a file of an approved publication, in order: `at` is where it goes, `total` the size of the whole file. Kept
+ * until the page closes, or until a later publication (`keep`: its files) needs the room.
+ */
+async function contextFile(input) {
+  const ctx = getContext(input);
+  return serialize(ctx, async () => {
+    const fileId = String(input.fileId ?? "");
+    if (!UUID.test(fileId)) fail("invalid_request", "a file id");
+    const part = Buffer.from(String(input.data ?? ""), "base64");
+    const known = ctx.files.get(fileId);
+    const at = Number(input.at ?? 0);
+    const total = Number(input.total ?? part.length);
+    if (at !== 0 && (at !== known?.size || total !== known.total))
+      fail("invalid_request", "the parts of a file in order");
+    if (at + part.length > total) fail("invalid_request", "more than the whole file");
+    const keep = new Set([fileId, ...(Array.isArray(input.keep) ? input.keep : [])]);
+    const used = () => [...ctx.files].reduce((n, [id, f]) => (id === fileId ? n : n + f.total), 0);
+    for (const [id, f] of [...ctx.files]) {
+      if (used() + total <= LIMITS.filesMaxBytes) break;
+      if (keep.has(id)) continue;
+      rmSync(f.path, { force: true });
+      ctx.files.delete(id);
+    }
+    if (used() + total > LIMITS.filesMaxBytes) fail("too_large", "too many files for this page");
+    let path = known?.path;
+    if (at === 0) {
+      const dir = join(FILES_DIR, ctx.id, fileId);
+      rmSync(dir, { recursive: true, force: true });
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      // The site sees this name. It never becomes a path of its own.
+      const name = String(input.name ?? "")
+        .replace(/[\p{Cc}\\/]/gu, "_")
+        .replace(/^\.+/, "");
+      path = join(dir, clip(name, 200) || "file");
+    }
+    try {
+      appendFileSync(path, part, { mode: 0o600 });
+    } catch (err) {
+      rmSync(path, { force: true });
+      ctx.files.delete(fileId);
+      throw err;
+    }
+    ctx.files.set(fileId, { path, size: at + part.length, total });
+    return { size: at + part.length };
+  });
+}
+
+/** Opens the page's own file chooser with a click and answers it; else the page's only file field. */
+async function attachFiles(ctx, backendNodeId, ids, still) {
+  const files = ids.map((id) => ({ id, path: fileOf(ctx, id).path }));
+  const chooser = ctx.page.waitForEvent("filechooser", { timeout: LIMITS.fileChooserMs }).catch(() => null);
+  const b = await boxOf(ctx, backendNodeId);
+  const at = { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+  await notSecretPick(ctx, at);
+  await mouseClick(ctx.cdp, at.x, at.y, still);
+  const opened = await chooser;
+  // A drop area opens nothing on a click, and its field is hidden behind it.
+  const field = ctx.page.locator('input[type="file"]');
+  if (!opened && (await field.count()) !== 1) fail("no_file_field", "this element takes no file");
+  const many = opened ? opened.isMultiple() : (await field.getAttribute("multiple")) !== null;
+  // A field for one file at a time gets the next one that is not in the page yet.
+  const chosen = many ? files : [files.find((f) => !ctx.attached.has(f.id)) ?? files[0]];
+  still();
+  // Before it is handed over: from here on the page may hold it.
+  for (const f of chosen) ctx.attached.add(f.id);
+  const paths = chosen.map((f) => f.path);
+  await (opened ? opened.setFiles(paths) : field.setInputFiles(paths));
+}
+
+/** Refusals of `perform` that come before the mouse or a key moves. */
+const NOTHING_CLICKED = new Set(["element_gone", "invalid_request", "secret_field"]);
+/** How often a publication may be tried: a button that is not ready yet sends nothing. */
+const SEND_TRIES = 3;
+const SENT = Number.POSITIVE_INFINITY;
+
+async function writtenNow(ctx, backendNodeId) {
+  if (backendNodeId !== null) return callOnElement(ctx, backendNodeId, String(writtenIn));
+  const contextId = await worldContextId(ctx);
+  const { result } = await ctx.cdp.send("Runtime.evaluate", {
+    contextId,
+    expression: `(${writtenIn})()`,
+    returnByValue: true,
+  });
+  return result?.value;
+}
+
+/** Whether a name in front of an answer can only be the site's: nothing but this publication's steps came after Reply. */
+const siteNamed = (ctx, only) => !ctx.botNamed && ctx.answering !== null && ctx.answering === only?.id;
+
+/** Whether this step sends the publication. Refuses it when the page holds anything else, or not all of it. */
+async function sendsApproved(ctx, only, backendNodeId) {
+  const { step } = only;
+  if (!["move", "type", "answer", "post", "send"].includes(step)) fail("invalid_request", "a step");
+  if ((ctx.sent.get(only.id) ?? 0) >= SEND_TRIES) fail("publish_first", "this publication was already sent");
+  // Typing replaces what a field holds, and it sends nothing.
+  if (step === "type") return false;
+  const page = await writtenNow(ctx, backendNodeId);
+  const state = page ? composerState(page.fields, only, ctx.attached, siteNamed(ctx, only)) : null;
+  if (state === null) fail("content_changed", "the page holds another text or file");
+  if (step === "move") {
+    ctx.answering = null;
+    return false;
+  }
+  // A link of the page can carry a name too.
+  if (state === "blank" && step === "answer" && !hasData(ctx.page.url())) ctx.answering = only.id;
+  // An empty answer sends nothing. An empty post may: the site can have put a link or somebody's post in its composer.
+  if (state === "blank" && (step === "answer" || (step === "post" && !page.inComposer))) return false;
+  if (state !== "ready") fail("content_changed", "the page does not hold the whole publication");
+  return true;
+}
+
+/**
+ * After the click that sends: a composer that still holds the text sent nothing. Without a text, it is the button that is
+ * still there. A site takes a moment to close it.
+ */
+async function wasSent(ctx, only, backendNodeId) {
+  const until = Date.now() + LIMITS.sentWaitMs;
+  for (;;) {
+    const held =
+      only.text.trim() === ""
+        ? (await callOnElement(ctx, backendNodeId, String(buttonNow)).catch(() => null))?.there
+        : (await writtenNow(ctx, null).catch(() => null))?.fields.some((f) => holds(f.text, only.text));
+    if (!held) return true;
+    if (Date.now() > until) return false;
+    await sleep(100);
+  }
+}
+
 async function contextAct(input) {
   const ctx = getContext(input);
   return serialize(ctx, async () => {
@@ -1046,8 +1224,18 @@ async function contextAct(input) {
     const action = String(input.action ?? "");
     let backendNodeId = null;
     let before = 0;
+    let sent = false;
     if (input.ref !== undefined) backendNodeId = resolveRef(ctx, input.ref);
     else if (action !== "press" && action !== "scroll") fail("invalid_request", "this action names a ref");
+    if (action === "attach" && !input.only?.files?.length) fail("invalid_request", "attach names its files");
+    if (
+      !input.only &&
+      (action === "press"
+        ? /(?:^|\+)[a-z0-9]$/i.test(String(input.key ?? ""))
+        : String(input.text ?? "").includes("@"))
+    )
+      ctx.botNamed = true;
+    if (!input.only && action !== "scroll") ctx.answering = null;
     if (typeof input.text === "string") saidByBot(ctx, input.text);
     else if (action === "press" && [...String(input.key ?? "")].length === 1) saidByBot(ctx, input.key);
     return withCrossSite(ctx, input, async () => {
@@ -1064,12 +1252,36 @@ async function contextAct(input) {
         };
         still();
         await notSecret(ctx, action, backendNodeId, input);
-        await perform(ctx, action, backendNodeId, input, still);
+        const sends = input.only ? await sendsApproved(ctx, input.only, backendNodeId) : false;
+        const tried = sends ? (ctx.sent.get(input.only.id) ?? 0) : 0;
+        // A button the site has switched off, while a video uploads for example, sends nothing and is no try.
+        const off = sends && (await callOnElement(ctx, backendNodeId, String(buttonNow)))?.off;
+        // Counted before the click: if the page never answers, nobody can say that it was not sent.
+        if (sends) ctx.sent.set(input.only.id, SENT);
+        try {
+          await perform(ctx, action, backendNodeId, input, still);
+        } catch (err) {
+          if (sends && NOTHING_CLICKED.has(err?.code)) ctx.sent.set(input.only.id, tried);
+          throw err;
+        }
         await settle(ctx);
+        if (sends) {
+          const gone = await wasSent(ctx, input.only, backendNodeId);
+          const tries = tried + (off ? 0 : 1);
+          sent = gone || tries >= SEND_TRIES;
+          ctx.sent.set(input.only.id, sent ? SENT : tries);
+          // Its files left with it: the next publication of this page starts without any.
+          if (gone) ctx.attached.clear();
+        }
       } finally {
         ctx.acting = false;
       }
-      return { navigated: ctx.navCount > before, blockedNavigation: ctx.opBlocked, download: ctx.opDownload };
+      return {
+        navigated: ctx.navCount > before,
+        blockedNavigation: ctx.opBlocked,
+        download: ctx.opDownload,
+        ...(sent ? { sent } : {}),
+      };
     });
   });
 }
@@ -1674,6 +1886,7 @@ const OPS = {
   contextSignIn,
   contextExportState,
   contextDownload,
+  contextFile,
   contextClose,
 };
 

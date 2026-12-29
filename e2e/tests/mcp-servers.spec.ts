@@ -639,7 +639,7 @@ test("admin: every connector mode, the HTTPS notice, list badges and the disconn
     const tickets = serverCard(page, TICKETS);
     await expect(tickets.getByTestId("mcp-oauth-status")).toHaveText("Needs an OAuth client");
     await expect(tickets.getByTestId("mcp-needs-client-detail")).toContainText(
-      "Tickets doesn't allow automatic registration. Register OCW at the provider with the redirect URI",
+      "Tickets doesn't allow automatic registration. Register Tandem at the provider with the redirect URI",
     );
     await expect(serverCard(page, WIKI).getByTestId("mcp-auth-badge")).toHaveCount(0);
     await expect(serverCard(page, WIKI).getByTestId("mcp-reprobe")).toBeVisible();
@@ -789,7 +789,7 @@ test("admin: turn the client metadata URL off for one connector, and see a conne
     const legacyCard = serverCard(page, LEGACY);
     await expect(legacyCard.getByTestId("mcp-oauth-status")).toHaveText("Sign-in error");
     await expect(legacyCard.getByTestId("mcp-signin-error-detail")).toContainText(
-      "Members can't sign in to Legacy CRM: its sign-in doesn't follow the MCP authorization spec OCW needs",
+      "Members can't sign in to Legacy CRM: its sign-in doesn't follow the MCP authorization spec Tandem needs",
     );
     await legacyCard.scrollIntoViewIfNeeded();
     await bothThemes(page, `mcp-auth-signin-error-${tag}`);
@@ -897,7 +897,7 @@ test("admin: client credentials in the dialog, saved, edited and refused, at bot
     await expect(fields.getByTestId("mcp-oauth-scopes")).toBeVisible();
     await expect(dialog.getByTestId("mcp-add-header")).toHaveCount(0);
     await expect(dialog.getByTestId("mcp-auth-explanation")).toContainText(
-      `OCW gets tokens from ${RECORDS}'s sign-in server with this client ID and secret.`,
+      `Tandem gets tokens from ${RECORDS}'s sign-in server with this client ID and secret.`,
     );
 
     // ---- client-side checks: both fields, and a Token URL that is neither https nor this server's own address
@@ -1358,7 +1358,7 @@ test("admin: Test sign-in explains OAuth before saving, at both widths and theme
     await expect(result.locator('[data-step="token"]')).toHaveAttribute("data-status", "skipped");
     await expect(result).toContainText("Sign-in fails at: Client registration");
     await expect(result.getByTestId("mcp-auth-test-fix")).toHaveText(
-      `${ACME_NOTES} doesn't let OCW register itself. Create an OAuth app at the provider with the redirect URI below, then enter its client ID and secret under Pre-registered client.`,
+      `${ACME_NOTES} doesn't let Tandem register itself. Create an OAuth app at the provider with the redirect URI below, then enter its client ID and secret under Pre-registered client.`,
     );
     await result.scrollIntoViewIfNeeded();
     await bothThemes(page, `mcp-org-test-fail-${tag}`);

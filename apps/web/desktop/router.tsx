@@ -82,6 +82,7 @@ export const installedPages = {
   "/settings/modules": "settings",
   "/settings/notifications": "settings",
   "/settings/organization": "settings",
+  "/settings/people": "settings",
   "/settings/profile": "settings",
   "/settings/sandbox": "settings",
   "/settings/search": "settings",

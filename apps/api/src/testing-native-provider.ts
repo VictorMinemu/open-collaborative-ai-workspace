@@ -130,7 +130,7 @@ export async function localNativeProvider(accepted?: (platform: "ios" | "android
     const data: Buffer[] = [];
     for await (const chunk of req) data.push(Buffer.from(chunk));
     const input = Buffer.concat(data).toString("utf8");
-    const title = "OCW",
+    const title = "Tandem",
       body = "Open the app to check your inbox.";
     const auth = String(req.headers.authorization ?? "");
     if (req.method !== "POST") return fail();

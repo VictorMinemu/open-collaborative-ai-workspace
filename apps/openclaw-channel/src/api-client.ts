@@ -185,6 +185,10 @@ import {
   SEARCH_ROUTES,
   SearchToolResponse,
   type TurnActivityReport,
+  type WhatsAppDraftRequest,
+  WhatsAppDraftResponse,
+  type WhatsAppReadRequest,
+  WhatsAppReadResponse,
   WorkProjectToolAnswer,
 } from "./agent-channel-protocol.js";
 import { backoffDelayMs, sleep } from "./backoff.js";
@@ -1232,6 +1236,18 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
         await request("POST", "/context/read", body, signal, 1, ATTACHMENT_READ_TIMEOUT_MS),
       );
     },
+    /** Phase 34 (D-03): `ocw_whatsapp_read`. The API decides every read; the answer is outside content. */
+    async whatsappRead(body: WhatsAppReadRequest, signal?: AbortSignal): Promise<WhatsAppReadResponse> {
+      return WhatsAppReadResponse.parse(
+        await request("POST", "/whatsapp/read", body, signal, 1, ATTACHMENT_READ_TIMEOUT_MS),
+      );
+    },
+    /** Phase 34 (D-03): `ocw_whatsapp_draft`. Never sends: the API posts a card the owner decides or returns the draft. */
+    async whatsappDraft(body: WhatsAppDraftRequest, signal?: AbortSignal): Promise<WhatsAppDraftResponse> {
+      return WhatsAppDraftResponse.parse(
+        await request("POST", "/whatsapp/draft", body, signal, 1, ATTACHMENT_READ_TIMEOUT_MS),
+      );
+    },
     async claimUsage(eventId: string, body: AgentUsageClaim, signal?: AbortSignal) {
       // Validate once and retain exactly the same request key on a transport retry.
       return AgentUsageGrant.parse(
@@ -1520,8 +1536,8 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
       return DelegateResult.parse(raw);
     },
     /**
-     * `ocw_profile_propose` (07.26 D-06, D-07): the turn's event, an optional agent name and the seven sections; the API
-     * takes the owner from the stored turn, decides (personal agents, owner turns, 5 a day, 4 KiB, no secrets), creates
+     * `ocw_profile_propose` (07.26 D-06, D-07): the turn's event, an optional agent name and the ten sections; the API
+     * takes the owner from the stored turn, decides (personal agents, owner turns, 5 a day, 6 KiB, no secrets), creates
      * the `memory.profile` approval the owner decides and posts the profile card. One attempt (a second call would post
      * a second card). Refusals are a 200 `{ok: false, code, sentence}` (a 4xx carrying that body rides on the error); an
      * ended turn throws (404 `unknown_turn`). Never logs a section or the name.

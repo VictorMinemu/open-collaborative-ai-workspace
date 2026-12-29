@@ -633,6 +633,9 @@ export const ActivityVerb = z.enum([
   "chose",
   "pressed",
   "scrolled",
+  /** ADR-0167: the publication was approved and its files wait next to the page. Nothing is posted yet. */
+  "prepared_post",
+  "attached",
   "waited",
   "asked_signin",
   "closed",
@@ -901,7 +904,7 @@ export const TOOL_ACTIVITY: Readonly<Record<string, readonly [ActivityVerb, stri
   ocw_connector_list: ["used_tool", "the connector list"],
   ocw_http_request: ["called", "a service"],
   ocw_connector_find: ["searched", "available connectors"],
-  ocw_skill_find: ["searched", "the OCW skill catalog"],
+  ocw_skill_find: ["searched", "the Tandem skill catalog"],
   ocw_skill_read: ["read", "a skill"],
   ocw_skill_draft: ["posted_card", "a skill draft"],
   ocw_api_draft: ["posted_card", "a connection draft"],

@@ -14,18 +14,18 @@ export function WorkspaceMcpStatus({ view }: { view: View | undefined }) {
   const trigger = (
     <ControlChip
       data-testid="workspace-tools"
-      aria-label="OCW tools"
+      aria-label="Tandem tools"
       data-state={view.status}
       className="h-full shrink-0 justify-center gap-1 rounded-md px-1 text-xs max-sm:min-h-11 max-sm:min-w-11 focus-visible:ring-2 focus-visible:ring-ring"
     >
       <Blocks aria-hidden className="size-3.5" />
-      <span className="max-sm:sr-only">OCW tools</span>
+      <span className="max-sm:sr-only">Tandem tools</span>
     </ControlChip>
   );
   return (
     <ControlSurface
       trigger={trigger}
-      title="OCW tools"
+      title="Tandem tools"
       testId="workspace-tools-details"
       open={open}
       initialFocus={details}
@@ -42,17 +42,17 @@ export function WorkspaceMcpStatus({ view }: { view: View | undefined }) {
         {view.status === "available" ? (
           <>
             <p className="font-medium">
-              {sheet ? null : "OCW tools · "}
+              {sheet ? null : "Tandem tools · "}
               {view.operations.length} {view.operations.length === 1 ? "operation" : "operations"}
             </p>
             <p className="text-muted-foreground">Available for your current prompt</p>
           </>
         ) : (
           <>
-            {sheet ? null : <p className="font-medium">OCW tools</p>}
+            {sheet ? null : <p className="font-medium">Tandem tools</p>}
             <p>
               {view.status === "unsupported"
-                ? "Update the runtime to use OCW tools."
+                ? "Update the runtime to use Tandem tools."
                 : "These tools are unavailable for this session."}
             </p>
           </>

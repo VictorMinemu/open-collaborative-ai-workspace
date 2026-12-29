@@ -1091,7 +1091,7 @@ test.describe("skill page (07.27-37)", () => {
         /AI chats\s*1\s*uses in the last 30 days/,
       );
       await expect(usage).toContainText("Installed by 2 people");
-      await expect(usage).toContainText("Counts only. OCW doesn't show who used a skill.");
+      await expect(usage).toContainText("Counts only. Tandem doesn't show who used a skill.");
       for (const name of [w.ana.name, w.mia.name]) await expect(usage).not.toContainText(name);
       await reviewScreen(ana, "0727-skill-usage", ON_PAGE);
 

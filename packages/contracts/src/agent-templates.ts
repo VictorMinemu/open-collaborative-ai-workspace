@@ -3,6 +3,7 @@ import { Agent, ModelId, ModelProviderKind } from "./agent";
 import { MAX_DAILY_LIMIT, ToolSourceKind } from "./bot-capabilities";
 import { Id, IsoDateTime } from "./common";
 import { ConnectionStatus } from "./connectors";
+import { OnboardingLocale } from "./onboarding";
 
 /**
  * Agent templates (Phase 07.4, D-05; CONN-06). A unit (or the organization) publishes immutable template versions;
@@ -132,7 +133,11 @@ export const AgentTemplatePreview = z.object({
 export type AgentTemplatePreview = z.infer<typeof AgentTemplatePreview>;
 
 /** `POST /api/v1/agent-templates/:id/instantiate`. */
-export const InstantiateAgentTemplateRequest = z.object({ name: TemplateName.optional() });
+export const InstantiateAgentTemplateRequest = z.object({
+  name: TemplateName.optional(),
+  /** Phase 35 D-21: the browser's language tag, the language the new agent's interview starts in. */
+  locale: OnboardingLocale.optional(),
+});
 export type InstantiateAgentTemplateRequest = z.infer<typeof InstantiateAgentTemplateRequest>;
 
 export const InstantiateAgentTemplateResponse = AgentTemplatePreview.extend({

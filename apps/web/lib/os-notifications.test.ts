@@ -177,10 +177,10 @@ describe("focusedConversationOf", () => {
 
 describe("titleWithCount", () => {
   it("prefixes (N) and replaces an older prefix; 0 clears it", () => {
-    expect(titleWithCount("OCW", 2)).toBe("(2) OCW");
-    expect(titleWithCount("(2) OCW", 3)).toBe("(3) OCW");
-    expect(titleWithCount("(3) OCW", 0)).toBe("OCW");
-    expect(titleWithCount("OCW", 250)).toBe("(99+) OCW");
+    expect(titleWithCount("Tandem", 2)).toBe("(2) Tandem");
+    expect(titleWithCount("(2) Tandem", 3)).toBe("(3) Tandem");
+    expect(titleWithCount("(3) Tandem", 0)).toBe("Tandem");
+    expect(titleWithCount("Tandem", 250)).toBe("(99+) Tandem");
   });
 });
 

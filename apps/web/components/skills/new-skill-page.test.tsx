@@ -444,7 +444,7 @@ describe("ChangesBar and Save version", () => {
     expect(html).toContain("This version can&#x27;t be saved:");
     expect(html).toContain("A secret on line 12 of scripts/send.sh.");
     expect(html).toContain("scripts/tool is a program. Programs can&#x27;t be part of a skill.");
-    expect(html).toContain("allowed-tools names a tool OCW doesn&#x27;t offer.");
+    expect(html).toContain("allowed-tools names a tool Tandem doesn&#x27;t offer.");
     expect(html).toContain("and 2 more");
     expect(html).not.toContain("assets/fifo");
     expect(h.controls.get("save-version-finding")).toHaveLength(5);

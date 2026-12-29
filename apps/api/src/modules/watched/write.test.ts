@@ -202,7 +202,7 @@ describe("runCompareAndSet", () => {
     expect(f.writes).toEqual([
       { id: "SO-10442", status: "Shipped", expectedUpdatedAt: "2026-10-01T09:00:00Z" },
     ]);
-    expect(f.notes).toEqual(["Updated from OCW by Ops helper for Víctor Ruiz: Status"]);
+    expect(f.notes).toEqual(["Updated from Tandem by Ops helper for Víctor Ruiz: Status"]);
     expect(f.log).toEqual([
       "read",
       "begin",
@@ -354,7 +354,7 @@ describe("helpers", () => {
 
   it("noteText, noteArgOf and takesExpectedUpdatedAt", () => {
     expect(noteText("Scout", "Ana Pérez", ["Status", "Total"])).toBe(
-      "Updated from OCW by Scout for Ana Pérez: Status, Total",
+      "Updated from Tandem by Scout for Ana Pérez: Status, Total",
     );
     expect(noteArgOf(null, "id")).toBe("text");
     expect(noteArgOf({ properties: { id: {}, comment: {} } }, "id")).toBe("comment");

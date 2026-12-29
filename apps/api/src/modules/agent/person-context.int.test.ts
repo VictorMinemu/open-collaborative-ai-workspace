@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { TURN_PERSON_CONTEXT_BYTES, TurnPersonContext } from "@ocw/contracts";
+import { MEMORY_LIMITS, TURN_PERSON_CONTEXT_BYTES, TurnPersonContext } from "@ocw/contracts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { insertConnectorAccount } from "../../testing-connectors";
 import { type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
@@ -11,7 +11,7 @@ import { buildPersonContext } from "./person-context";
  * 07.26-10 Task 3 (AGS4-01; D-04): what OCW already knows about Ana, for Nova's onboarding interview. Built as Ana under
  * RLS from an allowlist: her name, zone, role, units with their leads' names, her team projects, connectors and Nova's
  * name; never an email, an id other than Nova's (inside the import path) or another member's private data; at most
- * 8 KiB. Seeded with the superuser. Real PostgreSQL.
+ * 12 KiB (Phase 33 D-03: room for a full 6 KiB profile). Seeded with the superuser. Real PostgreSQL.
  *
  * Cast (on `startSandboxStack`): Ana = `s.sam` ("Sam Lee", standard), Mia = `s.alex` ("Alex Kim"), Sam (admin) =
  * `s.victor`, Leo = `s.eve` (organization B).
@@ -226,7 +226,7 @@ describe("person_context for Ana (D-04)", () => {
     }
   });
 
-  it("never contains an email, an id other than Nova's, or Mia's private data; ≤ 8 KiB with 120-character names", async () => {
+  it("never contains an email, an id other than Nova's, or Mia's private data; ≤ 12 KiB with a full profile and 120-character names", async () => {
     const ctx = await contextAs(s.orgA, s.samId, novaId);
     const json = JSON.stringify(ctx);
     expect(Object.keys(ctx!).sort()).toEqual(
@@ -249,7 +249,8 @@ describe("person_context for Ana (D-04)", () => {
     }
     expect(json.match(UUID)).toEqual([novaId]);
 
-    // A 120-character name on every seeded row, and a long profile: still ≤ 8 KiB, cut from the least useful end.
+    // A 120-character name on every seeded row, and a near-6 KiB profile (Phase 33 D-03): still ≤ 12 KiB, the profile
+    // whole, the lists cut from the least useful end.
     const long = (prefix: string) => `${prefix} ${"x".repeat(120 - prefix.length - 1)}`;
     for (const [i, id] of [...Object.values(unitIds), ...projectIds].entries()) {
       await s.su.query("update app.org_units set name = $2 where id = $1", [
@@ -267,7 +268,11 @@ describe("person_context for Ana (D-04)", () => {
       s.alexId,
       long("Alex"),
     ]);
-    const bigProfile = `## Who you are\n${"Ana works on renewals and onboarding. ".repeat(95)}\n`;
+    const sentence = "Ana works on renewals and onboarding. ";
+    const frame = "## Who you are\n\n".length;
+    const bigProfile = `## Who you are\n${sentence.repeat(Math.floor((MEMORY_LIMITS.profileBytes - frame) / sentence.length))}\n`;
+    expect(Buffer.byteLength(bigProfile, "utf8")).toBeGreaterThanOrEqual(5_900);
+    expect(Buffer.byteLength(bigProfile, "utf8")).toBeLessThanOrEqual(MEMORY_LIMITS.profileBytes);
     const [file] = await q(
       "select id, version from app.memory_files where scope_id = $1 and path = 'PROFILE.md' and deleted_at is null",
       [novaScope],
@@ -287,8 +292,31 @@ describe("person_context for Ana (D-04)", () => {
     expect(big!.connectorsAvailable.length).toBeLessThan(30);
     if (big!.connectorsAvailable.length > 0) expect(big!.workZoneProjects).toHaveLength(20);
     if (big!.workZoneProjects.length > 0) expect(big!.units).toHaveLength(2);
+    // Phase 33 (D-03): with a full profile, 12 KiB still holds both units, all 20 projects and some connectors to offer.
+    expect(big!.units).toHaveLength(2);
+    expect(big!.workZoneProjects).toHaveLength(20);
+    expect(big!.connectorsAvailable.length).toBeGreaterThan(0);
     expect(big!.units.every((u) => u.name.length === 120)).toBe(true);
     expect(JSON.stringify(big).match(UUID)).toEqual([novaId]);
+  });
+
+  it("IN-02: a profile whose JSON escapes alone pass 12 KiB is cut to fit, never a thrown turn", async () => {
+    // Quotes and backslashes take two bytes each once escaped: a 6 KiB profile of them is about 12 KiB of JSON.
+    const escaped = `## Who you are\n${'"\\'.repeat(Math.floor((MEMORY_LIMITS.profileBytes - 20) / 2))}\n`;
+    expect(Buffer.byteLength(escaped, "utf8")).toBeLessThanOrEqual(MEMORY_LIMITS.profileBytes);
+    const [file] = await q(
+      "select id, version from app.memory_files where scope_id = $1 and path = 'PROFILE.md' and deleted_at is null",
+      [novaScope],
+    );
+    await s.su.query("update app.memory_files set content = $2 where id = $1", [file!.id, escaped]);
+    const ctx = await contextAs(s.orgA, s.samId, novaId);
+    expect(ctx).not.toBeNull();
+    expect(TurnPersonContext.safeParse(ctx).success).toBe(true);
+    expect(Buffer.byteLength(JSON.stringify(ctx), "utf8")).toBeLessThanOrEqual(TURN_PERSON_CONTEXT_BYTES);
+    // Cut from the end, never rewritten: what is left is the profile's own start.
+    expect(ctx!.currentProfile).not.toBeNull();
+    expect(escaped.startsWith(ctx!.currentProfile as string)).toBe(true);
+    expect((ctx!.currentProfile as string).length).toBeGreaterThan(1_000);
   });
 
   it("built for anyone but Ana it is null: Mia, the admin, and Leo in organization B", async () => {

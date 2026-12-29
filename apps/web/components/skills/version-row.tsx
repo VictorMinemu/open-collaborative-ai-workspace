@@ -39,7 +39,12 @@ export const VERSION_ROW_COPY = {
     in_review: "In review",
     not_approved: "Not approved",
   },
-  origin: { editor: "the editor", agent: "an agent chat", import: "an import", catalog: "the OCW catalog" },
+  origin: {
+    editor: "the editor",
+    agent: "an agent chat",
+    import: "an import",
+    catalog: "the Tandem catalog",
+  },
   firstVersion: "First version",
   outside: "Outside content",
   warnings: (n: number) => (n === 1 ? "1 warning" : `${n} warnings`),

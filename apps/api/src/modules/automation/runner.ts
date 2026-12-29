@@ -10,6 +10,8 @@ import { and, count, eq, gte, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { type JobContext, type JobData, lastAttempt } from "../../lib/jobs";
 import { deliverAutomationRun, updatePlatformCardNotified } from "../agent-channel";
+import { hasNewSince } from "../messaging/personal-read";
+import { loadPersonalLink, personalLinkAllowed } from "../messaging/personal-state";
 import type {
   ActionKindHandler,
   AutomationRow,
@@ -455,6 +457,38 @@ export async function settleBlockedRun(tx: Tx, core: Core, runId: string): Promi
   return true;
 }
 
+/** The link states a follow-up reads in: paired and syncing or connected (paused, attention, disconnected: not). */
+const FOLLOW_UP_READABLE: ReadonlySet<string> = new Set(["syncing", "connected"]);
+
+/**
+ * Phase 34 (D-04, T-34-13-03): a follow-up's pre-check, in the fire transaction (which runs as the automation's
+ * run-as member, so the owner-only personal tables are theirs), before any card, turn or model call. The switch, the
+ * `messaging.personal` grain, the link's owner and its state are decided again (`source_unavailable` otherwise), then
+ * one indexed query asks whether an incoming message of an allowed chat is newer than this automation's cursors and
+ * its creation (`nothing_new` otherwise). Null = something is new: the run becomes its turn.
+ */
+async function followUpSkip(
+  core: Core,
+  deps: AutomationSeamDeps,
+  tx: Tx,
+  a: AutomationRow,
+): Promise<AutomationRunReason | null> {
+  const link = await loadPersonalLink(tx, a.runAsUserId);
+  if (
+    !link ||
+    link.ownerUserId !== a.runAsUserId ||
+    !FOLLOW_UP_READABLE.has(link.status) ||
+    !(await personalLinkAllowed({ core, perms: deps.perms }, tx, link))
+  )
+    return "source_unavailable";
+  const fresh = await hasNewSince(tx, {
+    automationId: a.id,
+    linkId: link.id,
+    createdAt: new Date(a.createdAt).toISOString(),
+  });
+  return fresh ? null : "nothing_new";
+}
+
 /**
  * Fires one run (the `automation.fire` job): re-decides it as its person, then runs its action kind. Idempotent: a run
  * that is not `queued` any more (already fired, skipped, or gone with its automation) is left as it is. Only ids come
@@ -522,6 +556,14 @@ export async function fireRun(
           });
         }
         return null;
+      }
+      // Phase 34 (D-04): a follow-up starts no turn while its source is unavailable or nothing is new.
+      if (a.sourceKind === "personal_whatsapp") {
+        const skip = await followUpSkip(core, deps, tx, a);
+        if (skip) {
+          await settleRun(core, tx, a, run, { status: "skipped", reason: skip }, now);
+          return null;
+        }
       }
       // 07.24 (D-15; T-0724-17-E): the automation's own model, re-checked as the run-as person at every fire. A model the
       // organization (or the personal bot policy) no longer allows stops the run: no other model is tried.

@@ -6,6 +6,7 @@ import { type Actor, apiAs, BASE_URL, ensureMember, openAs } from "./actors";
 import { filesUrl, type SeedFile, seedSavedFile } from "./agent-files";
 import { type AgentRef, screenChecks } from "./agent-section";
 import { freshPersonalBot } from "./bot-tools";
+import { endInterview } from "./interview-seed";
 
 /** Non-shared fixture identities keep the Files, approval and project journeys independent of the other specs. */
 export function member(key: string, name = "Ana Rojas"): Actor {
@@ -21,8 +22,7 @@ export async function newAgent(
   const agent = await freshPersonalBot(person, userId);
   const patch = await api.patch("/api/v1/agents/" + agent.id, { data: { name, color: "rose" } });
   expect(patch.ok(), await patch.text()).toBeTruthy();
-  const skipped = await api.post("/api/v1/agents/" + agent.id + "/onboarding", { data: { action: "skip" } });
-  expect(skipped.ok(), await skipped.text()).toBeTruthy();
+  expect(await endInterview(agent.id), "Nova is a normal agent outside the interview").toBe("skipped");
   return { ...agent, name };
 }
 

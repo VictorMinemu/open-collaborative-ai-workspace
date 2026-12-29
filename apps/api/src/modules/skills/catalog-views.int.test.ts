@@ -69,8 +69,8 @@ afterAll(async () => {
 const detail = async (who: SkillsStack["ana"], id: string) =>
   SkillDetailView.parse(await ok(who.request("GET", `/api/v1/skills/${id}`) as Promise<Res>));
 
-describe("a catalog skill is published by OCW (07.45-04)", () => {
-  it("Ana's page of meeting-notes: no owner, the OCW scope, its packs and no write acts", async () => {
+describe("a catalog skill is published by Tandem (07.45-04)", () => {
+  it("Ana's page of meeting-notes: no owner, the Tandem scope, its packs and no write acts", async () => {
     const d = await detail(s.ana, meetingId);
     expect(d.owner).toBeNull();
     expect(d.scope).toEqual({ kind: "ocw" });
@@ -112,7 +112,7 @@ describe("a catalog skill is published by OCW (07.45-04)", () => {
     expect(parsed[0]).toMatchObject({ seq: 1, origin: "catalog", author: { user: null, agent: null } });
   });
 
-  it("after Ana installs it, her Mine row names no owner and shows the OCW scope", async () => {
+  it("after Ana installs it, her Mine row names no owner and shows the Tandem scope", async () => {
     await ok(s.ana.request("POST", `/api/v1/skills/${meetingId}/install`, {}) as Promise<Res>);
     const mine = await ok(s.ana.request("GET", "/api/v1/skills?tab=mine") as Promise<Res>);
     const rows = (mine.groups as Json[]).flatMap((g) => g.rows as Json[]);

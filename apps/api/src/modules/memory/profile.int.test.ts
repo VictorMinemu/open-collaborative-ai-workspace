@@ -1,4 +1,9 @@
-import { PROFILE_SENTENCES, type ProfileSectionsValue, renderProfileMarkdown } from "@ocw/contracts";
+import {
+  MEMORY_LIMITS,
+  PROFILE_SENTENCES,
+  type ProfileSectionsValue,
+  renderProfileMarkdown,
+} from "@ocw/contracts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
 import { onboardingEventId } from "../agent-channel/onboarding-turns";
@@ -86,7 +91,7 @@ afterAll(async () => {
 });
 
 describe("Nova proposes Ana's profile (D-06, D-07)", () => {
-  it("Nova's turn calls /profile/propose with seven sections and agentName 'Nova' → one memory.profile request approvable only by Ana", async () => {
+  it("Nova's turn calls /profile/propose with seven of the ten sections and agentName 'Nova' → one memory.profile request approvable only by Ana", async () => {
     const res = await propose({ eventId, agentName: "Nova", sections: SECTIONS });
     expect(res.status, JSON.stringify(res.body)).toBe(200);
     expect(res.body).toMatchObject({ ok: true });
@@ -304,7 +309,7 @@ describe("Ana saves it (D-47, D-54)", () => {
 });
 
 /**
- * 07.26-23 Task 1 (AGS4-01; D-06, D-07, D-47, D-61): Ana's edited save is re-checked (sections, 4 KiB, secrets), never
+ * 07.26-23 Task 1 (AGS4-01; D-06, D-07, D-47, D-61): Ana's edited save is re-checked (sections, 6 KiB, secrets), never
  * lands over a newer profile, and the card says where it stands. Every case starts from a fresh proposal made by a
  * Nova DM turn; the live `PROFILE.md` version is read from the database (07.26-10's cases above leave it at 2).
  */
@@ -355,7 +360,7 @@ async function viewOf(approvalId: string, viewer = anaId()): Promise<Json | null
 }
 
 describe("Ana's edited save (07.26-23: D-06, D-07, D-47)", () => {
-  it("save with {content, baseVersion} re-parses the seven sections, re-checks 4 KiB and secrets: her exact text, edited: true", async () => {
+  it("save with {content, baseVersion} re-parses the ten sections, re-checks 6 KiB and secrets: her exact text, edited: true", async () => {
     const p = await freshProposal();
     const base = await liveVersion();
     expect(p.baseVersion).toBe(base);
@@ -391,18 +396,24 @@ describe("Ana's edited save (07.26-23: D-06, D-07, D-47)", () => {
     expect((await requestOf(p.id)).status).toBe("pending");
   });
 
-  it("an edit over 4 KiB → 422 profile_too_large {bytes: 4097}; exactly 4,096 bytes saves", async () => {
+  it("an edit over 6 KiB → 422 profile_too_large {bytes: 6145} with the 6 KB sentence; exactly 6,144 bytes saves", async () => {
+    const limit = MEMORY_LIMITS.profileBytes;
+    expect(limit).toBe(6_144);
     const p = await freshProposal();
     const base = await liveVersion();
     const head = "## Who you are\n";
-    const over = head + "a".repeat(4_097 - head.length);
+    const over = head + "a".repeat(limit + 1 - head.length);
     const res = await save(s.sam, p.id, { content: over, baseVersion: base });
     expect(res.status, JSON.stringify(res.body)).toBe(422);
     expect(res.body?.error?.code).toBe("profile_too_large");
-    expect(res.body?.error?.details).toEqual({ bytes: 4_097 });
+    expect(res.body?.error?.details).toEqual({ bytes: limit + 1 });
+    expect(res.body?.error?.message).toBe(
+      `Profiles can be up to ${limit / 1024} KB. Shorten it and save again.`,
+    );
+    expect(res.body?.error?.message).toBe("Profiles can be up to 6 KB. Shorten it and save again.");
     expect((await requestOf(p.id)).status).toBe("pending");
 
-    const exact = head + "a".repeat(4_096 - head.length);
+    const exact = head + "a".repeat(limit - head.length);
     const fits = await save(s.sam, p.id, { content: exact, baseVersion: base });
     expect(fits.status, JSON.stringify(fits.body)).toBe(200);
     expect(fits.body?.version).toBe(base! + 1);

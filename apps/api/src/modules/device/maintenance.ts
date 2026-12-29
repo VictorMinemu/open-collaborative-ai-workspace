@@ -668,7 +668,7 @@ function pgError(err: unknown): { code?: string; constraint?: string } {
 const updatePending = (runtime: RuntimeUpdateTarget) =>
   conflict(
     runtime === OCW_RUNTIME_TARGET
-      ? "An update of the OCW runtime is already waiting for the device"
+      ? "An update of the Tandem runtime is already waiting for the device"
       : "An update of this CLI is already waiting for the device",
     "update_pending",
   );
@@ -683,7 +683,7 @@ function manualUpdateMessage(runtime: RuntimeId, status: RuntimeMaintenanceStatu
     : " Update it on the device.";
   return status.reason === "needs_admin"
     ? `${RUNTIME_UPDATE_TARGET_LABEL[runtime]} on this device needs administrator rights to update.${how}`
-    : `${RUNTIME_UPDATE_TARGET_LABEL[runtime]} on this device was installed in a way OCW can't update.${how}`;
+    : `${RUNTIME_UPDATE_TARGET_LABEL[runtime]} on this device was installed in a way Tandem can't update.${how}`;
 }
 
 /**

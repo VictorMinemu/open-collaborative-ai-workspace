@@ -33,10 +33,10 @@ export const MEMORY_LIMITS = {
   /** Characters of a proposal's reason (the bot's note). */
   reasonChars: 280,
   /**
-   * 07.26 (D-07): UTF-8 bytes of the root `PROFILE.md` of a personal scope (the owner's profile the agent proposes and
-   * the person confirms on the profile card); refused over it, never truncated.
+   * 07.26 (D-07), raised to 6 KiB by Phase 33 (D-03): UTF-8 bytes of the root `PROFILE.md` of a personal scope (the
+   * owner's profile the agent proposes and the person confirms on the profile card); refused over it, never truncated.
    */
-  profileBytes: 4_096,
+  profileBytes: 6_144,
 } as const;
 
 /** Capacity applies only at the scope root. Text is never normalized. */
@@ -527,15 +527,22 @@ export type MemoryErrorCode = z.infer<typeof MemoryErrorCode>;
 /** 07.26 (D-07): the owner's profile, at the root of their personal memory scope for one agent. */
 export const PROFILE_FILE_NAME = "PROFILE.md";
 
-/** 07.26 (D-07): the profile's sections, each optional, always rendered in this order with these headings. */
+/**
+ * 07.26 (D-07): the profile's ten sections, each optional, always rendered in this order with these headings. Phase 33
+ * (D-03) added `people`, `howYouWrite` and `whenToReachYou` and moved `goals`; the seven older keys and headings are
+ * unchanged, so a profile saved before still parses (parsing accepts any order).
+ */
 export const PROFILE_SECTIONS = [
   { key: "whoYouAre", heading: "Who you are" },
   { key: "whatYouDo", heading: "What you do" },
+  { key: "people", heading: "People you work with" },
   { key: "toolsYouUse", heading: "Tools you use" },
+  { key: "goals", heading: "Goals" },
   { key: "howToTalkToYou", heading: "How to talk to you" },
+  { key: "howYouWrite", heading: "How you write" },
   { key: "onMyOwn", heading: "What I may do on my own" },
   { key: "alwaysAskFirst", heading: "What I always ask first" },
-  { key: "goals", heading: "Goals" },
+  { key: "whenToReachYou", heading: "When I reach out" },
 ] as const;
 
 export type ProfileSectionKey = (typeof PROFILE_SECTIONS)[number]["key"];
@@ -567,7 +574,8 @@ export function renderProfileMarkdown(sections: ProfileSectionsValue): string {
 const HEADING_TO_KEY: ReadonlyMap<string, ProfileSectionKey> = new Map(
   PROFILE_SECTIONS.map((s) => [`## ${s.heading}`, s.key]),
 );
-const LEVEL_TWO_HEADING = /^##\s/u;
+/** A level-two heading line, indented or not: the same rule as `ProfileSectionText`'s refinement (IN-01). */
+const LEVEL_TWO_HEADING = /^\s*##\s/u;
 
 /**
  * Reads a `PROFILE.md` back into sections (the card's Edit and re-run paths). A line equal to a known `## <heading>`
@@ -606,21 +614,54 @@ export function parseProfileMarkdown(md: string): { sections: ProfileSectionsVal
   return { sections, other: other.join("\n").trim() };
 }
 
-const ProfileSectionText = z.string().trim().min(1).max(PROFILE_SECTION_MAX).optional();
+/**
+ * Phase 33 (security): a section's text may not hold a level-two heading line (optional whitespace, then `##` and a
+ * space or tab), after `\r\n` and `\r` become `\n`. Such a line would render into PROFILE.md and re-parse as another
+ * section (or as other text), so the card would show the person something they did not approve. Refused, never
+ * rewritten. `###` and a `##` mid-line stay allowed.
+ */
+const PROFILE_SECTION_HEADING_LINE = /^\s*##\s/u;
+/**
+ * Phase 33 IN-02: a C0 control character or DEL other than tab, line feed and carriage return. Such a character is
+ * invisible on the card or rewrites the terminal and log it reaches, and the person never sees what it does. Refused,
+ * never stripped.
+ */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what this refuses.
+const PROFILE_CONTROL_CHARACTER = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u;
+/** True when `text` holds a character `ProfileSectionText` refuses as a control character (IN-02). */
+export const hasProfileControlCharacter = (text: string): boolean => PROFILE_CONTROL_CHARACTER.test(text);
+const ProfileSectionText = z
+  .string()
+  .trim()
+  .min(1)
+  .max(PROFILE_SECTION_MAX)
+  .refine(
+    (text) =>
+      !text
+        .replace(/\r\n?/gu, "\n")
+        .split("\n")
+        .some((line) => PROFILE_SECTION_HEADING_LINE.test(line)),
+    { message: "heading line" },
+  )
+  .refine((text) => !hasProfileControlCharacter(text), { message: "control character" })
+  .optional();
 
 /**
- * The seven sections (D-07): a strict object, each at most 1,500 characters; at least one present, and the rendered
- * Markdown at most `MEMORY_LIMITS.profileBytes` UTF-8 bytes.
+ * The ten sections (D-07, Phase 33 D-03): a strict object, each at most 1,500 characters; at least one present, and the
+ * rendered Markdown at most `MEMORY_LIMITS.profileBytes` (6 KiB) UTF-8 bytes.
  */
 export const ProfileSections = z
   .strictObject({
     whoYouAre: ProfileSectionText,
     whatYouDo: ProfileSectionText,
+    people: ProfileSectionText,
     toolsYouUse: ProfileSectionText,
+    goals: ProfileSectionText,
     howToTalkToYou: ProfileSectionText,
+    howYouWrite: ProfileSectionText,
     onMyOwn: ProfileSectionText,
     alwaysAskFirst: ProfileSectionText,
-    goals: ProfileSectionText,
+    whenToReachYou: ProfileSectionText,
   })
   .superRefine((value, ctx) => {
     if (!PROFILE_SECTIONS.some((s) => value[s.key] !== undefined)) {
@@ -652,18 +693,21 @@ export const PROFILE_REFUSAL_CODES = [
   "profile_not_allowed",
   "memory_version_conflict",
   "already_decided",
+  "profile_heading_line",
 ] as const;
 export const ProfileRefusalCode = z.enum(PROFILE_REFUSAL_CODES);
 export type ProfileRefusalCode = z.infer<typeof ProfileRefusalCode>;
 
 /** Fixed model-facing sentences per refusal (no placeholders). */
 export const PROFILE_SENTENCES: Record<ProfileRefusalCode, string> = {
-  profile_too_large: "The profile is over 4 KB. Shorten the sections and propose it again.",
+  profile_too_large: "The profile is over 6 KB. Shorten the sections and propose it again.",
   secret_detected: "The profile looks like it contains a password or key. Remove it and propose again.",
   profile_daily_limit: "You already proposed a profile 5 times today. Try again tomorrow.",
   profile_not_allowed: "Only a personal agent can propose its owner's profile, in a turn its owner started.",
   memory_version_conflict: "The profile changed since you read it. Read it again first.",
   already_decided: "This profile was already decided.",
+  profile_heading_line:
+    'Section text can\'t contain a line starting with "## ". Use plain lines, or "###" for a sub-heading, and propose again.',
 };
 
 export const AgentChannelProfileProposeResponse = z.union([

@@ -26,7 +26,7 @@ import {
 
 let s: ConnectorsStack;
 const INSTALLED = "ocw-app://workspace";
-const EXPIRED = "This sign-in expired. Return to OCW and try again.";
+const EXPIRED = "This sign-in expired. Return to Tandem and try again.";
 
 beforeAll(async () => {
   s = await startConnectorsStack();

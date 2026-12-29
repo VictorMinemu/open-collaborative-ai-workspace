@@ -132,7 +132,7 @@ afterAll(async () => {
 });
 
 describe("deleting a team project", () => {
-  it("an archived one goes too: its folder leaves OCW, is free on the computer and can come back", async () => {
+  it("an archived one goes too: its folder leaves Tandem, is free on the computer and can come back", async () => {
     const folder = idOf(await sync(studio.device, ["campaign", "other"]), "campaign");
     const project = await teamProject("Campaign", [folder]);
     await grantWorkHost(stack, victor, {

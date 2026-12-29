@@ -741,7 +741,7 @@ describe("hosted web search (05-11): `[[web <q>]]` with a `web_search` tool offe
 
 describe("attributed prompts (06-03, P-06): every route answers the people in <turn_context> by name", () => {
   const INSTRUCTIONS = [
-    "You are a helpful AI assistant inside Open Collaborative AI Workspace.",
+    "You are a helpful AI assistant inside Tandem.",
     "This is a shared conversation in Autofy Labs: each person's messages arrive in <message> blocks.",
     "<participants>",
     '- name="Víctor Ruiz" user_id="u1" role="admin" access="owner"',

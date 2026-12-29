@@ -363,8 +363,8 @@ export function buildItems(
             at,
             text:
               e.phase === "failed"
-                ? "The OCW runtime update did not run; your turn continues"
-                : "Restarting the OCW runtime on this device… your turn starts when it is back",
+                ? "The Tandem runtime update did not run; your turn continues"
+                : "Restarting the Tandem runtime on this device… your turn starts when it is back",
             testId: "runtime-update-line",
           });
           break;

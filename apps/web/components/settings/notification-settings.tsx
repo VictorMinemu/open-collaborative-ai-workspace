@@ -144,7 +144,7 @@ export function NotificationSettings() {
     <div className="grid gap-10" data-testid="notification-settings">
       <Section
         title="Pop-up notifications"
-        description="Approval requests, mentions, direct messages and replies can appear while OCW is open in a browser tab or the desktop app."
+        description="Approval requests, mentions, direct messages and replies can appear while Tandem is open in a browser tab or the desktop app."
       >
         <Row
           label={desktop ? "This desktop app" : "This browser"}
@@ -173,7 +173,7 @@ export function NotificationSettings() {
             onClick={() =>
               showOsNotification({
                 id: `test-${Date.now()}`,
-                title: "OCW",
+                title: "Tandem",
                 body: "Notifications are working.",
                 onClick: () => {},
               })
@@ -191,7 +191,7 @@ export function NotificationSettings() {
           id="desktop-enabled"
           inline
           label="Desktop app notifications"
-          hint={desktop ? "Pop-ups from this app." : "Pop-ups from the OCW desktop app on your computers."}
+          hint={desktop ? "Pop-ups from this app." : "Pop-ups from the Tandem desktop app on your computers."}
         >
           <Switch
             id="desktop-enabled"
@@ -206,8 +206,8 @@ export function NotificationSettings() {
           label="Web notifications"
           hint={
             desktop
-              ? "Pop-ups from OCW in a browser tab."
-              : "Pop-ups from OCW in a browser tab, like this one."
+              ? "Pop-ups from Tandem in a browser tab."
+              : "Pop-ups from Tandem in a browser tab, like this one."
           }
         >
           <Switch

@@ -84,8 +84,8 @@ const teamRow = {
 const builtinRow = {
   id: null,
   name: "about-ocw",
-  title: "About OCW",
-  description: "How OCW works.",
+  title: "About Tandem",
+  description: "How Tandem works.",
   scope: { kind: "builtin" },
   owner: null,
   viewer: { state: "builtin", channel: "stable", maintainer: false, canInstall: false },

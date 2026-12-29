@@ -154,6 +154,9 @@ export const Permission = z.enum([
   // Phase 07.40 (07.40-05, ADR-0115, D-02, R-06): give a connector account to units; admins anywhere, leads on the
   // units they lead (LEAD_PERMISSIONS), decided only by `decideAccountAudience`.
   "connector.share",
+  // Phase 34 (34-02, D-01): a member connects their own WhatsApp to their personal agent. Appended (positions are
+  // stable); the Bots module takes it away, and the organization switch and the member's opt-in gate it too.
+  "messaging.personal",
 ]);
 export type Permission = z.infer<typeof Permission>;
 
@@ -300,6 +303,7 @@ export const PERMISSION_SURFACE: Record<Permission, PermissionSurface> = {
   "work_session.terminal_view": "workzone",
   "work_session.full_control": "workzone",
   "connector.share": "team",
+  "messaging.personal": "bots",
 };
 
 export const ROLE_SURFACES: Record<OrgRole, PermissionSurface[]> = {
@@ -365,6 +369,8 @@ const STANDARD: readonly Permission[] = [
   "skill.use",
   "mini_app.use",
   "mini_app.draft",
+  // Phase 34 (D-01): your own WhatsApp for your personal agent; the Bots module can take it away.
+  "messaging.personal",
 ];
 const DEVELOPER: readonly Permission[] = [...STANDARD, "device.pair"];
 // Phase 07.6 (D-07): webhook endpoints are a lead and admin default; an allow rule may grant them to others.
@@ -703,6 +709,7 @@ export const PERMISSION_DESCRIPTIONS: Record<Permission, string> = {
   "messaging.assign": "Assign private inbox conversations",
   "messaging.read": "Read assigned external conversations",
   "messaging.reply": "Reply to assigned external conversations",
+  "messaging.personal": "Connect your own WhatsApp to your personal agent",
   "mini_app.use": "Open mini apps with your own data access",
   "mini_app.draft": "Prepare private mini app drafts",
   "mini_app.publish": "Review and publish mini app releases",

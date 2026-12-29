@@ -8,8 +8,11 @@
 #   Windows x64 per-user NSIS installer (protected builds require scripts/windows-release.mjs)
 #   Linux x64 AppImage and .deb (the .deb installs an AppArmor profile for Electron's sandbox)
 appId: dev.ocw.desktop
+# ADR-0165: an identity, not the visible name. Electron derives from it the profile folder, the keychain entry, `OCW.app`,
+# `OCW.exe` and the macOS helpers, and installed apps look for `OCW.app` inside an update. What a person reads is set per
+# platform below: InfoPlist.strings (scripts/after-pack.cjs), the Windows shortcut and uninstall names, the Linux entry.
 productName: OCW
-copyright: Open Collaborative AI Workspace · AGPL-3.0
+copyright: Tandem · AGPL-3.0
 directories:
   output: release
   buildResources: resources
@@ -67,9 +70,11 @@ mac:
   # 07.13.1.1.5 D-07: dictation. macOS shows this sentence when it first asks for the microphone. Hardened runtime is
   # off until Phase 9, which must also add the `com.apple.security.device.audio-input` entitlement.
   extendInfo:
-    NSMicrophoneUsageDescription: "OCW uses the microphone only while you dictate a message."
+    NSMicrophoneUsageDescription: "Tandem uses the microphone only while you dictate a message."
+    # macOS shows the name of the InfoPlist.strings files instead of the bundle's.
+    LSHasLocalizedDisplayName: true
 dmg:
-  title: OCW
+  title: Tandem
   icon: resources/icon.icns
 win:
   target:
@@ -83,6 +88,9 @@ nsis:
   oneClick: true
   perMachine: false
   artifactName: OCW-v${version}-windows-x64-setup.${ext}
+  # An update renames the shortcut the previous version made (the installer reads its name from the registry).
+  shortcutName: Tandem
+  uninstallDisplayName: Tandem ${version}
 linux:
   target:
     - target: AppImage
@@ -94,7 +102,10 @@ linux:
   executableName: ocw
   # Use the reverse-DNS application ID plus the .desktop suffix for window matching and Wayland shortcuts.
   syncDesktopName: true
-  synopsis: Open Collaborative AI Workspace desktop app
+  desktop:
+    entry:
+      Name: Tandem
+  synopsis: Tandem desktop app
   maintainer: Autofy Labs
 # Release names per target. Without them the default name comes from the package name (@ocw/desktop), whose slash
 # becomes a directory.

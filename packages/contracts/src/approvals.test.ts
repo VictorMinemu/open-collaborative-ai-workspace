@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { AgentCard, AgentCardDecisionRequest, AgentCardRoute, isAgentCardRoute } from "./agent-cards";
 import {
+  ACTION_APPROVAL_KINDS,
   APPROVAL_NOTE_MAX,
   ApprovalDecisionRequest,
   ApprovalDetail,
@@ -14,6 +15,7 @@ import {
   ApprovalView,
   KNOWN_APPROVAL_KINDS,
   sentAsShown,
+  WhatsAppSendCardView,
 } from "./approvals";
 import { EventTypes } from "./realtime";
 import { ApprovalStatus as WorkZoneApprovalStatus } from "./work-session";
@@ -143,9 +145,17 @@ describe("approval contract (MEM-06, D-05, D-08)", () => {
       "work_connector.call",
       // ADR-0129.
       "work_zone.change",
+      // Phase 34 (34-02, D-03): a send to the member's own WhatsApp.
+      "whatsapp.send",
       // ADR-0161.
       "settings.change",
     ]);
+    expect(ACTION_APPROVAL_KINDS.at(-2)).toBe("whatsapp.send");
+    expect(ACTION_APPROVAL_KINDS.at(-1)).toBe("settings.change");
+    // The approvals inbox's "all" filter is the whole action list, so it parses with the new kind in it.
+    expect(
+      ApprovalListQuery.parse({ role: "decider", kinds: ACTION_APPROVAL_KINDS.join(",") }).kinds,
+    ).toEqual([...ACTION_APPROVAL_KINDS]);
     for (const kind of ["memory.profile", "connector.add", "skill.save", "skill.publish"]) {
       expect(ApprovalKindId.safeParse(kind).success, kind).toBe(true);
     }
@@ -409,5 +419,46 @@ describe("what a fields view says will be sent", () => {
     expect(sentAsShown({ ...sent, cut: true })).toBe(false);
     expect(sentAsShown({ ...sent, notices: { ...none, hiddenCharacters: true } })).toBe(false);
     expect(sentAsShown({ ...sent, notices: { ...none, maskedSecret: true } })).toBe(false);
+  });
+});
+
+describe("the whatsapp.send view (Phase 34, D-03, UI-SPEC § 6)", () => {
+  const DRAFT = "10000000-0000-4000-8000-000000000031";
+  const send = {
+    draftId: DRAFT,
+    chatName: "Equipo producto",
+    group: true,
+    body: "Vale, lo miro mañana.",
+    digest: "a".repeat(64),
+    tainted: true,
+    edited: false,
+    state: "pending" as const,
+    reason: null,
+  };
+
+  it("rides on the fields view of the review and on the owner's card, with the draft it edits", () => {
+    const view = ApprovalView.parse({ type: "fields", title: "WhatsApp", fields: [], whatsappSend: send });
+    expect(view.type === "fields" && view.whatsappSend?.draftId).toBe(DRAFT);
+    expect(WhatsAppSendCardView.parse(send).body).toBe(send.body);
+    const card = AgentCard.parse({
+      kind: "whatsapp",
+      title: "Borrador de WhatsApp para revisar",
+      fields: [],
+      status: "pending",
+      actions: [],
+      version: 1,
+      decision: null,
+      updatedAt: "2026-12-28T09:00:00.000Z",
+      platformOwned: true,
+      whatsappSend: send,
+    });
+    expect(card.whatsappSend?.digest).toBe(send.digest);
+  });
+
+  it("is strict: no chat id, JID or number field rides along", () => {
+    expect(WhatsAppSendCardView.safeParse({ ...send, jid: "34600000000@s.whatsapp.net" }).success).toBe(
+      false,
+    );
+    expect(WhatsAppSendCardView.safeParse({ ...send, draftId: "x" }).success).toBe(false);
   });
 });

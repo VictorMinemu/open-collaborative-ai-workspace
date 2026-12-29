@@ -414,7 +414,7 @@ export function mailboxStatusLine(
     case "unreachable":
       return {
         tone: "warning",
-        text: `Couldn't reach ${m.host}${when ? ` ${when}` : ""}. OCW keeps trying.`,
+        text: `Couldn't reach ${m.host}${when ? ` ${when}` : ""}. Tandem keeps trying.`,
       };
     default: {
       if (!when) return { tone: "muted", text: "Not checked yet." };

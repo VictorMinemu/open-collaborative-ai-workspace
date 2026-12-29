@@ -346,7 +346,7 @@ export async function buildMonthWorkbook(tx: Tx, month: MonthRow): Promise<Buffe
   }
 
   const wb = new ExcelJS.Workbook();
-  wb.creator = "OCW HR";
+  wb.creator = "Tandem HR";
 
   // Summary: what the month is, and its totals per route and currency.
   const summary = wb.addWorksheet("Summary");

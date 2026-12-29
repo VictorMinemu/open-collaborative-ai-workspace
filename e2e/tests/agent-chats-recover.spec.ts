@@ -30,11 +30,9 @@ test.describe.configure({ mode: "serial" });
 
 const WAIT = { timeout: 30_000 };
 
+/** Sam and a normal agent: `samWithFreshAgent` ends the interview right after the create (35 D-16: no owner skip). */
 async function samAndAgent() {
-  const made = await samWithFreshAgent();
-  const res = await made.sam.post(`/api/v1/agents/${made.agent.id}/onboarding`, { data: { action: "skip" } });
-  expect(res.ok(), `skip the interview: ${res.status()}`).toBe(true);
-  return made;
+  return samWithFreshAgent();
 }
 
 const chatUrl = (agentId: string, chatId: string) => `${BASE_URL}/agent/${agentId}/c/${chatId}`;

@@ -2,11 +2,13 @@ import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { type APIRequestContext, type Browser, expect, type Page, test } from "@playwright/test";
+import { CreatePersonalBotResponse } from "../../packages/contracts/src/agent";
 import { apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
 import { chatsOf, messagesOf } from "../support/agent-section";
 import { waitRun } from "../support/automations";
 import { bothThemes, DUCKDUCKGO, openAgentSettings, openPersonalAgentChat } from "../support/bot-tools";
 import { postAs } from "../support/chat";
+import { endInterview } from "../support/interview-seed";
 import { ADMIN, shot } from "../tests/env";
 
 /**
@@ -292,19 +294,31 @@ test("b. Sam creates his personal bot and it turns Ready through the real cell",
   const sam = await openAs(browser, SAM, PROJECT);
   // 07.23: a personal agent is created and lives in the Agent section; its first chat is the private DM.
   await sam.page.getByTestId("nav-agent").click();
-  await sam.page.getByTestId("agent-create").click();
-  await expect(sam.page).toHaveURL(/\/agent\/[0-9a-f-]{36}\/c\/[0-9a-f-]{36}$/, { timeout: 30_000 });
-  state.dmId = sam.page.url().match(/\/c\/([0-9a-f-]{36})$/)?.[1] ?? "";
-  await expect(sam.page.getByTestId("agent-chat-header")).toBeVisible();
+  const created = sam.page.waitForResponse(
+    (r) => new URL(r.url()).pathname === "/api/v1/agents/personal" && r.request().method() === "POST",
+  );
+  await sam.page.getByTestId("onboarding-start").click();
+  const result = await created;
+  expect(result.ok(), `create the personal bot: ${result.status()}`).toBe(true);
+  // The DM id comes from the create response: Exit no longer lands in the chat (D-17).
+  const { agent: createdAgent, dmId } = CreatePersonalBotResponse.parse(await result.json());
+  state.dmId = dmId;
+  const createdId = createdAgent.id;
+  // Phase 35 (D-05, D-17): the create opens the onboarding stage; Exit lands in Team chat with the interview running.
+  await expect(sam.page).toHaveURL(`${BASE_URL}/agent/${createdId}/welcome`, { timeout: 30_000 });
+  await sam.page.getByTestId("stage-exit").click();
+  await expect(sam.page).toHaveURL(`${BASE_URL}/chat`, { timeout: 30_000 });
 
   // 07.26 (D-01, D-44): a new personal agent starts its onboarding interview (an anchor card and a first turn about
   // 5 s after creation, or as soon as the cell reports it ready). The interview is not this proof's subject, and its
-  // anchor card would be the first bot message after the question below, so Sam skips it right away: the start job then
-  // finds no running row and posts nothing.
+  // anchor card would be the first bot message after the question below. The owner cannot skip it (D-16), so the proof
+  // ends it right away through 35-16's `endInterview` (the guarded e2e superuser): the start job then finds no running
+  // row and posts nothing. The first chat then opens by its own URL.
+  expect(await endInterview(createdId), `end the interview of ${createdId}`).toBe("skipped");
+  await sam.page.goto(`${BASE_URL}/agent/${createdId}/c/${dmId}`);
+  await expect(sam.page).toHaveURL(`${BASE_URL}/agent/${createdId}/c/${dmId}`, { timeout: 30_000 });
+  await expect(sam.page.getByTestId("agent-chat-header")).toBeVisible();
   const samApi = await apiAs(SAM);
-  const createdId = sam.page.url().match(/\/agent\/([0-9a-f-]{36})\/c\//)?.[1] ?? "";
-  const skipped = await samApi.post(`/api/v1/agents/${createdId}/onboarding`, { data: { action: "skip" } });
-  expect(skipped.ok(), `skip the interview of ${createdId}: ${skipped.status()}`).toBe(true);
   const mine = async () => {
     const listed = (await (await samApi.get("/api/v1/agents")).json()) as {
       agents: Array<{ id: string; scope: string; ownerUserId: string | null; status: string }>;

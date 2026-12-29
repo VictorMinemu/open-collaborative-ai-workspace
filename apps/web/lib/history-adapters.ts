@@ -124,7 +124,7 @@ export function skillHistoryAdapter(
           name: v.version,
           when: v.createdAt,
           // A catalog version is authored by nobody: its publisher is OCW (07.45 D-07).
-          who: (v.author.agent ?? v.author.user)?.name ?? "OCW",
+          who: (v.author.agent ?? v.author.user)?.name ?? "Tandem",
           what: v.labels.includes("stable")
             ? "Stable"
             : v.labels.includes("candidate")

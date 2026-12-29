@@ -38,7 +38,7 @@ export class NativeAgent {
   constructor({ sitePort, executable = headlessShell() }) {
     this.dir = mkdtempSync(join(tmpdir(), "ocw-agent-"));
     const from = [
-      ...["package.json", "agent.mjs", "private-signin.mjs", "signin-form.mjs"].map((f) =>
+      ...["package.json", "agent.mjs", "private-signin.mjs", "signin-form.mjs", "publication.mjs"].map((f) =>
         join(ROOT, "infra/sandbox/browser", f),
       ),
       ...["redact.mjs", "capture.mjs", "world.mjs", "site.mjs"].map((f) => join(engine, "src", f)),

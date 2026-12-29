@@ -21,7 +21,7 @@ describe("shared installed login", () => {
         router={{ replace: vi.fn() }}
       />,
     );
-    expect(markup).toContain("Open Collaborative AI Workspace");
+    expect(markup).toContain("Tandem");
     expect(markup).toContain('data-testid="login-form"');
     expect(markup).toContain('autoComplete="current-password"');
     expect(markup).toContain('data-testid="forgot-password"');

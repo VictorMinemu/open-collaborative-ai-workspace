@@ -60,10 +60,10 @@ The dialog shows both values with a copy button, for both sign-in modes:
 | Redirect URI | `<OCW_PUBLIC_API_URL>/api/v1/connectors/oauth/callback` |
 | Client metadata URL | `<OCW_PUBLIC_API_URL>/api/v1/connectors/oauth/client-metadata.json` (HTTPS instances only) |
 
-OCW picks the OAuth client in this order, per authorization server (issuer), and never reuses a client of one issuer
+Tandem picks the OAuth client in this order, per authorization server (issuer), and never reuses a client of one issuer
 at another:
 
-1. **A pre-registered client.** Register OCW at the provider with the redirect URI above, then open **Pre-registered
+1. **A pre-registered client.** Register Tandem at the provider with the redirect URI above, then open **Pre-registered
    client (optional)** in the dialog: Issuer URL, Client ID, Client secret (only for a confidential client; it is
    sealed and never shown again) and Scopes (optional; otherwise the scopes the server asks for).
 2. **The client metadata URL (CIMD).** Used when the provider supports it and **Use the client metadata URL** is on.
@@ -87,24 +87,24 @@ One admin signs in once with the organization's account, and every member's bots
    Fill the pre-registered client if the provider needs one, run **Test sign-in** (below), then **Save**. The card
    reads *Waiting for an admin to connect*.
 2. **Connect.** On the server's row, **Connect** goes to the provider's sign-in and back to Settings › MCP servers:
-   *Connected {server} for the organization.* The row shows *Connected as {account} · by {admin} · {time}*, OCW loads
+   *Connected {server} for the organization.* The row shows *Connected as {account} · by {admin} · {time}*, Tandem loads
    the server's tools with the new token, and the server turns **Ready**.
 3. **Grant its tools** to the bots that should use them (Bots › the bot › Capabilities), as for any organization tool.
 
-- **Who can.** Organization Admins (`mcp.manage`). Only the admin who started a sign-in can finish it, and OCW checks
+- **Who can.** Organization Admins (`mcp.manage`). Only the admin who started a sign-in can finish it, and Tandem checks
   `mcp.manage` again when the provider sends them back: a sign-in started by an admin who was demoted in the meantime
   stores nothing.
 - **Where bots use it.** Wherever organization tools are allowed (above). A member never needs to sign in and never
   gets a "Connect your account" card for it. Settings › Connections lists member-account servers only.
-- **Reconnect.** OCW refreshes the token before it expires, one refresh at a time across API instances. When the
+- **Reconnect.** Tandem refreshes the token before it expires, one refresh at a time across API instances. When the
   provider refuses the refresh, revokes access or changes its sign-in server, the row shows **Needs reconnect** with
   the reason (*The sign-in expired.*, *Access was revoked at the provider.*, *The provider's sign-in server changed.*)
   and **Reconnect**. Until then a bot's call fails with "The organization's connection to {server} needs to be
   reconnected by an admin."
 - **Not connected.** A bot that calls the server before anyone connected it says "The organization hasn't connected
   {server} yet. An admin can connect it in Settings › MCP servers."
-- **Disconnect** asks first ("Bots stop using the organization's account on {server}. OCW also signs it out at the
-  provider when it can."), then revokes the token at the provider when OCW knows how (RFC 7009) and deletes it.
+- **Disconnect** asks first ("Bots stop using the organization's account on {server}. Tandem also signs it out at the
+  provider when it can."), then revokes the token at the provider when Tandem knows how (RFC 7009) and deletes it.
 
 ## Client credentials
 
@@ -119,44 +119,44 @@ Fields in the dialog, under **Authentication › Client credentials**:
 | **Token URL** (optional) | Leave it empty to use the server's published sign-in information (RFC 9728 → RFC 8414). Required only when the server publishes none. It must be HTTPS or on the MCP server's own address |
 | **Scopes** (optional) | Space-separated. Empty sends no `scope`, so the provider's default applies |
 
-- **Save** runs the grant right away: OCW finds the token endpoint, asks for a token with the RFC 8707 `resource` of
+- **Save** runs the grant right away: Tandem finds the token endpoint, asks for a token with the RFC 8707 `resource` of
   the MCP server, loads the server's tools with it, and the row shows *Client {clientId} · by {admin} · {time}*. If the
   provider refuses, the dialog stays open with "Client credentials failed at: {step}." and the fix line, and the row
   keeps any earlier working credentials.
 - **Client authentication** is `client_secret_basic`, or `client_secret_post` when the server's metadata lists only
   post. `private_key_jwt` and mTLS are not supported.
-- **Refresh means a new grant.** There is no refresh token: OCW asks for a new token a minute before the old one
+- **Refresh means a new grant.** There is no refresh token: Tandem asks for a new token a minute before the old one
   expires, one request at a time across API instances. A token without `expires_in` is treated as valid for 5 minutes.
-- **The issuer is pinned.** When the credentials were saved with published metadata, OCW checks before every grant
+- **The issuer is pinned.** When the credentials were saved with published metadata, Tandem checks before every grant
   that the server still names the same sign-in server. If it changed, the row shows **Needs reconnect** and the secret
   is not sent.
 - **The saved secret stays with its target.** Editing the URL, the Client ID or the Token URL, or a server that now
   names another issuer or token endpoint, needs the secret typed again (the API answers `secret_required` and sends
-  nothing). OCW never sends a saved secret anywhere else, in a save or in Test sign-in.
+  nothing). Tandem never sends a saved secret anywhere else, in a save or in Test sign-in.
 - **Update credentials** on the row opens the dialog; **Disconnect** revokes the current token at the provider's
   revocation endpoint when it publishes one, then deletes the credentials.
 
 ## Test sign-in and what each failure means
 
 **Test sign-in** in the dialog checks a sign-in mode or client credentials before you save, with the values in the form
-(or the saved ones). It never registers OCW at the provider and never stores anything. For client credentials it asks
+(or the saved ones). It never registers Tandem at the provider and never stores anything. For client credentials it asks
 for a real token and throws it away. It runs these steps in order and stops at the first failure: *This workspace's
 address*, *Sign-in information*, *Sign-in server identity*, *Secure endpoints*, *PKCE (S256)*, *Client registration*,
 *Token*. Steps that do not apply to the mode, and steps after a failure, read *Not checked*. It is limited to 10 runs per
 minute per admin.
 
 The last failure of an organization connect or a client-credentials save is also shown on the server's row ("Last
-sign-in failed: {step}.") until a sign-in succeeds or the mode changes. OCW never shows or stores the provider's own
+sign-in failed: {step}.") until a sign-in succeeds or the mode changes. Tandem never shows or stores the provider's own
 error text.
 
 | Code | Step | What it means and the fix |
 | --- | --- | --- |
 | `https_required` | This workspace's address | Sign-in needs this workspace's public HTTPS address in `OCW_PUBLIC_API_URL`. Run `pnpm ocw enable proxy` on the server (or set the URL), then reload the page. Also shown when the public URL is loopback but you opened the page elsewhere |
-| `discovery_failed` | Sign-in information | The server publishes no OAuth sign-in information OCW can read (RFC 9728 / RFC 8414). Check the URL, or use **Organization headers** with an API key |
+| `discovery_failed` | Sign-in information | The server publishes no OAuth sign-in information Tandem can read (RFC 9728 / RFC 8414). Check the URL, or use **Organization headers** with an API key |
 | `issuer_mismatch` | Sign-in server identity | The sign-in server names a different issuer than its address. The provider has to fix its metadata; until then, use **Organization headers** |
 | `token_endpoint_untrusted` | Secure endpoints | The sign-in endpoints must use HTTPS (or the MCP server's own address). Check the Token URL, or ask the provider for an HTTPS endpoint |
-| `pkce_unsupported` | PKCE (S256) | The server's sign-in doesn't offer PKCE `S256`, which OCW requires. Use **Client credentials** or **Organization headers** |
-| `client_registration_unavailable` | Client registration | The server doesn't let OCW register itself (no CIMD, no DCR). Create an OAuth app at the provider with the redirect URI, then enter its client ID and secret under **Pre-registered client** |
+| `pkce_unsupported` | PKCE (S256) | The server's sign-in doesn't offer PKCE `S256`, which Tandem requires. Use **Client credentials** or **Organization headers** |
+| `client_registration_unavailable` | Client registration | The server doesn't let Tandem register itself (no CIMD, no DCR). Create an OAuth app at the provider with the redirect URI, then enter its client ID and secret under **Pre-registered client** |
 | `scope_rejected` | Token | The provider refused the requested scopes. Clear **Scopes** to use the server's own, or enter scopes it accepts |
 | `token_exchange_failed` | Token | The provider didn't finish the sign-in. Check the client ID and secret, then try again |
 
@@ -165,19 +165,19 @@ Provider notes:
 - **GitHub's remote MCP server** offers no dynamic registration or CIMD. Create an OAuth app (or GitHub App) in GitHub
   with the redirect URI above, then enter its client ID and secret under **Pre-registered client**.
 - **A provider that cannot fetch the client metadata URL** (Cloudflare or a firewall in front of the workspace) fails
-  at the provider's page, after Test sign-in passed: OCW never hears back. Allow the path, or turn off **Use the client
+  at the provider's page, after Test sign-in passed: Tandem never hears back. Allow the path, or turn off **Use the client
   metadata URL** for that server.
 
 ## Private network hosts
 
 Outbound calls of connectors and keys go through one guard. It resolves each host once, connects only to the address
 it checked, never follows a redirect, and refuses loopback, link-local, cloud metadata, private (RFC 1918, CGNAT, ULA)
-and reserved addresses, and OCW's own services (database, Redis, storage, the cell, the API itself), whatever the
+and reserved addresses, and Tandem's own services (database, Redis, storage, the cell, the API itself), whatever the
 name. Sign-in, token and revocation endpoints go through the same guard.
 
 To let **unit keys** reach a service on your own network (an on-premises ERP, say), list its exact `host:port` in
 **Settings › MCP servers › Private network hosts** (admins with `bot.manage`). Personal keys never reach a private
-host, listed or not, and OCW's own services stay refused even if listed.
+host, listed or not, and Tandem's own services stay refused even if listed.
 
 ## What members see
 
@@ -223,9 +223,9 @@ host, listed or not, and OCW's own services stay refused even if listed.
   and disconnect**), audited with `reason: "url_changed"`. A token or key is only ever sent to the URL it was granted
   for, so members and the organization connect again for the new URL. Organization headers keep their headers.
 
-These tokens are destroyed in OCW only: they stay valid at the provider until they expire. A member who disconnects
+These tokens are destroyed in Tandem only: they stay valid at the provider until they expire. A member who disconnects
 themselves, an admin who presses **Disconnect** on an organization account, or a sign-in that stops working is also
-revoked at the provider when OCW still knows the client.
+revoked at the provider when Tandem still knows the client.
 
 ## The test-only override
 

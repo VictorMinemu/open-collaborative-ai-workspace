@@ -43,8 +43,8 @@ import {
 export function SnapshotGuidance() {
   return (
     <p className="text-sm">
-      Open OCW on the computer that holds the folder to choose it and approve a transfer. You can follow the
-      session here once it starts.
+      Open Tandem on the computer that holds the folder to choose it and approve a transfer. You can follow
+      the session here once it starts.
     </p>
   );
 }
@@ -268,7 +268,7 @@ export function SnapshotChoices({
           </p>
         )}
       </fieldset>
-      <p>Save open files first. OCW can compare saved changes only.</p>
+      <p>Save open files first. Tandem can compare saved changes only.</p>
     </div>
   );
 }

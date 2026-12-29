@@ -11,7 +11,7 @@ it("maps a closed private prompt, checks bot, model, tool and source boundaries 
   expect(m.body).toContain(input.assignment);
   expect(m.body).toContain(input.mailbox[0]);
   expect(m.turn.memory).toEqual([]);
-  expect(m.personaPrompt).toContain("OCW (Open Collaborative AI Workspace)");
+  expect(m.personaPrompt).toContain("You work in Tandem, where people");
   expect(m.personaPrompt).not.toMatch(/ocw_memory_|ocw_profile_propose|Before asking/u);
   expect(m.chatWindow).toEqual([]);
   expect(m.inboundHistory).toEqual([]);

@@ -6,12 +6,21 @@ import type {
   MessagingFrame,
   MessagingLease,
   MessagingPermit,
+  PersonalScope,
 } from "@ocw/contracts";
-import { messagingControl } from "@ocw/contracts";
+import { messagingControl, PAIR_CODE_WINDOW_MS } from "@ocw/contracts";
 import { createAuthState, type StateRpc } from "./auth-state";
 import { fields, jid, observeIncoming } from "./incoming";
 import { self, sendDirectText } from "./outgoing";
 import { trackDirect } from "./pending-direct";
+import {
+  chatFrames,
+  historyFrames,
+  PersonalFilter,
+  pairingCode,
+  personalFrames,
+  sendPersonalText,
+} from "./personal";
 import { type Candidate, type EventName, makePeer } from "./socket";
 import type { Transport } from "./transport";
 
@@ -26,12 +35,23 @@ interface SessionOptions {
   emit: (frame: MessagingFrame) => Promise<void>;
   close: (reason: MessagingCloseReason) => void;
   pause?: (ms: number) => Promise<void>;
+  /**
+   * Phase 34: a member's own number. The org inbox omits it. `phone` asks for a pairing code instead of a QR; the
+   * session takes it out of these options at once and drops it right after the one request.
+   */
+  personal?: { scope: PersonalScope; phone?: string };
 }
 type Ticket = { outboxId: string; until: number };
 export type WorkerSession = Awaited<ReturnType<typeof startSession>>;
 export async function startSession(opts: SessionOptions) {
   const auth = await createAuthState(opts.provider, opts.store, opts.revision, opts.pairing);
-  const peer = makePeer(opts.provider, auth.state, opts.network);
+  // Personal mode keeps the member's own messages and groups, filtered to the member's scope before any frame.
+  const filter = opts.personal ? new PersonalFilter(opts.personal.scope) : undefined;
+  const peer = makePeer(opts.provider, auth.state, opts.network, !!filter);
+  const earlyPersonal: MessagingFrame[] = [];
+  let phone = opts.pairing ? opts.personal?.phone : undefined;
+  if (opts.personal) delete opts.personal.phone;
+  const byCode = !!phone;
   const aliases = new Map<string, string>(),
     tickets = new Map<string, Ticket>();
   const early: DirectText[] = [];
@@ -65,6 +85,7 @@ export async function startSession(opts: SessionOptions) {
   function stop(revokeRemote: boolean, reason?: MessagingCloseReason) {
     if (shutdown) return shutdown;
     stopped = true;
+    phone = undefined;
     attempt++;
     revoke();
     processing.close();
@@ -74,6 +95,7 @@ export async function startSession(opts: SessionOptions) {
     aliases.clear();
     early.length = 0;
     earlyMappings.length = 0;
+    earlyPersonal.length = 0;
     shutdown = (async () => {
       let revoked = false;
       try {
@@ -95,7 +117,8 @@ export async function startSession(opts: SessionOptions) {
   }
   function boundedSync() {
     clearTimeout(syncTimer);
-    syncTimer = setTimeout(() => void stop(false, "sync"), opts.pairing ? 85000 : 60000).unref();
+    const window = opts.pairing ? (byCode ? PAIR_CODE_WINDOW_MS : 85000) : 60000;
+    syncTimer = setTimeout(() => void stop(false, "sync"), window).unref();
   }
   function connect() {
     if (!active()) return void stop(false, "lost");
@@ -177,9 +200,25 @@ export async function startSession(opts: SessionOptions) {
       checkDrain();
     });
   });
+  // Personal mode keeps the pn/lid mappings in memory only: they name every contact of the member, so they never
+  // leave as frames. Items carry the mapping of their own sender (participant and participantAlias).
+  function remember(rows: unknown[]) {
+    const own = self(peer);
+    for (const row of rows.slice(0, 50000)) {
+      const { lid, pn } = fields(row);
+      const a = jid(lid),
+        b = jid(pn);
+      if (!a?.endsWith("@lid") || !b?.endsWith("@s.whatsapp.net") || own.includes(a) || own.includes(b))
+        continue;
+      if (aliases.size >= 65536 && !aliases.has(a)) return;
+      aliases.set(a, b);
+      aliases.set(b, a);
+    }
+  }
   function mappings(rows: unknown[]) {
     if (!rows.length) return;
     revoke();
+    if (filter) return remember(rows);
     if (rows.length > 4096) {
       void stop(false, "sync");
       return;
@@ -212,11 +251,27 @@ export async function startSession(opts: SessionOptions) {
     });
   }
   listen("lid-mapping.update", (data) => mappings([data]));
+  async function emitPersonal(frames: MessagingFrame[]) {
+    if (!verified) {
+      if (earlyPersonal.length + frames.length > 1024) return void (await stop(false, "sync"));
+      earlyPersonal.push(...frames);
+      return;
+    }
+    for (const frame of frames) await opts.emit(frame);
+  }
   listen("messaging-history.set", (data) => {
-    // Ignore every contact, conversation and message in history. Protocol mappings
+    // Org mode ignores every contact, conversation and message in history. Protocol mappings
     // can settle a pending refusal even when no subsequent direct text arrives.
     const pairs = fields(data).lidPnMappings;
     if (Array.isArray(pairs)) mappings(pairs);
+    if (!filter) return;
+    // Mappings first, so every item of this set already carries its sender's other id.
+    const result = filter.history(data, aliases);
+    if (!result) return;
+    const frames = historyFrames(result);
+    queue(async () => {
+      await emitPersonal(frames);
+    });
   });
   async function publish(items: DirectText[]) {
     // Negative controls take precedence across all fragments of the same provider event.
@@ -241,6 +296,16 @@ export async function startSession(opts: SessionOptions) {
     }
     const offline =
       (batch.type === "append" || batch.type === "notify") && processing.decoded(batch.messages);
+    if (filter) {
+      const found = filter.observe(batch, drained && !offline, aliases);
+      const frames = [...chatFrames(filter.takeFresh()), ...personalFrames(found)];
+      if (!frames.length) return void checkDrain();
+      queue(async () => {
+        await emitPersonal(frames);
+        checkDrain();
+      });
+      return;
+    }
     const items = observeIncoming(batch, drained && !offline, aliases, self(peer));
     if (!items.length) {
       checkDrain();
@@ -259,6 +324,8 @@ export async function startSession(opts: SessionOptions) {
       checkDrain();
     });
   });
+  // Personal mode reports delivery only for its own approved sends: other receipts name chats outside the scope.
+  const personalSent = new Set<string>();
   function receipts(data: unknown, delivered: (e: Record<string, unknown>) => boolean) {
     if (!Array.isArray(data) || !verified) return;
     for (const row of data) {
@@ -266,6 +333,7 @@ export async function startSession(opts: SessionOptions) {
         k = fields(r.key),
         peer = jid(k.remoteJid),
         id = k.id;
+      if (filter && !(typeof id === "string" && personalSent.has(id))) continue;
       if (k.fromMe === true && peer && typeof id === "string" && /^[A-F0-9]{32}$/.test(id) && delivered(r)) {
         queue(() => opts.emit({ kind: "receipt", peer, providerId: id }));
       }
@@ -294,7 +362,18 @@ export async function startSession(opts: SessionOptions) {
           await stop(false, "logout");
           return;
         }
-        await opts.emit({ kind: "qr", value: event.qr });
+        if (byCode) {
+          // The QR event is the provider's signal that it can take a code request (Baileys 7.1.0 docs). Ask once;
+          // never show the QR. The number leaves memory here: only the request itself carries it.
+          const number = phone;
+          phone = undefined;
+          if (number) {
+            const value = await peer.requestPairingCode(number, pairingCode());
+            if (!/^[0-9A-HJKMNP-TV-Z]{8}$/.test(value)) throw new Error("Unexpected pairing code");
+            await opts.emit({ kind: "code", value });
+            boundedSync();
+          }
+        } else await opts.emit({ kind: "qr", value: event.qr });
       }
       if (event.connection === "close") {
         verified = drained = barrier = false;
@@ -342,15 +421,38 @@ export async function startSession(opts: SessionOptions) {
         verified = true;
         if (early.length) await publish(early.splice(0));
         for (const item of earlyMappings.splice(0)) await opts.emit(item);
+        for (const frame of earlyPersonal.splice(0)) await opts.emit(frame);
       }
       if (event.receivedPendingNotifications === true) barrier = true;
       checkDrain();
     });
   });
+  function consume(id: string, outboxId: unknown) {
+    const ticket = tickets.get(id);
+    tickets.delete(id);
+    return (
+      !!ticket &&
+      ticket.outboxId === outboxId &&
+      ticket.until > Date.now() &&
+      active() &&
+      verified &&
+      drained &&
+      !processing.waiting() &&
+      !peer.ev.isBuffering?.() &&
+      !pending
+    );
+  }
   connect();
   return {
     flush,
     stop,
+    personal: !!filter,
+    /** A new scope from the API replaces the live filter at once. */
+    setScope(next: PersonalScope) {
+      if (!filter) return false;
+      filter.setScope(next);
+      return true;
+    },
     async prepare(outboxId: string) {
       if (!active()) return null;
       await flush();
@@ -370,21 +472,51 @@ export async function startSession(opts: SessionOptions) {
       return id;
     },
     async send(id: string, permit: MessagingPermit) {
-      return sendDirectText(peer, opts.scope, permit, () => {
-        const ticket = tickets.get(id);
+      return sendDirectText(peer, opts.scope, permit, () => consume(id, permit.outboxId));
+    },
+    /** Phase 34: one approved message to a personal chat (groups included). Never in org mode. */
+    async personalSend(id: string, permit: unknown) {
+      const outboxId = fields(permit).outboxId;
+      if (!filter) {
         tickets.delete(id);
-        return (
-          !!ticket &&
-          ticket.outboxId === permit.outboxId &&
-          ticket.until > Date.now() &&
-          active() &&
-          verified &&
-          drained &&
-          !processing.waiting() &&
-          !peer.ev.isBuffering?.() &&
-          !pending
+        return "refused" as const;
+      }
+      const outcome = await sendPersonalText(
+        peer,
+        opts.scope,
+        permit,
+        (chat) => !!filter.allowed(chat, aliases.get(chat)),
+        () => consume(id, outboxId),
+      );
+      const providerId = fields(permit).providerId;
+      if (outcome === "submitted" && typeof providerId === "string") {
+        if (personalSent.size >= 256) personalSent.clear();
+        personalSent.add(providerId);
+      }
+      return outcome;
+    },
+    /**
+     * Phase 34: ask the phone for up to 50 messages older than `before` (or the chat's in-memory anchor). The result
+     * comes back as ON_DEMAND history through the same filter. Not allowed, no anchor or a failed request: unavailable.
+     */
+    async fetchHistory(
+      f: Pick<Extract<MessagingFrame, { kind: "fetch_history" }>, "chat" | "count" | "before">,
+    ) {
+      const unavailable = { kind: "history_done", chats: 0, messages: 0, unavailable: true } as const;
+      if (!filter || !active() || !verified || filter.allowed(f.chat) !== f.chat) return unavailable;
+      const known = filter.anchors.get(f.chat);
+      const anchor = f.before ? { remoteJid: known?.remoteJid ?? f.chat, ...f.before } : known;
+      if (!anchor) return unavailable;
+      try {
+        await peer.fetchMessageHistory(
+          Math.min(50, Math.max(1, f.count)),
+          { remoteJid: anchor.remoteJid, fromMe: anchor.fromMe, id: anchor.id },
+          anchor.at,
         );
-      });
+      } catch {
+        return unavailable;
+      }
+      return { kind: "ack" } as const;
     },
   };
 }

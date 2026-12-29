@@ -77,8 +77,8 @@ export function assistanceCommand(ctx: Context, body: string): Reply | Promise<R
     return confirm(
       say,
       say(
-        "Durante 30 minutos prepararé hasta tres peticiones nuevas, incluso si cierras OCW. Compararé los plazos con tus compromisos recientes y te dejaré sugerencias privadas. Sin gastar cuota de IA, enviar mensajes ni aceptar trabajo. ¿Lo activo?",
-        "For 30 minutes I’ll prepare up to three new requests even when OCW is closed. I’ll compare deadlines with your recent commitments and leave private suggestions. No AI usage, messages or commitments. Enable it?",
+        "Durante 30 minutos prepararé hasta tres peticiones nuevas, incluso si cierras Tandem. Compararé los plazos con tus compromisos recientes y te dejaré sugerencias privadas. Sin gastar cuota de IA, enviar mensajes ni aceptar trabajo. ¿Lo activo?",
+        "For 30 minutes I’ll prepare up to three new requests even when Tandem is closed. I’ll compare deadlines with your recent commitments and leave private suggestions. No AI usage, messages or commitments. Enable it?",
       ),
       /^(?:si|yes|activalo|adelante|enable it)$/,
       async () => {

@@ -3,7 +3,7 @@
   "productName": "OCW",
   "version": "0.1.0",
   "private": true,
-  "description": "OCW desktop shell: pairs this computer, supervises the Local Runtime daemon and opens the workspace",
+  "description": "Tandem desktop shell: pairs this computer, supervises the Local Runtime daemon and opens the workspace",
   "license": "AGPL-3.0-only",
   "author": "Autofy Labs",
   "type": "module",

@@ -102,7 +102,7 @@ export function failureBox(code: ConnectorAuthFailure, server: string): { title:
 export function disconnectCopy(server: string): { title: string; body: string } {
   return {
     title: `Disconnect ${server}?`,
-    body: `Bots stop using the organization's account on ${server}. OCW also signs it out at the provider when it can.`,
+    body: `Bots stop using the organization's account on ${server}. Tandem also signs it out at the provider when it can.`,
   };
 }
 

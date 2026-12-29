@@ -123,7 +123,7 @@ export function writePlan(
 
 /** "Updated from OCW by Ops helper for Víctor Ruiz: Status, Delivery date" (bounded). */
 export function noteText(botName: string, personName: string, labels: readonly string[]): string {
-  return `Updated from OCW by ${botName} for ${personName}: ${labels.join(", ")}`.slice(0, 1000);
+  return `Updated from Tandem by ${botName} for ${personName}: ${labels.join(", ")}`.slice(0, 1000);
 }
 
 /** The note tool's text argument from its input schema (`text` when the schema is unknown or names none of them). */

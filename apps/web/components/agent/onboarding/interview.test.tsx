@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { toast } from "sonner";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import { ApiRequestError, api } from "@/lib/api";
 import { interviewStripFor, onboardingKeys, onboardingQuery } from "@/lib/onboarding-queries";
 import { InterviewOffer } from "./interview-offer";
@@ -259,7 +259,7 @@ describe("InterviewOffer", () => {
 // ---------------------------------------------------------------- the running strip (§ 1.3)
 
 describe("InterviewStrip", () => {
-  it("renders the region, Getting to know you, the hint hidden below 640 and Skip interview", () => {
+  it("renders the region, Getting to know you and the hint hidden below 640", () => {
     const html = wrap(client(), <InterviewStrip agentId={NOVA} />);
     const frame = html.slice(0, html.indexOf(">"));
     expect(frame).toContain('data-testid="interview-strip"');
@@ -268,46 +268,57 @@ describe("InterviewStrip", () => {
     expect(frame).toContain("bg-muted/40");
     expect(frame).toContain("max-lg:min-h-11");
     expect(html).toContain("Getting to know you");
+    // D-16 keeps passing on a single question, so the hint still says so.
     expect(html).toMatch(
       /<span class="[^"]*max-sm:hidden[^"]*"> · Answer, skip a question or ask anything\.<\/span>/,
     );
-    const skip = elementOf(html, "interview-skip");
-    expect(skip).toContain('aria-label="Skip interview"');
-    expect(skip).toContain("lucide-skip-forward");
-    expect(skip).toMatch(/<span class="max-sm:hidden">Skip interview<\/span>/);
-    expect(skip).toMatch(/<span class="sm:hidden">Skip<\/span>/);
-    expect(skip).toContain("max-lg:h-11");
   });
 
-  it("while skipping, Skip is disabled with a spinner", () => {
-    const qc = client();
-    pendingAction(qc, "skip");
-    const html = wrap(qc, <InterviewStrip agentId={NOVA} />);
-    expect(control("interview-skip").disabled).toBe(true);
-    expect(elementOf(html, "interview-skip")).toContain("animate-spin");
+  /** Phase 35 (D-05, D-17, UI-SPEC § 3.2): the strip's resume link back to the stage, after the strip's text. */
+  it("Continue where I left off links to the stage's welcome path after the strip's text, short below 640", () => {
+    const html = wrap(client(), <InterviewStrip agentId={NOVA} />);
+    const resume = elementOf(html, "interview-resume", "</a>");
+    expect(resume.startsWith("<a")).toBe(true);
+    expect(resume).toContain(`href="/agent/${NOVA}/welcome"`);
+    expect(resume).toContain('aria-label="Seguir donde lo dejé"');
+    expect(resume).toMatch(/<span class="max-sm:hidden">Seguir donde lo dejé<\/span>/);
+    expect(resume).toMatch(/<span class="sm:hidden">Seguir<\/span>/);
+    expect(resume).toContain("max-lg:h-11");
+    expect(resume).toContain("bg-primary");
+    expect(html.indexOf("Getting to know you")).toBeLessThan(html.indexOf('data-testid="interview-resume"'));
+    // The strip's own words stay as 07.26 wrote them.
+    expect(html).toContain("Getting to know you");
   });
 
-  it("Skip posts skip, toasts the restart sentence and settles", async () => {
-    vi.mocked(api.post).mockResolvedValue(state({ status: "skipped", conversationId: C1, offered: false }));
-    const settled = vi.fn();
-    wrap(client(), <InterviewStrip agentId={NOVA} onSettled={settled} />);
-    press("interview-skip");
-    await vi.waitFor(() => expect(settled).toHaveBeenCalledTimes(1));
-    const [path, opts] = vi.mocked(api.post).mock.calls[0] as unknown as [string, { body: unknown }];
-    expect(path).toBe(PATH);
-    expect(opts.body).toEqual({ action: "skip" });
-    expect(toast).toHaveBeenCalledWith("Interview skipped. Type /profile any time to start it again.");
+  it("the resume link follows the browser's language: English", () => {
+    vi.stubGlobal("navigator", { language: "en-GB" });
+    const resume = elementOf(wrap(client(), <InterviewStrip agentId={NOVA} />), "interview-resume", "</a>");
+    expect(resume).toContain('aria-label="Continue where I left off"');
+    expect(resume).toMatch(/<span class="max-sm:hidden">Continue where I left off<\/span>/);
+    expect(resume).toMatch(/<span class="sm:hidden">Continue<\/span>/);
   });
 
-  it("a failed Skip toasts its sentence; offline the offline sentence", async () => {
-    vi.mocked(api.post).mockRejectedValueOnce(new ApiRequestError(409, "conflict", "No"));
-    wrap(client(), <InterviewStrip agentId={NOVA} />);
-    press("interview-skip");
-    await vi.waitFor(() =>
-      expect(toast.error).toHaveBeenCalledWith("Couldn't skip the interview. Try again."),
-    );
-    vi.mocked(api.post).mockRejectedValueOnce(new ApiRequestError(0, "network", "Failed to fetch"));
-    press("interview-skip");
-    await vi.waitFor(() => expect(toast.error).toHaveBeenCalledWith(OFFLINE));
+  /** Phase 35 (D-16): the owner cannot skip the interview, so the strip offers no way out of it. */
+  it("has no Skip: the resume link is its only action, even while an action is pending", () => {
+    const pending = client();
+    pendingAction(pending, "start");
+    for (const qc of [client(), pending]) {
+      h.controls.clear();
+      const html = wrap(qc, <InterviewStrip agentId={NOVA} />);
+      expect(html).not.toContain("interview-skip");
+      expect(html).not.toContain("Skip interview");
+      expect(html).not.toMatch(/>Skip</);
+      expect(html).not.toContain("lucide-skip-forward");
+      expect(html).not.toContain("<button");
+      expect(h.controls.size).toBe(0);
+      expect(html.match(/data-testid="interview-resume"/g)).toHaveLength(1);
+    }
+    expect(api.post).not.toHaveBeenCalled();
+    expect(toast).not.toHaveBeenCalled();
+  });
+
+  it("takes no onSettled: nothing in the strip settles the interview", () => {
+    type StripProps = Parameters<typeof InterviewStrip>[0];
+    expectTypeOf<StripProps>().toEqualTypeOf<{ agentId: string }>();
   });
 });

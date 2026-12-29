@@ -773,7 +773,7 @@ export function DeviceSteps({
       {tab === "desktop" ? (
         <Steps
           steps={[
-            "Open the OCW desktop app on the computer you want to pair.",
+            "Open the Tandem desktop app on the computer you want to pair.",
             "Request pairing there, then choose Open in browser or paste its code below.",
           ]}
         />

@@ -26,11 +26,13 @@ import {
   canonicalJson,
   modelAcceptsImages,
   REDACTED_VALUE,
+  SANDBOX_LIMITS,
   type SandboxdErrorCode,
   type SandboxdTarget,
   type SandboxRuntime,
   SiteHost,
   SnapshotRef,
+  socialSiteOf,
   TOOL_APPROVAL_LIMITS,
   type TurnToolFlags,
 } from "@ocw/contracts";
@@ -41,7 +43,7 @@ import type { App, Core } from "../../core";
 import { HttpError } from "../../lib/errors";
 import { inSite } from "../../lib/site";
 import { audienceOf } from "../ai-chat";
-import { createObjectStorage } from "../artifact";
+import { type AttachmentRow, createObjectStorage, readAttachmentBytes } from "../artifact";
 import {
   crossSiteFor,
   memberAccountAllowed,
@@ -83,11 +85,20 @@ import {
   SandboxdRefusedError,
   sandboxAvailable,
 } from "../sandbox";
-import { usableGrantArgs } from "../tool-approval";
+import {
+  claimPublication,
+  openPublication,
+  type PublicationFile,
+  releasePublication,
+  samePublication,
+  stepOf,
+  usableGrantArgs,
+} from "../tool-approval";
 import { downloadStep, recordStep, type StepOutcomeInput, stepFor } from "./activity";
+import { attachmentAuditFields, attachmentForTurn } from "./attachment-access";
 import { type CellPrincipal, cellOf } from "./auth";
 import { noTrigger } from "./cards";
-import { type AgentTurnRow, auditUnknownTurn, liveTurn } from "./claim";
+import { type AgentTurnRow, auditUnknownTurn, cellAuditBase, liveTurn } from "./claim";
 import { promoteTaskMark } from "./private-budget";
 import {
   type ConfinedCallRefusal,
@@ -157,6 +168,16 @@ const PENDING_TTL_MS = TOOL_APPROVAL_LIMITS.browserPendingTtlMs;
 const ENSURE_TIMEOUT_MS = BROWSER_TIMEOUTS_MS.apiOpen;
 const OP_TIMEOUT_MS = BROWSER_TIMEOUTS_MS.apiOp;
 const DEFAULT_WAIT_MS = 30_000;
+/** ADR-0167: the steps of a publication that may send it, and the refusals that come before any click. */
+const SENDING: ReadonlySet<string> = new Set(["answer", "post", "send"]);
+const NOTHING_SENT: ReadonlySet<string> = new Set([
+  "content_changed",
+  "element_gone",
+  "secret_field",
+  "paused",
+]);
+/** What one page keeps of a publication's files (the browser agent's own cap). */
+const PUBLISH_FILES_MAX_BYTES = 100 * 1024 * 1024;
 const SNAPSHOT_TEXT_MAX = 32_000;
 /** Only these take text (or a node marked `editable`): checked before the decision, so that what the bot meant to type
  * anywhere else is on no card (ADR-0152). */
@@ -173,6 +194,9 @@ const BROWSER_MESSAGES: Partial<Record<ConfinedCallRefusal, string>> = {
   no_context: "There is no open page: open one first",
   element_gone: "That element is no longer on the page: take a new snapshot",
   secret_field: "Only the person's sign-in card fills a password or a code",
+  content_changed: "The page holds a text or a file that is not in the approved publication",
+  publish_first: "Ask for the publication first",
+  no_file_field: "That element takes no file",
   navigation_refused: "That page is outside what this browser may open",
   screenshot_unavailable: "Screenshots are not available for this bot",
   signin_not_allowed: "Sign-in is not available here",
@@ -205,6 +229,9 @@ function refusalOfSandboxd(code: SandboxdErrorCode): ConfinedCallRefusal {
     case "no_context":
     case "element_gone":
     case "secret_field":
+    case "content_changed":
+    case "publish_first":
+    case "no_file_field":
     case "navigation_refused":
     case "killed":
     case "timeout":
@@ -1368,8 +1395,16 @@ export function registerBrowserRoutes(scope: App, core: Core, rootDeps: BrowserD
       key: said.key ?? null,
       option: said.option ?? null,
     });
+    const publishes = body.action === "publish";
+    // ADR-0167: a whole publication is asked for only where its steps are known. Anywhere else each step is its own.
+    if (publishes && context0 && !socialSiteOf(context0.sessionSite ?? pageHost ?? ""))
+      throw new HttpError(
+        400,
+        "validation_error",
+        "publish works on Instagram, Facebook, TikTok, LinkedIn and X: use the other actions on this site",
+      );
     const pressesText = body.action === "press" && !BROWSER_MOVING_KEY_RE.test(body.key ?? "");
-    if (b.available && context0 && (body.ref !== undefined || pressesText)) {
+    if (b.available && context0 && (body.ref !== undefined || pressesText || publishes)) {
       if (!deps.client) await refuseEarly(core, b, ACT, "service_unavailable", actInput(pageHost));
       let snap: PassedSnapshot | null = null;
       let early: ConfinedCallRefusal | null = null;
@@ -1400,6 +1435,46 @@ export function registerBrowserRoutes(scope: App, core: Core, rootDeps: BrowserD
         throw new HttpError(400, "validation_error", "That element takes no text: name the field itself");
       element = node ? { role: node.role, name: node.name } : null;
     }
+    // ADR-0167: the files of a publication are the ones the turn reads (`attachmentForTurn`, the one row rule).
+    const files: AttachmentRow[] = [];
+    if (publishes && b.available && body.files) {
+      const early = await core.db.withTenant(b.tenant, async (tx): Promise<ConfinedCallRefusal | null> => {
+        if (!storage) return "service_unavailable";
+        for (const id of body.files ?? []) {
+          const row = await attachmentForTurn(tx, b.turn, id);
+          if (!row) return "not_found";
+          if (row.sizeBytes > SANDBOX_LIMITS.uploadMaxBytes) return "too_large";
+          files.push(row);
+        }
+        return files.reduce((n, f) => n + f.sizeBytes, 0) > PUBLISH_FILES_MAX_BYTES ? "too_large" : null;
+      });
+      if (early) await refuseEarly(core, b, ACT, early, actInput(pageHost));
+    }
+    // The publication this step belongs to, if the person approved one for this turn on this site.
+    const approved = async (
+      tx: Tx,
+      turn: AgentTurnRow,
+      context: LoadedContext | null,
+      host: string | null,
+    ) => {
+      const open = await openPublication(tx, turn, context?.sessionSite ?? host);
+      const step = { action: body.action, element, text: said.text, key: said.key };
+      return { open, step: open && !publishes ? stepOf(open, step) : null };
+    };
+    // Only an approved publication puts a file in a page: the plain approval of a click says nothing about files.
+    if (body.action === "attach" && b.available && context0) {
+      const { open, step } = await core.db.withTenant(b.tenant, (tx) =>
+        approved(tx, b.turn, context0, pageHost),
+      );
+      if (!step)
+        await refuseEarly(
+          core,
+          b,
+          ACT,
+          open?.files.length ? "no_file_field" : "publish_first",
+          actInput(pageHost),
+        );
+    }
     const d = await decide(core, deps, b, ACT, async (tx, turn) => {
       const context = await freshContext(tx, turn);
       const host = pageHost ?? context?.host ?? null;
@@ -1415,34 +1490,82 @@ export function registerBrowserRoutes(scope: App, core: Core, rootDeps: BrowserD
         ...(context?.sessionSite ? { sessionSite: context.sessionSite } : {}),
         ...(body.ref !== undefined ? { ref: body.ref, element } : {}),
         ...(said.text !== undefined ? { value: said.text } : {}),
+        ...(publishes
+          ? {
+              value: body.text ?? "",
+              files: files.map((f): PublicationFile => ({ id: f.id, name: f.filename, size: f.sizeBytes })),
+              ...(body.place !== undefined ? { place: body.place } : {}),
+            }
+          : {}),
         ...(said.key !== undefined ? { key: said.key } : {}),
         ...(said.option !== undefined ? { option: said.option } : {}),
         ...(body.direction !== undefined ? { direction: body.direction } : {}),
       };
       const crossGrant = memberData ? await crossSiteGrant(tx, turn, ACT, base) : null;
+      // ADR-0167: a step of the publication the person approved asks nothing more, nor does asking for it again.
+      const { open, step } = await approved(tx, turn, context, host);
+      if (body.action === "attach" && !step) throw browserRefusal("publish_first");
+      const asked = !crossGrant && (!!step || (publishes && !!open && samePublication(open, base)));
       return {
         args: crossGrant ?? base,
         stepInput: actInput(host),
         // F-7: side-effecting only while the requester's session is loaded for this page.
-        flags: { untrustedOutput: true, sideEffecting: signedIn },
+        flags: { untrustedOutput: true, sideEffecting: (signedIn || publishes) && !asked },
         approval: {
-          ...(signedIn || crossGrant ? { floor: "always" as const } : {}),
+          ...((signedIn || publishes || crossGrant) && !asked ? { floor: "always" as const } : {}),
           pendingTtlMs: PENDING_TTL_MS,
         },
         context,
         host,
-        extra: { base, crossSite: crossGrant !== null, memberData },
+        extra: {
+          base,
+          crossSite: crossGrant !== null,
+          memberData,
+          only:
+            step && open
+              ? { id: open.callId, step, text: open.text, files: open.files.map((f) => f.id) }
+              : null,
+        },
       };
     });
     const target = targetOf(b, d.turn.agentId);
     const allowCrossSite = d.prepared.extra.crossSite && d.decision.claim.approvalId !== null;
+    const { only } = d.prepared.extra;
+    let claimed = false;
+    /** What the page said of the step itself: what fails after it changes nothing. */
+    let step: { sent: boolean } | null = null;
     const run = await runInSandboxd(core, deps.client, target, d.decision.claim.ensure, async (client) => {
+      if (body.action === "publish") {
+        // Nothing is posted yet: the files wait next to the page, one at a time and never through the model.
+        for (const row of files) {
+          if (!storage) throw new LocalRefusal("service_unavailable");
+          const bytes = await readAttachmentBytes(storage, row, "original", SANDBOX_LIMITS.uploadMaxBytes);
+          await client.call(
+            "contextFile",
+            {
+              target,
+              contextId: d.context.id,
+              fileId: row.id,
+              name: row.filename,
+              data: Buffer.from(bytes).toString("base64"),
+              keep: files.map((f) => f.id),
+            },
+            { timeoutMs: OP_TIMEOUT_MS },
+          );
+        }
+        return { result: { navigated: false, blockedNavigation: null, download: null }, host: null };
+      }
+      if (only && SENDING.has(only.step)) {
+        claimed = await core.db.withTenant(b.tenant, (tx) => claimPublication(tx, only.id));
+        if (!claimed) throw new LocalRefusal("publish_first");
+      }
       const result = await client.call(
         "contextAct",
         {
           target,
           contextId: d.context.id,
           action: body.action,
+          ...(only ? { only } : {}),
           ...(body.ref !== undefined ? { ref: body.ref } : {}),
           ...said,
           ...(body.direction !== undefined ? { direction: body.direction } : {}),
@@ -1452,6 +1575,7 @@ export function registerBrowserRoutes(scope: App, core: Core, rootDeps: BrowserD
         },
         { timeoutMs: OP_TIMEOUT_MS },
       );
+      step = { sent: result.sent === true };
       // A navigation moved the page: its host, read without waiting (the events feed confirms it later).
       const where = result.navigated
         ? await client.call(
@@ -1462,6 +1586,10 @@ export function registerBrowserRoutes(scope: App, core: Core, rootDeps: BrowserD
         : null;
       return { result, host: where ? validHost(where.host) : null };
     });
+    // Given back only when the page says that nothing was sent. Any other end, a lost page included, counts as sent.
+    const told = step as { sent: boolean } | null;
+    if (only && claimed && (told ? !told.sent : run.failure !== null && NOTHING_SENT.has(run.failure)))
+      await core.db.withTenant(b.tenant, (tx) => releasePublication(tx, only.id));
     // F-8 (P-11): a file the act downloaded goes where its audience allows: the conversation under a member's session
     // (or a team bot's member data), the workspace otherwise, or nowhere; never both.
     const reported = run.failure ? null : (run.raw?.result.download ?? null);
@@ -1507,6 +1635,24 @@ export function registerBrowserRoutes(scope: App, core: Core, rootDeps: BrowserD
         }
         if (d.decision.claim.approvalId) await releaseHold(tx, d.context.id);
         const blocked = result.blockedNavigation ? validHost(result.blockedNavigation.host) : null;
+        for (const row of files) {
+          await core.audit.record(tx, {
+            ...cellAuditBase(b.cell),
+            action: "bot.attachment_imported",
+            actorKind: "agent",
+            actorId: d.turn.agentId,
+            agentId: d.turn.agentId,
+            userId: d.turn.userId,
+            resourceType: "attachment",
+            resourceId: row.id,
+            metadata: {
+              eventId: d.turn.eventId,
+              contextId: d.context.id,
+              ...attachmentAuditFields(row, { attachmentId: row.id, conversationId: d.turn.conversationId }),
+              outcome: "browser",
+            },
+          });
+        }
         if (routed) {
           await recordStep(tx, core, {
             turn: d.turn,

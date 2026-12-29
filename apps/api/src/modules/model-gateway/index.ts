@@ -135,6 +135,8 @@ export { type OrgProviderKind, orgLanguageModel } from "./registry";
 export {
   DICTATION_ENGINE_TIMEOUT_MS,
   type ResolvedTranscription,
+  recordingTranscription,
+  runTranscription,
   type TranscriptionChoice,
   TranscriptionError,
   type TranscriptionErrorCode,

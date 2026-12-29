@@ -360,9 +360,8 @@ test("groups of my agent's chats, from the row's menu; the chats stay when the g
   browser,
 }) => {
   test.setTimeout(180_000);
+  // A normal agent: the helper ends its interview right after the create (35 D-16: no owner skip).
   const agent = await freshPersonalAgent(person, userId);
-  const skipped = await me.post(`/api/v1/agents/${agent.id}/onboarding`, { data: { action: "skip" } });
-  expect(skipped.ok(), `skip the interview: ${skipped.status()}`).toBe(true);
   // Answered and read: a working or unread chat would stay in sight in a closed group.
   const cell = await startCell();
   const contract = await answeredChat(cell, me, agent.id, "Draft the supplier contract");

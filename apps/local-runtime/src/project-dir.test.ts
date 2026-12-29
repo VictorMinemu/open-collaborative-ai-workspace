@@ -6,7 +6,7 @@ import { assertProjectDirAllowed, projectDirRefusal } from "./project-dir.js";
 
 describe("projectDirRefusal", () => {
   const h = "/home/ada";
-  it("refuses the home folder, its ancestors, system roots, OCW state and ~/Library", () => {
+  it("refuses the home folder, its ancestors, system roots, Tandem state and ~/Library", () => {
     expect(projectDirRefusal("/home/ada", h)).toMatch(/home folder/);
     expect(projectDirRefusal("/home/ada/", h)).toMatch(/home folder/);
     expect(projectDirRefusal("/home", h)).toMatch(/contains your home folder/);
@@ -14,8 +14,8 @@ describe("projectDirRefusal", () => {
     for (const p of ["/usr", "/etc", "/opt", "/var", "/tmp", "/srv", "/mnt", "/System"]) {
       expect(projectDirRefusal(p, h)).not.toBeNull();
     }
-    expect(projectDirRefusal("/home/ada/.ocw", h, ["/home/ada/.ocw"])).toMatch(/OCW/);
-    expect(projectDirRefusal("/home/ada/.ocw/x", h, ["/home/ada/.ocw"])).toMatch(/OCW/);
+    expect(projectDirRefusal("/home/ada/.ocw", h, ["/home/ada/.ocw"])).toMatch(/Tandem/);
+    expect(projectDirRefusal("/home/ada/.ocw/x", h, ["/home/ada/.ocw"])).toMatch(/Tandem/);
     expect(projectDirRefusal("/home/ada/Library/Caches", h)).toMatch(/Library/);
   });
 

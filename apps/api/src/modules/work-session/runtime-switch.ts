@@ -117,7 +117,7 @@ export async function hostBlock(
 ): Promise<string | null> {
   if (!host) return "This computer was removed.";
   // An unbound (v0.6.8 token) device cannot prove that the old agent stopped.
-  if (!host.generation) return `Update the OCW app on ${host.name} to change the agent of a session.`;
+  if (!host.generation) return `Update the Tandem app on ${host.name} to change the agent of a session.`;
   const label = RUNTIME_LABEL[runtime];
   const info = host.runtimes.find((r) => r.id === runtime);
   if (!info?.installed) return `${label} is not installed on ${host.name}.`;

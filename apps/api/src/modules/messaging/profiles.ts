@@ -20,14 +20,14 @@ import {
   type Tx,
   messagingThreads as threads,
 } from "@ocw/db";
-import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, ne, sql } from "drizzle-orm";
 import { type App, authOf, tenant } from "../../core";
 import { badRequest, conflict, forbidden, notFound } from "../../lib/errors";
-import { accountTx, type Deps, userRoute } from "./access";
+import { accountTx, type Deps, lockOrgLink, userRoute } from "./access";
 import { changeLink } from "./accounts";
 import { nextOpening, serviceWindow, validateAdmissionPolicy } from "./admission-policy";
 import { invalidate } from "./invalidate";
-import { type Link, lockLink } from "./leases";
+import type { Link } from "./leases";
 import {
   activeProfiles,
   eligibleModels,
@@ -173,7 +173,7 @@ export function registerProfileRoutes(app: App, d: Deps) {
       const rows = await tx
         .select({ p: profiles, account: links.label, provider: links.provider })
         .from(profiles)
-        .innerJoin(links, eq(links.id, profiles.linkId))
+        .innerJoin(links, and(eq(links.id, profiles.linkId), ne(links.mode, "personal")))
         .innerJoin(agents, eq(agents.id, profiles.agentId))
         .where(
           and(
@@ -202,7 +202,7 @@ export function registerProfileRoutes(app: App, d: Deps) {
         );
         const [ref] = await tx.select({ linkId: profiles.linkId }).from(profiles).where(where);
         if (!ref) throw notFound();
-        const l = await lockLink(tx, ref.linkId);
+        const l = await lockOrgLink(tx, ref.linkId);
         const [p] = await tx.select().from(profiles).where(where).for("update");
         if (
           !p ||

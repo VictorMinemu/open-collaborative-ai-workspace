@@ -102,6 +102,8 @@ export interface ShellContextValue {
    */
   mobileBarSlot: HTMLElement | null;
   closeMobileNav: () => void;
+  /** Opens the phone's nav drawer (the guided tour's drawer steps, phase 35 D-08); a no-op from 768 px. */
+  openMobileNav: () => void;
 }
 
 export const ShellContext = createContext<ShellContextValue>({
@@ -109,6 +111,7 @@ export const ShellContext = createContext<ShellContextValue>({
   mobileSectionSlot: null,
   mobileBarSlot: null,
   closeMobileNav: () => {},
+  openMobileNav: () => {},
 });
 
 export function useShell(): ShellContextValue {

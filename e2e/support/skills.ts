@@ -42,18 +42,6 @@ async function okJson<T>(res: APIResponse, what: string): Promise<T> {
   return (await res.json()) as T;
 }
 
-/**
- * D-38: a new personal agent starts its onboarding interview by itself (07.26 D-01). A spec that is not about the
- * interview skips it right after creating the agent, as its owner: `POST /api/v1/agents/<id>/onboarding { action:
- * "skip" }`, which must answer `skipped`.
- */
-export async function skipInterview(request: APIRequestContext, agentId: string): Promise<void> {
-  const res = await request.post(`/api/v1/agents/${agentId}/onboarding`, { data: { action: "skip" } });
-  const body = await okJson<{ status?: string | null }>(res, `skip the interview of ${agentId}`);
-  if (body.status !== "skipped")
-    throw new Error(`skip the interview of ${agentId}: status ${String(body.status)}`);
-}
-
 /** A personal skill to seed: the `CreateSkillRequest` fields plus extra text files (paths are `SkillPath`s). */
 export interface SeedSkillInput {
   name: string;

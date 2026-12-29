@@ -21,6 +21,7 @@ import { type Actor, apiAs, BASE_URL, ensureMember, openAs } from "./actors";
 import { seedChatAttachment } from "./agent-files";
 import { addAgent, send, startCell } from "./agent-section";
 import type { FakeCellPlugin, MentionPayload } from "./fake-cell-plugin";
+import { endInterview } from "./interview-seed";
 import { miniAppAgent } from "./mini-app-agent";
 import {
   distinctInspectionContexts,
@@ -83,9 +84,7 @@ async function createAgent(owner: Actor) {
   const api = await apiAs(owner);
   try {
     const bot = await addAgent(api, "Iris", "rose");
-    const skipped = await api.post("/api/v1/agents/" + bot.id + "/onboarding", { data: { action: "skip" } });
-    expect(skipped.ok()).toBe(true);
-    expect((await skipped.json()).status).toBe("skipped");
+    expect(await endInterview(bot.id)).toBe("skipped");
     return bot;
   } finally {
     await api.dispose();

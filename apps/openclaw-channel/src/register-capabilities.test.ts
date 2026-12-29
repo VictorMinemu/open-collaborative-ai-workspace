@@ -146,6 +146,8 @@ describe("the five 07.24 tools in both plugin modes (D-10, D-05, D-19, D-31): as
       "ocw_profile_propose",
       "ocw_skill_read",
       "ocw_context_read",
+      "ocw_whatsapp_read",
+      "ocw_whatsapp_draft",
       "ocw_connector_find",
       "ocw_skill_draft",
       "ocw_connect",

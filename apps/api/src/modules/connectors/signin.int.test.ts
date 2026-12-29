@@ -301,7 +301,7 @@ describe("callback hardening", () => {
     });
   });
 
-  it("over https OCW identifies itself with its CIMD URL, unless the admin turned it off for the server (#179)", async () => {
+  it("over https Tandem identifies itself with its CIMD URL, unless the admin turned it off for the server (#179)", async () => {
     const cimd = await registerConnector(s, { oauthClient: undefined });
     expect((await ok(s.victor.request("GET", `/api/v1/mcp-servers/${cimd.id}`))).oauthUseCimd).toBe(true);
     await withPublicApiUrl("https://ocw.example.com", async () => {

@@ -207,12 +207,17 @@ export function collectLockfile(root, rel) {
 /**
  * Python locks installed into images (`pip install --require-hashes --no-deps --only-binary :all:`), each joined with
  * a license manifest `[{ name, version, license, source, repo }]` (SPDX in `license`, read from the wheel metadata by
- * the lock's own script): the sbx document toolkit (07.17.1.1.1 D-03, D-09, PD-15; `tools/lock.sh`).
+ * the lock's own script): the sbx document toolkit (07.17.1.1.1 D-03, D-09, PD-15; `tools/lock.sh`) and the recording
+ * transcriber (ADR-0164; `av` also counts the FFmpeg, x264 and x265 its wheel carries).
  */
 export const PYTHON_LOCKS = [
   {
     lock: "infra/sandbox/sbx/tools/requirements.lock",
     manifest: "infra/sandbox/sbx/tools/licenses.json",
+  },
+  {
+    lock: "infra/transcribe/requirements.lock",
+    manifest: "infra/transcribe/licenses.json",
   },
 ];
 

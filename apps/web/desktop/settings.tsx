@@ -27,6 +27,7 @@ export const settingsPages = {
   "/settings/modules": lazy(() => import("@/app/(app)/settings/modules/page")),
   "/settings/notifications": lazy(() => import("@/app/(app)/settings/notifications/page")),
   "/settings/organization": lazy(() => import("@/app/(app)/settings/organization/page")),
+  "/settings/people": lazy(() => import("@/app/(app)/settings/people/page")),
   "/settings/profile": lazy(() => import("@/app/(app)/settings/profile/page")),
   "/settings/sandbox": lazy(() => import("@/app/(app)/settings/sandbox/page")),
   "/settings/search": lazy(() => import("@/app/(app)/settings/search/page")),

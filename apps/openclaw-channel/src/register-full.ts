@@ -40,6 +40,7 @@ import { registerTeammateTool } from "./teammate-tool.js";
 import { sharedToolGuardClient, type ToolGuard, toolGuard } from "./tool-guard.js";
 import { registerWatchReportTool } from "./watch-report-tool.js";
 import { registerWebTools } from "./web-tools.js";
+import { registerWhatsAppTools } from "./whatsapp-tools.js";
 import { registerWorkSessionTools } from "./work-session-tools.js";
 import { registerWorkZoneTools } from "./work-zone-tools.js";
 import { registerWorkspaceTools } from "./workspace-tools.js";
@@ -108,6 +109,9 @@ export function registerFull(
   registerProfileTool(api, { guard, client });
   registerSkillTool(api, { guard, client });
   registerContextReadTool(api, { guard, client });
+  // Phase 34 (D-03): a personal agent reads its owner's allowed WhatsApp chats and drafts what the owner decides.
+  // Thin callers: offered only on turns whose tool list carries them; the API decides each call.
+  registerWhatsAppTools(api, { guard, client });
   registerConnectorFindTool(api, { guard, client });
   // 07.27 (D-11): any bot drafts a skill for the turn's asker as a card they save. Thin caller: the API decides.
   registerSkillDraftTool(api, { guard, client });

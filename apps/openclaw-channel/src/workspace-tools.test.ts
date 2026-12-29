@@ -447,7 +447,7 @@ const reading = {
 };
 const setTimeZone = { op: "hr.settings", values: { timeZone: "America/Bogota" } };
 
-it("reads an area of OCW's settings, then proposes its changes on one card", async () => {
+it("reads an area of Tandem's settings, then proposes its changes on one card", async () => {
   const { begin, calls, tool } = setup(reading, {
     ok: true,
     action: "change",

@@ -1,3 +1,4 @@
+import { MEMORY_LIMITS } from "@ocw/contracts";
 import { measureScaling } from "@ocw/contracts/testing/scaling";
 import { DrizzleQueryError } from "drizzle-orm/errors";
 import { describe, expect, it } from "vitest";
@@ -120,18 +121,21 @@ describe("isProfileRootPath / isFlagRootPath (07.26 D-07, D-49)", () => {
 
 describe("assertProfileWrite (07.26 D-07, D-54, D-56)", () => {
   const key = ["sk", "ant", "api03", "Zq7Lm2Np9Rt4Vx8Bc1Df6Gh3Jk5"].join("-");
-  const over = "a".repeat(4_097);
+  const limit = MEMORY_LIMITS.profileBytes;
+  const over = "a".repeat(limit + 1);
   const actors = ["user", "approved", "agent"] as const;
 
-  it("root PROFILE.md of a personal scope over 4 KiB or with a secret is refused for user, approved and agent actors alike (D-54)", () => {
+  it("root PROFILE.md of a personal scope over 6 KiB or with a secret is refused for user, approved and agent actors alike (D-54)", () => {
     for (const actorKind of actors) {
       const big = thrown(() => assertProfileWrite({ personal: true, path: "PROFILE.md", actorKind }, over));
       expect(big, actorKind).toBeInstanceOf(HttpError);
       expect(big, actorKind).toMatchObject({
         statusCode: 422,
         code: "profile_too_large",
-        details: { bytes: 4_097, limit: 4_096 },
+        details: { bytes: limit + 1, limit },
       });
+      expect(big?.message, actorKind).toBe(`The profile is over ${limit / 1024} KB`);
+      expect(big?.message, actorKind).toBe("The profile is over 6 KB");
 
       const secret = thrown(() =>
         assertProfileWrite({ personal: true, path: "PROFILE.md", actorKind }, `## Who you are\nkey ${key}\n`),
@@ -155,9 +159,10 @@ describe("assertProfileWrite (07.26 D-07, D-54, D-56)", () => {
     }
   });
 
-  it("4,096 bytes pass; any casing is the profile; a nested PROFILE.md or a shared scope is never checked", () => {
-    const exact = "é".repeat(2_048);
-    expect(Buffer.byteLength(exact, "utf8")).toBe(4_096);
+  it("exactly 6,144 bytes pass; any casing is the profile; a nested PROFILE.md or a shared scope is never checked", () => {
+    const exact = "é".repeat(limit / 2);
+    expect(Buffer.byteLength(exact, "utf8")).toBe(limit);
+    expect(limit).toBe(6_144);
     expect(() =>
       assertProfileWrite({ personal: true, path: "PROFILE.md", actorKind: "user" }, exact),
     ).not.toThrow();

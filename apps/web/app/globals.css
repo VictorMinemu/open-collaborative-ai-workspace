@@ -121,6 +121,19 @@
   --agent-emerald-soft: color-mix(in oklch, var(--agent-emerald) 14%, transparent);
   --agent-sky-soft: color-mix(in oklch, var(--agent-sky) 14%, transparent);
   --agent-slate-soft: color-mix(in oklch, var(--agent-slate) 14%, transparent);
+
+  /* Phase 33 D-01: fog clouds (UI-SPEC § 2.1), mixed with their alpha; never text. fog-contrast.test.ts proves them. */
+  --fog-indigo: color-mix(in oklch, oklch(0.52 0.22 277) 28%, transparent);
+  --fog-violet: color-mix(in oklch, oklch(0.7 0.16 300) 30%, transparent);
+  --fog-blue: color-mix(in oklch, oklch(0.74 0.12 240) 30%, transparent);
+  --fog-warm: color-mix(in oklch, oklch(0.85 0.08 50) 26%, transparent);
+  --fog-panel: color-mix(in oklch, var(--background) 80%, transparent);
+  --fog-subtle: 0.2;
+  /* Phase 34: the link card band's cloud opacity (34 UI-SPEC § 1.2); decorative, never under text. */
+  --fog-band: 0.55;
+  /* Phase 35: the stage's completion glow (35 UI-SPEC § 2.3) and the tour's scrim (§ 4.2); decorative, never text. */
+  --fog-glow: color-mix(in oklch, oklch(1 0 0) 55%, transparent);
+  --tour-scrim: oklch(0.21 0.006 285.885 / 0.5);
 }
 
 .dark {
@@ -193,6 +206,17 @@
   --agent-emerald-soft: color-mix(in oklch, var(--agent-emerald) 22%, transparent);
   --agent-sky-soft: color-mix(in oklch, var(--agent-sky) 22%, transparent);
   --agent-slate-soft: color-mix(in oklch, var(--agent-slate) 22%, transparent);
+
+  /* Phase 33 D-01: fog clouds (UI-SPEC § 2.1), mixed with their alpha; never text. fog-contrast.test.ts proves them. */
+  --fog-indigo: color-mix(in oklch, oklch(0.565 0.19 278) 34%, transparent);
+  --fog-violet: color-mix(in oklch, oklch(0.55 0.2 300) 26%, transparent);
+  --fog-blue: color-mix(in oklch, oklch(0.55 0.13 245) 24%, transparent);
+  --fog-warm: color-mix(in oklch, oklch(0.6 0.1 45) 12%, transparent);
+  --fog-panel: color-mix(in oklch, var(--background) 80%, transparent);
+  --fog-subtle: 0.3;
+  --fog-band: 0.6;
+  --fog-glow: color-mix(in oklch, oklch(0.72 0.12 280) 18%, transparent);
+  --tour-scrim: oklch(0 0 0 / 0.6);
 }
 
 @theme inline {
@@ -359,6 +383,173 @@
   }
 }
 
+/* ocw-fog:start */
+.ocw-fog {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  contain: strict;
+  z-index: -1;
+  animation: ocw-fog-in 1.2s ease-out both;
+}
+.ocw-fog__layer {
+  position: absolute;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  will-change: transform;
+  background: radial-gradient(
+    closest-side,
+    var(--c),
+    color-mix(in oklch, var(--c) 80%, transparent) 55%,
+    transparent
+  );
+}
+.ocw-fog [data-cloud="indigo"] {
+  --c: var(--fog-indigo);
+  top: -20%;
+  left: -15%;
+  width: max(60%, 28rem);
+  animation: ocw-fog-a 32s ease-in-out -8s infinite alternate;
+}
+.ocw-fog [data-cloud="violet"] {
+  --c: var(--fog-violet);
+  top: -10%;
+  right: -20%;
+  width: max(55%, 26rem);
+  animation: ocw-fog-b 38s ease-in-out -15s infinite alternate;
+}
+.ocw-fog [data-cloud="blue"] {
+  --c: var(--fog-blue);
+  bottom: -25%;
+  left: 5%;
+  width: max(55%, 26rem);
+  animation: ocw-fog-c 26s ease-in-out -4s infinite alternate;
+}
+.ocw-fog [data-cloud="warm"] {
+  --c: var(--fog-warm);
+  bottom: -15%;
+  right: -10%;
+  width: max(45%, 22rem);
+  animation: ocw-fog-d 22s ease-in-out -11s infinite alternate;
+}
+.ocw-fog[data-variant="subtle"] {
+  mask-image: linear-gradient(to top, #000 55%, transparent);
+}
+.ocw-fog[data-variant="subtle"] .ocw-fog__layer {
+  top: auto;
+  opacity: var(--fog-subtle);
+}
+.ocw-fog[data-variant="subtle"] [data-cloud="indigo"] {
+  bottom: -60%;
+  left: -10%;
+  width: max(50%, 16rem);
+}
+.ocw-fog[data-variant="subtle"] [data-cloud="violet"] {
+  bottom: -70%;
+  right: -10%;
+  width: max(45%, 14rem);
+}
+.ocw-fog[data-variant="subtle"] [data-cloud="blue"] {
+  bottom: -80%;
+  left: 35%;
+  width: max(40%, 14rem);
+}
+.ocw-fog[data-variant="band"] {
+  mask-image: linear-gradient(to bottom, #000 35%, transparent);
+}
+.ocw-fog[data-variant="band"] .ocw-fog__layer {
+  bottom: auto;
+  opacity: var(--fog-band);
+}
+.ocw-fog[data-variant="band"] [data-cloud="indigo"] {
+  top: -140%;
+  left: -10%;
+  width: max(45%, 12rem);
+}
+.ocw-fog[data-variant="band"] [data-cloud="violet"] {
+  top: -160%;
+  right: -8%;
+  width: max(40%, 11rem);
+}
+.ocw-fog[data-variant="band"] [data-cloud="blue"] {
+  top: -120%;
+  left: 38%;
+  width: max(35%, 10rem);
+}
+.ocw-fog[data-motion="off"] {
+  animation: none;
+}
+.ocw-fog[data-motion="off"] .ocw-fog__layer {
+  animation-play-state: paused;
+}
+.ocw-fog[data-leaving] {
+  animation: ocw-fog-out 0.6s ease-out both;
+}
+@keyframes ocw-fog-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes ocw-fog-out {
+  to {
+    opacity: 0;
+  }
+}
+@keyframes ocw-fog-a {
+  to {
+    transform: translate(12%, 8%) scale(1.12);
+  }
+}
+@keyframes ocw-fog-b {
+  from {
+    transform: translate(0) scale(1.05);
+  }
+  to {
+    transform: translate(-10%, 12%) scale(0.92);
+  }
+}
+@keyframes ocw-fog-c {
+  from {
+    transform: translate(0) scale(0.95);
+  }
+  to {
+    transform: translate(14%, -10%) scale(1.1);
+  }
+}
+@keyframes ocw-fog-d {
+  to {
+    transform: translate(-8%, -12%) scale(1.15);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ocw-fog,
+  .ocw-fog [data-cloud] {
+    animation: none;
+  }
+}
+@media print, (forced-colors: active) {
+  .ocw-fog {
+    display: none;
+  }
+}
+.ocw-fog-orb {
+  background:
+    radial-gradient(at 30% 25%, var(--fog-warm), transparent),
+    radial-gradient(at 75% 30%, var(--fog-violet), transparent),
+    radial-gradient(at 35% 85%, var(--fog-blue), transparent),
+    linear-gradient(var(--fog-indigo) 0 0) var(--background);
+}
+@media (prefers-reduced-transparency: reduce) {
+  :root,
+  .dark {
+    --fog-panel: var(--background);
+  }
+}
+[data-fog-stage] .glass-primary {
+  backdrop-filter: none;
+}
+/* ocw-fog:end */
+
 /*
  * Shared Markdown renderer (components/markdown/markdown.tsx): streamdown's code block restyled to the app's
  * compact look (one rounded panel, language + copy in a slim header, shiki colours on a muted surface).
@@ -432,3 +623,58 @@
 .ocw-markdown [data-streamdown="code-block-body"] pre {
   font-family: var(--font-mono, ui-monospace, monospace);
 }
+
+/*
+ * Phase 35 (35 UI-SPEC § 2.1): the onboarding stage's step and completion motion, apart from the fog block (at its
+ * budget). Transform and opacity only; stage-motion.test.ts proves it and the 1.2 KB budget.
+ */
+/* ocw-stage:start */
+@keyframes ocw-stage-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+@keyframes ocw-stage-glow {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.6);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+}
+.ocw-stage__glow {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: max(90%, 40rem);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  pointer-events: none;
+  z-index: -1;
+  opacity: 0;
+  background: radial-gradient(closest-side, var(--fog-glow), transparent);
+}
+.ocw-stage[data-phase="settle"] .ocw-fog__layer {
+  animation-play-state: paused;
+}
+.ocw-stage[data-phase="settle"] .ocw-stage__glow {
+  animation: ocw-stage-glow 500ms ease-out both;
+}
+.ocw-stage[data-leaving] {
+  animation: ocw-fog-out 600ms ease-out 300ms both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ocw-stage[data-leaving],
+  .ocw-stage[data-phase="settle"] .ocw-stage__glow {
+    animation: none;
+  }
+}
+@media print, (forced-colors: active) {
+  .ocw-stage__glow {
+    display: none;
+  }
+}
+/* ocw-stage:end */

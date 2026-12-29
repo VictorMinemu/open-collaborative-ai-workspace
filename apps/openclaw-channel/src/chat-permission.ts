@@ -36,7 +36,7 @@ export const CARD_REASONS: Record<string, string> = {
   turn: "this turn is not the person's own live request",
   rule: "a workspace rule or the person's own setting always asks for this",
   action:
-    "payments, access changes and actions OCW cannot recognise always show a card, and a deletion needs its own request",
+    "payments, access changes and actions Tandem cannot recognise always show a card, and a deletion needs its own request",
   recipient: "the recipient or destination was not in the person's own words",
   account:
     "the person has several accounts of this service and did not say which one, so the card shows the one you chose",

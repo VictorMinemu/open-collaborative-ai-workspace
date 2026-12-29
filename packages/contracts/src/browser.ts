@@ -52,6 +52,12 @@ export const BROWSER_LIMITS = {
   urlMaxChars: 2000,
   /** Characters of one `type` action. */
   typeMaxChars: 2000,
+  /** ADR-0167: one publication, its text (LinkedIn's post is the longest reviewed), its files and where it goes. */
+  publishMaxChars: 3000,
+  publishMaxFiles: 10,
+  publishPlaceMaxChars: 200,
+  /** How long an approved publication covers the clicks that carry it out, in the same turn. */
+  publishMinutes: 10,
 } as const;
 
 /**
@@ -170,6 +176,9 @@ export const BrowserRefusal = z.enum([
   "signin_pending",
   "element_gone",
   "secret_field",
+  "content_changed",
+  "publish_first",
+  "no_file_field",
   "navigation_refused",
   "screenshot_unavailable",
 ]);
@@ -208,6 +217,9 @@ export const BROWSER_REFUSAL_STATUS: Readonly<Record<BrowserRefusal, 403 | 404 |
   signin_pending: 409,
   element_gone: 409,
   secret_field: 409,
+  content_changed: 409,
+  publish_first: 409,
+  no_file_field: 409,
   navigation_refused: 403,
   screenshot_unavailable: 404,
 };
@@ -294,10 +306,38 @@ export function refineBrowserAct<T extends BrowserActFields>(v: T, ctx: z.Refine
   if (v.action === "scroll") need("direction");
 }
 
-/** `POST /agent-channel/v1/browser/act` (`ocw_browser_act`): one action on a snapshot ref. */
+/**
+ * ADR-0167: what a bot's browser does beside the shared actions. `publish` asks once for one publication (its exact text
+ * and files); `attach` puts those files in the page.
+ */
+export const BotBrowserAction = z.enum([...BrowserActAction.options, "publish", "attach"]);
+export type BotBrowserAction = z.infer<typeof BotBrowserAction>;
+
+/** `POST /agent-channel/v1/browser/act` (`ocw_browser_act`): one action on a snapshot ref, or one publication. */
 export const AgentChannelBrowserAct = z
-  .strictObject({ ...turnFields, ...BROWSER_ACT_FIELDS })
-  .superRefine(refineBrowserAct);
+  .strictObject({
+    ...turnFields,
+    ...BROWSER_ACT_FIELDS,
+    action: BotBrowserAction,
+    text: z.string().max(BROWSER_LIMITS.publishMaxChars).optional(),
+    /** `publish`: attachments of the conversation, in the order they are posted. */
+    files: z.array(Id).min(1).max(BROWSER_LIMITS.publishMaxFiles).optional(),
+    /** `publish`: where it goes, in the bot's words ("answer to Ana's comment"). Shown, never checked. */
+    place: z.string().trim().min(1).max(BROWSER_LIMITS.publishPlaceMaxChars).optional(),
+  })
+  .superRefine((v, ctx) => {
+    const { action } = v;
+    if (action === "publish") {
+      if (!v.text?.trim() && !v.files)
+        ctx.addIssue({ code: "custom", path: ["text"], message: "publish needs text or files" });
+      if (new Set(v.files).size !== (v.files?.length ?? 0))
+        ctx.addIssue({ code: "custom", path: ["files"], message: "each file once" });
+    } else if (action === "attach") {
+      if (v.ref === undefined) ctx.addIssue({ code: "custom", path: ["ref"], message: "attach needs ref" });
+    } else refineBrowserAct({ ...v, action }, ctx as unknown as z.RefinementCtx<BrowserActFields>);
+    if (action !== "publish" && (v.files !== undefined || v.place !== undefined))
+      ctx.addIssue({ code: "custom", path: ["files"], message: "only publish names files or a place" });
+  });
 export type AgentChannelBrowserAct = z.infer<typeof AgentChannelBrowserAct>;
 
 /** Where a download landed (P-11): the bot's workspace, or the conversation when a member session was loaded. */

@@ -811,6 +811,7 @@ const REQUIRED = {
   contextResize: ["ok"],
   contextInput: ["accepted"],
   contextDownload: ["name", "size", "mimeType", "data"],
+  contextFile: ["size"],
 };
 const NODE_KEYS = ["ref", "role", "name", "value", "redacted", "depth"];
 function shaped(opName, body) {

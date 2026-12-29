@@ -465,6 +465,11 @@ export const SandboxdErrorCode = z.enum([
   "element_gone",
   /** The bot may not write in a field that asks for a password or a code (ADR-0152). */
   "secret_field",
+  /** ADR-0167: the page holds text or a file the approved publication does not. Nothing was clicked. */
+  "content_changed",
+  /** ADR-0167: that publication was already sent from this page. */
+  "publish_first",
+  "no_file_field",
   "navigation_refused",
   /** A person holds the takeover lease: the bot's page ops wait (the brw agent's code; additive, 07.8-08). */
   "paused",
@@ -672,7 +677,7 @@ export const SandboxdNavigateResult = z.object({
 });
 export type SandboxdNavigateResult = z.infer<typeof SandboxdNavigateResult>;
 
-export const SandboxdActAction = z.enum(["click", "type", "select", "press", "scroll"]);
+export const SandboxdActAction = z.enum(["click", "type", "select", "press", "scroll", "attach"]);
 export type SandboxdActAction = z.infer<typeof SandboxdActAction>;
 
 /**
@@ -684,6 +689,9 @@ export const BROWSER_KEY_RE =
 /** Keys that write nothing in any field (an arrow changes a list or a number). */
 export const BROWSER_MOVING_KEY_RE = /^(?:Enter|Tab|Shift\+Tab|Escape|Backspace|Delete)$/;
 
+/** `BROWSER_LIMITS.publishMaxChars` (this file imports no browser contract). */
+const BROWSER_PUBLISH_MAX_CHARS = 3000;
+
 /** One action on a snapshot ref. Typed text is never logged or audited. */
 export const SandboxdContextAct = z
   .strictObject({
@@ -691,20 +699,39 @@ export const SandboxdContextAct = z
     contextId: Id,
     action: SandboxdActAction,
     ref: SnapshotRef.optional(),
-    text: z.string().max(2000).optional(),
+    text: z.string().max(BROWSER_PUBLISH_MAX_CHARS).optional(),
     key: z.string().regex(BROWSER_KEY_RE, "a key name").optional(),
     option: z.string().max(200).optional(),
     direction: z.enum(["up", "down", "left", "right"]).optional(),
     allowCrossSite: z.boolean().optional(),
     crossSiteHost: SiteHost.optional(),
+    /**
+     * ADR-0167: the approved publication this act belongs to, and what the act does for it. brw does it only while the
+     * page's text fields hold `text` or nothing and no other file was attached; it sends only the whole of it, once.
+     * `attach` uses these files, sent before with `contextFile`.
+     */
+    only: z
+      .strictObject({
+        id: Id,
+        step: z.enum(["move", "type", "answer", "post", "send"]),
+        text: z.string().max(BROWSER_PUBLISH_MAX_CHARS),
+        files: z.array(Id).max(10),
+      })
+      .optional(),
   })
-  .refine(namesApprovedHost, "allowCrossSite names the approved host");
+  .refine(namesApprovedHost, "allowCrossSite names the approved host")
+  .refine(
+    (v) => v.action !== "attach" || (v.only?.files.length ?? 0) > 0,
+    "attach uses a publication's files",
+  );
 export type SandboxdContextAct = z.infer<typeof SandboxdContextAct>;
 
 export const SandboxdActResult = z.object({
   navigated: z.boolean(),
   blockedNavigation: SandboxdBlockedNavigation.nullable(),
   download: SandboxdDownloadRef.nullable(),
+  /** ADR-0167: this step sent the approved publication. */
+  sent: z.boolean().optional(),
 });
 export type SandboxdActResult = z.infer<typeof SandboxdActResult>;
 
@@ -858,6 +885,18 @@ export const SandboxdContextDownload = z.strictObject({
   token: SandboxdDownloadToken,
 });
 export type SandboxdContextDownload = z.infer<typeof SandboxdContextDownload>;
+
+/** ADR-0167: a file of an approved publication, kept in the page's own memory folder until the page closes. */
+export const SandboxdContextFile = z.strictObject({
+  target: SandboxdTarget,
+  contextId: Id,
+  fileId: Id,
+  name: z.string().min(1).max(255),
+  data: base64Of(SANDBOX_LIMITS.uploadMaxBytes),
+  /** The other files of the same publication: any older one makes room for them. */
+  keep: z.array(Id).max(10).optional(),
+});
+export type SandboxdContextFile = z.infer<typeof SandboxdContextFile>;
 
 export const SandboxdDownloadContent = z.object({
   name: z.string().min(1).max(255),
@@ -1034,6 +1073,7 @@ export const SandboxdOp = z.enum([
   "contextFrames",
   "contextInput",
   "contextDownload",
+  "contextFile",
   "packageReview",
   "packageInstall",
   "packageRemove",
@@ -1264,6 +1304,12 @@ export const SANDBOXD_ROUTES = {
     path: "/v1/browsers/contexts/download",
     input: SandboxdContextDownload,
     output: SandboxdDownloadContent,
+  },
+  contextFile: {
+    method: "POST",
+    path: "/v1/browsers/contexts/file",
+    input: SandboxdContextFile,
+    output: z.object({ size: z.number().int().nonnegative() }),
   },
   packageReview: {
     method: "POST",

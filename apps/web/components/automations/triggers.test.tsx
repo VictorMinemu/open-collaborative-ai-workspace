@@ -535,7 +535,7 @@ describe("the mailbox (UI-SPEC Surface 4, R8)", () => {
     });
     expect(mailboxStatusLine(mailbox({ status: "unreachable" }), NOW)).toEqual({
       tone: "warning",
-      text: "Couldn't reach imap.acme.com 3 minutes ago. OCW keeps trying.",
+      text: "Couldn't reach imap.acme.com 3 minutes ago. Tandem keeps trying.",
     });
     expect(mailboxStatusLine(mailbox({ status: "paused" }), NOW)).toEqual({
       tone: "muted",
@@ -596,7 +596,7 @@ describe("the mailbox (UI-SPEC Surface 4, R8)", () => {
     expect(t).toContain("You have no username and password keys.");
     expect(html).toMatch(/href="\/settings\/keychain"[^>]*>Add one in Keychain/);
     expect(t).toContain(
-      "OCW only reads new mail that arrives after you save. It never marks, moves or deletes messages.",
+      "Tandem only reads new mail that arrives after you save. It never marks, moves or deletes messages.",
     );
   });
 
