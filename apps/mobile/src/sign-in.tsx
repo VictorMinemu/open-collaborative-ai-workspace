@@ -28,7 +28,7 @@ export function SignInScreen({ origin, submit, reason }: Props) {
     void submit(checked.input);
   }
   return (
-    <Page title="Sign in to OCW" testID="ocw.signed-out">
+    <Page title="Sign in to Tandem" testID="ocw.signed-out">
       <Copy kind="hint">Workspace</Copy>
       <Copy>{origin}</Copy>
       {reason === "expired" ? (

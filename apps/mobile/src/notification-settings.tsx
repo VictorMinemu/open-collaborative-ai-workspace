@@ -6,7 +6,7 @@ import type { AlertState } from "./notification-consent";
 const states: Record<AlertState, string> = {
   on: "Notifications are on for this phone.",
   off: "Notifications are off for this phone.",
-  denied: "Permission denied. Allow alerts in this phone’s settings, then return to OCW.",
+  denied: "Permission denied. Allow alerts in this phone’s settings, then return to Tandem.",
   unsupported: "This phone does not support notifications.",
   unconfigured: "Your workspace has not configured delivery for this phone.",
   "missing-token": "This phone has no notification token. You can check again later.",
