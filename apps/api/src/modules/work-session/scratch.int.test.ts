@@ -296,6 +296,11 @@ it("keeps the original private service authority after conversion without granti
   const path = `/api/v1/work-sessions/${s.id}`;
   const higher = await ana.request("PATCH", `${path}/settings`, { permissionMode: "acceptEdits" });
   expect(errorCode(higher)).toBe("host_admission_required");
+  // Linked again since, the folder no longer carries its creation's yes for every start (ADR-0168).
+  await su.query(
+    "update app.work_project_repos set linked_at=linked_at+interval '1 second' where project_id=$1",
+    [s.projectId],
+  );
   const another = await ana.request("POST", "/api/v1/work-sessions", {
     projectId: s.projectId,
     runtime: s.runtime,

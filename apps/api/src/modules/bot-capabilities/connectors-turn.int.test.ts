@@ -455,6 +455,7 @@ describe("flags and the cell-wide view", () => {
           originRef: turn.origin_ref,
           stoppedAt: turn.stopped_at,
           stoppedByUserId: turn.stopped_by_user_id,
+          lostAt: null,
         },
         tool: "ocw_connector_list",
         flags: ev.turn.toolFlags.ocw_connector_list,

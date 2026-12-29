@@ -368,7 +368,7 @@ describe("work sessions", () => {
     }>;
     const idOf = (email: string) => members.find((m) => m.email === email)!.userId;
     const { unitId } = await createTeamProject(stack, admin, {
-      name: "OCW",
+      name: "Tandem",
       members: [adminId, idOf("alex@example.test"), idOf("stan@example.test")].map((userId) => ({ userId })),
     });
     const [host] = (await admin.request("GET", "/api/v1/devices")).body!.devices as Array<{ id: string }>;

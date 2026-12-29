@@ -341,7 +341,7 @@ describe("refusals, failures, cancel and sign-out on removal (07.18-13 T3)", () 
     const notYours = await fails(start(victor, desktop.deviceId), 409, "device_not_allowed");
     expect(notYours.error.message).toContain("ocw-runtime account add codex");
     const tooOld = await fails(start(victor, old.deviceId), 409, "not_a_service_device");
-    expect(tooOld.error.message).toContain("Update the OCW runtime on this device first");
+    expect(tooOld.error.message).toContain("Update the Tandem runtime on this device first");
 
     const offline = await pairDevice(stack, dana, "Parked server");
     await su.query(
@@ -410,7 +410,7 @@ describe("refusals, failures, cancel and sign-out on removal (07.18-13 T3)", () 
     const tooOld = await settle(server, (s) => s.state === "error");
     expect(tooOld.error).toEqual({
       code: "runtime_too_old",
-      message: "Update the OCW runtime on this device first.",
+      message: "Update the Tandem runtime on this device first.",
     });
     await expectFailedAudits(a.slotId, ["runtime_too_old"]);
 

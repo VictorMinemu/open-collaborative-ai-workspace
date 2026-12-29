@@ -466,7 +466,7 @@ function Review({
             </div>
             <div className="grid gap-1">
               <p className="text-muted-foreground text-xs">
-                What OCW saw when it was proposed (from the server, not verified)
+                What Tandem saw when it was proposed (from the server, not verified)
               </p>
               <p className="text-[13px]" data-testid="proposal-hint">
                 {discoverySentence(p)}

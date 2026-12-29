@@ -67,6 +67,7 @@ import {
   useBotConnectorTest,
 } from "@/lib/bot-connector-queries";
 import { useBotCapabilities } from "@/lib/capability-queries";
+import { clockFormat } from "@/lib/clock";
 import { useConnectors } from "@/lib/connector-queries";
 import { useMcpServers } from "@/lib/mcp-queries";
 import { useCan } from "@/lib/permissions";
@@ -114,7 +115,7 @@ const TRANSPORT_WORDS: Record<BotConnectorSetup["server"]["transport"], string> 
   "sandboxed-stdio": "Sandboxed stdio",
 };
 
-const timeFmt = new Intl.DateTimeFormat("en", { hour: "numeric", minute: "2-digit" });
+const timeFmt = clockFormat("en", { hour: "numeric", minute: "2-digit" });
 
 function statusOf(server: BotConnectorSetup["server"]) {
   if (server.status === "pending" && isPerMemberMode(server.authMode)) {

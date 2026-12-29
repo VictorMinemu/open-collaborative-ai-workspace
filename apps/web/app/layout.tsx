@@ -1,14 +1,16 @@
+import { PRODUCT_NAME } from "@ocw/contracts";
 import type { Metadata, Viewport } from "next";
 import { headers } from "next/headers";
 import { connection } from "next/server";
 import type { ReactNode } from "react";
+import { APPEARANCE_BOOT } from "@/lib/appearance-boot";
 import { toRuntimeConfig } from "@/lib/runtime-config";
 import { Providers } from "./providers";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: { default: "OCW", template: "%s · OCW" },
-  description: "Open Collaborative AI Workspace: where people and AI agents work together.",
+  title: { default: PRODUCT_NAME, template: `%s · ${PRODUCT_NAME}` },
+  description: `${PRODUCT_NAME}: where people and AI agents work together.`,
 };
 
 export const viewport: Viewport = {
@@ -26,6 +28,15 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
 
   return (
     <html lang="en" suppressHydrationWarning>
+      <head>
+        {/* ADR-0163: the look this browser painted last, before the first frame. A constant, with the page's nonce. */}
+        <script
+          nonce={nonce}
+          suppressHydrationWarning
+          // biome-ignore lint/security/noDangerouslySetInnerHtml: a constant script of ours, never data
+          dangerouslySetInnerHTML={{ __html: APPEARANCE_BOOT }}
+        />
+      </head>
       <body className="min-h-dvh font-sans">
         <Providers config={config} nonce={nonce}>
           {children}

@@ -23,6 +23,9 @@ import {
   rowTime,
   scheduledPath,
   splitPinned,
+  welcomePath,
+  whatsappEntryVisible,
+  whatsappPath,
   writeLastAgent,
 } from "./model";
 
@@ -92,6 +95,48 @@ describe("resolveAgentRoute", () => {
     });
     expect(resolveAgentRoute(["not-a-uuid", "scheduled"])).toEqual({ kind: "unknown" });
     expect(resolveAgentRoute(["scheduled"])).toEqual({ kind: "unknown" });
+  });
+
+  /** Phase 34 (D-02, UI-SPEC § 4.1): the member's WhatsApp page, one per agent. */
+  it("/agent/<botId>/whatsapp → whatsapp with botId; whatsappPath builds it", () => {
+    expect(resolveAgentRoute([BOT, "whatsapp"])).toEqual({ kind: "whatsapp", botId: BOT });
+    expect(resolveAgentRoute([encodeURIComponent(BOT), "whatsapp"])).toEqual({
+      kind: "whatsapp",
+      botId: BOT,
+    });
+    expect(resolveAgentRoute(["not-a-uuid", "whatsapp"])).toEqual({ kind: "unknown" });
+    expect(resolveAgentRoute(["whatsapp"])).toEqual({ kind: "unknown" });
+    expect(resolveAgentRoute([BOT, "whatsapp", "x"])).toEqual({ kind: "unknown" });
+    expect(whatsappPath(BOT)).toBe(`/agent/${BOT}/whatsapp`);
+    expect(resolveAgentRoute(whatsappPath(BOT).split("/").slice(2))).toEqual({
+      kind: "whatsapp",
+      botId: BOT,
+    });
+  });
+
+  /** Phase 35 (D-01, UI-SPEC § 1): the onboarding stage, one per agent, outside the list and chat panes. */
+  it("/agent/<botId>/welcome → welcome with botId; welcomePath builds and encodes it", () => {
+    expect(resolveAgentRoute([BOT, "welcome"])).toEqual({ kind: "welcome", botId: BOT });
+    expect(resolveAgentRoute([encodeURIComponent(BOT), "welcome"])).toEqual({ kind: "welcome", botId: BOT });
+    expect(resolveAgentRoute([BOT, "welcome", "x"])).toEqual({ kind: "unknown" });
+    expect(resolveAgentRoute(["welcome"])).toEqual({ kind: "unknown" });
+    expect(resolveAgentRoute(["not-a-uuid", "welcome"])).toEqual({ kind: "unknown" });
+    expect(welcomePath(BOT)).toBe(`/agent/${BOT}/welcome`);
+    expect(welcomePath("a b")).toBe("/agent/a%20b/welcome");
+    expect(resolveAgentRoute(welcomePath(BOT).split("/").slice(2))).toEqual({ kind: "welcome", botId: BOT });
+  });
+
+  it("shows WhatsApp when the switch is on and allowed, or while a link exists (to Disconnect)", () => {
+    expect(whatsappEntryVisible(undefined)).toBe(false);
+    expect(whatsappEntryVisible({ enabled: true, allowed: true, link: null })).toBe(true);
+    expect(whatsappEntryVisible({ enabled: false, allowed: true, link: null })).toBe(false);
+    expect(whatsappEntryVisible({ enabled: true, allowed: false, link: null })).toBe(false);
+    expect(whatsappEntryVisible({ enabled: false, allowed: false, link: { status: "connected" } })).toBe(
+      true,
+    );
+    expect(whatsappEntryVisible({ enabled: false, allowed: true, link: { status: "disconnected" } })).toBe(
+      false,
+    );
   });
 
   it("anything else around the fixed pages stays unknown", () => {

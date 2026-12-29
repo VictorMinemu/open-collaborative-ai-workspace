@@ -630,3 +630,22 @@ it("reports one live steer before done and includes only this turn's usage", asy
   expect(outcomes).toEqual([`${eventId} ${late} declined`]);
   expect(calls).toEqual(["join", "report", "done"]);
 });
+
+it("a done the API was away for is reported in the background, without holding the chat", async () => {
+  const client = createAgentChannelClient({ apiUrl: api.url, token: () => api.token });
+  const tries: Array<number | undefined> = [];
+  const back = Promise.withResolvers<void>();
+  client.turnDone = async (_e, r, _signal, outageMs) => {
+    tries.push(outageMs);
+    expect(r).toMatchObject({ agentId: BEL.id, outcome: "replied" });
+    if (tries.length === 1) throw new TypeError("fetch failed");
+    await back.promise;
+  };
+  const b = await bridge({ client });
+  const done = turn(b, 1);
+  await (await runOf("evt-1")).finish(["yes"]);
+  // The turn is over for the bridge while the second report still waits.
+  await done;
+  expect(tries).toEqual([undefined, 300_000]);
+  back.resolve();
+});

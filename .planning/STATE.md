@@ -3,16 +3,16 @@ gsd_state_version: 1.0
 milestone: v1.0
 status: executing
 stopped_at: Completed 07.45-19-PLAN.md
-last_updated: "2026-12-26T05:09:21.615Z"
-state_head: e02d1340a8f952036a1bc743d5afba9d9eb751e2
+last_updated: "2026-12-28T17:08:00.335Z"
+state_head: 11c4ba0bcdcf57708d4370935afd9bd8d7540267
 progress:
   total_phases: 89
   completed_phases: 21
-  total_plans: 1666
+  total_plans: 1678
   completed_plans: 1648
 last_activity: 2026-12-24
+current_phase_name: Proactive onboarding
 current_phase: 29
-current_phase_name: Built-in skill packs
 last_activity_desc: Local company pilot verified. Aggregate counts follow the disk-based GSD roadmap analysis, which requires a passing verification record.
 ---
 
@@ -23,7 +23,7 @@ last_activity_desc: Local company pilot verified. Aggregate counts follow the di
 See: .planning/PROJECT.md (updated 2026-10-02)
 
 **Core value:** AI sessions are multiplayer — a private AI chat or coding session can be shared live with colleagues, the model knows who each participant is, and everything stays attributed and auditable.
-**Current focus:** Phase 07.45 — Built-in skill packs
+**Current focus:** Phase 33 — Proactive onboarding
 
 **Previous focus:** Reviewed agent operations, phases 19–23. See [local verification and release checks](research/ASSISTED-OPERATIONS-VERIFICATION.md).
 
@@ -200,9 +200,14 @@ Recent decisions affecting current work:
 | 261228-ibe | Installed workspace hands external links to the system browser again | 2026-12-28 | (local) | [261228-ibe-installed-workspace-hands-external-links](./quick/261228-ibe-installed-workspace-hands-external-links/) |
 | 261228-mva | `pnpm verify` for several agents on one machine: shared cache, turns, kept passes, container cleanup | 2026-12-28 | (local) | [261228-mva-verify-for-many-agents](./quick/261228-mva-verify-for-many-agents/) |
 | 261228-uco | `pnpm verify` reuses integration passes by the code each test used (ADR-0142); test containers on their own port range | 2026-12-28 | (local) | [261228-uco-verify-by-used-code](./quick/261228-uco-verify-by-used-code/) |
+| 261228-mig | `pnpm verify` reuses integration passes across migrations by the tables and functions each test used (ADR-0143); chat rename deadlock fixed | 2026-12-28 | (local) | [261228-mig-verify-by-database-use](./quick/261228-mig-verify-by-database-use/) |
 | 261228-grd | Agent chat attachments: images for ChatGPT-plan bots, desktop thumbnails, files in a new agent chat | 2026-12-28 | 231fd6bda | [261228-grd-agent-chat-attachments-images-for-chatgp](./quick/261228-grd-agent-chat-attachments-images-for-chatgp/) |
 
 ### Roadmap Evolution
+
+- Phase 33 added: Proactive onboarding (2026-12-28, research in research/AGENT-ONBOARDING-IDEAL.md)
+- Phase 34 added: Personal WhatsApp for Alter (2026-12-28)
+- Phase 35 added: Onboarding stage and guided tour (2026-12-28, requested after reviewing the phase 33 screens)
 
 - Phase 3.1 inserted after Phase 3: Personal (owner-only) bots with an automatic private chat, and per-bot capability toggles (internet, memory, reply mode, time context, usage limit) capped by org policy — requested by the owner 2026-10-04 (URGENT)
 - Phase 03.2 inserted after Phase 03.1: Work Zone session controls

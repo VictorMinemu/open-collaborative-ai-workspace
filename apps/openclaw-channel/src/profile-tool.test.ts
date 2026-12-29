@@ -7,6 +7,7 @@ import {
   type AgentChannelProfilePropose,
   type AgentChannelProfileProposeResponse,
   AgentChannelProfileProposeResponse as AgentChannelProfileProposeResponseSchema,
+  MEMORY_LIMITS,
   PROFILE_PROPOSE_TOOL_DESCRIPTION,
   PROFILE_SECTION_MAX,
   PROFILE_SECTIONS,
@@ -125,7 +126,7 @@ function recording(
 }
 
 describe("ocw_profile_propose: a thin, closed caller of /profile/propose", () => {
-  it("registers one tool whose closed schema takes an optional name and the seven sections in order", () => {
+  it("registers one tool whose closed schema takes an optional name and the ten sections in order", () => {
     const { registered, tool } = recording();
     expect(registered).toEqual([{ name: PROFILE_TOOL_NAME }]);
     const t = tool();
@@ -138,7 +139,12 @@ describe("ocw_profile_propose: a thin, closed caller of /profile/propose", () =>
     const sections = t.parameters.properties.sections;
     expect(sections?.additionalProperties).toBe(false);
     expect(sections?.minProperties).toBe(1);
-    expect(Object.keys(sections?.properties ?? {})).toEqual(PROFILE_SECTIONS.map((s) => s.key));
+    const keys = Object.keys(sections?.properties ?? {});
+    expect(keys).toEqual(PROFILE_SECTIONS.map((s) => s.key));
+    // Phase 33 D-03: ten sections, people third and whenToReachYou last.
+    expect(keys).toHaveLength(10);
+    expect(keys[2]).toBe("people");
+    expect(keys.at(-1)).toBe("whenToReachYou");
     for (const s of Object.values(sections?.properties ?? {})) expect(s.maxLength).toBe(PROFILE_SECTION_MAX);
   });
 
@@ -183,6 +189,47 @@ describe("ocw_profile_propose: a thin, closed caller of /profile/propose", () =>
     expect(calls).toEqual([]);
   });
 
+  it("WR-08: a section with a level-two heading line is refused with its own plain sentence; nothing is sent", async () => {
+    const { calls, begin, tool } = recording();
+    begin();
+    for (const howYouWrite of [
+      "## Work mail\nShort and direct.",
+      "Team chat: emoji.\n  ## Clients\nFormal.",
+    ]) {
+      const r = await tool().execute("call_1", { sections: { whoYouAre: "Ana.", howYouWrite } });
+      expect(text(r)).toBe(PROFILE_TOOL_SENTENCES.heading_line);
+      expect(r.details).toEqual({ ok: false, code: "heading_line" });
+    }
+    expect(PROFILE_TOOL_SENTENCES.heading_line).toBe(
+      'Section text can\'t contain a line starting with "## ". Use plain lines, or "###" for a sub-heading, and propose again.',
+    );
+    expect(calls).toEqual([]);
+    const sections = tool().parameters.properties.sections as { description?: string } | undefined;
+    expect(String(sections?.description)).toContain('No line may start with "## "');
+    // The rest of WR-08: the tool description says it, and the API's refusal (version skew) reads the same sentence.
+    expect(tool().description).toContain(
+      'No line of a section may start with "## "; use plain lines or "###".',
+    );
+    expect(PROFILE_SENTENCES.profile_heading_line).toBe(PROFILE_TOOL_SENTENCES.heading_line);
+  });
+
+  it("IN-02: a section with a control character is refused with its own plain sentence; nothing is sent", async () => {
+    const { calls, begin, tool } = recording();
+    begin();
+    for (const goals of ["Close Q1.\u001b[2J", "Close\u0000 Q1.", "Close\u007f Q1."]) {
+      const r = await tool().execute("call_1", { sections: { whoYouAre: "Ana.", goals } });
+      expect(text(r), JSON.stringify(goals)).toBe(PROFILE_TOOL_SENTENCES.control_character);
+      expect(r.details).toEqual({ ok: false, code: "control_character" });
+    }
+    expect(PROFILE_TOOL_SENTENCES.control_character).toBe(
+      "Section text can't contain control characters (such as escape or null). Use plain text and propose again.",
+    );
+    // A heading line and a control character together are not one fixable thing: the general sentence.
+    const both = await tool().execute("call_1", { sections: { whoYouAre: "## Ana", goals: "Q1\u0000" } });
+    expect(both.details).toEqual({ ok: false, code: "bad_sections" });
+    expect(calls).toEqual([]);
+  });
+
   it("bad sections and a bad name are refused locally (bad_sections, bad_name); nothing is sent", async () => {
     const { calls, begin, tool } = recording();
     begin();
@@ -193,7 +240,7 @@ describe("ocw_profile_propose: a thin, closed caller of /profile/propose", () =>
       { sections: { salary: "40k" } },
       { sections: { whoYouAre: 42 } },
       { sections: "Ana, sales lead" },
-      // Seven sections of 1,500 characters are over the 4 KiB file.
+      // Ten sections of 1,500 characters are over the 6 KiB file.
       { sections: Object.fromEntries(PROFILE_SECTIONS.map((s) => [s.key, "y".repeat(PROFILE_SECTION_MAX)])) },
       {},
       "Ana, sales lead",
@@ -203,6 +250,9 @@ describe("ocw_profile_propose: a thin, closed caller of /profile/propose", () =>
       expect(text(r), JSON.stringify(params).slice(0, 80)).toBe(PROFILE_TOOL_SENTENCES.bad_sections);
       expect(r.details).toEqual({ ok: false, code: "bad_sections" });
     }
+    // The refusal states the file bound the contract sets (6 KB since Phase 33, D-03).
+    expect(PROFILE_TOOL_SENTENCES.bad_sections).toContain(`${MEMORY_LIMITS.profileBytes / 1024} KB in all`);
+    expect(PROFILE_TOOL_SENTENCES.bad_sections).toContain("6 KB in all");
     for (const agentName of ["", "   ", "n".repeat(41), 7]) {
       const r = await tool().execute("call_1", { ...PROPOSAL, agentName });
       expect(text(r), String(agentName)).toBe(PROFILE_TOOL_SENTENCES.bad_name);

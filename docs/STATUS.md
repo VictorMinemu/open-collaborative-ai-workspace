@@ -1175,3 +1175,44 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
   review a Work Zone launch from a channel, thread or AI chat and follow progress from its source.
   The original AI chat can receive the reviewed result without generating another answer. Storage
   requires explicit activation and trusted HTTPS. Signed desktop and physical qualification remain open.
+
+- **33 Proactive onboarding** ([ADR-0146](adr/0146-proactive-onboarding.md)). A person without an agent sets up
+  their Alter in one tap from an animated onboarding screen on My Alter; "Not now" keeps a compact link for seven days.
+  The agent then interviews them for up to fourteen questions, starting from their tools and real work, and proposes a
+  ten-section profile of up to 6 KB that they confirm on the card. The read scope per source (sent mail, not received;
+  a few weeks of calendar) is guidance in the skill only: the connector proxy does not narrow it yet (deferred in
+  `33-proactive-onboarding/deferred-items.md`). A subtle fog marks the chat while the interview runs, and both fogs
+  animate only `transform` and `opacity`. Verified locally only: the browser specs passed on
+  desktop (1440) and mobile (390) and the cached `pnpm verify` passed; the visual review of the screenshots, a Chrome
+  performance trace of the fog at 360 px and a live-model interview still need a person's check.
+
+- **34 Personal WhatsApp for Alter** ([ADR-0145](adr/0145-personal-whatsapp.md)). When an organization turns it on, a
+  member links their own WhatsApp for their personal agent, by QR or by pairing code, without the number being kept.
+  The agent reads only the chats the member chooses, drafts replies and sends one only after the member approves it; it
+  can open a follow-up chat when a message matches a rule the member confirmed. Verified locally only: the personal
+  WhatsApp and ADR-0070 messaging browser specs passed on desktop and mobile against a synthetic phone, and a flood
+  check kept the link's key receipts bounded. Pairing a real phone by QR and by code, the media host and history path
+  a real phone uses, one real approved send, unlinking and the `no_device_slot` inference still need a person's check.
+
+- **Review of 2026-12-28** (integrated in one tree, not yet released). One quick task or phase per point:
+  - Chat consent (ADR-0150): a person's own message runs the action with a receipt and no card.
+  - Requests between people through their agents, with trust per person, one chat per pair and Undo (ADR-0151).
+  - Browser sign-ins on one card that follows the page, and browser sessions that last (ADR-0152).
+  - The browser's Live View works in the installed desktop app and over slow links (ADR-0153).
+  - Start on an agent's proposal asks the device's owner instead of failing silently (ADR-0154).
+  - A shared server needs no second yes from its owner for team projects (ADR-0168).
+  - Agent files stay readable in every sandbox state; new personal agents have internet, sandbox and browser on (ADR-0155).
+  - Chat titles from the agent itself, one-tap archive and self-recovering chats (ADR-0156).
+  - Watches: a person asks their agent to watch mail, projects or orders; it writes only what matters, once, with a daily summary (ADR-0157).
+  - Work Zone sessions switch between Codex and Claude Code and start child sessions (ADR-0158).
+  - The sidebar's state follows the person, and chats can be put in personal groups (ADR-0159).
+  - A correction in the chat changes the skill, with Undo; Work Zone sessions report and ask in the chat (ADR-0160).
+  - The agent does the work itself, researches first and sets OCW up from the chat (ADR-0161).
+  - Visible app updates and required releases (ADR-0162).
+  - Personal and company appearance, 12/24-hour clock, chat styles, compact connection cards (ADR-0163).
+  - Recordings to text (ADR-0164): agents read audio, video and subtitle attachments through the optional `transcribe` profile, off by default; 2 cores and 2 GB.
+  - Social networks from the personal agent, one permission per publication (ADR-0167). Not yet tried with a real account.
+  - The product is called Tandem on every visible surface (ADR-0165); identities unchanged, no migration. Pending: a real update on Windows and Linux.
+  - Outlook tools after connecting, and several accounts of one service (ADR-0166).
+  - Windows: a runtime that cannot start never blocks an update, and the pairing code can be copied or opened.
+  Pending observation: a sign-in on a real site, real Windows and Linux, a real mailbox and Outlook accounts, real agents and the real CLIs.

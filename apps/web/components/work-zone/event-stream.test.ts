@@ -74,7 +74,7 @@ describe("buildItems › runtime.update", () => {
   });
 
   // 07.17.1 (PD-18): the hold is the OCW runtime's own restart, not the session's CLI.
-  it("says the OCW runtime is restarting when the hold is its own update", () => {
+  it("says the Tandem runtime is restarting when the hold is its own update", () => {
     const [item] = buildItems(
       live([{ type: "runtime.update", runtime: "codex", phase: "waiting", subject: "ocw-runtime" }]),
     );
@@ -82,20 +82,31 @@ describe("buildItems › runtime.update", () => {
       kind: "system",
       key: "e1",
       at: AT,
-      text: "Restarting the OCW runtime on this device… your turn starts when it is back",
+      text: "Restarting the Tandem runtime on this device… your turn starts when it is back",
       testId: "runtime-update-line",
     });
   });
 
-  it("review IN-04: takes the restart line back when the OCW runtime update did not run", () => {
+  it("review IN-04: takes the restart line back when the Tandem runtime update did not run", () => {
     const [item] = buildItems(
       live([{ type: "runtime.update", runtime: "codex", phase: "failed", subject: "ocw-runtime" }]),
     );
     expect(item).toMatchObject({
       kind: "system",
-      text: "The OCW runtime update did not run; your turn continues",
+      text: "The Tandem runtime update did not run; your turn continues",
       testId: "runtime-update-line",
     });
+  });
+});
+
+/** ADR-0158: a session goes on with another agent; the timeline says where, for every viewer. */
+describe("buildItems › runtime.switched", () => {
+  it("names both agents and the model the person picked", () => {
+    const event = { type: "runtime.switched", from: "codex", to: "claude-code", model: "opus" } as const;
+    expect(buildItems(live([event, { ...event, model: null }]))).toMatchObject([
+      { kind: "system", text: "Switched from Codex to Claude Code · opus", testId: "runtime-switch-line" },
+      { kind: "system", text: "Switched from Codex to Claude Code", testId: "runtime-switch-line" },
+    ]);
   });
 });
 

@@ -20,7 +20,8 @@ Run the whole upgrade on staging with a fresh copy of production ([staging](stag
 
 - [ ] A headless Ubuntu server paired on 0.6.8 becomes a signed device after its runtime updates, with no command
       and no approval. It keeps the same device ID, projects and grants.
-- [ ] On that server, a teammate's **new** session starts after the owner approves it, and a prompt completes.
+- [ ] On that server, once it is shared, a teammate's **new** session on a team project starts with no approval
+      (ADR-0168), and a prompt completes.
 - [ ] A teammate's session created on **0.6.8** comes back with no approval from the owner, and nothing about it
       appears under the device's "Session requests". It must not stay in "Host offline": a 0.6.8 session has no
       recorded checkout, so 0.7 cannot resume its thread and must start it fresh, keeping its history.

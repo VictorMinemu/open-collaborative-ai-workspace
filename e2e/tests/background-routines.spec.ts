@@ -19,6 +19,7 @@ import { freshNamedAgent, samApi, startCell } from "../support/agent-section";
 import { captureBackground, parsed } from "../support/background-work";
 import { openPersonalAgentChat } from "../support/bot-tools";
 import { postAs } from "../support/chat";
+import { expireInterview } from "../support/interview-seed";
 import { answerInterview } from "../support/onboarding";
 import { openScheduled } from "../support/scheduled";
 import { asSuperuser } from "../support/superuser";
@@ -30,7 +31,7 @@ test("an interview can end with no routines and each reviewed template keeps its
   test.setTimeout(155000);
   const { sam, samId } = await samApi(),
     admin = await apiAs(ADMIN);
-  const bot = await freshNamedAgent(sam, samId, "Mara", "rose");
+  const bot = await freshNamedAgent(sam, samId, "Mara", "rose", { interview: "running" });
   const base = `/api/v1/background/${bot.id}/routines`;
   const list = async () => parsed(await sam.get(base), RoutineList);
   const saved = async () => (await list()).items.filter((i) => i.automation);
@@ -61,7 +62,7 @@ test("an interview can end with no routines and each reviewed template keeps its
       await expect(optional.getByRole("button", { name: `Review ${item.name}` })).toBeVisible();
     await captureBackground(page, "routines-interview", "details[open]");
     expect(await saved()).toHaveLength(0);
-    await page.getByTestId("interview-skip").click();
+    await expireInterview(sam, bot.id);
     await expect(invite).toHaveCount(0);
     await postAs(sam, bot.dmId, "/profile");
     await expect(invite).toBeVisible({ timeout: 20000 });

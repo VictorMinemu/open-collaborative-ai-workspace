@@ -146,15 +146,15 @@ export const AUTH_FAILURE_FIX: Readonly<Record<ConnectorAuthFailure, string>> = 
   https_required:
     "Sign-in needs this workspace's public HTTPS address in OCW_PUBLIC_API_URL. Run pnpm ocw enable proxy on the server (or set the URL), then reload this page.",
   discovery_failed:
-    "OCW could not verify the sign-in information for {server}. Check the full MCP URL, including the path, and try again.",
+    "Tandem could not verify the sign-in information for {server}. Check the full MCP URL, including the path, and try again.",
   issuer_mismatch:
     "{server}'s sign-in server names a different issuer than its address. The provider has to fix its metadata; until then, use Organization headers.",
   token_endpoint_untrusted:
     "The sign-in endpoints must use HTTPS (or this MCP server's own address). Check the Token URL, or ask the provider for an HTTPS endpoint.",
   pkce_unsupported:
-    "{server}'s sign-in doesn't offer PKCE (S256), which OCW requires. Use Client credentials or Organization headers.",
+    "{server}'s sign-in doesn't offer PKCE (S256), which Tandem requires. Use Client credentials or Organization headers.",
   client_registration_unavailable:
-    "{server} doesn't let OCW register itself. Create an OAuth app at the provider with the redirect URI below, then enter its client ID and secret under Pre-registered client.",
+    "{server} doesn't let Tandem register itself. Create an OAuth app at the provider with the redirect URI below, then enter its client ID and secret under Pre-registered client.",
   scope_rejected:
     "The provider refused the requested scopes. Clear Scopes to use the server's own, or enter scopes it accepts.",
   token_exchange_failed:

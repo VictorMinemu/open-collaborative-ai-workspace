@@ -30,6 +30,88 @@ export const MessagingKeyBatch = z.strictObject({
 });
 export type MessagingKeyBatch = z.infer<typeof MessagingKeyBatch>;
 export const MessagingJid = z.string().regex(/^(?:[1-9]\d{3,17}@s\.whatsapp\.net|[1-9]\d{0,19}@lid)$/);
+/**
+ * Phase 34 (D-01, D-02): a chat of a member's own linked WhatsApp. A personal or lid contact, or a group. Never a
+ * status, broadcast or newsletter id. The org inbox keeps `MessagingJid` (no groups).
+ */
+export const PersonalJid = z.union([MessagingJid, z.string().regex(/^[1-9]\d{5,40}(?:-\d{1,12})?@g\.us$/)]);
+export type PersonalJid = z.infer<typeof PersonalJid>;
+/** What the worker forwards: every allowed chat (`all`), the stored allowlist (`chosen`) or nothing (`none`). */
+export const PersonalScope = z.strictObject({
+  mode: z.enum(["all", "chosen", "none"]),
+  chats: z.array(PersonalJid).max(500),
+  since: z.int().nonnegative().max(8640000000000000),
+});
+export type PersonalScope = z.infer<typeof PersonalScope>;
+/** How long a pairing code stays usable on the member's phone (WhatsApp shows it for about three minutes). */
+export const PAIR_CODE_WINDOW_MS = 170_000;
+const PersonalBody = z
+  .string()
+  .max(4096)
+  .refine((s) => !s.includes("\0") && s.isWellFormed());
+/** One personal message. `edit` replaces the stored text, `revoke` deletes it (a sender's delete for everyone). */
+export const PersonalText = z
+  .strictObject({
+    op: z.enum(["add", "edit", "revoke"]),
+    id: z
+      .string()
+      .min(1)
+      .max(128)
+      .regex(/^[\x21-\x7e]+$/),
+    chat: PersonalJid,
+    fromMe: z.boolean(),
+    senderName: z
+      .string()
+      .min(1)
+      .max(80)
+      .refine((s) => !s.includes("\0") && s.isWellFormed())
+      .optional(),
+    kind: z.enum(["text", "photo", "video", "file"]),
+    text: PersonalBody,
+    at: z.int().min(1).max(8640000000000000),
+    source: z.enum(["live", "offline", "history"]),
+    /**
+     * Who wrote someone else's group message (the envelope's participant; for an edit or a delete, the participant of
+     * that event, never of the embedded target key). The API keeps only its HMAC and requires it to match on edit and
+     * delete. Absent for the member's own messages and for one-to-one chats.
+     */
+    participant: MessagingJid.optional(),
+    /**
+     * The same sender's other id when the worker knows the pn/lid mapping (a phone id for a lid, or a lid for a
+     * phone id). The API then keys the author by the lid, and reconciles rows it stored under the phone id.
+     */
+    participantAlias: MessagingJid.optional(),
+  })
+  .refine((m) => m.participant === undefined || (!m.fromMe && m.chat.endsWith("@g.us")))
+  .refine(
+    (m) =>
+      m.participantAlias === undefined ||
+      (m.participant !== undefined && m.participant.endsWith("@lid") !== m.participantAlias.endsWith("@lid")),
+  );
+export type PersonalText = z.infer<typeof PersonalText>;
+/** A chat name for the picker: never message text. */
+/**
+ * Where a personal chat's name came from (34 security review, finding 1): `contact`, the member's own name for the
+ * contact (the only source that is the member's own); `subject`, a group's subject, which any member of the group can
+ * set; or `push`, the name the other person chose for themselves (a push name, a username). A push name never replaces
+ * a name the API already holds; a send card warns about every source but `contact`.
+ */
+export const PersonalNameSource = z.enum(["contact", "subject", "push"]);
+export type PersonalNameSource = z.infer<typeof PersonalNameSource>;
+export const PersonalChat = z.strictObject({
+  jid: PersonalJid,
+  group: z.boolean(),
+  name: z
+    .string()
+    .min(1)
+    .max(100)
+    .refine((s) => !s.includes("\0") && s.isWellFormed())
+    .nullable(),
+  /** Absent from an older worker: the API then treats the name like a push name. */
+  nameSource: PersonalNameSource.nullable().optional(),
+  lastAt: z.int().min(1).max(8640000000000000).nullable(),
+});
+export type PersonalChat = z.infer<typeof PersonalChat>;
 export const MessagingPermit = z.strictObject({
   outboxId: Id,
   attemptId: Id,
@@ -46,6 +128,9 @@ export const MessagingPermit = z.strictObject({
     .refine((s) => s.isWellFormed() && !s.includes("\0")),
 });
 export type MessagingPermit = z.infer<typeof MessagingPermit>;
+/** A personal send: the same permit, addressed to a personal chat (groups included). */
+export const PersonalPermit = MessagingPermit.extend({ peer: PersonalJid });
+export type PersonalPermit = z.infer<typeof PersonalPermit>;
 export const MessagingCloseReason = z.enum([
   "logout",
   "replaced",
@@ -60,7 +145,55 @@ export const MessagingCloseReason = z.enum([
 export type MessagingCloseReason = z.infer<typeof MessagingCloseReason>;
 export const MessagingFrameSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("ready"), available: z.boolean() }),
-  z.strictObject({ kind: z.literal("start"), revision: z.int32().nonnegative(), pairing: z.boolean() }),
+  z
+    .strictObject({
+      kind: z.literal("start"),
+      revision: z.int32().nonnegative(),
+      pairing: z.boolean(),
+      // Phase 34: a member's own number. The org inbox omits all three.
+      mode: z.literal("personal").optional(),
+      scope: PersonalScope.optional(),
+      phone: z
+        .string()
+        .regex(/^\d{7,15}$/)
+        .optional(),
+    })
+    .refine((f) => (f.phone === undefined && f.scope === undefined) || f.mode === "personal"),
+  z.strictObject({ kind: z.literal("scope"), scope: PersonalScope }),
+  z.strictObject({
+    kind: z.literal("fetch_history"),
+    chat: PersonalJid,
+    count: z.int().min(1).max(50),
+    before: z
+      .strictObject({
+        id: z
+          .string()
+          .min(1)
+          .max(128)
+          .regex(/^[\x21-\x7e]+$/),
+        fromMe: z.boolean(),
+        at: z.int().min(1).max(8640000000000000),
+      })
+      .optional(),
+  }),
+  z.strictObject({
+    kind: z.literal("chats"),
+    items: z.array(PersonalChat).min(1).max(100),
+    more: z.literal(true).optional(),
+  }),
+  z.strictObject({
+    kind: z.literal("personal"),
+    items: z.array(PersonalText).min(1).max(100),
+    more: z.literal(true).optional(),
+  }),
+  z.strictObject({
+    kind: z.literal("history_done"),
+    chats: z.int().nonnegative().max(100000),
+    messages: z.int().nonnegative().max(10000000),
+    unavailable: z.literal(true).optional(),
+  }),
+  z.strictObject({ kind: z.literal("code"), value: z.string().regex(/^[0-9A-HJKMNP-TV-Z]{8}$/) }),
+  z.strictObject({ kind: z.literal("personal_send"), ticket: Id, permit: PersonalPermit }),
   z.strictObject({ kind: z.literal("read"), keys: z.array(MessagingKey).min(1).max(1024) }),
   z.strictObject({ kind: z.literal("values"), values: z.array(Value).max(1024) }),
   z.strictObject({ kind: z.literal("write"), batch: MessagingKeyBatch }),

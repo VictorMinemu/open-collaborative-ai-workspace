@@ -245,7 +245,7 @@ export async function exerciseWorkspaceTools(browser: Browser, project: string) 
     views.push(control.context);
     const panel = control.page;
     await panel.goto(`${BASE_URL}/settings/mcp-servers`);
-    const off = panel.getByRole("region", { name: "External access to OCW" });
+    const off = panel.getByRole("region", { name: "External access to Tandem" });
     await expect(off).toContainText("Your operator must configure an authorization server");
     await expect(off.getByRole("button")).toHaveCount(0);
     await evidencePair(off, "external-off", project);

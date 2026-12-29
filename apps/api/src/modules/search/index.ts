@@ -67,7 +67,7 @@ export {
 } from "./service";
 export { projectReadable, readableShared } from "./shared-candidates";
 export { handleSharedIndex } from "./shared-index";
-export { messageVersion } from "./sources";
+export { messageVersion, outsideOrigin } from "./sources";
 
 /** The four kind routes and both admin routes use the same user-scoped limiter as the palette. */
 export interface SearchRouteDeps {

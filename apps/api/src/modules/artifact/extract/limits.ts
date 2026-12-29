@@ -16,6 +16,8 @@ import { SANDBOX_LIMITS } from "@ocw/contracts";
  * - `pdfAddressSpaceMb` (CR-01): on Linux, where `prlimit` exists, the kernel's hard address-space limit of that
  *   process, a backstop if the watchdog is late. Generous on purpose: V8 alone reserves 1 to 1.7 GB of address space
  *   before it allocates anything, so a tight value would stop every extractor from starting.
+ * - `recordingMaxBytes` (ADR-0164): the largest audio or video file sent to the transcriber; the API holds one at a time
+ *   in memory. The deployment's upload limit (25 MiB by default) usually ends sooner.
  */
 export const EXTRACT_LIMITS = {
   textReadBytes: 262_144,
@@ -26,5 +28,6 @@ export const EXTRACT_LIMITS = {
   pdfRssMb: 512,
   pdfAddressSpaceMb: 4096,
   pdfConcurrency: 2,
+  recordingMaxBytes: 100 * 1024 * 1024,
   imageOriginalMaxBytes: SANDBOX_LIMITS.previewImageMaxBytes,
 } as const;

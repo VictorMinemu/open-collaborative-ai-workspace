@@ -114,8 +114,10 @@ export const AGENT_OPS = [
   "contextResize",
   "contextHold",
   "contextLock",
+  "contextSignIn",
   "contextExportState",
   "contextDownload",
+  "contextFile",
   "contextClose",
 ] as const;
 

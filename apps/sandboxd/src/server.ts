@@ -61,10 +61,12 @@ export const IMPLEMENTED_OPS = [
   "contextLock",
   "contextTakeover",
   "contextPrivate",
+  "contextSignIn",
   "contextResize",
   "contextFrames",
   "contextInput",
   "contextDownload",
+  "contextFile",
   "packageReview",
   "packageInstall",
   "packageRemove",
@@ -126,10 +128,12 @@ export const POLICY_GATE: Record<SandboxdOp, "run" | "policy" | "none"> = {
   contextLock: "none",
   contextTakeover: "run",
   contextPrivate: "run",
+  contextSignIn: "run",
   contextResize: "run",
   contextFrames: "none",
   contextInput: "run",
   contextDownload: "none",
+  contextFile: "run",
   packageReview: "run",
   packageInstall: "run",
   packageRemove: "run",
@@ -162,6 +166,7 @@ export const BODY_LIMITS: Partial<Record<ImplementedOp, number>> = {
   filesUpload: TRANSFER_BODY_BYTES,
   filesImport: TRANSFER_BODY_BYTES,
   filesDownload: TRANSFER_BODY_BYTES,
+  contextFile: TRANSFER_BODY_BYTES,
   convert: base64Size(20 * 1024 * 1024) + ENVELOPE_BYTES,
   filesWrite: base64Size(SANDBOX_LIMITS.writeMaxBytes) + ENVELOPE_BYTES,
 };
@@ -173,6 +178,7 @@ const TRANSFER_OPS: ReadonlySet<ImplementedOp> = new Set([
   "filesImport",
   "filesDownload",
   "contextDownload",
+  "contextFile",
 ]);
 
 export interface LogLine {
@@ -341,11 +347,13 @@ export function createServer(options: ServerOptions): http.Server {
     contextLock: (input) => b().lock(input),
     contextTakeover: (input) => b().takeover(input),
     contextPrivate: (input) => b().privateOperation(input),
+    contextSignIn: (input) => b().signIn(input),
     contextResize: (input) => b().resize(input),
     // A stream route: answered by `streamFrames` below, never through this JSON path.
     contextFrames: () => noBrowser(),
     contextInput: (input) => b().input(input),
     contextDownload: (input) => b().download(input),
+    contextFile: (input) => b().file(input),
     // P-12: review and installs run in their own containers; the policy gate ("run") was applied above.
     packageReview: (input) => pk().review(input),
     packageInstall: (input) => pk().install(input),

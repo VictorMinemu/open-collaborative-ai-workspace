@@ -58,7 +58,7 @@ const bigImage = () => image({ hasRenditions: false, sizeBytes: EXTRACT_LIMITS.i
 
 const ctx = (imageModel: boolean, importOffered: boolean, covered: boolean) => {
   const importCovered = vi.fn(async () => covered);
-  return { imageModel, importOffered, importCovered };
+  return { imageModel, importOffered, importCovered, recordings: false };
 };
 
 const N = TURN_ATTACHMENT_NOTES;
@@ -123,6 +123,21 @@ describe("buildTurnAttachments: the access and note per kind, model and sandbox"
       );
     },
   );
+
+  it.each([
+    ["the transcriber on", true, 1, "read", N.recording],
+    ["the transcriber off: today's answer", false, 1, "none", N.cannotReadNoSandbox],
+    ["over the transcriber's size", true, EXTRACT_LIMITS.recordingMaxBytes + 1, "none", N.tooLarge],
+  ] as const)("a recording with %s (ADR-0164)", async (_l, recordings, sizeBytes, access, note) => {
+    const video = row({
+      filename: "demo.mp4",
+      declaredType: "video/mp4",
+      contentType: "video/mp4",
+      sizeBytes,
+    });
+    const { attachments } = await buildTurnAttachments([video], { ...ctx(false, false, false), recordings });
+    expect(attachments[0]).toMatchObject({ kind: "other", access, note });
+  });
 
   it("an image over the original cap WITH renditions reads (the large.webp rendition)", async () => {
     const big = image({ hasRenditions: true, sizeBytes: EXTRACT_LIMITS.imageOriginalMaxBytes + 1 });

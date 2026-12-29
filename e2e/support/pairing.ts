@@ -92,21 +92,31 @@ export function protectedTerminal(apiUrl: string, machine: string) {
   };
   const tokenAbsent = () => !existsSync(join(home, "device-token"));
   const unpaired = () => tokenAbsent() && !existsSync(config) && !state?.active;
+  /** Without a protected store the runtime may only ask for ADR-0104's announced keyless pairing: one start request
+   * that carries no key and, when it gets no answer, leaves nothing saved on the device. */
   async function requireProtection() {
-    let sent = false;
+    const sent: { path: string; keyless: boolean }[] = [];
     const refused = await pairByDeviceCode({
       home,
       serverUrl: apiUrl,
       name: machine,
-      fetchFn: async () => {
-        sent = true;
+      warn: () => undefined,
+      fetchFn: async (input, init) => {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        sent.push({
+          path: new URL(String(input)).pathname,
+          keyless: Object.keys(body).sort().join() === "name,platform,runtimeVersion",
+        });
         throw new Error("Unexpected request");
       },
     }).then(
       () => false,
       (err) => err instanceof PairingError && err.reason === "refused",
     );
-    return refused && !sent && unpaired();
+    const [only] = sent;
+    return (
+      refused && sent.length === 1 && only?.path === "/api/v1/devices/pairings" && only.keyless && unpaired()
+    );
   }
   async function start(
     intent: "new" | "replace_lost_key",

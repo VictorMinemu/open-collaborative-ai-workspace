@@ -67,9 +67,6 @@ test("confirmed follow-ups use only live board changes, signed events, mail and 
   const { page, context } = await openAs(browser, person, info.project.name);
   try {
     const { id: agentId } = await addAgent(api, "Wren", "sky");
-    expect((await api.post(`/api/v1/agents/${agentId}/onboarding`, { data: { action: "skip" } })).ok()).toBe(
-      true,
-    );
     const team = await parsed(
       await api.post("/api/v1/agents", {
         data: {

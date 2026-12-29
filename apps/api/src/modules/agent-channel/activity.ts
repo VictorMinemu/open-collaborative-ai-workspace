@@ -119,6 +119,8 @@ const ACT_VERBS: Record<string, ActivityVerb> = {
   select: "chose",
   press: "pressed",
   scroll: "scrolled",
+  publish: "prepared_post",
+  attach: "attached",
 };
 
 /** A host as a step shows it (a host only: anything else reads "a page"). */
@@ -335,6 +337,8 @@ const PHRASES: Partial<Record<ActivityVerb, (target: string) => string>> = {
   chose: (t) => `choosing ${t}`,
   pressed: (t) => `pressing ${t}`,
   scrolled: (t) => `scrolling on ${t}`,
+  prepared_post: (t) => `preparing a post on ${t}`,
+  attached: (t) => `adding files on ${t}`,
   waited: (t) => `waiting for ${t}`,
   closed: (t) => `closing ${t}`,
 };

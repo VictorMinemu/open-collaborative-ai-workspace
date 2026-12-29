@@ -19,6 +19,8 @@ describe("renderConfig", () => {
     assert.deepEqual(config.plugins.entries.ocw, {
       enabled: true,
       hooks: { allowConversationAccess: true, allowPromptInjection: false },
+      // ADR-0156: only which bot is asked, never another model or credential.
+      llm: { allowAgentIdOverride: true },
     });
     assert.equal(config.messages.queue.mode, "followup");
     assert.deepEqual(config.plugins.deny, ["codex"]);

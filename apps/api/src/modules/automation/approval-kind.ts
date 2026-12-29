@@ -8,9 +8,12 @@ import {
   type AutomationSchedule,
   type AutomationTarget,
   type AutomationTargetView,
+  type AutomationWatch,
   backgroundText,
   type CreateAutomationRequest,
   type CronSchedule,
+  FAN_OUT_LIMITS,
+  followUpEveryMinutes,
   isCronSchedule,
   isKnownTimeZone,
   isPrivateBotChat,
@@ -21,6 +24,7 @@ import {
   ROUTINE_TEMPLATES,
   scheduleSummary,
   scheduleTimeCheck,
+  watchWords,
 } from "@ocw/contracts";
 import {
   agents,
@@ -39,8 +43,16 @@ import { and, eq, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { sha256Hex } from "../../lib/crypto";
 import { conflict, HttpError } from "../../lib/errors";
-import type { ApplyResult, ApprovalKind, ApprovalRow, ApprovalService, HashAtom } from "../approval";
+import {
+  type ApplyResult,
+  type ApprovalKind,
+  type ApprovalRow,
+  type ApprovalService,
+  type HashAtom,
+  wholeOnCard,
+} from "../approval";
 import { createConversationAccess } from "../chat";
+import { loadPersonalLink, personalAccess } from "../messaging/personal-state";
 import type { PermissionService } from "../organization";
 import { canCreate, decideTarget, dmTargetLabel, type TargetCode } from "./access";
 import {
@@ -54,6 +66,7 @@ import { routineSlotFree } from "./routines";
 import { firstRunAt, storedSchedule, validateSchedule } from "./schedule";
 import type { AutomationService } from "./service";
 import { boardDateFields } from "./targets";
+import { nextFire, watchPlan, watchRunsPerDay } from "./watch-clock";
 
 /**
  * Natural-language automations (07.6-12; AUTO-03, D-02, D-03, D-07, UI-SPEC Surface 5 and R5). A bot proposes with
@@ -72,7 +85,8 @@ import { boardDateFields } from "./targets";
  * thread_root_message_id, sha256Hex(instructions), max_runs_per_day]`, read from the stored draft only. Phase 07.24
  * (D-16, D-19): a draft that is not a 07.6 one (a reminder, a once or "N days before a date" schedule, an end date) adds
  * `[schedule_kind, run_once_at, ends_on, board_date_field, board_date_offset_days, action_kind, sha256Hex(reminder_note)]`,
- * so a 07.6 proposal pending across the upgrade keeps its hash.
+ * so a 07.6 proposal pending across the upgrade keeps its hash. ADR-0157: a watch adds its settings, so what the person
+ * accepts is also how often it may interrupt them.
  * `canDecide`: the decider is the draft's run-as person (who is also the request's human), still holds
  * `automation.create`, and the target still passes `decideTarget` for them and the bot.
  */
@@ -141,12 +155,26 @@ export type ProposalRefusal =
   | "ends_before_first_run"
   // 07.24-30 (D-17): "N days before a date" needs a board the person reads and one of its template date fields.
   | "board_not_readable"
-  | "board_date_field_unknown";
+  | "board_date_field_unknown"
+  // Phase 34 (D-04): a WhatsApp follow-up only from the member's own personal agent, in a private chat with them, with
+  // personal WhatsApp allowed for them and linked.
+  | "follow_up_not_personal"
+  | "follow_up_unavailable"
+  // ADR-0157: a watch is a personal agent's repeating schedule, and some check or summary must be able to run.
+  | "watch_not_allowed"
+  | "watch_never_runs";
 
 /** The model-facing sentences (UI-SPEC § Copy › Natural-language card, model-facing tool results). */
 export const proposalSentences = {
   proposed: (name: string, person: string) =>
     `I posted a card proposing “${name}”. ${person} has to confirm it. Tell them in one short sentence, without repeating the details.`,
+  watchProposed: (name: string, person: string) =>
+    `I posted a card for the watch “${name}”. It starts when ${person} confirms it. Tell them in one or two sentences what you will look at, in which accounts and when.`,
+  watchNotAllowed: (person: string) =>
+    `Only a personal agent can watch its owner's services, on a repeating schedule. Tell ${person} to ask their own agent.`,
+  watchNoSource:
+    "A watch takes no source: propose the WhatsApp follow-up and the watch as two separate automations.",
+  watchNeverRuns: (person: string) => `Those quiet hours cover every check. Ask ${person} for other hours.`,
   tainted: (person: string) =>
     `I can't propose an automation after reading outside content in this turn. Tell ${person} to ask again in a new message.`,
   schedule: (person: string, minMinutes: number) =>
@@ -159,9 +187,34 @@ export const proposalSentences = {
     `${person} isn't allowed to create automations. Tell them an admin can change that.`,
   unavailable: (person: string, bot: string) =>
     `${person} can't use ${bot} for automations. Tell them to pick another bot in Bots › Automations.`,
+  watchTooOften: (max: number) =>
+    `You have ${max} turns a day at most and every check uses one. Propose it less often, or in fewer hours.`,
   runsPerDay: (person: string, max: number) =>
     `This workspace allows at most ${max} runs a day. Ask ${person} whether ${max} or fewer is enough.`,
+  followUpNotPersonal: (person: string) =>
+    `Only ${person}'s own personal agent can set a WhatsApp follow-up, in a private chat with them.`,
+  followUpUnavailable: (person: string) =>
+    `${person} has no WhatsApp linked that you can read. Tell them to link it first in their WhatsApp settings.`,
 } as const;
+
+/** Phase 34 (D-04, UI-SPEC § 5): the follow-up card lines, in the conversation's language. */
+const FOLLOW_UP_WORDS = {
+  es: {
+    reads: "Lee",
+    source: "tus chats de WhatsApp permitidos",
+    every: (n: number) => `Cada ${n} min`,
+    target: (bot: string) => `Un chat nuevo con ${bot} por cada mensaje que encaje`,
+  },
+  en: {
+    reads: "Reads",
+    source: "your allowed WhatsApp chats",
+    every: (n: number) => `Every ${n} min`,
+    target: (bot: string) => `A new chat with ${bot} for each matching message`,
+  },
+} as const;
+
+/** The link states a follow-up can be proposed on: paired once and not disconnected. */
+const FOLLOW_UP_LINK_STATES: ReadonlySet<string> = new Set(["syncing", "connected", "paused", "attention"]);
 
 // ---------------------------------------------------------------- reading a draft
 
@@ -209,6 +262,19 @@ export function draftToRequest(d: DraftRow): CreateAutomationRequest {
     trigger: { kind: "schedule", schedule: draftSchedule(d) },
     target: draftTarget(d),
     ...(d.routineTemplate ? { dmDelivery: "new_chat" as const } : {}),
+    // Phase 34 (D-04): a follow-up is applied exactly as one: a new chat per matching message, fan-out on.
+    ...(d.sourceKind
+      ? {
+          source: d.sourceKind,
+          dmDelivery: "new_chat" as const,
+          fanOut: {
+            enabled: true,
+            perRun: FAN_OUT_LIMITS.perRunDefault,
+            perDay: FAN_OUT_LIMITS.perDayDefault,
+          },
+        }
+      : {}),
+    ...(d.watch ? { watch: d.watch } : {}),
     maxRunsPerDay: d.maxRunsPerDay,
   };
 }
@@ -222,6 +288,16 @@ interface DraftWords {
   targetLabel: string;
   when: string;
   firstRun: string | null;
+}
+
+/** ADR-0157: what a watch's card says about its rhythm. The checks count, so nobody is surprised by what they use. */
+function watchFields(s: AutomationSchedule, watch: AutomationWatch): AgentCardField[] {
+  if (!isCronSchedule(s)) return [];
+  const checks = watchRunsPerDay(s, watch, new Date());
+  return [
+    { label: "Alerts", value: watchWords(watch) },
+    { label: "Checks", value: `Up to ${checks} a day. It only reads, and stays quiet when nothing matters.` },
+  ];
 }
 
 const plural = (n: number) => `Up to ${n} ${n === 1 ? "run" : "runs"} a day`;
@@ -316,12 +392,27 @@ async function wordsOf(tx: Tx, d: DraftRow): Promise<DraftWords> {
     bot: botName,
     whose: null,
   });
-  const words = scheduleWords(draftSchedule(d));
+  const schedule = draftSchedule(d);
+  const words = scheduleWords(schedule);
+  if (d.watch) {
+    const next = nextFire(schedule, d.watch, new Date());
+    words.firstRun = next && d.timeZone ? instantWords(next, d.timeZone) : null;
+  }
   let deliverTo: string;
   let targetLabel: string;
-  if (d.targetKind === "dm") {
+  // Phase 34 (D-04, UI-SPEC § 5): a follow-up's schedule and target in the conversation's words.
+  const followUp = d.sourceKind ? FOLLOW_UP_WORDS[d.sourceLanguage ?? "en"] : null;
+  const every = d.scheduleCron ? followUpEveryMinutes(d.scheduleCron) : null;
+  if (followUp && every !== null) {
+    words.when = `${followUp.every(every)} · ${d.timeZone}`;
+    words.firstRun = null;
+  }
+  if (followUp) {
+    deliverTo = followUp.target(botName);
+    targetLabel = deliverTo;
+  } else if (d.targetKind === "dm") {
     // 07.24 (D-16): a reminder lands in its owner's Notices, never in a chat.
-    deliverTo = reminder ? "Your Notices" : dm;
+    deliverTo = reminder ? "Your Notices" : d.watch ? `One chat with ${botName}` : dm;
     targetLabel = deliverTo;
   } else if (d.targetKind === "thread") {
     deliverTo = "This thread";
@@ -352,8 +443,10 @@ const clip = (v: string, max = FIELD_MAX) => (v.length <= max ? v : `${v.slice(0
 function fieldsOf(d: DraftRow, w: DraftWords): AgentCardField[] {
   const reminder = d.actionKind === "reminder";
   const note = d.reminderNote?.trim() ?? "";
+  const followUp = d.sourceKind ? FOLLOW_UP_WORDS[d.sourceLanguage ?? "en"] : null;
   return [
     { label: "Bot", value: clip(w.bot) },
+    ...(followUp ? [{ label: followUp.reads, value: followUp.source }] : []),
     ...(d.routineTemplate
       ? [
           {
@@ -366,7 +459,11 @@ function fieldsOf(d: DraftRow, w: DraftWords): AgentCardField[] {
     { label: "When", value: clip(w.when) },
     { label: "Deliver to", value: clip(w.deliverTo) },
     { label: "Runs as", value: clip(w.person) },
-    ...(reminder || d.scheduleKind === "once" ? [] : [{ label: "Limit", value: plural(d.maxRunsPerDay) }]),
+    ...(d.watch
+      ? watchFields(draftSchedule(d), d.watch)
+      : reminder || d.scheduleKind === "once"
+        ? []
+        : [{ label: "Limit", value: plural(d.maxRunsPerDay) }]),
     ...(w.firstRun ? [{ label: "First run", value: w.firstRun }] : []),
     ...(reminder
       ? note === ""
@@ -430,6 +527,84 @@ function applyCode(code: string): string {
 }
 
 /**
+ * The `automation.create` hash tuple of a draft (see the file comment). `binding`: the memory-growth review a suggested
+ * draft came from, null for every other draft.
+ */
+export function draftHashTuple(d: DraftRow, binding: { runId: string; digest: string } | null): HashAtom[] {
+  const tuple: HashAtom[] = [
+    d.id,
+    d.agentId,
+    d.runAsUserId,
+    d.scheduleCron,
+    d.timeZone,
+    d.targetKind,
+    d.conversationId,
+    d.threadRootMessageId,
+    sha256Hex(d.instructions),
+    d.maxRunsPerDay,
+  ];
+  // Phase 34 (D-04): a follow-up binds its source and its card's language (no draft before 34-13 has either).
+  if (d.sourceKind) tuple.push("follow_up.v1", d.sourceKind, d.sourceLanguage);
+  if (d.growthSuggestionId && binding)
+    tuple.push("memory-growth-v1", d.growthSuggestionId, binding.runId, binding.digest, sha256Hex(d.name));
+  if (d.routineTemplate)
+    tuple.push(
+      "routine.v1",
+      d.routineTemplate,
+      sha256Hex(d.name),
+      "owner_access",
+      "new_chat",
+      "bot_model",
+      "no_preapprovals",
+    );
+  if (d.watch)
+    tuple.push(
+      "watch.v1",
+      d.watch.quiet?.from ?? null,
+      d.watch.quiet?.to ?? null,
+      d.watch.alertsPerDay,
+      d.watch.summaryAt,
+    );
+  // A 07.6 draft (a repeating agent turn without an end date) keeps its tuple; any 07.24 field extends it.
+  if (d.actionKind === "agent_turn" && d.scheduleKind === "cron" && d.endsOn === null) return tuple;
+  return [
+    ...tuple,
+    d.scheduleKind,
+    d.runOnceAt === null ? null : new Date(d.runOnceAt).toISOString(),
+    d.endsOn,
+    d.boardDateField,
+    d.boardDateOffsetDays,
+    d.actionKind,
+    d.reminderNote === null ? null : sha256Hex(d.reminderNote),
+  ];
+}
+
+/**
+ * ADR-0150: everything a draft does, every field `draftHashTuple` binds except the proposal's identity (its own id, and
+ * the memory-growth suggestion whose drafts are never twins), so the same action proposed twice is equal and two
+ * follow-ups that differ only in their source or their card's language are not. `approval-kind.test.ts` pins the two.
+ */
+export function draftAction(d: DraftRow): unknown[] {
+  const { name, instructions, reminderNote, actionKind, maxRunsPerDay, routineTemplate } = d;
+  const { scheduleKind, scheduleCron, timeZone, runOnceAt, endsOn, boardDateField, boardDateOffsetDays } = d;
+  const when = [scheduleKind, scheduleCron, timeZone, runOnceAt, endsOn, boardDateField, boardDateOffsetDays];
+  const where = [d.targetKind, d.conversationId, d.threadRootMessageId];
+  return [
+    name,
+    instructions,
+    reminderNote,
+    actionKind,
+    maxRunsPerDay,
+    routineTemplate,
+    when,
+    where,
+    d.watch,
+    [d.agentId, d.runAsUserId],
+    [d.sourceKind, d.sourceLanguage],
+  ];
+}
+
+/**
  * `automation.create` (`server_apply`, 24 h): see the file comment for the hash tuple and the decider rule. `apply` creates
  * the automation as the decider (who is the run-as person) through `service.create`; a refusal there (the cap reached,
  * the target gone, the bot gone, the schedule now too frequent) fails the request with that code and creates nothing.
@@ -464,54 +639,18 @@ export function automationCreateKind(deps: {
     resourceType: RESOURCE_TYPE,
     ttlMs: TTL_MS,
 
+    async sameAction(tx, row) {
+      const d = await visibleDraft(tx, row);
+      if (!d || d.growthSuggestionId) return [row.id];
+      return draftAction(d);
+    },
     async hashInput(tx, row) {
       const d = await visibleDraft(tx, row);
       if (!d) throw conflict(GONE_TITLE, "proposal_gone");
-      const tuple: HashAtom[] = [
-        d.id,
-        d.agentId,
-        d.runAsUserId,
-        d.scheduleCron,
-        d.timeZone,
-        d.targetKind,
-        d.conversationId,
-        d.threadRootMessageId,
-        sha256Hex(d.instructions),
-        d.maxRunsPerDay,
-      ];
-      if (d.growthSuggestionId) {
-        const binding = await automationReviewBinding(tx, core, d, row);
-        if (!binding) throw conflict(GONE_TITLE, "proposal_gone");
-        tuple.push(
-          "memory-growth-v1",
-          d.growthSuggestionId,
-          binding.runId,
-          binding.digest,
-          sha256Hex(d.name),
-        );
-      }
-      if (d.routineTemplate)
-        tuple.push(
-          "routine.v1",
-          d.routineTemplate,
-          sha256Hex(d.name),
-          "owner_access",
-          "new_chat",
-          "bot_model",
-          "no_preapprovals",
-        );
-      // A 07.6 draft (a repeating agent turn without an end date) keeps its tuple; any 07.24 field extends it.
-      if (d.actionKind === "agent_turn" && d.scheduleKind === "cron" && d.endsOn === null) return tuple;
-      return [
-        ...tuple,
-        d.scheduleKind,
-        d.runOnceAt === null ? null : new Date(d.runOnceAt).toISOString(),
-        d.endsOn,
-        d.boardDateField,
-        d.boardDateOffsetDays,
-        d.actionKind,
-        d.reminderNote === null ? null : sha256Hex(d.reminderNote),
-      ];
+      if (!d.growthSuggestionId) return draftHashTuple(d, null);
+      const binding = await automationReviewBinding(tx, core, d, row);
+      if (!binding) throw conflict(GONE_TITLE, "proposal_gone");
+      return draftHashTuple(d, binding);
     },
 
     async canDecide(tx, deciderUserId, row) {
@@ -556,6 +695,7 @@ export function automationCreateKind(deps: {
             ? { actionKind: "reminder" as const, reminderNote: d.reminderNote }
             : {}),
           target,
+          ...(d.watch ? { watch: d.watch } : {}),
           maxRunsPerDay: d.maxRunsPerDay,
           status: draftStatus(d, row),
           automationId: d.automationId,
@@ -588,6 +728,12 @@ export function automationCreateKind(deps: {
       };
     },
 
+    // ADR-0150: the chat card cuts long instructions.
+    async answerable(tx, row, { outside }) {
+      const d = await visibleDraft(tx, row);
+      return !!d && (!outside || wholeOnCard(d.instructions ?? ""));
+    },
+
     async card(tx, row) {
       const d = await visibleDraft(tx, row);
       if (!d) throw conflict(GONE_TITLE, "proposal_gone");
@@ -616,7 +762,7 @@ export function automationCreateKind(deps: {
           actions: [{ kind: "open", label: "Edit", target: `/bots/automations?draft=${row.id}` }],
           // UI-SPEC: the screen-reader summary (also the message body search and notifications read).
           summary: clip(
-            `${w.bot} proposes ${reminder ? "a reminder" : "an automation"} “${d.name}” for ${w.person}: ${w.when}, delivered to ${w.deliverTo}.`,
+            `${w.bot} proposes ${reminder ? "a reminder" : d.watch ? "a watch" : "an automation"} “${d.name}” for ${w.person}: ${w.when}, delivered to ${w.deliverTo}.`,
             2_000,
           ),
         },
@@ -851,11 +997,26 @@ async function proposeAutomation(
       boardDateOffsetDays: schedule.kind === "board_date" ? schedule.offsetDays : null,
     };
   }
+  // ADR-0157: how often a watch runs follows from its schedule and settings, never from a limit the model names.
+  const watch = input.watch ?? null;
+  const checksCap = watch ? await service.watchRunsCap(tx, turn.agentId, caps) : caps.maxRunsPerDayCap;
+  const plan = watch ? watchPlan(reminder ? null : schedule, watch, checksCap) : null;
+  if (plan === "watch_not_allowed") return refuse(plan, proposalSentences.watchNotAllowed(person));
+  if (plan === "watch_never_runs") return refuse(plan, proposalSentences.watchNeverRuns(person));
+  if (plan === "runs_per_day") return refuse(plan, proposalSentences.watchTooOften(checksCap));
   // 07.24 (D-22): a one-off is one run of its own automation.
+  // Phase 34 (D-04): a follow-up checks at every tick of its grid by default (every 5 minutes = 288 a day).
+  const every = input.source && timing.scheduleCron ? followUpEveryMinutes(timing.scheduleCron) : null;
   const maxRunsPerDay =
     timing.scheduleKind === "once"
       ? 1
-      : (input.maxRunsPerDay ?? Math.min(AUTOMATION_LIMITS.maxRunsPerDayDefault, caps.maxRunsPerDayCap));
+      : plan
+        ? plan.maxRunsPerDay
+        : (input.maxRunsPerDay ??
+          Math.min(
+            every === null ? AUTOMATION_LIMITS.maxRunsPerDayDefault : Math.floor(1440 / every),
+            caps.maxRunsPerDayCap,
+          ));
   if (maxRunsPerDay > caps.maxRunsPerDayCap) {
     return refuse("runs_per_day", proposalSentences.runsPerDay(person, caps.maxRunsPerDayCap));
   }
@@ -925,6 +1086,39 @@ async function proposeAutomation(
   }
   if (reminder && !decided.personal)
     return refuse("reminder_not_allowed", REMINDER_TOOL_SENTENCES.not_personal);
+  if (watch && (!decided.personal || target.kind !== "dm" || input.routineTemplate))
+    return refuse("watch_not_allowed", proposalSentences.watchNotAllowed(person));
+  // A follow-up is never a watch (FOLLOW_UP_NOT_WATCH): the body schema refuses the pair first; this guards other callers.
+  if (watch && input.source) return refuse("watch_not_allowed", proposalSentences.watchNoSource);
+
+  // Phase 34 (D-04, T-34-13-01): a follow-up reads the member's own WhatsApp, so only their own personal agent
+  // proposes it (decideTarget: a personal agent's owner is the turn's human), in a private chat with them, as a
+  // repeating agent turn to the DM, and only while personal WhatsApp is allowed for them and linked.
+  if (input.source) {
+    const [origin] =
+      turn.eventId === null
+        ? []
+        : await tx
+            .select({ kind: conversations.kind })
+            .from(conversations)
+            .where(eq(conversations.id, turn.conversationId));
+    if (
+      !origin ||
+      !isPrivateBotChat(origin.kind) ||
+      !decided.personal ||
+      reminder ||
+      target.kind !== "dm" ||
+      timing.scheduleKind !== "cron" ||
+      every === null ||
+      input.routineTemplate
+    )
+      return refuse("follow_up_not_personal", proposalSentences.followUpNotPersonal(person));
+    const link = (await personalAccess({ core, perms }, tx, human)).ok
+      ? await loadPersonalLink(tx, human)
+      : null;
+    if (!link || !FOLLOW_UP_LINK_STATES.has(link.status))
+      return refuse("follow_up_unavailable", proposalSentences.followUpUnavailable(person));
+  }
 
   if (input.routineTemplate) {
     const [origin] = await tx
@@ -961,7 +1155,11 @@ async function proposeAutomation(
     maxRunsPerDay,
     actionKind: action,
     reminderNote: reminder && note !== "" ? note : null,
+    sourceKind: input.source ?? null,
+    sourceLanguage: input.source ? (input.language ?? "en") : null,
+    watch,
   };
+  const proposed = (watch ? proposalSentences.watchProposed : proposalSentences.proposed)(name, person);
 
   // The same proposal twice in one turn (a retried call) answers with the first one's approval, posting nothing.
   await tx.execute(
@@ -1005,10 +1203,15 @@ async function proposeAutomation(
       r.d.threadRootMessageId === columns.threadRootMessageId &&
       r.d.maxRunsPerDay === columns.maxRunsPerDay &&
       r.d.actionKind === columns.actionKind &&
-      r.d.reminderNote === columns.reminderNote,
+      r.d.reminderNote === columns.reminderNote &&
+      r.d.sourceKind === columns.sourceKind &&
+      r.d.sourceLanguage === columns.sourceLanguage &&
+      (r.d.watch ? watchWords(r.d.watch) : null) === (watch ? watchWords(watch) : null),
   );
-  if (again)
-    return { ok: true, approvalId: again.approvalId, sentence: proposalSentences.proposed(name, person) };
+  if (again) {
+    await approvals.consentPending(tx, again.approvalId);
+    return { ok: true, approvalId: again.approvalId, sentence: proposed };
+  }
 
   if (input.routineTemplate && !(await routineSlotFree(tx, turn.agentId, input.routineTemplate)))
     return refuse(
@@ -1042,16 +1245,18 @@ async function proposeAutomation(
       ...(turn.messageId ? { inReplyToMessageId: turn.messageId } : {}),
       threadRootMessageId,
     },
+    async linked(current, r) {
+      if (input.routineTemplate)
+        await current.insert(routineBindings).values({
+          organizationId: tenantOf(current).organizationId,
+          userId: human,
+          agentId: turn.agentId,
+          templateId: input.routineTemplate,
+          requestId: draft.id,
+          pendingApprovalId: r.id,
+        });
+    },
   });
-  if (input.routineTemplate)
-    await tx.insert(routineBindings).values({
-      organizationId: tenantOf(tx).organizationId,
-      userId: human,
-      agentId: turn.agentId,
-      templateId: input.routineTemplate,
-      requestId: draft.id,
-      pendingApprovalId: approvalId,
-    });
   await core.audit.record(tx, {
     action: "automation.proposed",
     resourceType: RESOURCE_TYPE,
@@ -1071,7 +1276,8 @@ async function proposeAutomation(
       // 07.24: the kinds only (never the note, the name or the schedule).
       actionKind: columns.actionKind,
       scheduleKind: columns.scheduleKind,
+      ...(columns.sourceKind ? { sourceKind: columns.sourceKind } : {}),
     },
   });
-  return { ok: true, approvalId, sentence: proposalSentences.proposed(name, person) };
+  return { ok: true, approvalId, sentence: proposed };
 }

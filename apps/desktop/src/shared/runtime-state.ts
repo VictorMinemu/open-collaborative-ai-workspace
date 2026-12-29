@@ -11,7 +11,7 @@ const recoveryLabels = {
   unavailable: "Secure storage is unavailable. Check your account and retry.",
   weak: "Enable a protected system keyring and retry.",
   corrupt: "Saved device settings could not be verified. Restore the original profile.",
-  revoked: "Device access ended. Unpair this computer before pairing again.",
+  revoked: "This computer was removed from the workspace. Pair it again.",
   lost: "The device key is missing. Request replacement in Settings.",
   pending: "Resume the unfinished pairing request.",
   recovery: "Resume verification of the saved pairing request.",
@@ -34,7 +34,14 @@ export function pairingMenuItems(
   storage: DesktopStorageState,
   state: DesktopStatus["state"],
   actions: { onboard: () => void; unpair: () => void; retry: () => void },
+  /** The workspace no longer accepts this computer (`DesktopStatus.pairAgain`). */
+  pairAgain = false,
 ) {
+  if (storage === "revoked" || (storage === "signed" && pairAgain))
+    return [
+      { label: "Pair this computer again…", click: actions.onboard },
+      { label: "Unpair this computer…", click: actions.unpair },
+    ];
   switch (storage) {
     case "legacy":
       return [{ label: "Upgrade this device…", click: actions.onboard }];
@@ -45,7 +52,6 @@ export function pairingMenuItems(
     case "lost":
       return [{ label: "Resume pairing…", click: actions.onboard }];
     case "signed":
-    case "revoked":
       return [{ label: "Unpair this computer…", click: actions.unpair }];
     default:
       return [{ label: "Retry secure storage", click: actions.retry }];
@@ -74,7 +80,7 @@ export function lifecycleLabel(daemon: DesktopStatus["daemon"]): string | null {
 /** A runtime the org account pool serves on this device. */
 export const ORG_ACCOUNT_POOL_TEXT = "Org account pool";
 /** The pool could serve this runtime, but this app is too old for the model proxy. */
-export const UPDATE_FOR_POOL_TEXT = "Update OCW on this device to use the account pool";
+export const UPDATE_FOR_POOL_TEXT = "Update Tandem on this device to use the account pool";
 /** No pool account is ready and the device's own login is not a fallback. */
 export const NO_POOL_ACCOUNT_TEXT = "No pool account is ready";
 

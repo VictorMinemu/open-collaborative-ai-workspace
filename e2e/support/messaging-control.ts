@@ -64,7 +64,11 @@ type PeerSignal =
   | "persona"
   | "offline-baja"
   | "offline-alta"
-  | "unsupported";
+  | "unsupported"
+  // Phase 34 (34-06): the phone accepts the pairing code, one personal history set, one personal live text.
+  | "pair_code"
+  | "personal_history"
+  | "personal_text";
 export type TestMode = "ok" | "unknown" | "poll_conflict" | "rate_limit" | "failed" | "revoke_failed";
 export type ModelMode = "ok" | "pause" | "lost" | "unsafe" | "refuse";
 export type BotFixture = { id: string; token: string };

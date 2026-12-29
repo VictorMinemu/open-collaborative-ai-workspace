@@ -27,6 +27,7 @@ export { dependentMcpTopics } from "./mcp-audience";
 import type { WorkspaceMcpLease } from "@ocw/contracts";
 import {
   type BotWorkSessionReadModel,
+  CreateWorkSessionRequest,
   EventTypes,
   WORK_SESSION_GRAINS as G,
   Id,
@@ -62,7 +63,7 @@ import type { ObjectStorage } from "../artifact";
 import type { DeviceHub } from "../device";
 import { AuthzDeniedError, createPermissionService, recordAuthzDenial } from "../organization";
 import type { SkillsModule } from "../skills";
-import { sessionAdmission } from "./admission";
+import { expireAdmissions, sessionAdmission } from "./admission";
 import { registerApprovalExpiry } from "./approval-expiry";
 import { createArtifactRecovery } from "./artifact-commit";
 import { registerArtifactRoutes } from "./artifact-routes";
@@ -84,14 +85,17 @@ import { finishProjectProposal, type ProjectToolService, registerWorkProjectKind
 export type { ProjectToolService } from "./project-kinds";
 
 import type { WorkCardReader } from "../chat";
+import { createSessionChildHandler, registerChildResults } from "./child-sessions";
 import { registerDeviceFolderRoutes } from "./device-folders";
 import { createLaunchCardReader, launchCardEvents } from "./launch-card";
 import { registerProjectRoutes } from "./projects";
 import { createDeviceProjectHandler, registerProjectCreationRoutes } from "./projects-create";
 import { registerProjectRemovalRoutes } from "./projects-remove";
+import { createProposalStarts } from "./proposal-starts";
 import {
   listProposableProjects,
   proposeWorkZone,
+  startProposal,
   type WorkZoneProposalService,
   workZoneStartKind,
 } from "./proposals";
@@ -165,7 +169,7 @@ export { loadWorkGrowthFeedback, type WorkGrowthFeedback } from "./growth-feedba
 export { sessionNotFound } from "./hidden";
 export { createWorkSessionAttachmentScope } from "./images";
 export type { OrgQueueOptions, OrgTask } from "./org-queue";
-export { decideArtifactStorage, loadWorkZonePolicy } from "./policy";
+export { changeSessionDefaults, decideArtifactStorage, loadWorkZonePolicy } from "./policy";
 export { projectFacts } from "./projects";
 // The signed-in member and an approved personal agent proposal use the same creation path.
 export {
@@ -173,7 +177,11 @@ export {
   createWorkProject,
   type WorkProjectCreationCode,
 } from "./projects-create";
-export { WORK_ZONE_PROPOSAL_RESOURCE, type WorkZoneProposalService } from "./proposals";
+export {
+  type ProposalStartOutcome,
+  WORK_ZONE_PROPOSAL_RESOURCE,
+  type WorkZoneProposalService,
+} from "./proposals";
 // 07.18.1-10 (D-05, D-09, ADR-0057): what the model proxy asks about a proxied session, inside its own transaction.
 export {
   createModelProxySessionPort,
@@ -211,6 +219,8 @@ export interface WorkSessionModule extends ApiModule {
   /** Null leaves unrelated denials to the ordinary route auditor. */
   reportDenial(req: FastifyRequest, error: HttpError): Promise<{ denialId?: string } | null>;
   finishFolder: WorkSessionService["finishFolder"];
+  /** The maintenance tick's end of private requests nobody answered (ADR-0085, ADR-0154). */
+  expireAdmissions(): Promise<void>;
   commandPermit: WorkSessionService["commandExecution"];
   grantMcpCommand(
     tx: Tx,
@@ -350,12 +360,16 @@ export function createWorkSessionModule(
     skillBundles: Boolean(deps.skills),
   });
   hub.setSessionHandler(service);
+  const children = { core, svc: service, startDeps: { core, perms, svc: service, hub } };
   // 07.13.1.1 (D-07, PD-09): the session agent's rename (`session.rename`) and 07.13.1.1.2 (D-06) settle
   // (`session.settle`) are decided here, each answered on its socket only.
   hub.setSessionToolHandler({
     ...createSessionToolHandler(core, service, perms),
     ...createSessionSettleHandler(core, service, perms),
+    // ADR-0158: the child sessions a session's agent starts, and their answers' way back.
+    ...createSessionChildHandler(core, children),
   });
+  registerChildResults(core, children);
   // 07.22 (D-07, D-21): a device's `project.create.result` and the acks of `project.create` settle creations here; the
   // team project is created only on the device's success.
   const projectHandler = createDeviceProjectHandler({
@@ -473,12 +487,32 @@ export function createWorkSessionModule(
   let sessionControl: WorkSessionControl | null = null;
   if (deps.approvals) {
     const approvals = deps.approvals;
-    approvals.register(workZoneStartKind({ perms, start }));
+    approvals.register(
+      workZoneStartKind({
+        core,
+        perms,
+        // ADR-0154: on someone else's device a start may answer with a private request to its owner. Parsed like a
+        // request's body: a start that waits is stored, and only that exact form can be read back.
+        start: (tx, actor, input, opts) =>
+          createWorkSession(
+            tx,
+            { core, perms, svc: service, hub },
+            actor,
+            CreateWorkSessionRequest.parse(input),
+            {
+              ...opts,
+              allowDraft: true,
+            },
+          ),
+      }),
+    );
     // ADR-0129: the owner's existing sessions, read and governed by their personal agent (`work_zone.change`).
     sessionControl = createSessionControl({ core, perms, svc: service, hub, approvals });
-    const proposalDeps = { core, perms, start, approvals };
+    service.proposalStarts = createProposalStarts(core, approvals);
+    const proposalDeps = { core, perms, approvals };
     proposals = {
       propose: (tx, p) => proposeWorkZone(tx, proposalDeps, p),
+      start: (tx, p) => startProposal(tx, approvals, p),
       listProjects: (tx, p) => listProposableProjects(tx, proposalDeps, p),
     };
   }
@@ -578,6 +612,7 @@ export function createWorkSessionModule(
       }
     },
     finishFolder: (tx, row, reason) => service.finishFolder(tx, row, reason),
+    expireAdmissions: () => expireAdmissions(core, service),
     commandPermit: (tx, cmd) => service.commandExecution(tx, cmd),
     grantMcpCommand: (tx, device, cmd, capability, supported) =>
       grantMcpCommand(tx, { perms, service }, device, cmd, capability, supported),

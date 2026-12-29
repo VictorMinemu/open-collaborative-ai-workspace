@@ -73,7 +73,7 @@ export function modeExplanation(mode: ConnectorAuthMode, server: string, restric
     case "per_member_oauth":
       return "Each member connects in Settings › Connections. Bots act with the account of whoever asks; results stay in that person's private chats unless they allow a conversation.";
     case "per_member_secret":
-      return "Each member adds a key in Settings › Connections. OCW sends it as the header below; bots never see it.";
+      return "Each member adds a key in Settings › Connections. Tandem sends it as the header below; bots never see it.";
     case "org_oauth":
       if (restricted) {
         return "Only people with access can ask agents to use the organization’s account. The token stays on the server.";
@@ -81,9 +81,9 @@ export function modeExplanation(mode: ConnectorAuthMode, server: string, restric
       return "An admin signs in once with the organization's account. Every member's bots use it wherever organization tools are allowed. The token stays on the server.";
     case "org_client_credentials":
       if (restricted) {
-        return `Only people with access can use these credentials through agents. OCW uses this client ID and secret to get tokens from ${server}.`;
+        return `Only people with access can use these credentials through agents. Tandem uses this client ID and secret to get tokens from ${server}.`;
       }
-      return `OCW gets tokens from ${server}'s sign-in server with this client ID and secret. Every member's bots use them wherever organization tools are allowed.`;
+      return `Tandem gets tokens from ${server}'s sign-in server with this client ID and secret. Every member's bots use them wherever organization tools are allowed.`;
     default:
       if (restricted) return `Only people with access can ask agents to call ${server} with these headers.`;
       return `Bots call ${server} with the headers below, whoever asks. Use it for shared tools.`;
@@ -351,7 +351,7 @@ export function OAuthClientFields({
             <span className="block font-medium text-[13px]">Use the client metadata URL</span>
             <span id="mcp-oauth-cimd-hint" className="block text-muted-foreground text-xs leading-snug">
               Turn this off if {server}'s sign-in can't reach this workspace, for example behind a private
-              certificate. OCW then uses the pre-registered client or registers itself.
+              certificate. Tandem then uses the pre-registered client or registers itself.
             </span>
           </span>
           <Switch

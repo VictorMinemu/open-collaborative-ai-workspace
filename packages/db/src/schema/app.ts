@@ -1,11 +1,22 @@
 import type {
+  AutomationWatch,
+  BrowserSignInStep,
   CheckoutAdmission,
   RuntimeUsageCapability,
   SessionArtifactFailure,
   SessionArtifactManifest,
   SessionFileSelection,
 } from "@ocw/contracts";
-import { isOrgCredentialMode, isPerMemberMode } from "@ocw/contracts";
+import {
+  APPEARANCE_CHAT_STYLES,
+  APPEARANCE_CLOCKS,
+  APPEARANCE_FONTS,
+  APPEARANCE_TEXT_SIZES,
+  APPEARANCE_THEMES,
+  isOrgCredentialMode,
+  isPerMemberMode,
+  SIDEBAR_SECTION_KEY_PATTERN,
+} from "@ocw/contracts";
 import { sql } from "drizzle-orm";
 import {
   type AnyPgColumn,
@@ -53,6 +64,7 @@ const createdAt = () => ts("created_at").notNull().defaultNow();
  * Phase 07.24 (D-12; ADR-0060): `question_answer` (a person's answer to the agent's question card, delivered as that
  * person's turn; its ref is the question).
  * Phase 07.26 (D-37): `onboarding` (an interview turn) and `import` (the import review turn).
+ * ADR-0151: `person_request` (a colleague's request reached this agent; its ref is the request).
  */
 const TURN_ORIGIN_KINDS = [
   "mention",
@@ -67,6 +79,7 @@ const TURN_ORIGIN_KINDS = [
   "question_answer",
   "onboarding",
   "import",
+  "person_request",
 ] as const;
 const TURN_ORIGIN_KINDS_SQL = sql.raw(`(${TURN_ORIGIN_KINDS.map((k) => `'${k}'`).join(",")})`);
 /** Phase 07.23 (D-08): the closed palette of agent colours, the eight keys of `@ocw/contracts` `AGENT_COLORS`. */
@@ -917,8 +930,13 @@ export const botPolicies = appSchema.table(
      * default for every organization; an admin turns it off in Settings.
      */
     memberRegistryInstalls: boolean("member_registry_installs").notNull().default(true),
+    /** ADR-0151: the most a member may let a colleague's request do through their agent (`off` = none is relayed). */
+    personMessages: text("person_messages", { enum: ["always", "ask", "notify", "off"] })
+      .notNull()
+      .default("always"),
   },
   (t) => [
+    check("bot_policies_person_messages_check", sql`${t.personMessages} in ('always','ask','notify','off')`),
     check("bot_policies_egress_private_hosts_check", sql`cardinality(${t.egressPrivateHosts}) <= 64`),
     check("bot_policies_max_automations_per_user_check", sql`${t.maxAutomationsPerUser} between 0 and 1000`),
     check("bot_policies_min_schedule_minutes_check", sql`${t.minScheduleMinutes} between 1 and 1440`),
@@ -1027,12 +1045,21 @@ export const agentTurns = appSchema.table(
      */
     stoppedAt: ts("stopped_at"),
     stoppedByUserId: uuid("stopped_by_user_id"),
+    /**
+     * ADR-0156: a private chat's turn whose cell went silent (no typing for minutes, no done). It no longer counts as
+     * running and the person may try again; cleared if the cell speaks for it again before that.
+     */
+    lostAt: ts("lost_at"),
   },
   (t) => [
     unique("agent_turns_org_event_uq").on(t.organizationId, t.eventId),
     index("agent_turns_running_idx")
       .on(t.conversationId, t.agentId)
       .where(sql`done_at is null and stopped_at is null`),
+    /** ADR-0156: the minute sweep's candidates, whatever the organization. */
+    index("agent_turns_open_idx")
+      .on(t.createdAt)
+      .where(sql`done_at is null and stopped_at is null and lost_at is null`),
     check("agent_turns_context_reads_check", sql`${t.contextReads} between 0 and 10`),
     check("agent_turns_effort_check", sql`${t.effort} in ('low','medium','high')`),
     check("agent_turns_model_choice_check", sql`${t.modelChoice} in ('auto','fixed','fallback')`),
@@ -2096,6 +2123,77 @@ export const workZoneUserPreferences = appSchema.table(
   ],
 );
 
+/**
+ * ADR-0159: which sidebar sections a person has open, one row per section they touched (an absent row means the default
+ * of `sidebarOpenByDefault`). `key` is a fixed word or a stable id, never a name. The person's own rows only
+ * (RESTRICTIVE `personal_owner_only` in post-migrate.sql), like the two tables below.
+ */
+export const sidebarSections = appSchema.table(
+  "sidebar_sections",
+  {
+    organizationId: orgId(),
+    userId: uuid("user_id").notNull(),
+    key: text("key").notNull(),
+    open: boolean("open").notNull(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organizationId, t.userId, t.key] }),
+    check("sidebar_sections_key_ck", sql`${t.key} ~ ${sql.raw(`'${SIDEBAR_SECTION_KEY_PATTERN}'`)}`),
+  ],
+);
+
+/**
+ * ADR-0159: a person's own groups of chats. `agent_id` names the personal agent whose chats an `agent` group holds.
+ * `position` orders the groups of one area; the API renumbers it under the person's lock.
+ */
+export const sidebarGroups = appSchema.table(
+  "sidebar_groups",
+  {
+    id: id(),
+    organizationId: orgId(),
+    userId: uuid("user_id").notNull(),
+    area: text("area", { enum: ["chats", "agent"] }).notNull(),
+    agentId: uuid("agent_id").references(() => agents.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    position: integer("position").notNull(),
+    createdAt: createdAt(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    unique("sidebar_groups_owner_uq").on(t.organizationId, t.userId, t.id),
+    check("sidebar_groups_area_ck", sql`${t.area} in ('chats','agent')`),
+    check("sidebar_groups_agent_ck", sql`(${t.area} = 'agent') = (${t.agentId} is not null)`),
+    check("sidebar_groups_name_ck", sql`char_length(${t.name}) between 1 and 60`),
+  ],
+);
+
+/**
+ * ADR-0159: the chats in those groups: one group per chat and person. Ids only; whether the person may still read the
+ * chat is decided when the groups are read. The composite key keeps a chat inside a group of the same person.
+ */
+export const sidebarGroupItems = appSchema.table(
+  "sidebar_group_items",
+  {
+    organizationId: orgId(),
+    userId: uuid("user_id").notNull(),
+    conversationId: uuid("conversation_id")
+      .notNull()
+      .references(() => conversations.id, { onDelete: "cascade" }),
+    groupId: uuid("group_id").notNull(),
+    addedAt: ts("added_at").notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organizationId, t.userId, t.conversationId] }),
+    foreignKey({
+      name: "sidebar_group_items_group_fk",
+      columns: [t.organizationId, t.userId, t.groupId],
+      foreignColumns: [sidebarGroups.organizationId, sidebarGroups.userId, sidebarGroups.id],
+    }).onDelete("cascade"),
+    index("sidebar_group_items_group_idx").on(t.organizationId, t.userId, t.groupId),
+  ],
+);
+
 export const deviceEnrollments = appSchema.table(
   "device_enrollments",
   {
@@ -2574,6 +2672,10 @@ export const workSessions = appSchema.table(
      */
     skillBundleId: uuid("skill_bundle_id"),
     skillBundleAppliedId: uuid("skill_bundle_applied_id"),
+    /** ADR-0158: the agent (runtime and settings) a person chose for the next turn; null = none waiting. */
+    pendingRuntime: jsonb("pending_runtime").$type<Record<string, unknown>>(),
+    /** ADR-0158: the session whose agent started this one for the author of its turn; null = nobody's child. */
+    parentSessionId: uuid("parent_session_id"),
   },
   (t) => [
     unique("session_folder_uq").on(t.organizationId, t.id, t.deviceId, t.createdBy, t.folderPreparationId),
@@ -2633,6 +2735,20 @@ export const workSessions = appSchema.table(
     index("work_sessions_pool_account_idx")
       .on(t.organizationId, t.poolAccountId)
       .where(sql`pool_account_id is not null`),
+    check(
+      "work_sessions_pending_runtime_ck",
+      sql`pending_runtime is null or (pending_runtime->>'runtime' in ('claude-code','codex')) is true`,
+    ),
+    check("work_sessions_parent_ck", sql`parent_session_id is distinct from id`),
+    // ADR-0158: narrowed to `SET NULL ("parent_session_id")` in the migration, as the bot key above.
+    foreignKey({
+      name: "work_sessions_parent_fk",
+      columns: [t.organizationId, t.parentSessionId],
+      foreignColumns: [t.organizationId, t.id],
+    }).onDelete("set null"),
+    index("work_sessions_parent_idx")
+      .on(t.organizationId, t.parentSessionId)
+      .where(sql`parent_session_id is not null`),
   ],
 );
 
@@ -2650,6 +2766,10 @@ export const workHostGrants = appSchema.table(
     runtime: text("runtime", { enum: ["claude-code", "codex"] }).notNull(),
     maxMode: text("max_mode", { enum: PERMISSION_MODES }).notNull(),
     revision: integer("revision").notNull().default(1),
+    /** ADR-0168: `shared_server` was written because the owner shared the server, and ends with that reason. */
+    source: text("source", { enum: ["owner", "shared_server"] })
+      .notNull()
+      .default("owner"),
     createdAt: createdAt(),
     revokedAt: ts("revoked_at"),
   },
@@ -2677,6 +2797,7 @@ export const workHostGrants = appSchema.table(
       .on(t.organizationId, t.deviceId, t.ownerUserId, t.keyGeneration, t.projectId, t.teamUnitId, t.runtime)
       .where(sql`revoked_at is null and team_unit_id is not null`),
     modeCheck("host_grant_mode_ck", t.maxMode),
+    check("host_grant_source_ck", sql`source in ('owner','shared_server')`),
     check(
       "host_grant_scope_ck",
       sql`key_generation > 0 and revision > 0 and runtime in ('claude-code','codex')`,
@@ -3229,6 +3350,8 @@ export const workPrompts = appSchema.table(
      * as its own turn or goes back to the queue. Written only by the API; no FK (removed with the session's prompts).
      */
     steeredInto: uuid("steered_into"),
+    /** ADR-0158: the session whose agent wrote this text (a parent's task, a child's result); null = not relayed. */
+    sourceSessionId: uuid("source_session_id"),
     /** The dispatch decision, replaced only when the arbiter genuinely dispatches another attempt. */
     executionGrant: jsonb("execution_grant").$type<{
       id: string;
@@ -4050,9 +4173,12 @@ export const agentChats = appSchema.table(
     /**
      * How the chat started: `human` (the owner's "New chat"), `dm` (the backfilled first chat), `chat_open` (the agent
      * opened it, `ocw_chat_open`, D-03), `automation` ("A new chat each run", D-15). Phase 07.26 (D-52): `import` (the
-     * chat an import from another assistant opened for its review; its ref is the import).
+     * chat an import from another assistant opened for its review; its ref is the import). ADR-0151: `person` (the
+     * standing chat about one colleague; its ref is their user id).
      */
-    originKind: text("origin_kind", { enum: ["human", "dm", "chat_open", "automation", "import"] }).notNull(),
+    originKind: text("origin_kind", {
+      enum: ["human", "dm", "chat_open", "automation", "import", "person"],
+    }).notNull(),
     /**
      * The opening turn's event id for `chat_open`, the automation id for `automation`, the import id
      * (`assistant_imports.id`) for `import`; a plain ledger id.
@@ -4062,6 +4188,13 @@ export const agentChats = appSchema.table(
     openKey: text("open_key"),
     /** D-14: the opening turn had read outside content, so the chat starts tainted. */
     tainted: boolean("tainted").notNull().default(false),
+    /**
+     * ADR-0156: the chat still carries the rule-based title because no model could be asked. When to ask again; null =
+     * nothing to do. `title_attempts` counts the calls a model did answer (or failed), so a bad answer is never bought
+     * again and again.
+     */
+    titleRetryAt: ts("title_retry_at"),
+    titleAttempts: smallint("title_attempts").notNull().default(0),
     /** D-05: the owner's archive. Never `conversations.archived_at`, which is the system's lock on posting. */
     archivedAt: ts("archived_at"),
     /** The newest message time, for the date groups and the order of the list. */
@@ -4085,6 +4218,8 @@ export const agentChats = appSchema.table(
       .where(sql`open_key is not null`),
     /** The owner's list of one agent's chats, newest first. */
     index("agent_chats_owner_activity_idx").on(t.organizationId, t.ownerUserId, t.agentId, t.lastActivityAt),
+    /** ADR-0156: the titles still owed. */
+    index("agent_chats_title_retry_idx").on(t.titleRetryAt).where(sql`title_retry_at is not null`),
     /** D-03: the daily count of chats an agent opened (`AGENT_CHAT_OPEN_DAILY_CAP`). */
     index("agent_chats_chat_open_day_idx")
       .on(t.organizationId, t.agentId, t.createdAt)
@@ -4094,11 +4229,11 @@ export const agentChats = appSchema.table(
     check("agent_chats_emoji_check", sql`${t.emoji} ~ '^[a-z_]{1,32}$'`),
     check(
       "agent_chats_origin_kind_check",
-      sql`${t.originKind} in ('human','dm','chat_open','automation','import')`,
+      sql`${t.originKind} in ('human','dm','chat_open','automation','import','person')`,
     ),
     check(
       "agent_chats_origin_ref_check",
-      sql`${t.originKind} not in ('chat_open','automation','import') or ${t.originRef} is not null`,
+      sql`${t.originKind} not in ('chat_open','automation','import','person') or ${t.originRef} is not null`,
     ),
     check(
       "agent_chats_open_key_check",
@@ -4150,6 +4285,8 @@ const NOTICE_KINDS = [
   "meeting.due",
   "usage.budget",
   "work_session.follow",
+  // ADR-0154: someone asks the owner of a device to allow a session on it. Never muted: the person waits for it.
+  "work_session.host_request",
 ] as const;
 const NOTICE_KINDS_SQL = sql.raw(`(${NOTICE_KINDS.map((k) => `'${k}'`).join(",")})`);
 /**
@@ -4252,6 +4389,7 @@ export const notices = appSchema.table(
         "follow_up",
         "messaging_queue",
         "messaging_thread",
+        "device_requests",
       ],
     }),
     linkConversationId: uuid("link_conversation_id"),
@@ -4308,7 +4446,7 @@ export const notices = appSchema.table(
         or (${t.linkKind} is not null
           and ((${t.linkKind} = 'conversation' and ${t.linkConversationId} is not null and ${t.linkRefId} is null)
             or (${t.linkKind} = 'message' and ${t.linkConversationId} is not null and ${t.linkRefId} is not null)
-            or (${t.linkKind} in ('automation','scheduled','connector_proposal','connector','skill','skill_review','follow_up','approval','work_approval','work_session','messaging_thread','meeting')
+            or (${t.linkKind} in ('automation','scheduled','connector_proposal','connector','skill','skill_review','follow_up','approval','work_approval','work_session','messaging_thread','meeting','device_requests')
               and ${t.linkConversationId} is null and ${t.linkRefId} is not null)
             or (${t.linkKind} in ('account_pool','messaging_queue','usage','advanced_connections') and ${t.linkConversationId} is null and ${t.linkRefId} is null)))`,
     ),
@@ -4322,11 +4460,33 @@ export const notices = appSchema.table(
   ],
 );
 
+/** ADR-0163: the six values of an appearance layer. The accent is one lower-case `#rrggbb`, checked here too. */
+const appearanceColumns = () => ({
+  theme: text("theme", { enum: APPEARANCE_THEMES }),
+  accent: text("accent"),
+  font: text("font", { enum: APPEARANCE_FONTS }),
+  textSize: text("text_size", { enum: APPEARANCE_TEXT_SIZES }),
+  chatStyle: text("chat_style", { enum: APPEARANCE_CHAT_STYLES }),
+  clock: text("clock", { enum: APPEARANCE_CLOCKS }),
+});
+const appearanceChecks = (
+  table: string,
+  t: Record<"theme" | "accent" | "font" | "textSize" | "chatStyle" | "clock", AnyPgColumn>,
+) => [
+  check(`${table}_theme_ck`, sql`${t.theme} in (${sqlList(APPEARANCE_THEMES)})`),
+  check(`${table}_accent_ck`, sql`${t.accent} ~ '^#[0-9a-f]{6}$'`),
+  check(`${table}_font_ck`, sql`${t.font} in (${sqlList(APPEARANCE_FONTS)})`),
+  check(`${table}_text_size_ck`, sql`${t.textSize} in (${sqlList(APPEARANCE_TEXT_SIZES)})`),
+  check(`${table}_chat_style_ck`, sql`${t.chatStyle} in (${sqlList(APPEARANCE_CHAT_STYLES)})`),
+  check(`${table}_clock_ck`, sql`${t.clock} in (${sqlList(APPEARANCE_CLOCKS)})`),
+];
+
 /**
  * Phase 07.24 (D-08, D-18, D-32; ADR-0060): a person's own preferences in one organization. `time_zone` is the IANA
  * zone every schedule, reminder, snooze and digest of the person uses (validated by the API with `isKnownTimeZone`;
  * null = not set yet, the web sets it from the browser on first use). The daily digest is off by default, at 09:00 in
- * that zone; `last_digest_on` is the local date of the last digest composed (the sweep's idempotency).
+ * that zone; `last_digest_on` is the local date of the last digest composed (the sweep's idempotency). Phase 35 (D-11):
+ * `tour_state` and `tour_at` say how and when the person left the guided tour (both null until then, set together).
  */
 export const personPreferences = appSchema.table(
   "person_preferences",
@@ -4338,16 +4498,41 @@ export const personPreferences = appSchema.table(
     /** `HH:MM`, 24-hour, in the person's zone. */
     digestTime: text("digest_time").notNull().default("09:00"),
     lastDigestOn: date("last_digest_on", { mode: "string" }),
+    /** Phase 35 (D-11): how the person left the guided tour; null until they finish or skip it. */
+    tourState: text("tour_state", { enum: ["done", "skipped"] }),
+    tourAt: ts("tour_at"),
+    /** ADR-0163: how the app looks for this person; null = the company's default. */
+    ...appearanceColumns(),
     updatedAt: ts("updated_at").notNull().defaultNow(),
   },
   (t) => [
     primaryKey({ columns: [t.organizationId, t.userId] }),
+    ...appearanceChecks("person_preferences", t),
     check(
       "person_preferences_time_zone_len_check",
       sql`${t.timeZone} is null or char_length(${t.timeZone}) between 1 and 64`,
     ),
     check("person_preferences_digest_time_check", sql`${t.digestTime} ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$'`),
+    check(
+      "person_preferences_tour_state_check",
+      sql`${t.tourState} is null or ${t.tourState} in ('done', 'skipped')`,
+    ),
+    check("person_preferences_tour_pair_check", sql`(${t.tourState} is null) = (${t.tourAt} is null)`),
   ],
+);
+
+/**
+ * ADR-0163: how the app looks by default for everyone in the company. One row per organization, absent until an admin
+ * sets something; null = the app's own. Every member reads it (`GET /me`); only an admin's route writes it, audited.
+ */
+export const organizationAppearance = appSchema.table(
+  "organization_appearance",
+  {
+    organizationId: orgId().primaryKey(),
+    ...appearanceColumns(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => appearanceChecks("organization_appearance", t),
 );
 
 /**
@@ -5382,6 +5567,12 @@ export const messageCards = appSchema.table(
         // Phase 07.45 (D-25, D-36): the platform-owned skill suggestion card (`ocw_skill_find`); the DB check below
         // admits it since the 07.45 migration.
         "skill_suggestion",
+        // Phase 34 (D-03, D-05): the platform-owned personal WhatsApp card (link, chat picker, draft to send).
+        "whatsapp",
+        // ADR-0151: a colleague's request.
+        "person_request",
+        // ADR-0151: the receipt of a trust level set by chat.
+        "person_trust",
       ],
     }).notNull(),
     title: text("title").notNull(),
@@ -5429,7 +5620,7 @@ export const messageCards = appSchema.table(
     ),
     check(
       "message_cards_kind_check",
-      sql`${t.kind} in ('work_zone','approval','report','artifact','automation','deployment','pr','generic','browser','task','hr','question','profile','connector_offer','connector_setup','skill_draft','work_project','work_project_update','mini_app_draft','mini_app','connect','skill_suggestion')`,
+      sql`${t.kind} in ('work_zone','approval','report','artifact','automation','deployment','pr','generic','browser','task','hr','question','profile','connector_offer','connector_setup','skill_draft','work_project','work_project_update','mini_app_draft','mini_app','connect','skill_suggestion','whatsapp','person_request','person_trust')`,
     ),
     check(
       "message_cards_status_check",
@@ -5777,8 +5968,23 @@ export const approvalRequests = appSchema.table(
     resultCode: text("result_code"),
     expiresAt: ts("expires_at").notNull(),
     createdAt: createdAt(),
+    /**
+     * ADR-0150: the requester's own message that approved this request in the chat, and what it covered. `answer` is a
+     * reply to the waiting card. A plain ledger id (no foreign key): the record outlives a deleted message.
+     */
+    consentMessageId: uuid("consent_message_id"),
+    consentScope: text("consent_scope", { enum: ["once", "ongoing", "answer"] }),
+    /** The action without its row ids, so one message never approves the same action twice. */
+    consentDigest: text("consent_digest"),
   },
   (t) => [
+    check(
+      "approval_requests_consent_ck",
+      sql`(${t.consentMessageId} is null) = (${t.consentScope} is null) and (${t.consentMessageId} is null) = (${t.consentDigest} is null) and (${t.consentScope} is null or ${t.consentScope} in ('once','ongoing','answer'))`,
+    ),
+    uniqueIndex("approval_requests_consent_uq")
+      .on(t.organizationId, t.consentMessageId, t.kind, t.consentDigest)
+      .where(sql`consent_message_id is not null`),
     unique("approval_requests_org_id_uq").on(t.organizationId, t.id),
     index("approval_requests_decisions_idx")
       .on(t.organizationId, t.requestedForUserId, t.decidedAt)
@@ -6365,6 +6571,8 @@ export const workZoneProposals = appSchema.table(
     createdAt: createdAt(),
     /** Phase 07.16 (D-18): the proposing turn had read outside content (its card says so). Set once, at insert. */
     tainted: boolean("tainted").notNull().default(false),
+    /** ADR-0154: the private request to the device's owner this start waits for. Set once, by the person's Start. */
+    admissionId: uuid("admission_id"),
   },
   (t) => [
     // Composite with the organization (FKs bypass RLS). The migration narrows the session action to
@@ -6389,6 +6597,14 @@ export const workZoneProposals = appSchema.table(
       columns: [t.organizationId, t.workSessionId],
       foreignColumns: [workSessions.organizationId, workSessions.id],
     }).onDelete("set null"),
+    foreignKey({
+      name: "work_zone_proposals_admission_fk",
+      columns: [t.organizationId, t.admissionId],
+      foreignColumns: [workSessionAdmissions.organizationId, workSessionAdmissions.id],
+    }),
+    uniqueIndex("work_zone_proposals_admission_uq")
+      .on(t.organizationId, t.admissionId)
+      .where(sql`admission_id is not null`),
     uniqueIndex("work_zone_proposals_request_uq").on(
       t.organizationId,
       t.eventId,
@@ -6598,6 +6814,9 @@ export const signinProfiles = appSchema.table(
     expiresAt: ts("expires_at").notNull(),
     revokedAt: ts("revoked_at"),
     createdAt: createdAt(),
+    /** ADR-0152: the bots its owner signed in with it for; each may use it by itself in its owner's own turns. */
+    autoAgentIds: uuid("auto_agent_ids").array().notNull().default(sql`'{}'::uuid[]`),
+    lastUsedAt: ts("last_used_at"),
   },
   (t) => [
     foreignKey({
@@ -6687,6 +6906,15 @@ export const browserSessions = appSchema.table(
     createdAt: createdAt(),
     lastUsedAt: ts("last_used_at"),
     expiresAt: ts("expires_at").notNull(),
+    /**
+     * ADR-0152: a sign-in is running on a page. An empty placeholder that makes the page this member's alone before
+     * anything is typed; never loaded, listed or re-sealed, and gone when the sign-in ends.
+     */
+    pending: boolean("pending").notNull().default(false),
+    /** ADR-0152: exact identity provider hosts the member signed in on for this site; their state is kept with it. */
+    linkedHosts: text("linked_hosts").array().notNull().default(sql`'{}'::text[]`),
+    /** ADR-0152: when the export behind the sealed state started, so an older one never replaces a newer one. */
+    stateAt: ts("state_at"),
   },
   (t) => [
     foreignKey({
@@ -6709,7 +6937,10 @@ export const browserSessions = appSchema.table(
       sql`(${t.profileId} is null and ${t.profileRevision} is null) or (${t.profileId} is not null and ${t.profileRevision} is not null and ${t.profileRevision}>0)`,
     ),
     index("browser_sessions_profile_idx").on(t.organizationId, t.profileId),
-    unique("browser_sessions_owner_site_uq").on(t.organizationId, t.userId, t.agentId, t.siteKey),
+    uniqueIndex("browser_sessions_owner_site_uq")
+      .on(t.organizationId, t.userId, t.agentId, t.siteKey)
+      .where(sql`not pending`),
+    check("browser_sessions_linked_hosts_check", sql`cardinality(${t.linkedHosts}) <= 3`),
     /** Target of the contexts' and sign-in requests' `session_id` foreign keys. */
     unique("browser_sessions_org_id_uq").on(t.organizationId, t.id),
     index("browser_sessions_secret_idx").on(t.organizationId, t.secretId),
@@ -6746,6 +6977,8 @@ export const browserContexts = appSchema.table(
      * for a row written by code older than this column; readers fall back to `host`.
      */
     openedHost: text("opened_host"),
+    /** The host the bot last asked for in this page, whatever it was redirected to (ADR-0152). Null: `openedHost`. */
+    askedHost: text("asked_host"),
     secure: boolean("secure").notNull(),
     state: text("state", { enum: ["live", "idle", "paused", "ended"] }).notNull(),
     sessionId: uuid("session_id"),
@@ -6757,6 +6990,12 @@ export const browserContexts = appSchema.table(
      * sweep ends it. Reset when a lease starts or ends.
      */
     leaseInput: boolean("lease_input").notNull().default(false),
+    /**
+     * ADR-0153: names the CURRENT lease. Its holder comes back to it with this id after a dropped connection, and every
+     * write of a live view is for this lease only. Means nothing while `controller_user_id` is null; never shown to
+     * anyone but the holder. Null for a lease taken by code older than this column.
+     */
+    leaseId: uuid("lease_id"),
     pausedFor: text("paused_for", { enum: ["approval", "signin"] }),
     heldUntil: ts("held_until"),
     openedAt: ts("opened_at").notNull().defaultNow(),
@@ -6800,6 +7039,7 @@ export const browserContexts = appSchema.table(
       .where(sql`session_id is not null`),
     browserHostCheck("browser_contexts_host_check", t.host),
     browserHostCheck("browser_contexts_opened_host_check", t.openedHost),
+    browserHostCheck("browser_contexts_asked_host_check", t.askedHost),
     check("browser_contexts_state_check", sql`${t.state} in ('live','idle','paused','ended')`),
     check(
       "browser_contexts_paused_for_check",
@@ -6861,6 +7101,25 @@ export const browserSigninRequests = appSchema.table(
     expiresAt: ts("expires_at").notNull(),
     decidedAt: ts("decided_at"),
     createdAt: createdAt(),
+    /**
+     * ADR-0152: the step the page asks (`BrowserSignInStep`): the site's own words, for the requester's card only. Never
+     * a value anyone typed. Cleared with the request's end (`end_signin_request`).
+     */
+    step: jsonb("step").$type<BrowserSignInStep>(),
+    stepNo: integer("step_no").notNull().default(0),
+    /** The https origin the card shows; values are written only while the page is there. */
+    origin: text("origin"),
+    /** The first time something was written into the page: from then on it closes unless the sign-in succeeds. */
+    filledAt: ts("filled_at"),
+    /** An answer is being written (one at a time); a claim left by a dead instance lapses. */
+    claimedAt: ts("claimed_at"),
+    /** Answers the site rejected. */
+    attempts: integer("attempts").notNull().default(0),
+    save: boolean("save").notNull().default(true),
+    /** What the person typed so far, sealed for them alone (`signin_profile`), kept only if the sign-in succeeds. */
+    draftSecretId: uuid("draft_secret_id"),
+    /** Exact hosts of other sites the person typed on in this sign-in. */
+    typedHosts: text("typed_hosts").array().notNull().default(sql`'{}'::text[]`),
   },
   (t) => [
     // Composite with the organization (FKs bypass RLS); the session action is narrowed to `SET NULL ("session_id")`
@@ -6881,7 +7140,24 @@ export const browserSigninRequests = appSchema.table(
       foreignColumns: [browserSessions.organizationId, browserSessions.id],
     }).onDelete("set null"),
     unique("browser_signin_requests_org_id_uq").on(t.organizationId, t.id),
-    unique("browser_signin_requests_event_uq").on(t.organizationId, t.eventId, t.contextId),
+    foreignKey({
+      name: "browser_signin_requests_draft_fk",
+      columns: [t.organizationId, t.draftSecretId],
+      foreignColumns: [secrets.organizationId, secrets.id],
+    }).onDelete("set null"),
+    // One live request per turn and page: a later sign-in of the same turn asks again (ADR-0152).
+    uniqueIndex("browser_signin_requests_live_uq")
+      .on(t.organizationId, t.eventId, t.contextId)
+      .where(sql`status in ('waiting','signing_in')`),
+    index("browser_signin_requests_card_idx").on(t.organizationId, t.cardMessageId),
+    index("browser_signin_requests_draft_idx")
+      .on(t.organizationId, t.draftSecretId)
+      .where(sql`draft_secret_id is not null`),
+    check(
+      "browser_signin_requests_origin_check",
+      sql`${t.origin} is null or ${t.origin} ~ '^https://[^/@?#[:space:]]+$'`,
+    ),
+    check("browser_signin_requests_typed_hosts_check", sql`cardinality(${t.typedHosts}) <= 6`),
     index("browser_signin_requests_context_idx").on(t.organizationId, t.contextId),
     index("browser_signin_requests_session_idx")
       .on(t.organizationId, t.sessionId)
@@ -7122,6 +7398,11 @@ export const automations = appSchema.table(
      * keeps the opened rows (the dedupe history) and the run log root.
      */
     fanOutEnabled: boolean("fan_out_enabled").notNull().default(false),
+    /**
+     * Phase 34 (D-04): what a run reads before its turn. `personal_whatsapp` = new messages of the owner's allowed
+     * personal WhatsApp chats (a follow-up); it may fan out to new chats with the owner (`dm`). Null for every other.
+     */
+    sourceKind: text("source_kind", { enum: ["personal_whatsapp"] }),
     fanOutPerRun: smallint("fan_out_per_run").notNull().default(10),
     fanOutPerDay: integer("fan_out_per_day").notNull().default(100),
     /** Phase 07.17 (D-08): up to five people or teams the item turns may name when stuck (stable ids only). */
@@ -7174,8 +7455,20 @@ export const automations = appSchema.table(
     modelId: text("model_id"),
     /** Phase 07.24 (D-16, D-25): a reminder's own words (plain text, ≤ 500), shown as the notice body. */
     reminderNote: text("reminder_note"),
+    /**
+     * ADR-0157: a watch looks at its owner's sources and speaks only when it matters. Null = an ordinary automation. Its
+     * standing card, in its own agent chat, is `run_log_message_id`.
+     */
+    watch: jsonb("watch").$type<AutomationWatch>(),
   },
   (t) => [
+    // ADR-0157: a watch repeats in the owner's own agent chat.
+    check(
+      "automations_watch_check",
+      sql`${t.watch} is null or (jsonb_typeof(${t.watch}) = 'object' and ${t.actionKind} = 'agent_turn'
+          and ${t.triggerKind} = 'schedule' and ${t.scheduleKind} = 'cron' and ${t.targetKind} = 'dm'
+          and ${t.dmDelivery} = 'new_chat')`,
+    ),
     unique("automations_org_id_uq").on(t.organizationId, t.id),
     unique("automations_background_uq").on(t.organizationId, t.id, t.agentId, t.runAsUserId),
     /** Phase 07.17 (D-10): the run log root is a message of the target conversation. */
@@ -7253,11 +7546,18 @@ export const automations = appSchema.table(
           and ${t.modelProvider} is null and ${t.modelId} is null)`,
     ),
     check("automations_max_runs_per_day_check", sql`${t.maxRunsPerDay} between 1 and 288`),
-    // Phase 07.17 (D-02, D-16, PD-05): fan-out only where no outside content arrives with the trigger.
+    // Phase 07.17 (D-02, D-16, PD-05): fan-out only where no outside content arrives with the trigger. 34-13: the
+    // follow-up branch is coalesced, so a null source makes the check false (a NULL check passes).
     check(
       "automations_fan_out_check",
       sql`not ${t.fanOutEnabled} or (${t.actionKind} = 'agent_turn' and ${t.triggerKind} = 'schedule'
-          and ${t.targetKind} in ('channel','board'))`,
+          and (${t.targetKind} in ('channel','board')
+            or (coalesce(${t.sourceKind} = 'personal_whatsapp', false) and ${t.targetKind} = 'dm')))`,
+    ),
+    // Phase 34 (D-04): a follow-up reads new messages of its owner's allowed personal WhatsApp chats.
+    check(
+      "automations_source_kind_check",
+      sql`${t.sourceKind} is null or ${t.sourceKind} = 'personal_whatsapp'`,
     ),
     check("automations_fan_out_per_run_check", sql`${t.fanOutPerRun} between 1 and 25`),
     check(
@@ -7729,9 +8029,28 @@ export const automationDrafts = appSchema.table(
       .notNull()
       .default("agent_turn"),
     reminderNote: text("reminder_note"),
+    /**
+     * Phase 34 (D-04): a follow-up proposal (`personal_whatsapp`): applied with that source, to the DM, a new chat per
+     * matching message. `source_language` is the card's follow-up lines (es or en); null without a source.
+     */
+    sourceKind: text("source_kind", { enum: ["personal_whatsapp"] }),
+    sourceLanguage: text("source_language", { enum: ["es", "en"] }),
+    /** ADR-0157: the proposed watch settings; null = an ordinary automation. */
+    watch: jsonb("watch").$type<AutomationWatch>(),
   },
   (t) => [
+    check(
+      "automation_drafts_watch_check",
+      sql`${t.watch} is null or (jsonb_typeof(${t.watch}) = 'object' and ${t.actionKind} = 'agent_turn'
+          and ${t.scheduleKind} = 'cron' and ${t.targetKind} = 'dm')`,
+    ),
     check("automation_drafts_origin_ck", sql`num_nonnulls(${t.eventId}, ${t.growthSuggestionId})=1`),
+    check(
+      "automation_drafts_source_ck",
+      sql`(${t.sourceKind} is null and ${t.sourceLanguage} is null)
+          or coalesce(${t.sourceKind} = 'personal_whatsapp' and ${t.targetKind} = 'dm' and ${t.actionKind} = 'agent_turn'
+            and ${t.scheduleKind} = 'cron' and ${t.sourceLanguage} in ('es','en'), false)`,
+    ),
     foreignKey({
       name: "automation_drafts_growth_fk",
       columns: [t.organizationId, t.growthSuggestionId],
@@ -11977,6 +12296,27 @@ export const workProjectProposals = appSchema.table(
   ],
 );
 
+/** ADR-0161: settings the owner's agent proposes to change. The payload is what the person reviews and what is applied. */
+export const settingsProposals = appSchema.table(
+  "settings_proposals",
+  {
+    id: id(),
+    organizationId: orgId(),
+    requestedBy: uuid("requested_by").notNull(),
+    agentId: uuid("agent_id").notNull(),
+    eventId: uuid("event_id").notNull(),
+    conversationId: uuid("conversation_id").notNull(),
+    payload: jsonb("payload").notNull(),
+    approvalId: uuid("approval_id"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("settings_proposals_approval_uq").on(t.approvalId),
+    index("settings_proposals_owner_idx").on(t.organizationId, t.requestedBy, t.createdAt),
+    check("settings_proposals_size_ck", sql`pg_column_size(${t.payload}) <= 131072`),
+  ],
+);
+
 // ADR-0065. A review belongs to a person and one of their own agents. A run survives changes to
 // preferences so a lost acknowledgement can never turn an old charge into permission to send again.
 const growthOwner = () => ({
@@ -12884,7 +13224,10 @@ export const messagingLinks = appSchema.table(
     organizationId: orgId(),
     createdBy: uuid("created_by").notNull(),
     provider: text("provider", { enum: ["whatsapp", "telegram"] }).notNull(),
-    mode: text("mode", { enum: ["public", "shared"] }).notNull(),
+    /** Phase 34 (D-01): `personal` is a member's own WhatsApp, linked for their personal agent only. */
+    mode: text("mode", { enum: ["public", "shared", "personal"] }).notNull(),
+    /** Phase 34: the member a personal link belongs to (null for the org inbox). Set once, never changed. */
+    ownerUserId: uuid("owner_user_id"),
     label: text("label").notNull(),
     fingerprint: text("fingerprint"),
     masked: text("masked"),
@@ -12920,6 +13263,7 @@ export const messagingLinks = appSchema.table(
   },
   (t) => [
     unique("messaging_links_org_id_uq").on(t.organizationId, t.id),
+    unique("messaging_links_owner_ref").on(t.organizationId, t.id, t.ownerUserId),
     unique("messaging_link_history").on(t.organizationId, t.provider, t.fingerprint),
     uniqueIndex("messaging_active_identity").on(t.provider, t.fingerprint).where(sql`claimed`),
     index("messaging_recovery").on(t.checkedAt, t.leaseUntil, t.id),
@@ -12935,9 +13279,22 @@ export const messagingLinks = appSchema.table(
       columns: [t.organizationId, t.riskBy],
       foreignColumns: [orgMembers.organizationId, orgMembers.userId],
     }),
+    foreignKey({
+      name: "messaging_links_owner_fk",
+      columns: [t.organizationId, t.ownerUserId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }),
+    // Phase 34: one personal link per member, reused across re-links of another number.
+    uniqueIndex("messaging_personal_owner_uq")
+      .on(t.organizationId, t.ownerUserId)
+      .where(sql`mode = 'personal'`),
     check(
       "messaging_link_transport",
-      sql`provider in ('whatsapp','telegram') and mode in ('shared','public') and char_length(label) between 1 and 80`,
+      sql`provider in ('whatsapp','telegram') and mode in ('shared','public','personal') and char_length(label) between 1 and 80`,
+    ),
+    check(
+      "messaging_link_personal",
+      sql`(mode = 'personal') = (owner_user_id is not null) and (mode <> 'personal' or provider = 'whatsapp')`,
     ),
     check(
       "messaging_link_status",
@@ -13398,6 +13755,325 @@ export const messagingOutbox = appSchema.table(
       sql`state in ('queued','attempting','submitted','delivered','failed','unknown','cancelled') and attempts >= 0 and (state not in ('submitted','delivered') or provider_key is not null)`,
     ),
     index("messaging_delivery_pending").on(t.organizationId, t.linkId, t.state, t.retryAt),
+  ],
+);
+
+// Phase 34 (D-01, D-02, D-06). A member's own WhatsApp for their personal agent. Every personal table below is the
+// owner's alone (post-migrate: tenant AND owner, strict). Chats keep an HMAC handle and a sealed address, never a
+// phone number or a chat id in clear. Message text lives at most the member's retention.
+export const messagingOrgSettings = appSchema.table(
+  "messaging_org_settings",
+  {
+    organizationId: orgId().primaryKey(),
+    /** The organization switch: members may link their own WhatsApp for their personal agent (off by default). */
+    personalWhatsapp: boolean("personal_whatsapp").notNull().default(false),
+    revision: integer("revision").notNull().default(1),
+    updatedBy: uuid("updated_by"),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    foreignKey({
+      name: "messaging_org_settings_by_fk",
+      columns: [t.organizationId, t.updatedBy],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }),
+    check("messaging_org_settings_revision_check", sql`${t.revision} > 0`),
+  ],
+);
+
+const personalLink = (
+  name: string,
+  t: { organizationId: AnyPgColumn; linkId: AnyPgColumn; ownerUserId: AnyPgColumn },
+) =>
+  foreignKey({
+    name,
+    columns: [t.organizationId, t.linkId, t.ownerUserId],
+    foreignColumns: [messagingLinks.organizationId, messagingLinks.id, messagingLinks.ownerUserId],
+  }).onDelete("cascade");
+const personalOwner = (name: string, t: { organizationId: AnyPgColumn; ownerUserId: AnyPgColumn }) =>
+  foreignKey({
+    name,
+    columns: [t.organizationId, t.ownerUserId],
+    foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+  }).onDelete("cascade");
+
+export const messagingPersonal = appSchema.table(
+  "messaging_personal",
+  {
+    ...messagingChild(),
+    ownerUserId: uuid("owner_user_id").notNull(),
+    scope: text("scope", { enum: ["all", "chosen", "none"] })
+      .notNull()
+      .default("chosen"),
+    historyDays: smallint("history_days").notNull().default(14),
+    retentionDays: smallint("retention_days").notNull().default(14),
+    allowSend: boolean("allow_send").notNull().default(false),
+    riskAcknowledgedAt: ts("risk_acknowledged_at"),
+    /** "Que Alter proponga los de trabajo": the member asked the agent to propose work chats. */
+    suggestRequested: boolean("suggest_requested").notNull().default(false),
+    /** The chat ids (`messaging_personal_chats.id`) the agent proposed, until the member decides. */
+    suggested: uuid("suggested").array(),
+    lastSyncAt: ts("last_sync_at"),
+    /**
+     * Phase 34 review CR-03: when the sync sweep last picked this link (`app.messaging_personal_due` stamps it), and
+     * how many picks in a row ended without a drained window. The sweep orders by the pick and backs off on failures,
+     * so links that keep failing or are denied rotate to the back instead of starving everyone else.
+     */
+    syncAttemptAt: ts("sync_attempt_at"),
+    syncFailures: smallint("sync_failures").notNull().default(0),
+    historyState: text("history_state", { enum: ["idle", "pending", "done", "unavailable"] })
+      .notNull()
+      .default("idle"),
+    revision: integer("revision").notNull().default(1),
+    createdAt: createdAt(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organizationId, t.linkId] }),
+    personalLink("messaging_personal_link_fk", t),
+    personalOwner("messaging_personal_owner_fk", t),
+    unique("messaging_personal_one_per_owner").on(t.organizationId, t.ownerUserId),
+    check(
+      "messaging_personal_window_check",
+      sql`${t.scope} in ('all','chosen','none') and ${t.historyDays} between 1 and 30
+        and ${t.retentionDays} between 1 and 30 and ${t.historyDays} <= ${t.retentionDays} and ${t.revision} > 0`,
+    ),
+    check(
+      "messaging_personal_history_check",
+      sql`${t.historyState} in ('idle','pending','done','unavailable')`,
+    ),
+    check(
+      "messaging_personal_suggested_check",
+      sql`${t.suggested} is null or cardinality(${t.suggested}) <= 500`,
+    ),
+    check("messaging_personal_sync_failures_check", sql`${t.syncFailures} between 0 and 100`),
+  ],
+);
+
+export const messagingPersonalChats = appSchema.table(
+  "messaging_personal_chats",
+  {
+    id: id(),
+    ...messagingChild(),
+    ownerUserId: uuid("owner_user_id").notNull(),
+    /** HMAC of the chat id (`opaque(core, "personal-chat", linkId, jid)`): lookups without the id in clear. */
+    handle: text("handle").notNull(),
+    /** The chat id, sealed (`kind: address`), needed to send and to fetch history. */
+    addressId: uuid("address_id"),
+    isGroup: boolean("is_group").notNull().default(false),
+    name: text("name"),
+    /**
+     * Where `name` came from (34 security review, finding 1): the member's `contact` name (the only one that is the
+     * member's own), a group's `subject` (set by any group member), or `push` (chosen by the other person). Null for a
+     * chat without a name and for names stored before the column.
+     */
+    nameSource: text("name_source", { enum: ["contact", "subject", "push"] }),
+    /**
+     * The name the member knew before a group's subject changed it, until they send to the group with the change shown
+     * (the send card's `name_changed` warning) or the subject changes back. Null otherwise.
+     */
+    previousName: text("previous_name"),
+    allowed: boolean("allowed").notNull().default(false),
+    allowedAt: ts("allowed_at"),
+    lastAt: ts("last_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    personalLink("messaging_personal_chats_link_fk", t),
+    personalOwner("messaging_personal_chats_owner_fk", t),
+    foreignKey({
+      name: "messaging_personal_chats_address_fk",
+      columns: [t.organizationId, t.addressId],
+      foreignColumns: [secrets.organizationId, secrets.id],
+    }),
+    unique("messaging_personal_chat_handle").on(t.organizationId, t.linkId, t.handle),
+    unique("messaging_personal_chat_ref").on(t.organizationId, t.id, t.ownerUserId),
+    unique("messaging_personal_chat_link_ref").on(t.organizationId, t.linkId, t.id, t.ownerUserId),
+    index("messaging_personal_chats_owner_idx").on(t.organizationId, t.ownerUserId, t.allowed),
+    check(
+      "messaging_personal_chat_check",
+      sql`${t.handle} ~ '^[0-9a-f]{64}$' and (${t.name} is null or char_length(${t.name}) between 1 and 100)
+        and (not ${t.allowed} or ${t.allowedAt} is not null)`,
+    ),
+    check(
+      "messaging_personal_chat_name_source_check",
+      // No tie to `name`: post-migrate's CR-04 clean-up may clear a name and leaves the source as it is.
+      sql`${t.nameSource} is null or ${t.nameSource} in ('contact', 'subject', 'push')`,
+    ),
+    check(
+      "messaging_personal_chat_previous_name_check",
+      sql`${t.previousName} is null or char_length(${t.previousName}) between 1 and 100`,
+    ),
+  ],
+);
+
+export const messagingPersonalMessages = appSchema.table(
+  "messaging_personal_messages",
+  {
+    id: id(),
+    /** Read order for follow-up cursors. `search` (a STORED tsvector) is hand-written in the migration. */
+    seq: bigint("seq", { mode: "number" }).notNull().generatedAlwaysAsIdentity(),
+    ...messagingChild(),
+    chatId: uuid("chat_id").notNull(),
+    ownerUserId: uuid("owner_user_id").notNull(),
+    /** HMAC of the provider message id, unique per chat: history and live copies of one message are one row. */
+    providerKey: text("provider_key").notNull(),
+    fromMe: boolean("from_me").notNull(),
+    senderName: text("sender_name"),
+    /** HMAC of a group sender's id (never the id or a number): edits and deletes must come from the same author. */
+    senderHandle: text("sender_handle"),
+    kind: text("kind", { enum: ["text", "photo", "video", "file"] }).notNull(),
+    body: text("body"),
+    sentAt: ts("sent_at").notNull(),
+    source: text("source", { enum: ["live", "offline", "history"] }).notNull(),
+    expiresAt: ts("expires_at").notNull(),
+    editedAt: ts("edited_at"),
+    /** A tombstone: the sender deleted it for everyone. Hidden from every reader; a later copy cannot restore it. */
+    revokedAt: ts("revoked_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    foreignKey({
+      name: "messaging_personal_messages_chat_fk",
+      columns: [t.organizationId, t.linkId, t.chatId, t.ownerUserId],
+      foreignColumns: [
+        messagingPersonalChats.organizationId,
+        messagingPersonalChats.linkId,
+        messagingPersonalChats.id,
+        messagingPersonalChats.ownerUserId,
+      ],
+    }).onDelete("cascade"),
+    // A message is its provider id AND its author (WhatsApp ids are per sender): a tombstone or a copy from another
+    // author never collides with the real message. NULLS NOT DISTINCT: one-to-one chats have no sender handle.
+    unique("messaging_personal_message_once")
+      .on(t.organizationId, t.chatId, t.providerKey, t.fromMe, t.senderHandle)
+      .nullsNotDistinct(),
+    index("messaging_personal_messages_read_idx").on(t.organizationId, t.ownerUserId, t.chatId, t.seq),
+    // 34-01 security follow-up: `app.personal_sender` reconciles one author's rows across the link.
+    index("messaging_personal_messages_sender_idx")
+      .on(t.organizationId, t.linkId, t.senderHandle)
+      .where(sql`sender_handle is not null`),
+    index("messaging_personal_messages_expiry_idx").on(t.expiresAt).where(sql`body is not null`),
+    check(
+      "messaging_personal_message_check",
+      sql`${t.providerKey} ~ '^[0-9a-f]{64}$' and ${t.kind} in ('text','photo','video','file')
+        and ${t.source} in ('live','offline','history')
+        and (${t.body} is null or char_length(${t.body}) <= 4096)
+        and (${t.senderName} is null or char_length(${t.senderName}) between 1 and 80)
+        and (${t.senderHandle} is null or ${t.senderHandle} ~ '^[0-9a-f]{64}$')
+        and (${t.revokedAt} is null or (${t.body} is null and ${t.senderName} is null))`,
+    ),
+  ],
+);
+
+export const messagingPersonalCursors = appSchema.table(
+  "messaging_personal_cursors",
+  {
+    organizationId: orgId(),
+    automationId: uuid("automation_id").notNull(),
+    chatId: uuid("chat_id").notNull(),
+    ownerUserId: uuid("owner_user_id").notNull(),
+    lastSeq: bigint("last_seq", { mode: "number" }).notNull().default(0),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.automationId, t.chatId] }),
+    foreignKey({
+      name: "messaging_personal_cursors_automation_fk",
+      columns: [t.organizationId, t.automationId],
+      foreignColumns: [automations.organizationId, automations.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "messaging_personal_cursors_chat_fk",
+      columns: [t.organizationId, t.chatId, t.ownerUserId],
+      foreignColumns: [
+        messagingPersonalChats.organizationId,
+        messagingPersonalChats.id,
+        messagingPersonalChats.ownerUserId,
+      ],
+    }).onDelete("cascade"),
+    check("messaging_personal_cursors_seq_check", sql`${t.lastSeq} >= 0`),
+  ],
+);
+
+export const messagingPersonalDrafts = appSchema.table(
+  "messaging_personal_drafts",
+  {
+    id: id(),
+    ...messagingChild(),
+    chatId: uuid("chat_id").notNull(),
+    ownerUserId: uuid("owner_user_id").notNull(),
+    agentId: uuid("agent_id").notNull(),
+    /** The turn (`agent_turns.event_id`) that drafted it. */
+    eventId: uuid("event_id").notNull(),
+    state: text("state", {
+      enum: ["pending", "queued", "attempting", "submitted", "unknown", "refused", "cancelled"],
+    })
+      .notNull()
+      .default("pending"),
+    /** The member changed the agent's text before approving it. */
+    edited: boolean("edited").notNull().default(false),
+    body: text("body"),
+    /** sha256 of the canonical text the approval is bound to. */
+    digest: text("digest").notNull(),
+    tainted: boolean("tainted").notNull().default(false),
+    providerId: text("provider_id"),
+    attemptId: uuid("attempt_id").unique(),
+    attemptedAt: ts("attempted_at"),
+    createdAt: createdAt(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    foreignKey({
+      name: "messaging_personal_drafts_chat_fk",
+      columns: [t.organizationId, t.linkId, t.chatId, t.ownerUserId],
+      foreignColumns: [
+        messagingPersonalChats.organizationId,
+        messagingPersonalChats.linkId,
+        messagingPersonalChats.id,
+        messagingPersonalChats.ownerUserId,
+      ],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "messaging_personal_drafts_agent_fk",
+      columns: [t.organizationId, t.agentId],
+      foreignColumns: [agents.organizationId, agents.id],
+    }).onDelete("cascade"),
+    index("messaging_personal_drafts_owner_idx").on(t.organizationId, t.ownerUserId, t.state),
+    check(
+      "messaging_personal_draft_check",
+      sql`${t.state} in ('pending','queued','attempting','submitted','unknown','refused','cancelled')
+        and ${t.digest} ~ '^[0-9a-f]{64}$' and (${t.body} is null or char_length(${t.body}) between 1 and 4096)
+        and (${t.providerId} is null or ${t.providerId} ~ '^[0-9A-F]{32}$')`,
+    ),
+  ],
+);
+
+/**
+ * 34-01 security follow-up: a group sender's phone id handle and the lid handle it maps to, per link, so an item that
+ * carries only one of the two ids resolves to the same author before an insert, edit or delete. Both columns are
+ * HMACs (`opaque(core, "personal-sender", linkId, jid)`), never an id or a number. Written only by the SECURITY
+ * DEFINER `app.personal_sender`, which also moves the phone id's rows (tombstones included) to the lid.
+ */
+export const messagingPersonalAliases = appSchema.table(
+  "messaging_personal_aliases",
+  {
+    ...messagingChild(),
+    ownerUserId: uuid("owner_user_id").notNull(),
+    aliasHandle: text("alias_handle").notNull(),
+    canonicalHandle: text("canonical_handle").notNull(),
+    createdAt: createdAt(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organizationId, t.linkId, t.aliasHandle] }),
+    personalLink("messaging_personal_aliases_link_fk", t),
+    personalOwner("messaging_personal_aliases_owner_fk", t),
+    check(
+      "messaging_personal_alias_check",
+      sql`${t.aliasHandle} ~ '^[0-9a-f]{64}$' and ${t.canonicalHandle} ~ '^[0-9a-f]{64}$'
+        and ${t.aliasHandle} <> ${t.canonicalHandle}`,
+    ),
   ],
 );
 

@@ -197,6 +197,10 @@ export const AutomationErrorCode = z.enum([
   "board_date_field_unknown",
   /** 07.24 (D-26): the automation already ended (once, end date, missed or cancelled). */
   "automation_ended",
+  /** ADR-0157: watch settings on something that cannot be a watch (a team bot, another target or a one-off). */
+  "watch_not_allowed",
+  /** ADR-0157: every check falls inside the quiet hours and there is no summary, so it would never run. */
+  "watch_never_runs",
 ]);
 export type AutomationErrorCode = z.infer<typeof AutomationErrorCode>;
 
@@ -490,41 +494,62 @@ function listWords(words: readonly string[]): string {
   return `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`;
 }
 
+/** The words of a cron day-of-week field: `Every day`, `Weekdays` or the days, Monday first; null for any other form. */
+function dayWords(dow: string): string | null {
+  if (dow === "*") return "Every day";
+  if (dow === "1-5") return "Weekdays";
+  if (!/^[0-7](?:,[0-7])*$/.test(dow)) return null;
+  // Sunday is 0 or 7 and goes last; each day once.
+  const days = [...new Set(dow.split(",").map((d) => Number(d) % 7))].sort(
+    (a, b) => ((a + 6) % 7) - ((b + 6) % 7),
+  );
+  // A digest's days are a list (`digestCron`): Monday to Friday reads as the preset, all seven as every day.
+  if (days.length === 7) return "Every day";
+  if (days.join(",") === "1,2,3,4,5") return "Weekdays";
+  return listWords(days.map((d) => WEEKDAY_PLURALS[d] as string));
+}
+
 /**
  * The words of a schedule (UI-SPEC § Copy › Trigger summaries), from its cron with the editor's presets: `Every hour at
  * :15`, `Every day at 8:30 AM`, `Weekdays at 9:00 AM`, `Fridays at 5:00 PM` / `Mondays and Thursdays at 9:00 AM`,
- * `Monthly on day 3 at 6:00 PM` / `Monthly on the last day at 11:45 PM`; any other cron is `Custom schedule ({cron})`.
+ * `Monthly on day 3 at 6:00 PM` / `Monthly on the last day at 11:45 PM`. A watch (ADR-0157) looks during working hours,
+ * so those read as words too: `Every hour from 9:00 AM to 6:00 PM on weekdays`. Any other cron is `Custom schedule
+ * ({cron})`.
  * The run card (07.6-09) and the web (07.6-15) share it, so a card and the list never word one schedule two ways.
+ * `timeOfDay` words the time for a person who reads another clock (ADR-0163).
  */
-export function scheduleSummary(cron: string): string {
+export function scheduleSummary(cron: string, timeOfDay = clock): string {
   const custom = `Custom schedule (${cron.trim()})`;
   const f = cron.trim().split(/\s+/);
   if (f.length !== 5) return custom;
   const [min, hour, dom, month, dow] = f as [string, string, string, string, string];
+  if (month !== "*") return custom;
+  const days = dom === "*" ? dayWords(dow) : null;
+  const hours = /^([0-9]{1,2})-([0-9]{1,2})(?:\/([1-9][0-9]?))?$/.exec(hour);
+  const [from, to, everyHours] = hours ? [Number(hours[1]), Number(hours[2]), Number(hours[3] ?? 1)] : [];
+  const ranged = from !== undefined && to !== undefined && from < to && to < 24;
+  const onDays = days === "Every day" ? "" : ` on ${days === "Weekdays" ? "weekdays" : days}`;
   // 07.17 (D-01): `*/N * * * *`. Only a step that divides the hour fires every N minutes (`*/7` restarts at :00).
   const step = /^\*\/([1-9][0-9]?)$/.exec(min);
-  if (step && hour === "*" && dom === "*" && month === "*" && dow === "*") {
+  if (step && days) {
     const n = Number(step[1]);
-    if (n < 60 && 60 % n === 0) return n === 1 ? "Every minute" : `Every ${n} minutes`;
+    if (n >= 60 || 60 % n !== 0) return custom;
+    const every = n === 1 ? "Every minute" : `Every ${n} minutes`;
+    if (hour === "*") return `${every}${onDays}`;
+    if (ranged && everyHours === 1)
+      return `${every} from ${timeOfDay(from, 0)} to ${timeOfDay(to, 60 - n)}${onDays}`;
     return custom;
   }
-  if (!MINUTE_RE.test(min) || month !== "*") return custom;
+  if (!MINUTE_RE.test(min)) return custom;
   const minute = Number(min);
-  if (hour === "*" && dom === "*" && dow === "*") return `Every hour at :${String(minute).padStart(2, "0")}`;
-  if (!HOUR_RE.test(hour)) return custom;
-  const at = clock(Number(hour), minute);
-  if (dom === "*" && dow === "*") return `Every day at ${at}`;
-  if (dom === "*" && dow === "1-5") return `Weekdays at ${at}`;
-  if (dom === "*" && /^[0-7](?:,[0-7])*$/.test(dow)) {
-    // Monday first, Sunday (0 or 7) last, each day once.
-    const days = [...new Set(dow.split(",").map((d) => Number(d) % 7))].sort(
-      (a, b) => ((a + 6) % 7) - ((b + 6) % 7),
-    );
-    // A digest's days are a list (`digestCron`): Monday to Friday reads as the preset, all seven as every day.
-    if (days.length === 7) return `Every day at ${at}`;
-    if (days.join(",") === "1,2,3,4,5") return `Weekdays at ${at}`;
-    return `${listWords(days.map((d) => WEEKDAY_PLURALS[d] as string))} at ${at}`;
+  if (hour === "*" && days) return `Every hour at :${String(minute).padStart(2, "0")}${onDays}`;
+  if (ranged && everyHours && days && (to - from) % everyHours === 0) {
+    const every = everyHours === 1 ? "Every hour" : `Every ${everyHours} hours`;
+    return `${every} from ${timeOfDay(from, minute)} to ${timeOfDay(to, minute)}${onDays}`;
   }
+  if (!HOUR_RE.test(hour)) return custom;
+  const at = timeOfDay(Number(hour), minute);
+  if (days) return `${days} at ${at}`;
   if (dow === "*" && dom === "L") return `Monthly on the last day at ${at}`;
   if (dow === "*" && /^(?:[1-9]|1[0-9]|2[0-8])$/.test(dom)) return `Monthly on day ${dom} at ${at}`;
   return custom;
@@ -579,6 +604,69 @@ function checkDmDelivery(
 ): void {
   if (dmDelivery === undefined || target === undefined || target.kind === "dm") return;
   ctx.addIssue({ code: "custom", path: ["dmDelivery"], message: "dmDelivery needs a dm target" });
+}
+
+/**
+ * Phase 34 (D-04): what a run reads before its turn. `personal_whatsapp` = a follow-up ("seguimiento"): the new
+ * messages of the run-as member's allowed personal WhatsApp chats. Proposed only by the member's own personal agent in
+ * their own turn and created only by their confirmation on the `automation.create` card; fixed at creation.
+ */
+export const AutomationSource = z.enum(["personal_whatsapp"]);
+export type AutomationSource = z.infer<typeof AutomationSource>;
+
+/** A follow-up checks every 5 to 15 minutes (D-04, within the 288 runs a day cap). */
+export const FOLLOW_UP_EVERY = { min: 5, max: 15 } as const;
+
+/** The language of a follow-up's card lines (the conversation's, as the agent says it). */
+export const FollowUpLanguage = z.enum(["es", "en"]);
+export type FollowUpLanguage = z.infer<typeof FollowUpLanguage>;
+
+/**
+ * The interval of a follow-up cron, `*\/N * * * *` with N from 5 to 15, or null for any other cron (an hourly one, a
+ * list, a range or a narrowed hour or day included).
+ */
+export function followUpEveryMinutes(cron: string): number | null {
+  const f = cron.trim().split(/\s+/u);
+  if (f.length !== 5 || f.slice(1).some((v) => v !== "*")) return null;
+  const m = /^\*\/([0-9]{1,2})$/u.exec(f[0] ?? "");
+  const n = m ? Number(m[1]) : Number.NaN;
+  return n >= FOLLOW_UP_EVERY.min && n <= FOLLOW_UP_EVERY.max ? n : null;
+}
+
+/**
+ * A follow-up reads the member's WhatsApp; a watch (ADR-0157) reads their connected services. One automation is never
+ * both: the contracts, `followUpIssues` and the API refuse the pair, as `ocw_automation_propose` does before sending.
+ */
+export const FOLLOW_UP_NOT_WATCH = "a watch takes no source";
+
+/** What a follow-up must be, as a create carries it (the API checks the same for a confirmed draft). */
+export interface FollowUpShape {
+  actionKind?: "agent_turn" | "reminder" | "digest" | undefined;
+  trigger?: AutomationTriggerInput | undefined;
+  target?: { kind: string } | undefined;
+  dmDelivery?: AutomationDmDelivery | undefined;
+  fanOut?: { enabled: boolean } | undefined;
+  /** A watch's settings: present (not null) = the body or the row is a watch. */
+  watch?: unknown;
+}
+
+/** The fields of a `personal_whatsapp` create that break the follow-up shape (empty = it is one). */
+export function followUpIssues(body: FollowUpShape): Array<{ path: string; message: string }> {
+  const out: Array<{ path: string; message: string }> = [];
+  if (body.actionKind !== undefined && body.actionKind !== "agent_turn")
+    out.push({ path: "actionKind", message: "a follow-up is an agent turn" });
+  const schedule = body.trigger?.kind === "schedule" ? body.trigger.schedule : undefined;
+  if (!schedule || !("cron" in schedule) || followUpEveryMinutes(schedule.cron) === null)
+    out.push({ path: "trigger", message: "a follow-up checks every 5 to 15 minutes" });
+  if (body.target?.kind !== "dm")
+    out.push({ path: "target", message: "a follow-up opens chats with its owner" });
+  if (body.dmDelivery !== "new_chat")
+    out.push({ path: "dmDelivery", message: "a follow-up opens a new chat" });
+  if (body.fanOut?.enabled !== true)
+    out.push({ path: "fanOut", message: "a follow-up opens one chat per message" });
+  if (body.watch !== undefined && body.watch !== null)
+    out.push({ path: "watch", message: FOLLOW_UP_NOT_WATCH });
+  return out;
 }
 
 // ---------------------------------------------------------------- inbound (P-11)
@@ -684,6 +772,98 @@ export type AutomationModel = z.infer<typeof AutomationModel>;
  */
 export const MODEL_PER_AUTOMATION_ENABLED: boolean = true;
 
+// ---------------------------------------------------------------- watches (ADR-0157)
+
+export const WATCH_LIMITS = {
+  /** Interruptions a day, not items: what one check finds is one alert. */
+  alertsPerDayMax: 20,
+  alertsPerDayDefault: 5,
+  keyMax: 200,
+  titleMax: 160,
+  reasonMax: 300,
+  /** The status of an item that changes over time, as its source says it. */
+  statusMax: 100,
+  /** Items of one report: a week of what matters, when a check goes back to before a lost account. */
+  itemsMax: 50,
+  summaryMax: 1500,
+  servicesMax: 5,
+  serviceMax: 80,
+  /** Items one message lists at most; the rest wait for the next one. */
+  linesPerMessage: 40,
+  /** How long an item stays "already told". */
+  memoryDays: 180,
+} as const;
+
+/**
+ * ADR-0157: a watch is an ordinary schedule that looks at its owner's sources and speaks only when it matters. The
+ * schedule says when it checks. `quiet` hours (in the schedule's zone; may cross midnight) have no checks and no alerts.
+ * Past `alertsPerDay` alerts, and for minor items, it waits for the summary at `summaryAt` on the schedule's own days.
+ * `alertsPerDay: 0` = the summary only. The person chose `summaryAt`, so quiet hours never move it.
+ */
+const watchShape = {
+  quiet: z
+    .strictObject({ from: ClockTime, to: ClockTime })
+    .refine((q) => q.from !== q.to, "quiet hours need a start and a different end")
+    .nullable(),
+  alertsPerDay: z.number().int().min(0).max(WATCH_LIMITS.alertsPerDayMax),
+  summaryAt: ClockTime.nullable(),
+};
+const speaks = (w: { alertsPerDay: number; summaryAt: string | null }) =>
+  w.alertsPerDay > 0 || w.summaryAt !== null;
+export const AutomationWatch = z
+  .strictObject({
+    quiet: watchShape.quiet.default(null),
+    alertsPerDay: watchShape.alertsPerDay.default(WATCH_LIMITS.alertsPerDayDefault),
+    summaryAt: watchShape.summaryAt.default(null),
+  })
+  .refine(speaks, "a watch without alerts needs a summary time");
+export type AutomationWatch = z.infer<typeof AutomationWatch>;
+
+/** What a change says ("fewer", "at eight"): only the settings named; the rest keep their value. */
+export const AutomationWatchChange = z
+  .strictObject({
+    quiet: watchShape.quiet.optional(),
+    alertsPerDay: watchShape.alertsPerDay.optional(),
+    summaryAt: watchShape.summaryAt.optional(),
+  })
+  .refine((v) => Object.values(v).some((x) => x !== undefined), "Include at least one change");
+export type AutomationWatchChange = z.infer<typeof AutomationWatchChange>;
+
+/** The settings after a change, or null when the result would never speak. */
+export function applyWatchChange(
+  current: AutomationWatch,
+  change: AutomationWatchChange,
+): AutomationWatch | null {
+  const next = {
+    quiet: change.quiet === undefined ? current.quiet : change.quiet,
+    alertsPerDay: change.alertsPerDay ?? current.alertsPerDay,
+    summaryAt: change.summaryAt === undefined ? current.summaryAt : change.summaryAt,
+  };
+  return AutomationWatch.safeParse(next).data ?? null;
+}
+
+/** A watch's settings in words, the same on its card, its change and the list: "Up to 5 alerts a day · summary at 8:00 AM". */
+export function watchWords(w: AutomationWatch, timeOfDay = clock): string {
+  const at = (time: string) => timeOfDay(Number(time.slice(0, 2)), Number(time.slice(3)));
+  const alerts =
+    w.alertsPerDay === 0
+      ? "No alerts"
+      : `Up to ${w.alertsPerDay} ${w.alertsPerDay === 1 ? "alert" : "alerts"} a day`;
+  return [
+    alerts,
+    ...(w.summaryAt ? [`summary at ${at(w.summaryAt)}`] : []),
+    ...(w.quiet ? [`quiet ${at(w.quiet.from)} to ${at(w.quiet.to)}`] : []),
+  ].join(" · ");
+}
+
+/** Whether a local time ("HH:MM") falls in quiet hours: the start is quiet, the end is not. */
+export function inQuietHours(quiet: AutomationWatch["quiet"], time: string): boolean {
+  if (!quiet) return false;
+  return quiet.from < quiet.to
+    ? time >= quiet.from && time < quiet.to
+    : time >= quiet.from || time < quiet.to;
+}
+
 /** 07.24 (D-26): why an automation ended (decided at the tick, or by the owner's Cancel). */
 export const AutomationEndReason = z.enum(["once", "end_date", "missed", "cancelled"]);
 export type AutomationEndReason = z.infer<typeof AutomationEndReason>;
@@ -732,6 +912,7 @@ interface ActionFields {
   dmDelivery?: AutomationDmDelivery | undefined;
   fanOut?: { enabled: boolean } | undefined;
   escalation?: readonly unknown[] | undefined;
+  watch?: AutomationWatch | undefined;
 }
 
 /**
@@ -780,6 +961,17 @@ function checkActionFields(body: ActionFields, ctx: z.RefinementCtx, creating: b
       issue("model", "model_needs_new_chat");
     }
   }
+  if (
+    body.watch &&
+    (reminder ||
+      (body.trigger && body.trigger.kind !== "schedule") ||
+      (schedule && !isCronSchedule(schedule)) ||
+      (body.target && body.target.kind !== "dm") ||
+      body.dmDelivery === "same" ||
+      body.fanOut?.enabled)
+  ) {
+    issue("watch", "a watch repeats in your own agent's chat");
+  }
   const target = body.target;
   if (target?.kind === "board") {
     // An update without its trigger keeps the stored schedule: the API re-checks the column against it.
@@ -818,11 +1010,19 @@ export const CreateAutomationRequest = z
     escalation: EscalationTargets.optional(),
     /** 07.23 (D-15): only with a `dm` target; absent = the server decides (`new_chat` for a personal bot). */
     dmDelivery: AutomationDmDelivery.optional(),
+    /** Phase 34 (D-04): a follow-up; only a confirmed `automation.create` proposal creates one (the API checks). */
+    source: AutomationSource.optional(),
+    /** ADR-0157: makes it a watch; absent = an ordinary automation. */
+    watch: AutomationWatch.optional(),
   })
   .superRefine((body, ctx) => {
     checkInbound(body.trigger, body.inbound, ctx, true);
     checkDmDelivery(body.target, body.dmDelivery, ctx);
     checkActionFields(body, ctx, true);
+    if (body.source) {
+      for (const i of followUpIssues(body))
+        ctx.addIssue({ code: "custom", path: [i.path], message: i.message });
+    }
   });
 export type CreateAutomationRequest = z.infer<typeof CreateAutomationRequest>;
 
@@ -847,6 +1047,10 @@ export const UpdateAutomationRequest = z
     escalation: EscalationTargets.optional(),
     /** 07.23 (D-15): applies from the next run; absent = unchanged. */
     dmDelivery: AutomationDmDelivery.optional(),
+    /** ADR-0157: new settings of a watch; absent = unchanged. An automation never becomes, or stops being, a watch. */
+    watch: AutomationWatch.optional(),
+    /** Phase 34 (D-04): the source is fixed at creation; an edit that carries one is refused, never dropped. */
+    source: z.never({ error: "the source is fixed at creation" }).optional(),
   })
   .superRefine((body, ctx) => {
     const { expectedVersion: _version, ...changes } = body;
@@ -929,6 +1133,10 @@ export const Automation = z.object({
   model: AutomationModel.nullable().optional(),
   /** 07.24 (D-16): a reminder's note; null or absent otherwise. */
   reminderNote: z.string().max(REMINDER_NOTE_MAX).nullable().optional(),
+  /** Phase 34 (D-04): what a run reads before its turn; null or absent = nothing (every other automation). */
+  source: AutomationSource.nullable().optional(),
+  /** ADR-0157: a watch's settings; null or absent = an ordinary automation. */
+  watch: AutomationWatch.nullable().optional(),
 });
 export type Automation = z.infer<typeof Automation>;
 
@@ -969,6 +1177,8 @@ export const AutomationDraftView = z.object({
        */
       target: AutomationTargetView,
       maxRunsPerDay: MaxRunsPerDay,
+      /** ADR-0157: absent = an ordinary automation. */
+      watch: AutomationWatch.nullable().optional(),
       status: z.enum(["pending", "applied", "discarded", "expired"]),
       /** The automation it created (applied only). */
       automationId: Id.nullable(),
@@ -1272,6 +1482,9 @@ export const ScheduledItem = z.object({
   status: AutomationStatus,
   /** Decided by the API (the owner, not ended). */
   canCancel: z.boolean(),
+  /** ADR-0157: a watch's settings; null or absent = an ordinary item. */
+  watch: AutomationWatch.nullable().optional(),
+  version: z.int().positive().optional(),
   /** 07.24 (D-15, D-24): the item's own model (the row's model label); null or absent = the agent's. */
   model: AutomationModel.nullable().optional(),
   /** The last run's outcome (the row's "skipped: its model is no longer allowed" line); null or absent = never ran. */
@@ -1405,6 +1618,9 @@ export const ReminderListItem = z.object({
   name: z.string().max(AUTOMATION_LIMITS.nameMax),
   when: AutomationSchedule,
   nextRunAt: IsoDateTime.nullable(),
+  /** ADR-0157: only on a watch: its settings and the version a change of them names. */
+  watch: AutomationWatch.optional(),
+  version: z.int().positive().optional(),
 });
 export type ReminderListItem = z.infer<typeof ReminderListItem>;
 
@@ -1448,14 +1664,29 @@ export const AutomationManagementChange = z.discriminatedUnion("action", [
       reminderNote: ReminderNote.optional(),
       when: AutomationSchedule.optional(),
       maxRunsPerDay: MaxRunsPerDay.optional(),
+      watch: AutomationWatchChange.optional(),
     })
     .refine(
-      (v) => [v.name, v.instructions, v.reminderNote, v.when, v.maxRunsPerDay].some((x) => x !== undefined),
+      (v) =>
+        [v.name, v.instructions, v.reminderNote, v.when, v.maxRunsPerDay, v.watch].some(
+          (x) => x !== undefined,
+        ),
       "Include at least one change",
     ),
   z.strictObject({ ...revision, action: z.enum(["pause", "resume", "run"]) }),
 ]);
 export type AutomationManagementChange = z.infer<typeof AutomationManagementChange>;
+/**
+ * ADR-0157: a change of a watch's rhythm, or a pause, and nothing else. It carries no text, so on a watch it is the one
+ * change that may be proposed after outside content (the watch's own chat always holds some). The card still decides.
+ */
+export function changesOnlyWatch(change: Record<string, unknown>): boolean {
+  const text = ["name", "instructions", "reminderNote", "when", "maxRunsPerDay"];
+  return (
+    change.action === "pause" ||
+    (change.action === "update" && change.watch !== undefined && text.every((k) => change[k] === undefined))
+  );
+}
 export const AgentChannelAutomationManage = z.discriminatedUnion("action", [
   z.strictObject({ ...origin, action: z.literal("list"), before: Id.optional() }),
   z.strictObject({ ...origin, action: z.literal("get"), automationId: Id }),
@@ -1490,6 +1721,7 @@ export const AgentChannelAutomationManageResponse = z.union([
       reminderNote: ReminderNote.nullable(),
       maxRunsPerDay: MaxRunsPerDay,
       preapprovedToolCount: z.int().nonnegative(),
+      watch: AutomationWatch.nullable().optional(),
     }),
   }),
   z.strictObject({

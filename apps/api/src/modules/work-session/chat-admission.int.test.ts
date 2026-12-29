@@ -496,6 +496,12 @@ it("keeps a service unit grant distinct from an owner's admission and honors onl
   const f = fixture(),
     service = await launchProject(f, "service");
   try {
+    // ADR-0168: the owner's own link answers for them; a folder somebody else linked still asks.
+    expect((await intent(channel, service)).review.requiresHostConsent).toBe(false);
+    await f.su.query("update app.work_project_repos set linked_by=$2 where project_id=$1", [
+      service.projectId,
+      f.victorId,
+    ]);
     const request = await pending(channel, service);
     expect((await request.decide()).status).toBe(200);
     expect(await evidence(request.draft)).toEqual({ ...once, ...closed, state: "activated", revision: 4 });

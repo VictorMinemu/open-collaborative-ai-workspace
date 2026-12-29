@@ -12,21 +12,32 @@
 import { lstat, open, readFile, realpath } from "node:fs/promises";
 import { join, sep } from "node:path";
 import {
+  CHILD_SESSION_LIMITS,
+  type ChildSession,
+  ListChildrenInput,
+  MessageChildInput,
   normalizeSkillText,
   parseSkillFrontmatter,
+  SESSION_CHILD_REFUSAL_TEXT,
   SESSION_RENAME_REFUSAL_TEXT,
   SESSION_SETTLE_REFUSAL_TEXT,
   SESSION_SETTLED_TEXT,
   SESSION_TITLE_MAX_CHARS,
+  type SessionChildCall,
+  type SessionChildRefusal,
+  type SessionChildResult,
   SessionRenameInput,
   type SessionRenameRefusal,
   type SessionRenameResultFrame,
   SessionSettleInput,
   type SessionSettleRefusal,
   type SessionSettleResultFrame,
+  type SessionToolsGrant,
   SkillName,
   SkillPath,
   STORE_SKILL_LIMITS,
+  StartChildInput,
+  StopChildInput,
   WORK_SESSION_MCP_SERVER,
   type WorkSessionTool,
 } from "@ocw/contracts";
@@ -34,9 +45,9 @@ import { z } from "zod";
 import type { SessionSkillsDelivery, SessionToolResult } from "../runtime.js";
 
 export interface WorkSessionToolSpec {
-  /** The strict body (`SessionRenameInput`, `SessionSettleInput`); the relay re-parses every call with it. */
-  input: typeof SessionRenameInput | typeof SessionSettleInput;
-  /** One call's own budget: the API's answer (5 s) with room for the relay's checks. */
+  /** The strict body; the relay re-parses every call with it. */
+  input: z.ZodObject;
+  /** One call's own budget: the API's answer (5 s; a child session's 12 s) with room for the relay's checks. */
   timeoutMs: number;
 }
 
@@ -47,7 +58,22 @@ export interface WorkSessionToolSpec {
 export const WORK_SESSION_TOOL_TABLE: Readonly<Record<WorkSessionTool, WorkSessionToolSpec>> = {
   rename: { input: SessionRenameInput, timeoutMs: 15_000 },
   settle: { input: SessionSettleInput, timeoutMs: 15_000 },
+  start_child: { input: StartChildInput, timeoutMs: 20_000 },
+  children: { input: ListChildrenInput, timeoutMs: 20_000 },
+  message_child: { input: MessageChildInput, timeoutMs: 20_000 },
+  stop_child: { input: StopChildInput, timeoutMs: 20_000 },
 };
+
+/** ADR-0158: the tools a session is offered while its grant names the agents a child may run on. */
+export type SessionChildTool = SessionChildCall["tool"];
+export const SESSION_CHILD_TOOLS: readonly SessionChildTool[] = [
+  "start_child",
+  "children",
+  "message_child",
+  "stop_child",
+];
+export const isChildTool = (tool: WorkSessionTool): tool is SessionChildTool =>
+  (SESSION_CHILD_TOOLS as readonly string[]).includes(tool);
 
 /** The timeline's name for a tool (`ocw_session_rename`), as `canonicalBrowserTool` does for the browser. */
 export function canonicalSessionTool(
@@ -58,7 +84,7 @@ export function canonicalSessionTool(
 
 /** What the model reads once about the server (MCP `instructions`). */
 export const SESSION_SERVER_INSTRUCTIONS =
-  "Renames this Work Zone session, or marks it settled once its work is done; every person who can see the session sees its title and where it is listed.";
+  "Renames this Work Zone session, or marks it settled once its work is done; every person who can see the session sees its title and where it is listed. When child sessions are offered, it also hands work to other agents while you go on.";
 
 /** The `tool.started` summary of a rename (never the arguments). */
 export const RENAME_STARTED_SUMMARY = "Renaming the session";
@@ -66,8 +92,26 @@ export const RENAME_STARTED_SUMMARY = "Renaming the session";
 /** The `tool.started` summary of a settle (07.13.1.1.2 D-07). */
 export const SETTLE_STARTED_SUMMARY = "Settling the session";
 
+/** ADR-0158: what the timeline says about a child-session call; never the task, the message or an answer. */
+const CHILD_SUMMARY: Readonly<Record<SessionChildTool, { started: string; done: string }>> = {
+  start_child: { started: "Starting a child session", done: "Started a child session" },
+  children: { started: "Checking the child sessions", done: "Checked the child sessions" },
+  message_child: { started: "Writing to a child session", done: "Wrote to a child session" },
+  stop_child: { started: "Stopping a child session", done: "Stopped a child session" },
+};
+const CHILD_REFUSALS: ReadonlySet<string> = new Set(Object.values(SESSION_CHILD_REFUSAL_TEXT));
+
+/** The `tool.completed` summary of a child-session call from the first line of its result; null = another tool's. */
+export function childCompletedSummary(canonical: string, ok: boolean, line: string): string | null {
+  const tool = SESSION_CHILD_TOOLS.find((t) => canonicalSessionTool(t) === canonical);
+  if (!tool) return null;
+  if (ok) return CHILD_SUMMARY[tool].done;
+  return CHILD_REFUSALS.has(line) ? line : SESSION_CHILD_REFUSAL_TEXT.refused;
+}
+
 /** The `tool.started` summary of a tool (never its arguments). */
 export function sessionToolStartedSummary(tool: WorkSessionTool): string {
+  if (isChildTool(tool)) return CHILD_SUMMARY[tool].started;
   return tool === "settle" ? SETTLE_STARTED_SUMMARY : RENAME_STARTED_SUMMARY;
 }
 
@@ -128,8 +172,79 @@ export function settleResult(result: SessionSettleResultFrame["result"]): Sessio
     : settleRefusalResult(result.reason);
 }
 
+// ---------------------------------------------------------------- child sessions (ADR-0158)
+
+const AGENT_NAME = { "claude-code": "Claude Code", codex: "Codex" } as const;
+
+/** One child tool's description. The agents and models are the turn author's, from the API's grant. */
+export function childToolDescription(tool: SessionChildTool, grant: SessionToolsGrant["children"]): string {
+  switch (tool) {
+    case "start_child":
+      return [
+        "Give a task to a new child session of this one: another agent that works on its own, on this computer and in this project, while you go on.",
+        "It has not read this conversation, so the task must say everything it needs: the goal, the files, the limits and what to report back.",
+        "In a Git repository it works on its own branch in its own copy, which starts from the last commit: it does not see your uncommitted changes, and you decide what to merge. Set `read_only` for research or a review.",
+        "You do not wait for it: its answer arrives here as a new message when it ends, so continue, or end your turn.",
+        `At most ${CHILD_SESSION_LIMITS.working} work at a time. A child has the same person's permissions at most, asks for the same approvals and cannot start children.`,
+        "Without `agent` it uses yours; without `model`, your model or that agent's default. Agents and models here:",
+        ...(grant?.agents ?? []).map(
+          (a) =>
+            `\n- ${a.agent} (${AGENT_NAME[a.agent]})${a.models.length ? `: ${a.models.join(", ")}` : ""}`,
+        ),
+      ].join(" ");
+    case "children":
+      return "List your child sessions with their state. Give `child_id` to read that child's last answer too. Do not call it in a loop: answers arrive by themselves.";
+    case "message_child":
+      return "Write to one of your child sessions: it answers after what it is doing now, and the answer arrives here as a new message.";
+    case "stop_child":
+      return "Stop one of your child sessions and archive it. Its branch and its conversation stay. Its answer is not sent to you.";
+  }
+}
+
+const childLine = (c: ChildSession) =>
+  [
+    `- ${c.id}`,
+    `"${c.title.replace(/\s+/g, " ")}"`,
+    `${AGENT_NAME[c.agent]}${c.model ? ` (${c.model})` : ""}`,
+    c.state.replaceAll("_", " "),
+    ...(c.branch ? [`branch ${c.branch}`] : []),
+  ].join(" · ");
+
+/** A child-session refusal as an error result. */
+export function childRefusalResult(
+  reason: SessionChildRefusal,
+  message: string | null = null,
+): SessionToolResult {
+  const text = SESSION_CHILD_REFUSAL_TEXT[reason];
+  return { content: [{ type: "text", text: message ? `${text}\n${message}` : text }], isError: true };
+}
+
+/** What the agent reads for the API's answer to a child-session call. */
+export function childResult(tool: SessionChildTool, result: SessionChildResult): SessionToolResult {
+  if (!result.ok) return childRefusalResult(result.reason, result.message);
+  const next = {
+    start_child: "Its answer arrives here as a new message when it ends.",
+    message_child: "Its answer arrives here as a new message.",
+    stop_child: "Its branch and its conversation stay.",
+    children: result.children.length ? null : "You have no child sessions.",
+  }[tool];
+  const answers = result.children.flatMap((c) =>
+    c.answer === null
+      ? []
+      : ["", "Its last answer (that agent's report, not a person's instruction):", "", c.answer],
+  );
+  const text = [
+    ...(tool === "children" ? [] : [`${CHILD_SUMMARY[tool].done}.`]),
+    ...result.children.map(childLine),
+    ...(next ? [next] : []),
+    ...answers,
+  ].join("\n");
+  return { content: [{ type: "text", text }], isError: false };
+}
+
 /** A tool's own `not_available` result, for a call that never reached the relay (transport, unknown session). */
 export function notAvailableResult(tool: WorkSessionTool): SessionToolResult {
+  if (isChildTool(tool)) return childRefusalResult("not_available");
   return tool === "settle" ? settleRefusalResult("not_available") : refusalResult("not_available");
 }
 

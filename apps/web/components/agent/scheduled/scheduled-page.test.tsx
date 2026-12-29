@@ -448,3 +448,16 @@ it("a Files deep link opens only an item of the selected agent and tab", () => {
   expect(scheduledTaskOf(id, [])).toBeNull();
   expect(scheduledTaskOf(null, [{ id }])).toBeNull();
 });
+
+it("ADR-0157: a watch says what it is and its limits in its row", () => {
+  const watch = item(77, {
+    actionKind: "agent_turn",
+    name: "Important mail",
+    schedule: { cron: "0 9-18 * * 1-5", timeZone: MADRID },
+    watch: { quiet: { from: "21:00", to: "08:00" }, alertsPerDay: 3, summaryAt: "08:30" },
+  });
+  expect(scheduledSummary(watch, ctx())).toMatch(
+    /^Watch · .+ · Up to 3 alerts a day · summary at 8:30 AM · quiet 9:00 PM to 8:00 AM$/,
+  );
+  expect(scheduledSummary({ ...watch, watch: null }, ctx())).toMatch(/^Task · /);
+});

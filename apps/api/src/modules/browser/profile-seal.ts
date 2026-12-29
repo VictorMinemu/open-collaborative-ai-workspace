@@ -52,6 +52,14 @@ export async function sealProfile(core: Core, tx: Tx, p: Binding, fields: Materi
     aad: profileAad(p),
   });
 }
+/** The owner's own username and password, for the platform to write into the exact page they are for (ADR-0152). */
+export async function openProfile(core: Core, tx: Tx, p: ProfileRow) {
+  own(tx, p);
+  const { username, password, factor } = Fields.parse(
+    JSON.parse(await core.secrets.revealSealed(tx, p.secretId, profileAad(p))),
+  );
+  return { username, password, factor };
+}
 // Re-bind an audience edit to the next revision without exposing the current material to the caller.
 // Even a complete replacement must authenticate the current reference to prevent overwriting a swapped seal.
 export async function replaceProfileSeal(core: Core, tx: Tx, p: ProfileRow, fields?: Material) {

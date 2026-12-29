@@ -19,7 +19,7 @@ export function isLocalHost(hostname: string): boolean {
  */
 export function normalizeServerUrl(input: string): string {
   const raw = input.trim();
-  if (!raw) throw new UrlError("Enter the address of your OCW server.");
+  if (!raw) throw new UrlError("Enter the address of your Tandem server.");
   const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `http://${raw}`;
   let url: URL;
   try {

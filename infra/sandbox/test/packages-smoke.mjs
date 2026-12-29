@@ -405,7 +405,7 @@ async function sectionClawhub() {
   const inst = await install(tA, pkg);
   ok(inst.body?.results?.[0]?.status === "installed", "the bundle installs", JSON.stringify(inst.body));
   const md = await exec(tA, ["cat", "/opt/ocw-packages/skills/ocw-smoke-skill/SKILL.md"]);
-  ok(md.stdout.includes("OCW smoke skill"), "SKILL.md is readable from A's sandbox");
+  ok(md.stdout.includes("Tandem smoke skill"), "SKILL.md is readable from A's sandbox");
   ok(republish("clawhub", "ocw-smoke-skill", "1.0.0"), "the fake swaps the bundle's bytes");
   const moved = await install(tC, { ...pkg, id: randomUUID() });
   ok(
@@ -430,7 +430,7 @@ async function sectionRemove(ids) {
   const py = await exec(tA, ["python3", "-c", "import ocw_smoke_py; print(ocw_smoke_py.VERSION)"]);
   ok(py.stdout.trim() === "1.0.0", "the PyPI package stays");
   const md = await exec(tA, ["cat", "/opt/ocw-packages/skills/ocw-smoke-skill/SKILL.md"]);
-  ok(md.stdout.includes("OCW smoke skill"), "the skill stays");
+  ok(md.stdout.includes("Tandem smoke skill"), "the skill stays");
   ok(runObjects().length === 0, "no installer is left after the removal");
 }
 

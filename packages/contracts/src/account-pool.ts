@@ -312,8 +312,17 @@ const ProviderPool = z.object({
 });
 
 /** Settings › Account pool (D-10). */
-export const AccountPoolView = z.object({ claude: ProviderPool, chatgpt: ProviderPool });
+export const AccountPoolView = z.object({
+  claude: ProviderPool,
+  chatgpt: ProviderPool,
+  /** ADR-0156: something here (or an API key) can name the members' chats. Absent from an older server. */
+  namesChats: z.boolean().optional(),
+});
 export type AccountPoolView = z.infer<typeof AccountPoolView>;
+
+/** Shown to admins while `namesChats` is false. */
+export const CHATS_UNNAMED_TEXT =
+  "Chats can't get an automatic name yet. Add a ChatGPT account for the Work Zone or for bots. Until then a chat is called by its first message, and it is named as soon as there is an account.";
 
 // ---- admin requests (strict; `provider.manage` only, PD-19) ----
 
@@ -502,7 +511,7 @@ export type AccountPoolPreview = z.infer<typeof AccountPoolPreview>;
 /** A runtime the pool serves on this device. */
 export const ORG_ACCOUNT_POOL_TEXT = "Org account pool";
 /** The pool could serve this runtime, but the device's app is too old for the model proxy. */
-export const UPDATE_FOR_POOL_TEXT = "Update OCW on this device to use the account pool";
+export const UPDATE_FOR_POOL_TEXT = "Update Tandem on this device to use the account pool";
 /** No pool account is ready and the device's own login is not a fallback. */
 export const NO_POOL_ACCOUNT_TEXT = "No pool account is ready";
 const DEVICE_LOGIN_TEXT = "This device's login";

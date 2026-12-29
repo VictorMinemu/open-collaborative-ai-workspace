@@ -181,7 +181,7 @@ beforeAll(async () => {
   // the owner's sessions on the Mac as fellow members of a team project its repo is linked to. The device grants stay
   // exactly as each case writes them, so the turn's mode is still min(session mode, the author's cap).
   const { unitId } = await createTeamProject(stack, admin, {
-    name: "OCW",
+    name: "Tandem",
     members: [{ userId: adminId }, { userId: samId }, { userId: danaId }],
   });
   await linkRepo(stack, {

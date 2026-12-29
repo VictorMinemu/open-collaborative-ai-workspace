@@ -243,7 +243,7 @@ function wheel(norm) {
         "Metadata-Version: 2.1",
         `Name: ${p.dist}`,
         `Version: ${p.version}`,
-        "Summary: OCW sandbox packages smoke fixture",
+        "Summary: Tandem sandbox packages smoke fixture",
         "Author: OCW Smoke",
         "License: MIT",
         ...p.requires.map((r) => `Requires-Dist: ${r}`),
@@ -285,7 +285,7 @@ function bundle(name) {
     { name: "package/package.json", data: `${JSON.stringify({ name, version: p.version })}\n` },
     {
       name: "package/SKILL.md",
-      data: `---\nname: ${name}\ndescription: OCW smoke skill\n---\n\n# OCW smoke skill\n\nSays hello.\n<!-- ${s} -->\n`,
+      data: `---\nname: ${name}\ndescription: Tandem smoke skill\n---\n\n# Tandem smoke skill\n\nSays hello.\n<!-- ${s} -->\n`,
     },
   ]);
 }
@@ -371,7 +371,7 @@ const server = http.createServer(async (req, res) => {
     const p = CLAWHUB[name];
     if (!p || (m[2] !== undefined && m[2] !== p.version))
       return send(res, 404, { error: "package not found" });
-    const pkg = { name, displayName: "OCW smoke skill", family: "skill", ownerHandle: "ocw-smoke" };
+    const pkg = { name, displayName: "Tandem smoke skill", family: "skill", ownerHandle: "ocw-smoke" };
     if (m[3]) return send(res, 200, bundle(name), "application/octet-stream");
     if (m[2]) return send(res, 200, { package: pkg, version: { version: p.version, license: "MIT" } });
     return send(res, 200, { package: pkg, owner: { handle: "ocw-smoke" } });

@@ -28,6 +28,7 @@ import {
   sessionHeader,
   showDetails,
 } from "../support/session-controls";
+import { unfoldWorkZone } from "../support/sidebar";
 import { grantSessionAction } from "../support/work-zone-actions";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
 import {
@@ -175,6 +176,7 @@ async function sidebarRow(page: Page, mobile: boolean, title: string): Promise<L
     const list = page.getByTestId("session-list");
     if (!(await list.isVisible())) await page.getByTestId("mobile-nav-trigger").click();
   }
+  await unfoldWorkZone(page);
   return page
     .getByTestId("session-list")
     .getByTestId("session-row")

@@ -4,11 +4,12 @@ import type { MiniAppLinkReveal, MiniAppPublicLink, MiniAppPublicState, MiniAppS
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { dateTimeText } from "@/lib/clock";
 import { changePublicLink, type LinkChange } from "@/lib/mini-app-share-queries";
 
 export const publicModes = { read: "Read-only page", submit: "Submit-only form" };
 export const publicExpiry = (iso: string) =>
-  new Date(iso).toLocaleString("en", { dateStyle: "medium", timeStyle: "short" });
+  dateTimeText(new Date(iso), "en", { dateStyle: "medium", timeStyle: "short" });
 
 export function revealDeadline(link: MiniAppPublicLink, receivedAt: number) {
   return Math.min(receivedAt + 120_000, Date.parse(link.expiresAt));

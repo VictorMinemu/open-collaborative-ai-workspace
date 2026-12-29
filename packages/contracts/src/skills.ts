@@ -183,6 +183,9 @@ export const SKILL_REFUSAL_CODES = [
   "sandbox_unavailable",
   "skill_draft_unavailable",
   "skill_catalog_read_only",
+  "skill_required",
+  "skill_change_not_found",
+  "skill_nothing_to_undo",
 ] as const;
 export const SkillRefusalCode = z.enum(SKILL_REFUSAL_CODES);
 export type SkillRefusalCode = z.infer<typeof SkillRefusalCode>;
@@ -204,7 +207,13 @@ export const SKILL_SENTENCES: Readonly<Record<SkillRefusalCode, string>> = {
   skill_draft_unavailable:
     "Drafting a skill isn't possible in this turn. Nothing was drafted. Ask the person to request it again in a new message.",
   skill_catalog_read_only:
-    "That is a built-in OCW skill, so it can't be changed. Draft a new skill with another name instead.",
+    "That is a built-in Tandem skill, so it can't be changed. Draft a new skill with another name instead.",
+  skill_required:
+    "The person's team requires that skill, so a copy of their own would not apply and nothing changed. Tell them that the people who maintain it can change it on its page.",
+  skill_change_not_found:
+    "The text to replace is not in that file exactly once, so nothing changed. Read the skill and copy the exact text, or leave find out to add the text at the end.",
+  skill_nothing_to_undo:
+    "There is no earlier version of that skill to go back to. If it was just created, the person can undo it on its receipt in the chat.",
 };
 
 /** UTF-8 byte length (no Node `Buffer`). */
@@ -279,6 +288,44 @@ export const AgentChannelSkillDraft = z.strictObject({
 });
 export type AgentChannelSkillDraft = z.infer<typeof AgentChannelSkillDraft>;
 
+/** ADR-0160: how much one `changes` call edits. */
+export const SKILL_CHANGE_LIMITS = Object.freeze({ edits: 10, textBytes: 16_384 });
+const withinEditBytes = (s: string) => skillTextBytes(s) <= SKILL_CHANGE_LIMITS.textBytes;
+
+/**
+ * ADR-0160: one edit of a skill the person already uses. `find` is the exact text it replaces (once in the file) and an
+ * empty `text` removes it. Without `find` the text goes at the end. `file` is `SKILL.md` unless named.
+ */
+export const AgentChannelSkillEdit = z
+  .strictObject({
+    file: SkillPath.optional(),
+    find: z.string().min(1).refine(withinEditBytes, { message: "too large" }).optional(),
+    text: z.string().refine(withinEditBytes, { message: "too large" }),
+  })
+  .refine((e) => e.find !== undefined || e.text.trim() !== "", { message: "nothing to change" });
+export type AgentChannelSkillEdit = z.infer<typeof AgentChannelSkillEdit>;
+
+const SkillChangelog = z
+  .string()
+  .min(STORE_SKILL_LIMITS.changelogMin)
+  .max(STORE_SKILL_LIMITS.changelogMax)
+  .optional();
+
+/**
+ * ADR-0160: the same tool on a skill named as the turn lists it. `changes` edits it and keeps everything else. `undo`
+ * goes back to the version before. The API finds the skill, so the model never needs an id.
+ */
+export const AgentChannelSkillChange = z.union([
+  z.strictObject({
+    eventId: Id,
+    name: SkillName,
+    changes: z.array(AgentChannelSkillEdit).min(1).max(SKILL_CHANGE_LIMITS.edits),
+    changelog: SkillChangelog,
+  }),
+  z.strictObject({ eventId: Id, name: SkillName, undo: z.literal(true), changelog: SkillChangelog }),
+]);
+export type AgentChannelSkillChange = z.infer<typeof AgentChannelSkillChange>;
+
 /**
  * The draft answer: the staged draft and the card message that shows it. `blocked` = staged but not savable as is (a
  * secret, a name the asker already uses, the personal cap): the card says why. A refusal carries its code and fixed
@@ -290,6 +337,8 @@ export const AgentChannelSkillDraftResponse = z.discriminatedUnion("ok", [
     draftId: Id,
     messageId: Id,
     state: z.enum(["pending", "blocked"]),
+    /** ADR-0160: a change to a skill they do not own becomes their own copy of it. */
+    copy: z.boolean().optional(),
   }),
   z.strictObject({ ok: z.literal(false), code: SkillRefusalCode, sentence: z.string().max(300) }),
 ]);
@@ -407,4 +456,4 @@ export type AgentChannelSkillFindResponse = z.infer<typeof AgentChannelSkillFind
 
 /** D-27: the line the plugin adds after the skills listing when the turn carries `skillCatalogHint` (D-35). */
 export const SKILL_CATALOG_HINT_SENTENCE =
-  "More skills exist in the OCW catalog; when a request clearly fits a role task none of the listed skills covers, call `ocw_skill_find` once.";
+  "More skills exist in the Tandem catalog; when a request clearly fits a role task none of the listed skills covers, call `ocw_skill_find` once.";

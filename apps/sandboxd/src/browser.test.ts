@@ -546,6 +546,29 @@ describe("createBrowsers", () => {
     ).toHaveLength(1);
   });
 
+  it("ADR-0152: a browser of an older image is created again, running or not, when no page of it is known", async () => {
+    const s = setup();
+    const name = nameFor("brw", NS, AGENT);
+    s.docker.images.set("brw:test", "sha256:old");
+    await s.browsers.ensure(target);
+    const old = s.docker.container(name)?.Id;
+    // Upgraded while it runs: the browser in use is not cut.
+    s.docker.images.set("brw:test", "sha256:new");
+    await s.browsers.ensure(target);
+    expect(s.docker.container(name)?.Id).toBe(old);
+    // sandboxd restarted with the upgrade: it holds no page of that browser, which still runs.
+    (s.links[0] as FakeLink).close();
+    await s.browsers.ensure(target);
+    const fresh = s.docker.container(name)?.Id;
+    expect(fresh).not.toBe(old);
+    expect(s.docker.container(name)?.Running).toBe(true);
+    // The same image, or one Docker cannot name: kept.
+    (s.links[1] as FakeLink).close();
+    s.docker.images.delete("brw:test");
+    await s.browsers.ensure(target);
+    expect(s.docker.container(name)?.Id).toBe(fresh);
+  });
+
   it("D-14: refuses a posture the runtime cannot have, and a browser that did not start", async () => {
     const lying = setup({ posture: "chromium+gvisor" });
     await expect(lying.browsers.ensure(target)).rejects.toMatchObject({
@@ -676,6 +699,73 @@ describe("createBrowsers", () => {
         contextId: CTX,
         memberId: member,
         siteLock: "panel.example.test",
+      }),
+    ).rejects.toMatchObject({ code: "no_context" });
+  });
+
+  it("ADR-0152: a site's scope reaches the agent, and the periodic save and a waiting look are not use", async () => {
+    const s = setup();
+    const scope = { siteLock: "example.test", siteLockSubdomains: true, linkedHosts: ["login.other.test"] };
+    await s.browsers.open({ target, contextId: CTX, viewport, ...scope });
+    const link = s.links[0] as FakeLink;
+    expect(link.calls.find((c) => c.op === "contextOpen")?.input).toMatchObject(scope);
+    link.replies.contextLock = () => ({ locked: true });
+    const memberId = "33333333-3333-4333-8333-333333333333";
+    await s.browsers.lock({ target, contextId: CTX, memberId, ...scope });
+    expect(link.calls.at(-1)?.input).toEqual({ contextId: CTX, memberId, ...scope });
+
+    const step = { ok: true, step: { kind: "none" } };
+    link.replies.contextSignIn = () => step;
+    link.replies.contextExportState = () => ({ storageState: "{}" });
+    const fill = {
+      action: "fill" as const,
+      origin: "https://id.example.test",
+      values: { password: "fixture-value" },
+      remember: true,
+    };
+    await expect(s.browsers.signIn({ target, contextId: CTX, ...fill })).resolves.toEqual(step);
+    expect(link.calls.at(-1)).toEqual({ op: "contextSignIn", input: { contextId: CTX, ...fill } });
+    s.advance(BROWSER_IDLE_MS - 1000);
+    await s.browsers.exportState({ target, contextId: CTX, passive: true });
+    await s.browsers.signIn({ target, contextId: CTX, action: "check" });
+    s.advance(2000);
+    await s.browsers.sweep(s.now());
+    expect(link.calls.at(-1)?.op).toBe("contextClose");
+  });
+
+  it("a file of a publication reaches the agent in order, in parts one line can carry (ADR-0167)", async () => {
+    const s = setup();
+    await s.browsers.open({ target, contextId: CTX, viewport });
+    const link = s.links[0] as FakeLink;
+    const got: Buffer[] = [];
+    link.replies.contextFile = (input) => {
+      const part = Buffer.from(String(input.data), "base64");
+      // The agent appends only at the size it has.
+      expect(input).toMatchObject({ fileId: OTHER, name: "shop.png", at: Buffer.concat(got).length });
+      expect(String(input.data).length).toBeLessThan(8 * 1024 * 1024 - 1024);
+      got.push(part);
+      return { size: Buffer.concat(got).length };
+    };
+    const bytes = Buffer.alloc(7_500_001, "ocw-social-");
+    const send = (data: Buffer) =>
+      s.browsers.file({
+        target,
+        contextId: CTX,
+        fileId: OTHER,
+        name: "shop.png",
+        data: data.toString("base64"),
+      });
+    await expect(send(bytes)).resolves.toEqual({ size: bytes.length });
+    expect(got.length).toBeGreaterThan(1);
+    expect(Buffer.concat(got).equals(bytes)).toBe(true);
+    // Another bot's page is no page.
+    await expect(
+      s.browsers.file({
+        target: { ...target, agentId: OTHER },
+        contextId: CTX,
+        fileId: OTHER,
+        name: "shop.png",
+        data: "",
       }),
     ).rejects.toMatchObject({ code: "no_context" });
   });

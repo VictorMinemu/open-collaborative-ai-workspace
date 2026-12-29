@@ -48,6 +48,14 @@ const operations = <T extends z.ZodRawShape>(o: T) =>
     }),
     z.strictObject({ ...o, ...queued, action: z.literal("edit_prompt"), text: PromptText }),
     z.strictObject({ ...o, ...queued, action: z.enum(["cancel_prompt", "run_next"]) }),
+    // ADR-0160: what a running turn asks permission for, answered for that one time. A grant for the session is a tap there.
+    z.strictObject({
+      ...o,
+      ...target,
+      action: z.literal("answer_approval"),
+      approvalId: Id,
+      decision: z.enum(["once", "deny"]),
+    }),
     z
       .strictObject({ ...o, ...target, action: z.literal("settings"), ...SessionSettingsPatch.shape })
       .refine(hasSetting, "Include at least one setting"),
@@ -102,7 +110,7 @@ export const ManagedWorkSession = z.strictObject({
   /** The owner's own session. False = one shared with them. */
   mine: z.boolean(),
   queued: Count,
-  /** Approvals the running agent waits for. The person answers them in the session. */
+  /** Approvals the running agent waits for. */
   pendingApprovals: Count,
   runningSince: IsoDateTime.nullable(),
   updatedAt: IsoDateTime,

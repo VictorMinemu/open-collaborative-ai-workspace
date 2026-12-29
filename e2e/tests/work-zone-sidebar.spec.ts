@@ -15,6 +15,7 @@ import {
   unnamedControls,
 } from "../support/layout";
 import { sessionHeader, showDetails } from "../support/session-controls";
+import { resetWorkZone } from "../support/sidebar";
 import { asSuperuser } from "../support/superuser";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
 import { authorizeProjectLaunch, shareDevice } from "../support/work-zone-projects";
@@ -127,7 +128,11 @@ async function checkSidebar(page: Page) {
   await expectTouchTargets(page, nav);
 }
 
-const open = (browser: Browser, who: Actor, project: string) => openAs(browser, who, project);
+async function open(browser: Browser, who: Actor, project: string) {
+  const opened = await openAs(browser, who, project);
+  await resetWorkZone(opened.page);
+  return opened;
+}
 
 test.beforeAll(async () => {
   test.setTimeout(300_000);

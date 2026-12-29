@@ -47,7 +47,7 @@ const TOUCH = "max-md:h-11";
 export const VAULT_KINDS: Array<{ value: VaultKind; label: string; hint: string }> = [
   { value: "api_key", label: "API key", hint: "Sent as a header" },
   { value: "basic", label: "Username & password", hint: "Sent as HTTP Basic" },
-  { value: "oauth", label: "OAuth client", hint: "OCW gets a short-lived token" },
+  { value: "oauth", label: "OAuth client", hint: "Tandem gets a short-lived token" },
 ];
 
 export const kindLabel = (k: VaultKind) => VAULT_KINDS.find((x) => x.value === k)?.label ?? k;

@@ -116,7 +116,7 @@ const scopeFull = () =>
 const tooLarge = () => new HttpError(413, "memory_file_too_large", "The file would be over 256 KB");
 /** 07.26 (D-07): the code the profile card shares (`PROFILE_REFUSAL_CODES`), with the size the text has. */
 const profileTooLarge = (bytes: number) =>
-  new HttpError(422, "profile_too_large", "The profile is over 4 KB", {
+  new HttpError(422, "profile_too_large", `The profile is over ${MEMORY_LIMITS.profileBytes / 1024} KB`, {
     bytes,
     limit: MEMORY_LIMITS.profileBytes,
   });

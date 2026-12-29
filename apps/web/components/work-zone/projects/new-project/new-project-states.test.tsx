@@ -168,7 +168,7 @@ describe("creationErrorText (UI-SPEC § 2.5, T-07.22-32-01)", () => {
     expired: "Company server didn't answer in time. Try again in a moment.",
     no_longer_allowed: "You can't create projects in Marketing anymore. Choose another team.",
     invalid: "Couldn't create the project. Try again.",
-    folder_unsupported: "Update OCW on Company server to choose a folder that already exists there.",
+    folder_unsupported: "Update Tandem on Company server to choose a folder that already exists there.",
     folder_unavailable: "That folder isn't there anymore. Choose it again.",
     folder_refused: "That folder can't be a project. Choose another one.",
     folder_in_use:

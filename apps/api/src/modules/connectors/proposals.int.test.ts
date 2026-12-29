@@ -216,7 +216,7 @@ describe("Ana proposes, Sam tests and approves (tracer)", () => {
       Address: url(),
       "Proposed by": "Ana García",
       Why: "We send invoices from Holded.",
-      "What OCW saw": "Answers without sign-in and lists 2 tools.",
+      "What Tandem saw": "Answers without sign-in and lists 2 tools.",
     });
   });
 

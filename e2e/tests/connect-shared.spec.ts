@@ -34,6 +34,7 @@ import {
   type NotionServer,
   nextConnections,
   noSettingsNavigation,
+  privateAudience,
   rowOf,
   seedKeyedService,
   seedMicrosoftCompanyApp,
@@ -582,7 +583,7 @@ test("flow D: a member who asks for the whole company keeps it for herself in on
     await evidence(page, card, "0741-shared-over-reach");
     expect(await tapControl(page, chipOf(card, connectText(ES, "just_for_me")))).toBe(1);
     await cardIs(card, "sign_in");
-    await expect(card.getByTestId("connect-audience")).toHaveText(connectText(ES, "audience_me"));
+    await expect(card.getByTestId("connect-audience")).toHaveText(privateAudience(ES));
     // Keyboard: Enter on the focused sign-in button is the tap.
     await card.getByTestId("connect-sign-in").focus();
     countKeyTap(page);
@@ -622,19 +623,21 @@ test("flow D: a member who asks for the whole company keeps it for herself in on
     const { proposals } = (await listed.json()) as {
       proposals: Array<{
         directoryId: string | null;
+        id: string;
         proposer: { id: string };
         status: string;
         conversationId: string | null;
       }>;
     };
-    expect(proposals.filter((p) => p.directoryId === "linear-mcp" && p.proposer.id === w?.anaId)).toEqual([
-      expect.objectContaining({ status: "pending", conversationId: nova.dmId }),
-    ]);
+    const filed = proposals.filter((p) => p.directoryId === "linear-mcp" && p.proposer.id === w?.anaId);
+    expect(filed).toEqual([expect.objectContaining({ status: "pending", conversationId: nova.dmId })]);
     await expectPlainWords(ask);
     await evidence(page, ask, "0741-shared-asked-admin");
 
     expect(tapsOn(page)).toBe(3);
     chat.nav.check();
+    // The next viewport asks again: a service already proposed is refused, so hers is taken back.
+    expect((await w.ana.post(`/api/v1/connector-proposals/${filed[0]?.id}/withdraw`)).ok()).toBe(true);
   } finally {
     await closeAll(cell, chat?.context ?? null);
     await dispose(w);
@@ -851,7 +854,7 @@ test("the key canary: a pasted key never shows in the page, storage or console, 
     // 07.41 review IN-08: browsers ignore "off" on password fields; "new-password" keeps saved passwords out.
     await expect(field).toHaveAttribute("autocomplete", "new-password");
     await expect(card.getByTestId("connect-secure-store")).toHaveText(connectText(ES, "secure_store"));
-    await expect(card.getByTestId("connect-audience")).toHaveText(connectText(ES, "audience_me"));
+    await expect(card.getByTestId("connect-audience")).toHaveText(privateAudience(ES));
     await expect(card.getByTestId("connect-secret-submit")).toBeDisabled();
     await evidence(page, card, "0741-shared-secret");
 

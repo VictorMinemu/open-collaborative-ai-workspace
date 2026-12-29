@@ -17,7 +17,7 @@ import {
 import { folderClosed } from "./folder-gate";
 import { recordLastPermissionMode } from "./preferences";
 import type { SessionRow, WorkSessionService } from "./service";
-import { settingsDenied } from "./start";
+import { settingsDenied } from "./settings-denied";
 
 export interface SettingsChangeDeps {
   core: Pick<Core, "audit">;

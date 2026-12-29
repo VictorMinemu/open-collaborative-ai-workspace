@@ -265,7 +265,7 @@ beforeAll(async () => {
   // Explicit access (07.9-03, D-06): Sam and Stan see the Mac's sessions as fellow members of the team project its repo
   // is linked to; Ana does not.
   const { unitId } = await createTeamProject(stack, admin, {
-    name: "OCW",
+    name: "Tandem",
     members: [{ userId: adminId }, { userId: samId }, { userId: invitedStan.userId }],
   });
   await linkRepo(stack, {

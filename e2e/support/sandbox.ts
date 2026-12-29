@@ -208,6 +208,30 @@ export function fakeSandboxd(env: Readonly<Record<string, string | undefined>> =
         ...(expires !== undefined ? { expires } : {}),
       });
     },
+    /**
+     * ADR-0152: the sign-in `host` shows, step by step, to every page opened there: `accept` is what the site takes for
+     * each field (anything else is refused with `error`), `landing` the host it ends on. Fake values only.
+     */
+    async signInFlow(
+      host: string,
+      steps: ReadonlyArray<{
+        kind: "credentials" | "identifier" | "password" | "code" | "choice" | "approval" | "captcha";
+        accept?: Record<string, string>;
+        options?: string[];
+        hint?: string;
+        number?: string;
+        error?: string;
+        /** The address this step is at, when the site sends the sign-in elsewhere. */
+        host?: string;
+      }>,
+      landing?: string,
+    ): Promise<void> {
+      await call("/__control/browser/flow", { host, steps, ...(landing ? { landing } : {}) });
+    },
+    /** ADR-0152: the person approved the sign-in on their phone. */
+    async approveSignIn(): Promise<void> {
+      await call("/__control/browser/approve", {});
+    },
     /** Queues a sandboxd event (`/v1/events`); returns its seq. */
     async emit(event: Json): Promise<number> {
       return (await call<{ seq: number }>("/__control/emit", event)).seq;
@@ -307,6 +331,24 @@ export function connectFakeSites(): void {
   const proxy = `ocw-egress-${ns}`;
   const attached = dockerOut(["inspect", "-f", "{{json .NetworkSettings.Networks}}", proxy]);
   if (!(JSON.parse(attached) as Record<string, unknown>)[net]) dockerOut(["network", "connect", net, proxy]);
+}
+
+/**
+ * What a host restart does to a bot's browser (ADR-0152): its container is killed, with everything in it. Only this
+ * run's namespace. Returns the id of the killed container.
+ */
+export function killBotBrowser(botId: string): string {
+  const ns = process.env.OCW_E2E_SANDBOX_NAMESPACE ?? "ocw-e2e";
+  const filters = [`ocw.namespace=${ns}`, `ocw.agent=${botId}`, "ocw.kind=brw"].flatMap((l) => [
+    "--filter",
+    `label=${l}`,
+  ]);
+  const ids = dockerOut(["ps", "-q", "--no-trunc", ...filters])
+    .split("\n")
+    .filter(Boolean);
+  if (ids.length !== 1 || !ids[0]) throw new Error(`killBotBrowser: ${ids.length} running browsers`);
+  dockerOut(["kill", ids[0]]);
+  return ids[0];
 }
 
 /** The fake sites' counters (`/__stats`: logins, collect, …), read inside their container. */

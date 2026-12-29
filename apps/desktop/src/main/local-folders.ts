@@ -202,8 +202,8 @@ function exportSummary(preview: FolderExportPreview, identity: FolderDesktopIden
     preview.files + " files · " + preview.bytes + " bytes",
     "Excluded  " + e.protected + " protected, " + e.binary + " binary, " + e.unsafe + " unsupported",
     "Baseline  " + preview.baseline,
-    "Save open files first. OCW can compare saved changes only.",
-    "OCW edits are locked while the server works. Returning changes requires a separate review.",
+    "Save open files first. Tandem can compare saved changes only.",
+    "Tandem edits are locked while the server works. Returning changes requires a separate review.",
     "Incomplete uploads expire after 24 hours. Pending changes expire after 7 days.",
   ].join("\n");
 }
@@ -346,7 +346,7 @@ function applicationSummary(confirmation: FolderApplyConfirmation, identity: Fol
     "Result  " + selection.target.resultId + " · generation " + selection.target.generation,
     "Baseline  " + baseline,
     items.length + " selected · " + removed + " original names removed",
-    "Save open files first. OCW cannot see unsaved edits. Earlier copies remain available in Recovery.",
+    "Save open files first. Tandem cannot see unsaved edits. Earlier copies remain available in Recovery.",
     "A conflict stops the remaining changes. Files already applied stay in place.",
     ...lines,
   ].join("\n");

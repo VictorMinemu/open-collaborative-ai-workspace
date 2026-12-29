@@ -38,14 +38,14 @@ const USER_CODE_SYMBOLS = new Set(USER_CODE_ALPHABET);
 
 /**
  * The canonical user code (8 upper-case Crockford symbols, no separator) for what a person typed: trimmed, upper-cased,
- * spaces and `-` dropped, O read as 0, I and L as 1. Null for U, any other symbol outside the alphabet, or a length
+ * spaces and dashes of any kind dropped, O read as 0, I and L as 1. Null for U, any other symbol outside the alphabet, or a length
  * other than 8.
  */
 export function normalizeUserCode(text: string): string | null {
   const canonical = text
     .trim()
     .toUpperCase()
-    .replace(/[\s-]+/g, "")
+    .replace(/[\s\p{Pd}]+/gu, "")
     .replace(/O/g, "0")
     .replace(/[IL]/g, "1");
   if (canonical.length !== USER_CODE_LENGTH) return null;

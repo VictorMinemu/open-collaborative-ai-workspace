@@ -1,14 +1,16 @@
 "use client";
 
-import type { MeResponse, UpdateNotificationPrefsRequest } from "@ocw/contracts";
+import { connectLanguage, type MeResponse, type UpdateNotificationPrefsRequest } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   Bell,
   BellOff,
   ChevronsUpDown,
+  Compass,
   LogOut,
   Monitor,
   Moon,
+  Palette,
   Settings,
   ShieldCheck,
   SlidersHorizontal,
@@ -18,6 +20,8 @@ import {
 import { useRouter } from "next/navigation";
 import { useTheme } from "next-themes";
 import { toast } from "sonner";
+import { startTour } from "@/components/tour/tour-model";
+import { TOUR_COPY } from "@/components/tour/tour-steps";
 import { UserAvatar } from "@/components/ui/avatar";
 import {
   DropdownMenu,
@@ -35,6 +39,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { useProfile } from "@/lib/account-queries";
 import { errorMessage } from "@/lib/api";
+import { useSetAppearance } from "@/lib/appearance";
 import { dndActive, updateNotificationPrefs, useNotificationPrefs } from "@/lib/notification-queries";
 import { DND_PRESETS, dndPresetUntil, formatDndUntil } from "@/lib/os-notifications";
 import { useSignOut } from "@/lib/queries";
@@ -53,6 +58,7 @@ export function UserMenu({
 }) {
   const router = useRouter();
   const { theme, setTheme } = useTheme();
+  const { mutate: saveLook } = useSetAppearance();
   const signOut = useSignOut();
   const conn = useConnectionMeta();
   const prefs = useNotificationPrefs();
@@ -115,7 +121,13 @@ export function UserMenu({
         <DropdownMenuSeparator />
         <DropdownMenuGroup>
           <DropdownMenuLabel>Theme</DropdownMenuLabel>
-          <DropdownMenuRadioGroup value={theme ?? "system"} onValueChange={(v: string) => setTheme(v)}>
+          <DropdownMenuRadioGroup
+            value={theme ?? "system"}
+            onValueChange={(v: "light" | "dark" | "system") =>
+              // Saved for the person (ADR-0163); an older server keeps it in this browser, as before.
+              me.appearance ? saveLook({ theme: v }) : setTheme(v)
+            }
+          >
             <DropdownMenuRadioItem value="light">
               <Sun /> Light
             </DropdownMenuRadioItem>
@@ -134,8 +146,18 @@ export function UserMenu({
         <DropdownMenuItem data-testid="user-menu-security" onClick={() => router.push("/settings/security")}>
           <ShieldCheck /> Security
         </DropdownMenuItem>
+        <DropdownMenuItem
+          data-testid="user-menu-appearance"
+          onClick={() => router.push("/settings/appearance")}
+        >
+          <Palette /> Appearance
+        </DropdownMenuItem>
         <DropdownMenuItem onClick={() => router.push("/settings")}>
           <Settings /> Settings
+        </DropdownMenuItem>
+        {/* Phase 35 (D-11, UI-SPEC § 4.1): the guided tour again, in the browser's language. */}
+        <DropdownMenuItem data-testid="user-menu-tour" onClick={() => startTour("menu")}>
+          <Compass /> {TOUR_COPY[browserLanguage()].menuItem}
         </DropdownMenuItem>
         <DropdownMenuItem
           variant="destructive"
@@ -151,6 +173,11 @@ export function UserMenu({
       </DropdownMenuContent>
     </DropdownMenu>
   );
+}
+
+/** The tour's language: `connectLanguage(navigator.language)`; English where there is no navigator (the server). */
+function browserLanguage() {
+  return connectLanguage(typeof navigator === "undefined" ? null : navigator.language);
 }
 
 /** The member's status (fetched only while the menu is open: the content mounts on open). */

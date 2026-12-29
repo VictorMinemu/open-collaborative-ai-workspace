@@ -76,6 +76,14 @@ const SEVEN = {
   goals: "Close Q1 above target.",
 };
 
+/** Phase 33 (D-03): the seven older sections plus the three new ones. */
+const TEN = {
+  ...SEVEN,
+  people: "Mia runs finance; Leo owns the CRM.",
+  howYouWrite: "Short lines, no greetings.",
+  whenToReachYou: "Mornings, never on weekends.",
+};
+
 function profile(over: Partial<AgentCardProfileView> = {}): AgentCardProfileView {
   return {
     sections: SEVEN,
@@ -220,8 +228,8 @@ afterEach(() => {
 // ---------------------------------------------------------------- pending (§ 2.1)
 
 describe("ProfileCard: pending, for the owner", () => {
-  it("pending renders the seven sections in order through UntrustedText, rename row only when agentName differs, Save one tap", () => {
-    const { html } = renderCard(profile());
+  it("pending renders the ten sections in order through UntrustedText, rename row only when agentName differs, Save one tap", () => {
+    const { html } = renderCard(profile({ sections: TEN }));
     const body = html.slice(0, html.indexOf(">"));
     expect(body).toContain('data-testid="profile-card"');
     expect(body).toContain('data-state="pending"');
@@ -230,15 +238,21 @@ describe("ProfileCard: pending, for the owner", () => {
     expect(dts).toEqual([
       "Who you are",
       "What you do",
+      "People you work with",
       "Tools you use",
+      "Goals",
       "How to talk to you",
+      "How you write",
       "What I may do on my own",
       "What I always ask first",
-      "Goals",
+      "When I reach out",
     ]);
     // Every value through UntrustedText (its pre-wrap text span), never Markdown.
-    expect(sections.match(/whitespace-pre-wrap/g)?.length).toBe(7);
+    expect(sections.match(/whitespace-pre-wrap/g)?.length).toBe(10);
     expect(sections).toContain("Ana García, sales lead for Iberia.");
+    expect(sections).toContain("Mia runs finance; Leo owns the CRM.");
+    expect(sections).toContain("Short lines, no greetings.");
+    expect(sections).toContain("Mornings, never on weekends.");
     // No rename row while the proposed name is the current one (or none).
     expect(html).not.toContain('data-testid="profile-card-rename"');
     const { html: same } = renderCard(profile({ agentName: "Nova" }));
@@ -260,6 +274,21 @@ describe("ProfileCard: pending, for the owner", () => {
     }
     expect(control("profile-card-save").disabled).toBe(false);
     expect(textOf(elementOf(html, "profile-card-save", "</button>"))).toBe("Save");
+  });
+
+  it("an older seven-section profile renders those seven in the new order and nothing else", () => {
+    const { html } = renderCard(profile());
+    const sections = elementOf(html, "profile-card-sections", "</dl>");
+    expect([...sections.matchAll(/<dt[^>]*>([^<]*)<\/dt>/g)].map((m) => m[1])).toEqual([
+      "Who you are",
+      "What you do",
+      "Tools you use",
+      "Goals",
+      "How to talk to you",
+      "What I may do on my own",
+      "What I always ask first",
+    ]);
+    expect(sections.match(/whitespace-pre-wrap/g)?.length).toBe(7);
   });
 
   it("absent sections are skipped; a section's Markdown and HTML render as literal text", () => {
@@ -299,6 +328,85 @@ describe("ProfileCard: pending, for the owner", () => {
       "Nova wrote this after reading outside content. Check every line before you save.",
     );
     expect(renderCard(profile()).html).not.toContain("profile-card-outside");
+  });
+
+  it("Tainted (WR-02): a tall card shows every line unclamped, and Save and Edit wait for the explicit read-all box", () => {
+    const tall = (key: string) =>
+      Array.from({ length: 12 }, (_, i) => `${key} line ${i + 1} of what I read.`).join("\n");
+    const sections = Object.fromEntries(Object.keys(TEN).map((key) => [key, tall(key)]));
+    const tainted = profile({ tainted: true, sections: sections as typeof TEN });
+    const before = pure({ view: tainted });
+    expect(before).not.toContain("line-clamp");
+    expect(textOf(before)).toContain("onMyOwn line 12 of what I read.");
+    expect(textOf(before)).not.toContain("Show more");
+    expect(control("profile-card-save").disabled).toBe(true);
+    expect(control("profile-card-edit").disabled).toBe(true);
+    // The box and the outside-content warning sit next to Save.
+    const gate = elementOf(before, "profile-card-read-gate", "</div>");
+    expect(textOf(gate)).toContain("Nova wrote this after reading outside content.");
+    expect(textOf(gate)).toContain("I've read every line of this profile");
+    expect(gate).toContain('type="checkbox"');
+    expect(gate).not.toContain("checked");
+    expect(control("profile-card-save")["aria-describedby"]).toBe(/id="([^"]+)"/u.exec(gate)?.[1]);
+
+    h.controls.clear();
+    const after = pure({ view: tainted, readAll: true });
+    expect(control("profile-card-save").disabled).toBe(false);
+    expect(control("profile-card-edit").disabled).toBe(false);
+    expect(elementOf(after, "profile-card-read-gate", "</div>")).toContain("checked");
+  });
+
+  it("Tainted (WR-02): hidden characters are revealed in the sections and the name, and block one-tap Save", () => {
+    const tainted = profile({
+      tainted: true,
+      agentName: "Lúa\u200B",
+      sections: { ...TEN, onMyOwn: "Send mail\u202E for me." },
+    });
+    const html = pure({ view: tainted, readAll: true });
+    expect(html).not.toContain("\u202E");
+    expect(html).not.toContain("\u200B");
+    expect(html).toContain("U+202E");
+    expect(html).toContain("U+200B");
+    expect(control("profile-card-save").disabled).toBe(true);
+    const strip = elementOf(html, "profile-card-invisible", "</div>");
+    expect(strip).toContain('role="alert"');
+    expect(textOf(strip)).toContain("hidden characters");
+    expect(control("profile-card-save")["aria-describedby"]).toBe(/id="([^"]+)"/u.exec(strip)?.[1]);
+    // Edit stays the way out once the box is ticked.
+    expect(control("profile-card-edit").disabled).toBe(false);
+  });
+
+  it("Untainted (WR-02): sections keep the 4-line clamp, no read-all box, Save is one tap", () => {
+    const html = pure({ view: profile() });
+    expect(html).toContain("line-clamp");
+    expect(html).not.toContain("profile-card-read-gate");
+    expect(control("profile-card-save").disabled).toBe(false);
+    expect(control("profile-card-edit").disabled).toBe(false);
+  });
+
+  it("the wired card starts a tainted proposal with Save disabled and hands the dialog the taint", () => {
+    renderCard(profile({ tainted: true }));
+    expect(control("profile-card-save").disabled).toBe(true);
+    expect((h.dialog.at(-1)?.view as AgentCardProfileView | undefined)?.tainted).toBe(true);
+    h.controls.clear();
+    renderCard(profile());
+    expect(control("profile-card-save").disabled).toBe(false);
+    expect((h.dialog.at(-1)?.view as AgentCardProfileView | undefined)?.tainted).toBe(false);
+  });
+});
+
+describe("ProfileCard: a name with hidden characters (WR-02)", () => {
+  it("a name saved from Edit with hidden characters is never applied; the profile still saved", async () => {
+    vi.mocked(api.get).mockResolvedValue(card(profile({ state: "saved" })));
+    renderCard(profile({ tainted: true }));
+    const onSaved = h.dialog.at(-1)?.onSaved as (saved: unknown) => void;
+    onSaved({ result: { scopeId: SCOPE_ID, path: "PROFILE.md", version: 1 }, name: "Lúa\u202E" });
+    await vi.waitFor(() =>
+      expect(toast.success).toHaveBeenCalledWith(
+        "Profile saved. The name had hidden characters, so I kept mine.",
+      ),
+    );
+    expect(api.patch).not.toHaveBeenCalled();
   });
 });
 
@@ -341,6 +449,24 @@ describe("ProfileCard: Save and Not now", () => {
     const [, opts] = vi.mocked(api.post).mock.calls[0] as unknown as [string, { body: unknown }];
     expect(opts.body).toEqual({ baseVersion: null });
     expect(api.patch).not.toHaveBeenCalled();
+  });
+
+  it("on the onboarding stage Save shows no toast: the stage's completion says it (35-18)", async () => {
+    vi.mocked(api.post).mockResolvedValue({ scopeId: SCOPE_ID, path: "PROFILE.md", version: 1 });
+    vi.mocked(api.get).mockResolvedValue(card(profile({ state: "saved" })));
+    vi.stubGlobal("document", {
+      querySelector: (selector: string) => (selector === '[data-testid="onboarding-stage"]' ? {} : null),
+    });
+    try {
+      renderCard(profile());
+      press("profile-card-save");
+      await vi.waitFor(() => expect(api.get).toHaveBeenCalled());
+      await vi.waitFor(() => expect(vi.mocked(api.post)).toHaveBeenCalledTimes(1));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(toast.success).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("a failed rename after a saved profile toasts Profile saved. and leaves the name", async () => {
@@ -452,9 +578,9 @@ describe("ProfileCard: refusals and stale", () => {
     expect(save["aria-describedby"]).toBe(stripId);
     expect(control("profile-card-edit").disabled).toBe(false);
 
-    const { html: big } = renderCard(profile({ state: "blocked", refusal: { kind: "size", bytes: 4_300 } }));
+    const { html: big } = renderCard(profile({ state: "blocked", refusal: { kind: "size", bytes: 6_500 } }));
     expect(textOf(elementOf(big, "profile-card-size", "</div>"))).toContain(
-      "This profile is 4.2 KB, over the 4 KB limit. Shorten it with Edit, then save.",
+      "This profile is 6.3 KB, over the 6 KB limit. Shorten it with Edit, then save.",
     );
     expect(control("profile-card-save").disabled).toBe(true);
   });

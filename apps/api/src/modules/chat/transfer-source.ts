@@ -53,9 +53,9 @@ async function taskQuestion(tx: Tx, userId: string, taskId: string) {
 /**
  * The source revision binds what the person reviewed (ADR-0074: audience, message revisions, references, permissions,
  * requester, session), not a physical row version. A chat's name, emoji and activity time are rewritten in the
- * background (ADR-0113's titler after the first post, every reply), so each source row is hashed as its value without
- * those columns; every other column, present or future, still binds the receipt. Selected messages keep their own
- * per-row revisions.
+ * background (ADR-0113's titler after the first post, ADR-0156's retries, every reply), so each source row is hashed
+ * as its value without those columns; every other column, present or future, still binds the receipt. Selected messages
+ * keep their own per-row revisions.
  */
 export async function selectTransferSource(
   core: Core,
@@ -86,7 +86,7 @@ export async function selectTransferSource(
       .select({
         agentId: agentChats.agentId,
         origin: agentChats.originKind,
-        state: sql<string>`(to_jsonb(${agentChats}.*) - 'title' - 'title_source' - 'emoji' - 'last_activity_at')::text`,
+        state: sql<string>`(to_jsonb(${agentChats}.*) - '{title,title_source,title_attempts,title_retry_at,emoji,last_activity_at}'::text[])::text`,
       })
       .from(agentChats)
       .where(

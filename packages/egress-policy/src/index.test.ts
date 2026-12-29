@@ -83,7 +83,7 @@ describe("names and host:port", () => {
   });
 
   it("the optional profiles' services are platform names even when their URL is unset (07.13.1.1.5 review IN-02)", () => {
-    for (const name of ["whisper", "whisper-model", "presidio"])
+    for (const name of ["whisper", "whisper-model", "presidio", "transcribe", "transcribe-model"])
       expect(PLATFORM_SERVICE_NAMES).toContain(name);
   });
 

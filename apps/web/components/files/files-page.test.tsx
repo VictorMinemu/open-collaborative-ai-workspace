@@ -112,7 +112,21 @@ type Seed = {
   uploads?: "error";
   saved?: SavedFileList["items"];
   /** Sandbox listings by folder path ("" is the root), as `GET …/sandbox/files?path=` answers them. */
-  sandboxLists?: Record<string, SandboxFileEntry[]>;
+  sandboxLists?: Record<string, SandboxFileEntry[] | null>;
+  /** What a query looks like after its last request failed, over whatever data it already had. */
+  failed?: { key: readonly unknown[]; refetching?: boolean; error?: Error }[];
+};
+
+const savedFile: SavedFileList["items"][number] = {
+  id: "5c2d7e10-1a2b-4c3d-8e4f-000000000005",
+  name: "offer.pdf",
+  folder: "",
+  size: 2048,
+  contentType: "application/pdf",
+  sha256: "a".repeat(64),
+  version: 1,
+  createdAt: "2026-12-01T10:00:00.000Z",
+  updatedAt: "2026-12-01T10:00:00.000Z",
 };
 
 const entry = (path: string, kind: "file" | "dir"): SandboxFileEntry => ({
@@ -148,7 +162,8 @@ function render(
   else qc.setQueryData(sandboxKeys.status(AGENT), seed.sandbox ?? status());
   qc.setQueryData(sandboxKeys.list(AGENT, ""), { path: "", entries: [] });
   for (const [path, entries] of Object.entries(seed.sandboxLists ?? {}))
-    qc.setQueryData(sandboxKeys.list(AGENT, path), { path, entries });
+    if (entries) qc.setQueryData(sandboxKeys.list(AGENT, path), { path, entries });
+    else qc.removeQueries({ queryKey: sandboxKeys.list(AGENT, path) });
   if (seed.uploads === "error") seedError(qc, fileKeys.uploads(AGENT, ""), new Error("boom"));
   else
     qc.setQueryData(fileKeys.uploads(AGENT, ""), {
@@ -157,6 +172,19 @@ function render(
     });
   qc.setQueryData<SavedFileList>(fileKeys.saved, { items: seed.saved ?? [] });
   qc.setQueryData<SavedQuota>(fileKeys.savedQuota, quota());
+  for (const f of seed.failed ?? []) {
+    const query = qc.getQueryCache().build(qc, { queryKey: [...f.key] });
+    const again = f.refetching === true;
+    // TanStack Query: a query without data goes back to `pending` (error gone) every time it is read again.
+    const pending = again && query.state.data === undefined;
+    query.setState({
+      ...query.state,
+      status: pending ? "pending" : "error",
+      error: pending ? null : (f.error ?? new Error("down")),
+      errorUpdateCount: 1,
+      fetchStatus: again ? "fetching" : "idle",
+    });
+  }
   return renderToStaticMarkup(
     <QueryClientProvider client={qc}>
       <FilesPage agent={nova} route={{ kind: "files", botId: AGENT, ...route }} />
@@ -185,7 +213,8 @@ describe("FilesPage", () => {
     expect(text(tree)).toContain("Asleep");
     const panel = text(section(asleep, "files-root-panel"));
     expect(panel).toContain("Nova's sandbox is asleep");
-    expect(panel).toContain("Its files are here as it left them. It wakes when Nova needs it.");
+    expect(panel).toContain("own isolated computer, where it creates files and runs programs");
+    expect(panel).toContain("You can open its files while it sleeps");
     expect(asleep).toContain('data-testid="sandbox-wake"');
     expect(text(section(asleep, "sandbox-wake"))).toContain("Wake it");
 
@@ -232,8 +261,160 @@ describe("FilesPage", () => {
     const html = render({ root: "sandbox", ref: [] }, { sandbox: status({ state: "absent" }) });
     const panel = text(section(html, "files-root-panel"));
     expect(panel).toContain("Nova has no sandbox yet");
-    expect(panel).toContain("It's created the first time Nova needs one.");
+    expect(panel).toContain("own isolated computer, where it creates files and runs programs");
+    expect(panel).toContain("It's created the first time Nova needs it.");
     expect(html).not.toContain('data-testid="sandbox-wake"');
+  });
+
+  describe("a failed refresh (meeting of 2026-12-28, point 8)", () => {
+    const listed = { "": [entry("reports", "dir"), entry("notes.md", "file")] };
+    const root = sandboxKeys.list(AGENT, "");
+    const open = { root: "sandbox" as const, ref: [] as string[] };
+
+    it("keeps the sandbox files on screen and says they may be out of date", () => {
+      for (const refetching of [false, true]) {
+        const html = render(open, { sandboxLists: listed, failed: [{ key: root, refetching }] });
+        const tree = text(section(html, "files-tree"));
+        expect(tree).toContain("notes.md");
+        expect(tree).toContain("Not updated");
+        expect(tree).not.toContain("Couldn't load");
+        expect(tree).not.toContain("Loading");
+      }
+    });
+
+    it("keeps them when only the status could not be read, or says the service is down", () => {
+      const status503 = { key: sandboxKeys.status(AGENT) };
+      expect(
+        text(section(render(open, { sandboxLists: listed, failed: [status503] }), "files-tree")),
+      ).toContain("notes.md");
+      const down = render(open, {
+        sandboxLists: listed,
+        sandbox: status({ state: "unavailable", stopReason: "service_down" }),
+      });
+      expect(text(section(down, "files-tree"))).toContain("notes.md");
+    });
+
+    it("never listed: the error stays while it is tried again, instead of flickering to loading", () => {
+      for (const refetching of [false, true]) {
+        const html = render(open, { sandboxLists: { "": null }, failed: [{ key: root, refetching }] });
+        expect(text(section(html, "files-tree"))).toContain("Couldn't load Nova's sandbox.");
+        const panel = text(section(html, "files-root-panel"));
+        expect(panel).toContain("Couldn't load Nova's sandbox.");
+        expect(panel).toContain("It isn't answering right now. This page keeps trying.");
+        expect(panel).toContain("Try again");
+      }
+    });
+
+    it("one folder that fails says so in its own place", () => {
+      keepFilesExpansion(AGENT, ["root:sandbox", "sandbox:reports/"]);
+      try {
+        const html = render(open, {
+          sandboxLists: listed,
+          failed: [{ key: sandboxKeys.list(AGENT, "reports") }],
+        });
+        const tree = text(section(html, "files-tree"));
+        expect(tree).toContain("notes.md");
+        expect(tree).toContain("Couldn't load this folder.");
+        expect(tree).not.toContain("Couldn't load Nova's sandbox.");
+      } finally {
+        keepFilesExpansion(AGENT, FILES_TREE_DEFAULT_EXPANDED);
+      }
+    });
+
+    it("keeps Memory, In chats and Saved too", () => {
+      keepFilesExpansion(AGENT, ["root:memory", `memory:${SCOPE}/`, "root:uploads", "group:saved"]);
+      try {
+        const html = render(
+          { root: null, ref: [] },
+          {
+            saved: [{ ...savedFile, name: "offer.pdf" }],
+            failed: [
+              { key: memoryKeys.scopes },
+              { key: memoryKeys.files(SCOPE) },
+              { key: fileKeys.uploads(AGENT, "") },
+              { key: fileKeys.saved },
+            ],
+          },
+        );
+        const tree = text(section(html, "files-tree"));
+        expect(tree).toContain("plan.md");
+        expect(tree).toContain("offer.pdf");
+        expect(tree).not.toContain("Couldn't load");
+      } finally {
+        keepFilesExpansion(AGENT, FILES_TREE_DEFAULT_EXPANDED);
+      }
+    });
+
+    it("access taken away is not a failed refresh: what was shown goes", () => {
+      const html = render(open, {
+        sandboxLists: listed,
+        failed: [{ key: sandboxKeys.status(AGENT), error: new ApiRequestError(404, "not_found", "gone") }],
+      });
+      expect(text(section(html, "files-tree"))).not.toContain("notes.md");
+    });
+  });
+
+  it("on a phone the panel says the state once: the rows below never repeat it", () => {
+    viewport.desktop = false;
+    try {
+      const phone = (seed: Seed) => {
+        const html = render({ root: "sandbox", ref: [] }, seed);
+        expect(html).toContain('data-testid="files-root-panel"');
+        return text(section(html, "files-level"));
+      };
+      const failed = phone({
+        sandboxLists: { "": null },
+        failed: [{ key: sandboxKeys.list(AGENT, "") }],
+      });
+      expect(failed.split("Try again")).toHaveLength(2);
+      expect(failed.split("Couldn't load Nova's sandbox.")).toHaveLength(2);
+      expect(phone({ sandbox: status({ state: "absent" }) })).not.toContain("No sandbox files yet.");
+      expect(phone({ sandbox: status({ state: "absent", blocked: "bot_off" }) })).not.toContain(
+        "Turned off.",
+      );
+      // Asleep with nothing in it: the empty list is news, so it stays.
+      expect(phone({ sandbox: status({ state: "stopped" }), sandboxLists: { "": [] } })).toContain(
+        "No sandbox files yet.",
+      );
+    } finally {
+      viewport.desktop = true;
+    }
+  });
+
+  describe("a sandbox somebody switched off (ADR-0155)", () => {
+    const off = (over: Partial<SandboxStatusView>, lists?: Seed["sandboxLists"]) =>
+      render(
+        { root: "sandbox", ref: [] },
+        { sandbox: status({ state: "absent", ...over }), sandboxLists: lists },
+      );
+
+    it("off for the agent: says what it is and offers to turn it on; its files stay", () => {
+      const html = off({ blocked: "bot_off", state: "stopped" }, { "": [entry("notes.md", "file")] });
+      const panel = text(section(html, "files-root-panel"));
+      expect(panel).toContain("Nova's sandbox is turned off");
+      expect(panel).toContain("own isolated computer, where it creates files and runs programs");
+      expect(text(section(html, "sandbox-turn-on"))).toContain("Turn it on");
+      const tree = text(section(html, "files-tree"));
+      expect(tree).toContain("Off");
+      expect(tree).toContain("notes.md");
+    });
+
+    it("off for the organization: names who can change it, with the settings only for an admin", () => {
+      const member = off({ blocked: "org_off", viewerCan: { files: true, control: true, settings: false } });
+      expect(text(section(member, "files-root-panel"))).toContain("Sandboxes are off in your organization");
+      expect(text(section(member, "files-root-panel"))).toContain("Ask an admin to turn them on");
+      expect(member).not.toContain("/settings/sandbox");
+      expect(member).not.toContain('data-testid="sandbox-turn-on"');
+      const admin = off({ blocked: "org_off", viewerCan: { files: true, control: true, settings: true } });
+      expect(admin).toContain('href="/settings/sandbox"');
+    });
+
+    it("stopped by an admin: nothing to wake or turn on", () => {
+      const html = off({ blocked: "killed", state: "killed" });
+      expect(text(section(html, "files-root-panel"))).toContain("An admin stopped every sandbox");
+      expect(html).not.toContain('data-testid="sandbox-wake"');
+      expect(html).not.toContain('data-testid="sandbox-turn-on"');
+    });
   });
 
   it("a failed root keeps the others", () => {

@@ -25,6 +25,7 @@ import {
 import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { agentKeys } from "./agent-queries";
 import { api, isApiError } from "./api";
+import { browserLocale } from "./onboarding-queries";
 import { useMe } from "./queries";
 import { useTopic } from "./realtime";
 
@@ -95,12 +96,20 @@ export function useCreateAgent() {
   });
 }
 
-/** One-click personal bot (BOT-01): creates the bot and its private DM; the sidebar's Bots list refetches. */
+/**
+ * One-click personal bot (BOT-01): creates the bot and its private DM; the sidebar's Bots list refetches. Every create
+ * sends the browser's language (Phase 35 D-21), so the new agent's interview starts in the person's language.
+ */
 export function useCreatePersonalBot() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (body: CreatePersonalBotRequest = {}) =>
-      api.post("/api/v1/agents/personal", { body, schema: CreatePersonalBotResponse }),
+    mutationFn: (body: CreatePersonalBotRequest = {}) => {
+      const locale = body.locale ?? browserLocale();
+      return api.post("/api/v1/agents/personal", {
+        body: locale ? { ...body, locale } : body,
+        schema: CreatePersonalBotResponse,
+      });
+    },
     onSuccess: (res) => {
       upsertAgent(qc, res.agent);
       void qc.invalidateQueries({ queryKey: ["chat", "dms"] });

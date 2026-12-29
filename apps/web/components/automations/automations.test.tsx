@@ -636,6 +636,7 @@ describe("refusals in words (UI-SPEC § Copy › API errors)", () => {
     expect(automationErrorText(err("automation_cap", { max: 10 }), ctx)).toBe(
       "You've reached 10 automations. Delete one to add another.",
     );
+    expect(automationErrorText(err("watch_too_often", { max: 30 }), ctx)).toContain("30 turns a day");
     expect(automationErrorText(err("schedule_too_frequent", { minMinutes: 5 }), ctx)).toBe(
       "Runs can be at most every 5 minutes in this workspace.",
     );

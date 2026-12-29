@@ -702,6 +702,7 @@ export async function instantiateTemplate(
     capabilities: plan.capabilities,
     templateId: template.id,
     templateVersion: version.version,
+    ...(body.locale ? { locale: body.locale } : {}),
   });
   await replaceGrants(tx, created.agent.id, plan.toolGrants, auth.userId);
   await grantVaultItems(tx, created.agent.id, plan.vaultItemIds, auth.userId);

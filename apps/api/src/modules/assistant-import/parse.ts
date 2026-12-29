@@ -84,6 +84,8 @@ export interface AssistantImportCaps {
   /** A conversation's text and any other item's text in UTF-8 bytes (twice D-15's stored cuts). */
   conversationTextBytes: number;
   itemTextBytes: number;
+  /** An IDEM file's text: longer than a stored item, because the parent splits it instead of cutting it. */
+  fileTextBytes: number;
   /** Items in one answer, and their encoded size (so a genuine answer always fits `answerBytes`). */
   items: number;
   answerBudgetBytes: number;
@@ -113,6 +115,7 @@ export const ASSISTANT_IMPORT_CAPS: Readonly<AssistantImportCaps> = Object.freez
   conversations: 30,
   conversationTextBytes: 32 * KIB,
   itemTextBytes: 128 * KIB,
+  fileTextBytes: MIB,
   items: 300,
   answerBudgetBytes: 4 * MIB,
   concurrency: 2,
@@ -138,7 +141,9 @@ export const ParsedItem = z
   .strictObject({
     kind: z.enum(PARSED_ITEM_KINDS),
     title: z.string().min(1).max(200),
-    text: z.string().min(1).max(ASSISTANT_IMPORT_CAPS.itemTextBytes),
+    text: z.string().min(1).max(ASSISTANT_IMPORT_CAPS.fileTextBytes),
+    /** The file was longer than `fileTextBytes`: its end is missing. */
+    cut: z.literal(true).optional(),
     date: z
       .string()
       .regex(/^\d{4}-\d{2}-\d{2}$/u)
@@ -151,7 +156,14 @@ export const ParsedItem = z
 export type ParsedItem = z.infer<typeof ParsedItem>;
 
 export type ParsedExport =
-  | { ok: true; source: ArchiveSource; items: ParsedItem[]; services: string[] }
+  | {
+      ok: true;
+      source: ArchiveSource;
+      items: ParsedItem[];
+      services: string[];
+      /** How many files or items did not fit; absent when all did. */
+      leftOut?: number | undefined;
+    }
   | { ok: false; code: ParseRefusalCode };
 
 export interface ParseExportOptions {
@@ -174,6 +186,7 @@ const WorkerAnswer = z.discriminatedUnion("ok", [
     source: z.enum(ARCHIVE_SOURCES),
     items: z.array(ParsedItem).min(1).max(ASSISTANT_IMPORT_CAPS.items),
     services: z.array(z.string().min(1).max(80)).max(50),
+    leftOut: z.int().min(1).max(ASSISTANT_IMPORT_CAPS.entries).optional(),
   }),
   z.strictObject({
     ok: z.literal(false),
@@ -394,5 +407,5 @@ function outcome(settled: Settled): ParsedExport {
   const parsed = WorkerAnswer.safeParse(settled.value);
   if (!parsed.success) return { ok: false, code: "failed" };
   if (!parsed.data.ok) return { ok: false, code: parsed.data.error };
-  return { ok: true, source: parsed.data.source, items: parsed.data.items, services: parsed.data.services };
+  return parsed.data;
 }

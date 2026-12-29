@@ -14,7 +14,7 @@ export const USAGE_TAB_COPY = {
   installedBy: (n: number) => `Installed by ${n === 1 ? "1 person" : `${n} people`}`,
   installedOn: (n: number) => `Installed on ${n === 1 ? "1 bot" : `${n} bots`}`,
   requiredFor: (n: number) => `Required for ${n === 1 ? "1 person" : `${n} people`}`,
-  footer: "Counts only. OCW doesn't show who used a skill.",
+  footer: "Counts only. Tandem doesn't show who used a skill.",
   empty: "Not used in the last 30 days.",
 } as const;
 

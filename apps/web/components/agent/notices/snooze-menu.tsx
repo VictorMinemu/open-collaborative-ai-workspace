@@ -4,6 +4,7 @@ import type { Notice } from "@ocw/contracts";
 import { CalendarClock, CalendarDays, Clock3, type LucideIcon, Sunrise } from "lucide-react";
 import { type ReactElement, useState } from "react";
 import { AiChatMenu, AiChatMenuItem, AiChatMenuSeparator } from "@/components/ai-chat/ai-chat-header";
+import { wallTimeText } from "@/lib/clock";
 import { useNoticeZone, useSnoozeNotice } from "@/lib/notice-queries";
 import {
   calendarDayLabel,
@@ -26,10 +27,10 @@ export interface SnoozeMenuItem {
   resolved: string;
 }
 
-const LABELS: Record<SnoozePresetKey, string> = {
-  "1h": "1 hour",
-  tomorrow: "Tomorrow 9:00",
-  monday: "Next Monday 9:00",
+const LABELS: Record<SnoozePresetKey, () => string> = {
+  "1h": () => "1 hour",
+  tomorrow: () => `Tomorrow ${wallTimeText("9:00")}`,
+  monday: () => `Next Monday ${wallTimeText("9:00")}`,
 };
 
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -50,12 +51,12 @@ export function snoozeMenuItems(now: Date, personZone: string, deviceZone: strin
     let resolved: string;
     if (key === "1h") {
       const p = inPersonZone(at, personZone);
-      const time = `${pad(p.hour)}:${pad(p.minute)}`;
+      const time = wallTimeText(`${pad(p.hour)}:${pad(p.minute)}`);
       resolved = localDateOf(at, personZone) === today ? time : `${weekday} ${time}`;
     } else {
       resolved = key === "tomorrow" ? weekday : day.slice(day.indexOf(" ") + 1);
     }
-    return { key, testId: `snooze-${key}`, label: LABELS[key], at, resolved: `${resolved}${city}` };
+    return { key, testId: `snooze-${key}`, label: LABELS[key](), at, resolved: `${resolved}${city}` };
   });
 }
 

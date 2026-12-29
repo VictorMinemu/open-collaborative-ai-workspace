@@ -10,9 +10,11 @@ import {
   WORK_PROJECT_TOOL_NAMES,
   WORK_ZONE_PROPOSAL_LIMITS,
   WORK_ZONE_PROPOSAL_REFUSALS,
+  WORK_ZONE_PROPOSAL_STATES,
   WORK_ZONE_RUNTIMES,
   type WorkProjectGapReason,
   type WorkZoneProposalRefusal,
+  type WorkZoneProposalState,
   type WorkZoneRuntime,
 } from "./agent-channel-protocol.js";
 import { type AgentChannelClient, AgentChannelHttpError } from "./api-client.js";
@@ -110,12 +112,34 @@ export const WORK_ZONE_SENTENCES = {
   not_in_turn: () => "Work Zone sessions are not available on this turn.",
   cap_reached: () => "This turn reached its limit of tool calls.",
   no_turn: () => "There is no active conversation turn, so I can't use this tool now.",
-  extra_keys: () => "That tool only takes a project, a device, a prompt and a runtime.",
+  extra_keys: () => "That tool only takes a project, a device, a prompt, a runtime and another.",
   unreachable: () => "The workspace didn't answer. Try again in a moment.",
 } as const satisfies Record<
   WorkZoneProposalRefusal | "success" | "no_turn" | "extra_keys" | "unreachable",
   (n: Names) => string
 >;
+
+/**
+ * ADR-0154: the proposal the person already has for this project, by where it is. The model answers with it instead of
+ * putting a second card on screen or saying that a session started when it did not.
+ */
+const EXISTING_SENTENCES = {
+  pending: (n) =>
+    `There is already a card for a session in ${n.project ?? "that project"} on ${deviceOf(n)}, and it is still ` +
+    `waiting: nothing has started. ${capitalized(asker(n))} starts it with Start session on that card. ` +
+    "Don't propose it again; call this with another: true only if they asked for one more session.",
+  waiting_for_owner: (n) =>
+    `${capitalized(asker(n))} already started it, and it is waiting for the owner of ${deviceOf(n)} to allow it. ` +
+    "It starts by itself when they do. Don't propose it again and don't say it is running.",
+  started: (n) =>
+    `That session already started in ${n.project ?? "that project"} on ${deviceOf(n)}; its card links to it. ` +
+    "Call this with another: true only if they asked for one more session.",
+  failed: (n) =>
+    `That proposal could not start, and its card says why. Tell ${asker(n)} before you propose it again.`,
+  dismissed: (n) =>
+    `${capitalized(asker(n))} dismissed that proposal. Don't propose it again unless they ask.`,
+  expired: (n) => `That proposal expired before ${asker(n)} started it. Ask whether they still want it.`,
+} satisfies Record<WorkZoneProposalState, (n: Names) => string>;
 
 /** The outcomes whose sentence names the project, the device or the runtime (read from the turn's project list). */
 const NAMES_PROJECT: ReadonlySet<string> = new Set([
@@ -285,12 +309,12 @@ function projectsTool(deps: Deps, ctx: WorkZoneToolContext): OpenClawAgentTool {
 const START_DESCRIPTION =
   "Propose a Work Zone coding session for the person you are talking to: a project and a device from " +
   "ocw_work_zone_projects, the task as the prompt, and optionally a runtime. Nothing runs until that person starts it " +
-  "from the card it creates. You cannot choose permissions: the session starts supervised and only the person can " +
+  "from the card it creates, and one card is enough: while it is waiting you get that same card back. You cannot choose permissions: the session starts supervised and only the person can " +
   "change that.";
 
 const RUNTIME_SET: ReadonlySet<string> = new Set(WORK_ZONE_RUNTIMES);
 /** Every key the tool takes: anything else (a mode, a model, full access, a user) is refused before a request. */
-const START_KEYS: ReadonlySet<string> = new Set(["projectId", "deviceId", "prompt", "runtime"]);
+const START_KEYS: ReadonlySet<string> = new Set(["projectId", "deviceId", "prompt", "runtime", "another"]);
 /** An id as the API mints them (contracts `Id`, a UUID); the API re-validates. */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
@@ -318,6 +342,9 @@ export function proposalOf(
   if (p.runtime !== undefined && !(typeof p.runtime === "string" && RUNTIME_SET.has(p.runtime))) {
     return { error: "runtime must be claude-code or codex, or left out.", code: "bad_params" };
   }
+  if (p.another !== undefined && typeof p.another !== "boolean") {
+    return { error: "another must be true or false, or left out.", code: "bad_params" };
+  }
   return {
     body: {
       eventId: t.eventId,
@@ -326,6 +353,7 @@ export function proposalOf(
       deviceId,
       prompt,
       ...(p.runtime !== undefined ? { runtime: p.runtime as WorkZoneRuntime } : {}),
+      ...(p.another ? { another: true } : {}),
     },
   };
 }
@@ -361,6 +389,11 @@ function startTool(deps: Deps, ctx: WorkZoneToolContext): OpenClawAgentTool {
           enum: [...WORK_ZONE_RUNTIMES],
           description: "claude-code (Claude Code) or codex (Codex); omit it for the device's default.",
         },
+        another: {
+          type: "boolean",
+          description:
+            "true only when the person asked for one more session in this project besides the one already proposed.",
+        },
       },
       required: ["projectId", "deviceId", "prompt"],
     },
@@ -382,7 +415,10 @@ function startTool(deps: Deps, ctx: WorkZoneToolContext): OpenClawAgentTool {
         if (!("refused" in r)) {
           deps.logger?.info?.(`${name}: ${t.eventId} proposed (${r.approvalId}, created ${r.created})`);
           const names = await namesFor("success", t, client, body, signal);
-          return answer(WORK_ZONE_SENTENCES.success(names), true);
+          const known = WORK_ZONE_PROPOSAL_STATES.find((state) => state === r.state);
+          return !r.created && known
+            ? answer(EXISTING_SENTENCES[known](names), true, known)
+            : answer(WORK_ZONE_SENTENCES.success(names), true);
         }
         code = r.refused;
       } catch (error) {

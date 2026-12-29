@@ -11,12 +11,15 @@ import {
   type InboxItem,
   inboxItemId,
   MINI_APP_APPROVAL_KINDS,
+  SETTINGS_CHANGE_KIND,
   type ToolCallApprovalView,
+  type WhatsAppSendCardView,
   type WorkZoneProposalView as WorkZoneProposal,
 } from "@ocw/contracts";
 import {
   ArrowLeft,
   ArrowRight,
+  ArrowUpRight,
   Check,
   CircleCheck,
   CircleSlash,
@@ -43,6 +46,7 @@ import {
 } from "@/components/approvals/approval-duration";
 import { FieldsView } from "@/components/approvals/fields-view";
 import { PrincipalAvatar } from "@/components/chat/principal-avatar";
+import { sendLanguageOf, WhatsAppSendCard, WhatsAppSendView } from "@/components/chat/whatsapp-send-view";
 import { EmptyState } from "@/components/common/empty-state";
 import { useFolderReview } from "@/components/local-folders/folder-write-review";
 import { MiniAppApprovalView } from "@/components/mini-apps/mini-app-approval";
@@ -60,6 +64,8 @@ import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
+import { useToastClearance } from "@/hooks/use-toast-clearance";
+import { accountName } from "@/lib/account-name";
 import { isApiError } from "@/lib/api";
 import { isProtectedReview } from "@/lib/approval-cache";
 import {
@@ -70,6 +76,7 @@ import {
   useDecideApproval,
   useReviewUpdates,
 } from "@/lib/approval-queries";
+import { clockFormat } from "@/lib/clock";
 import { emailDraft, leaveRevision } from "@/lib/email-revision";
 import { useInbox } from "@/lib/inbox-queries";
 import { useMe } from "@/lib/queries";
@@ -87,14 +94,15 @@ import { matchesPrivateReview, QuorumProgress, type ReviewPointer } from "./quor
 import { ReviseEmail } from "./revise-email";
 import { browserNotUsedText, shortToolName, ToolCallView, waitingFor } from "./tool-call-view";
 import {
+  askAgainText,
   type DeviceStateKind,
   deviceStateOf,
   failedStartText,
   liveStartBlock,
-  proposalStartText,
   runtimeAccountOf,
   startBlockedText,
   WorkZoneProposalView,
+  waitingForOwnerText,
 } from "./work-zone-proposal-view";
 
 export { approvalWho } from "./tool-call-view";
@@ -195,7 +203,7 @@ const TONE = {
 } as const;
 
 /**
- * The pill of a request (UI-SPEC "States", R6): Work Zone proposals read Proposed · Starting… · Started · Dismissed ·
+ * The pill of a request (UI-SPEC "States", R6): Work Zone proposals read Proposed · Waiting for owner · Started · Dismissed ·
  * Failed · Expired; actions Pending · Approved · Used · Not used (an approved grant past its use window) · Denied ·
  * Expired; any other kind the 07.2 labels.
  */
@@ -211,7 +219,8 @@ export function pillOf(
     case "pending":
       return { label: wz ? "Proposed" : "Pending", tone: TONE.pending, icon: "dot" };
     case "approved":
-      if (wz) return { label: "Starting…", tone: TONE.running, icon: "spinner" };
+      // ADR-0154: an approved start is one the owner of the device still has to allow.
+      if (wz) return { label: "Waiting for owner", tone: TONE.pending, icon: "dot" };
       if (action && useBy && new Date(useBy).getTime() < now)
         return { label: "Not used", tone: TONE.closed, icon: Hourglass };
       return {
@@ -478,12 +487,24 @@ export function ApprovalReview({ id, stacked, onBack, inboxHref, announce }: App
       />
     );
   }
+  // Phase 34 (D-03, UI-SPEC § 6): a WhatsApp draft, read and sent here exactly as on its card.
+  if (detail.kind === "whatsapp.send" && detail.view.type === "fields")
+    return (
+      <WhatsAppSendReview
+        key={detail.id + detail.actionHash}
+        detail={detail}
+        send={detail.view.whatsappSend ?? null}
+        back={back}
+        refetch={q.refetch}
+      />
+    );
   if (detail.view.type === "fields" && detail.view.call)
     return <ConnectorCallReview detail={detail} call={detail.view.call} back={back} />;
   if (
     detail.view.type === "fields" &&
     ((detail.kind === "automation.change" && detail.view.automationText) ||
-      (detail.kind === "work_zone.change" && detail.view.sessionChange))
+      (detail.kind === "work_zone.change" && detail.view.sessionChange) ||
+      detail.kind === SETTINGS_CHANGE_KIND)
   ) {
     if (q.isFetching) return <ReviewSkeleton />;
     const state =
@@ -494,7 +515,13 @@ export function ApprovalReview({ id, stacked, onBack, inboxHref, announce }: App
         detail={detail}
         title={detail.view.title}
         back={back}
-        testId={detail.kind === "work_zone.change" ? "session-change-review" : "schedule-review"}
+        testId={
+          detail.kind === "work_zone.change"
+            ? "session-change-review"
+            : detail.kind === SETTINGS_CHANGE_KIND
+              ? "settings-change-review"
+              : "schedule-review"
+        }
         meta={<MetaLine detail={detail} origin={detail.headline?.origin ?? null} />}
         footer={
           <FooterBar stacked={stacked} state={state}>
@@ -506,7 +533,8 @@ export function ApprovalReview({ id, stacked, onBack, inboxHref, announce }: App
       </ReviewFrame>
     );
   }
-  // Any other kind: the title and the generic fields.
+  // Any other kind: the title and the generic fields, and the way to where it is decided.
+  const about = detail.headline?.open ? detail.headline.context : null;
   return (
     <ReviewFrame
       detail={detail}
@@ -518,9 +546,62 @@ export function ApprovalReview({ id, stacked, onBack, inboxHref, announce }: App
       back={back}
       testId="approval-review"
       meta={<MetaLine detail={detail} origin={detail.headline?.origin ?? null} />}
+      footer={<WayOut detail={detail} stacked={stacked} />}
+    >
+      {about && about !== detail.headline?.requester ? <p className="text-sm">{about}</p> : null}
+      {detail.view.type === "fields" ? <FieldsView view={detail.view} /> : null}
+    </ReviewFrame>
+  );
+}
+
+/**
+ * Phase 34 (D-03, UI-SPEC § 6): the owner's `whatsapp.send` review. One press approves exactly the shown hash on the
+ * review's own route; the body, its states and its rules are the card's (`WhatsAppSendView`).
+ */
+export function WhatsAppSendReview({
+  detail,
+  send,
+  back,
+  refetch,
+}: {
+  detail: ApprovalDetail;
+  /** The composed view when the server sent one; else the owner's `GET /me/whatsapp/sends/:id` (34-16, 34-20). */
+  send: WhatsAppSendCardView | null;
+  back: ReactNode;
+  refetch: () => unknown;
+}) {
+  const decide = useDecideApproval();
+  const title = detail.view.type === "fields" ? detail.view.title : "";
+  return (
+    <ReviewFrame
+      detail={detail}
+      title={title}
+      back={back}
+      testId="approval-review"
+      meta={<MetaLine detail={detail} origin={detail.headline?.origin ?? null} />}
       footer={null}
     >
-      {detail.view.type === "fields" ? <FieldsView view={detail.view} /> : null}
+      <div className="overflow-hidden rounded-xl border bg-card">
+        {send ? (
+          <WhatsAppSendView
+            view={send}
+            language={sendLanguageOf(title)}
+            actionHash={detail.actionHash}
+            canDecide={detail.status === "pending" && detail.viewerCan.includes("decide")}
+            decide={(d) => decide.mutateAsync({ id: detail.id, ...d })}
+            refresh={() => void refetch()}
+            sentAt={detail.decidedAt}
+          />
+        ) : (
+          <WhatsAppSendCard
+            approvalId={detail.id}
+            language={sendLanguageOf(title)}
+            sentAt={detail.decidedAt}
+            onChange={() => void refetch()}
+            fallback={<p className="px-3.5 py-3 text-muted-foreground text-sm">{title}</p>}
+          />
+        )}
+      </div>
     </ReviewFrame>
   );
 }
@@ -714,10 +795,16 @@ function ReviewFrame({
   );
 }
 
-/** Desktop: content lined up with the 880 column; phone: a bottom bar with safe-area padding (UI-SPEC). */
+/**
+ * Desktop: content lined up with the 880 column; phone: a bottom bar with safe-area padding (UI-SPEC). Toasts stack above
+ * it: one that lands under the pointer never times out, and would keep Open session covered after a one-press Start.
+ */
 function FooterBar({ stacked, state, children }: { stacked: boolean; state: string; children: ReactNode }) {
+  const bar = useRef<HTMLDivElement>(null);
+  useToastClearance(bar);
   return (
     <div
+      ref={bar}
       data-testid="approval-footer"
       data-state={state}
       className={cn(
@@ -727,6 +814,33 @@ function FooterBar({ stacked, state, children }: { stacked: boolean; state: stri
     >
       <div className={cn(!stacked && "mx-auto w-full max-w-[880px] px-6")}>{children}</div>
     </div>
+  );
+}
+
+/**
+ * Where a request this page cannot decide is decided: the page the server names (HR's month, D-36's rule: only for a
+ * viewer who may open it), else the message of its card, only from the pointer the inbox sent. Neither: nothing.
+ */
+function WayOut({ detail, stacked }: { detail: ApprovalDetail; stacked: boolean }) {
+  const inbox = useInbox();
+  const item = inbox.data?.items.find((entry) => inboxItemId(entry) === detail.id);
+  const message = item?.type === "approval" ? item.pointer?.route : undefined;
+  const way =
+    detail.headline?.open ?? (message ? { label: "Decide in the conversation", target: message } : null);
+  if (!way) return null;
+  return (
+    <FooterBar stacked={stacked} state="open">
+      <div className={cn("flex justify-end", !stacked && "py-3")}>
+        <Link
+          href={way.target}
+          data-testid="approval-open"
+          className={cn(buttonVariants(), stacked && "h-11 w-full")}
+        >
+          <ArrowUpRight />
+          {way.label}
+        </Link>
+      </div>
+    </FooterBar>
   );
 }
 
@@ -801,11 +915,12 @@ function WorkZoneReview({
   const decide = useDecideApproval();
   const headingRef = useRef<HTMLHeadingElement>(null);
   const openRef = useRef<HTMLAnchorElement>(null);
-  const [asking, setAsking] = useState<"approved" | "denied" | null>(null);
+  const [asking, setAsking] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   const decidedHere = useRef(false);
   const status = detail.status;
   const bot = view.agent.displayName;
+  const owner = view.waiting?.ownerName ?? "its owner";
   const canDecide = detail.viewerCan.includes("decide");
 
   const live = devices.data?.find((d) => d.id === view.device.id) ?? null;
@@ -829,11 +944,12 @@ function WorkZoneReview({
     lastStatus.current = status;
     if (decidedHere.current || was !== "pending") return;
     const by = detail.decidedBy ? (detail.decidedBy.id === me ? "you" : detail.decidedBy.displayName) : null;
-    if (status === "applied" || status === "approved") announce(by ? `Started by ${by}.` : "Started.");
+    if (status === "applied") announce(by ? `Started by ${by}.` : "Started.");
+    else if (status === "approved") announce(waitingForOwnerText(owner, view.device.name));
     else if (status === "denied") announce(by ? `Dismissed by ${by}.` : "Dismissed.");
     else if (status === "failed") announce(failedStartText(detail.resultCode, view));
     else if (status === "expired") announce("No one started it within 24 hours.");
-  }, [status, detail.decidedBy, detail.resultCode, me, view, announce]);
+  }, [status, detail.decidedBy, detail.resultCode, me, view, owner, announce]);
 
   // A pending proposal turns Expired by the clock, not by an event.
   useEffect(() => {
@@ -853,12 +969,15 @@ function WorkZoneReview({
         actionHash: detail.actionHash,
         ...(note.trim() ? { note: note.trim() } : {}),
       });
-      setAsking(null);
+      setAsking(false);
       setNotice(null);
       let said: string;
-      if (result.status === "applied" || result.status === "approved") {
+      if (result.status === "applied") {
         said = `Session started on ${view.device.name}`;
         toast.success(said);
+      } else if (result.status === "approved") {
+        said = `Asked the owner of ${view.device.name} to allow it`;
+        toast(said);
       } else if (result.status === "denied") {
         said = "Proposal dismissed";
         toast(said);
@@ -871,7 +990,7 @@ function WorkZoneReview({
       // After Start the next step is the session: focus Open session; otherwise the heading.
       window.setTimeout(() => (openRef.current ?? headingRef.current)?.focus(), 0);
     } catch (err) {
-      setAsking(null);
+      setAsking(false);
       decidedHere.current = false;
       if (isApiError(err, 409) && err.code === "approval_action_changed") {
         setNotice({ kind: "changed" });
@@ -935,18 +1054,21 @@ function WorkZoneReview({
             device={device}
             meId={me}
             openRef={openRef}
-            onAsk={setAsking}
+            busy={decide.isPending}
+            // One press starts it: this page already says what runs where, as whom and in which mode (ADR-0154).
+            onStart={() => void confirm("approved", "")}
+            onDismiss={() => setAsking(true)}
           />
         }
       >
         <WorkZoneProposalView view={view} device={device} account={runtimeAccountOf(view, live)} />
       </ReviewFrame>
-      <ConfirmWorkZone
-        outcome={asking}
+      <ConfirmDismiss
+        open={asking}
         view={view}
         busy={decide.isPending}
-        onCancel={() => setAsking(null)}
-        onConfirm={(o, note) => void confirm(o, note)}
+        onCancel={() => setAsking(false)}
+        onConfirm={(note) => void confirm("denied", note)}
       />
     </>
   );
@@ -961,7 +1083,9 @@ function WorkZoneFooter({
   device,
   meId,
   openRef,
-  onAsk,
+  busy,
+  onStart,
+  onDismiss,
 }: {
   detail: ApprovalDetail;
   view: WorkZoneProposal;
@@ -971,7 +1095,9 @@ function WorkZoneFooter({
   device: DeviceStateKind;
   meId: string | null;
   openRef: React.Ref<HTMLAnchorElement>;
-  onAsk: (o: "approved" | "denied") => void;
+  busy: boolean;
+  onStart: () => void;
+  onDismiss: () => void;
 }) {
   const reasonId = useId();
   const status = detail.status;
@@ -994,8 +1120,8 @@ function WorkZoneFooter({
           variant="outline"
           data-testid="work-zone-dismiss"
           className={cn("max-lg:h-11", stacked && "flex-1")}
-          disabled={!canDecide}
-          onClick={() => onAsk("denied")}
+          disabled={!canDecide || busy}
+          onClick={onDismiss}
         >
           <X /> Dismiss…
         </Button>
@@ -1008,9 +1134,10 @@ function WorkZoneFooter({
           )}
           aria-disabled={blocked ? true : undefined}
           aria-describedby={blocked ? reasonId : undefined}
-          onClick={() => !blocked && onAsk("approved")}
+          disabled={busy}
+          onClick={() => !blocked && onStart()}
         >
-          <Play /> Start session…
+          {busy ? <Spinner /> : <Play />} Start session
         </Button>
       </>
     );
@@ -1040,8 +1167,11 @@ function WorkZoneFooter({
     );
   } else if (status === "approved") {
     body = (
-      <p className="flex items-center gap-2 text-sm">
-        <Spinner /> Starting…
+      <p data-testid="work-zone-waiting" className="flex items-start gap-2 text-sm">
+        <Hourglass aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+        <span className="min-w-0">
+          {waitingForOwnerText(view.waiting?.ownerName ?? "its owner", view.device.name)}
+        </span>
       </p>
     );
   } else if (status === "applied") {
@@ -1084,7 +1214,7 @@ function WorkZoneFooter({
   } else if (status === "failed") {
     body = (
       <p data-testid="approval-decision-line" data-status="failed" className="text-muted-foreground text-xs">
-        Ask {bot} again when it's fixed.
+        {askAgainText(bot, detail.resultCode)}
       </p>
     );
   } else {
@@ -1156,73 +1286,55 @@ function DecisionText({
   );
 }
 
-function ConfirmWorkZone({
-  outcome,
+function ConfirmDismiss({
+  open,
   view,
   busy,
   onCancel,
   onConfirm,
 }: {
-  outcome: "approved" | "denied" | null;
+  open: boolean;
   view: WorkZoneProposal;
   busy: boolean;
   onCancel: () => void;
-  onConfirm: (outcome: "approved" | "denied", note: string) => void;
+  onConfirm: (note: string) => void;
 }) {
   const noteId = useId();
   const cancelRef = useRef<HTMLButtonElement>(null);
   const [note, setNote] = useState("");
-  const [shown, setShown] = useState<"approved" | "denied">("approved");
   useEffect(() => {
-    if (outcome) {
-      setShown(outcome);
-      setNote("");
-    }
-  }, [outcome]);
-  const starting = shown === "approved";
-  const bot = view.agent.displayName;
+    if (open) setNote("");
+  }, [open]);
   const counted = note.length >= 200;
   return (
-    <Dialog open={outcome !== null} onOpenChange={(o) => !busy && !o && onCancel()}>
-      <DialogContent data-testid="approval-confirm" data-outcome={shown} initialFocus={cancelRef}>
+    <Dialog open={open} onOpenChange={(o) => !busy && !o && onCancel()}>
+      <DialogContent data-testid="approval-confirm" data-outcome="denied" initialFocus={cancelRef}>
         <DialogHeader>
-          <DialogTitle>{starting ? "Start this session?" : "Dismiss this proposal?"}</DialogTitle>
+          <DialogTitle>Dismiss this proposal?</DialogTitle>
           <DialogDescription>
-            {starting
-              ? proposalStartText({
-                  runtime: view.runtime.label,
-                  bot,
-                  project: view.project.name,
-                  device: view.device.name,
-                })
-              : `No session starts. ${bot} is told you dismissed it.`}
+            No session starts. {view.agent.displayName} is told you dismissed it.
           </DialogDescription>
         </DialogHeader>
-        {starting ? null : (
-          <div className="grid gap-2">
-            <Label htmlFor={noteId}>Note (optional)</Label>
-            <Textarea
-              id={noteId}
-              data-testid="approval-note-input"
-              value={note}
-              maxLength={APPROVAL_NOTE_MAX}
-              rows={3}
-              className="min-h-20"
-              placeholder="Tell them why"
-              aria-describedby={counted ? `${noteId}-count` : undefined}
-              disabled={busy}
-              onChange={(e) => setNote(e.target.value)}
-            />
-            {counted ? (
-              <p
-                id={`${noteId}-count`}
-                className="justify-self-end text-muted-foreground text-xs tabular-nums"
-              >
-                {note.length}/{APPROVAL_NOTE_MAX}
-              </p>
-            ) : null}
-          </div>
-        )}
+        <div className="grid gap-2">
+          <Label htmlFor={noteId}>Note (optional)</Label>
+          <Textarea
+            id={noteId}
+            data-testid="approval-note-input"
+            value={note}
+            maxLength={APPROVAL_NOTE_MAX}
+            rows={3}
+            className="min-h-20"
+            placeholder="Tell them why"
+            aria-describedby={counted ? `${noteId}-count` : undefined}
+            disabled={busy}
+            onChange={(e) => setNote(e.target.value)}
+          />
+          {counted ? (
+            <p id={`${noteId}-count`} className="justify-self-end text-muted-foreground text-xs tabular-nums">
+              {note.length}/{APPROVAL_NOTE_MAX}
+            </p>
+          ) : null}
+        </div>
         <DialogFooter>
           <Button
             ref={cancelRef}
@@ -1234,14 +1346,14 @@ function ConfirmWorkZone({
             Cancel
           </Button>
           <Button
-            variant={starting ? "default" : "destructive"}
+            variant="destructive"
             className="max-lg:h-11"
             disabled={busy}
             data-testid="approval-confirm-submit"
-            onClick={() => onConfirm(shown, note)}
+            onClick={() => onConfirm(note)}
           >
-            {busy ? <Spinner /> : starting ? <Play /> : <X />}
-            {starting ? "Start session" : "Dismiss"}
+            {busy ? <Spinner /> : <X />}
+            Dismiss
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -1251,7 +1363,7 @@ function ConfirmWorkZone({
 
 // ---------------------------------------------------------------- action (tool call)
 
-const timeFmt = new Intl.DateTimeFormat("en", { hour: "numeric", minute: "2-digit" });
+const timeFmt = clockFormat("en", { hour: "numeric", minute: "2-digit" });
 /** "10:33 AM". */
 const timeOf = (iso: string) => timeFmt.format(new Date(iso));
 
@@ -1260,7 +1372,7 @@ export function runsWithText(view: ToolCallApprovalView, meId: string | null): s
   const mine = meId !== null && view.requestedFor.id === meId;
   const requester = view.requestedFor.displayName;
   if (mine && view.account && "name" in view.account)
-    return "It runs with your account «" + view.account.name + "».";
+    return "It runs with your account «" + accountName(view.account) + "».";
   if (mine && view.account && "removed" in view.account) return "This account was removed.";
   switch (view.source.account) {
     case "requester":

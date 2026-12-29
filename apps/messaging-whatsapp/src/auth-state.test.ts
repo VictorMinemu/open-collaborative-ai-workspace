@@ -37,3 +37,31 @@ it("never resumes with unconfirmed state or a newly minted replacement identity"
   await expect(a.state.keys.set({ session: { stub: null } })).rejects.toThrow();
   expect(store.revision()).toBe(2);
 });
+it("never persists a pairing code, nor the number it was requested for before the account is registered", async () => {
+  const lib = fakePackage(),
+    store = testStore();
+  const a = await createAuthState(lib, store, 0, true);
+  const stored = async () => JSON.parse((await store.read([{ kind: "creds", id: "account" }]))[0] ?? "{}");
+  // What Baileys 7.1.0 does in requestPairingCode: mutate the creds and emit them whole.
+  Object.assign(a.state.creds, {
+    pairingCode: "ABCD2345",
+    me: { id: "34600111222@s.whatsapp.net", name: "~" },
+  });
+  await a.patch(a.state.creds);
+  let saved = await stored();
+  expect(saved).not.toHaveProperty("pairingCode");
+  expect(saved).not.toHaveProperty("me");
+  expect(JSON.stringify(saved)).not.toMatch(/\d{7,}/);
+  // The provider still needs both in memory to finish the pairing.
+  expect(a.state.creds.pairingCode).toBe("ABCD2345");
+  await a.patch({ registered: true });
+  saved = await stored();
+  expect(saved).not.toHaveProperty("pairingCode");
+  expect(saved.me).toEqual({ id: "34600111222@s.whatsapp.net", name: "~" });
+  // A QR pairing (no code requested) keeps today's behaviour: the paired identity persists.
+  const qr = testStore();
+  const b = await createAuthState(lib, qr, 0, true);
+  await b.patch({ me: { id: "34600111333:2@s.whatsapp.net" }, account: { details: "x" } });
+  const raw = JSON.parse((await qr.read([{ kind: "creds", id: "account" }]))[0] ?? "{}");
+  expect(raw.me).toEqual({ id: "34600111333:2@s.whatsapp.net" });
+});

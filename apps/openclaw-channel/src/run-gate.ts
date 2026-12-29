@@ -4,7 +4,7 @@ import type { ToolGuard } from "./tool-guard.js";
 /** A parked follow-up must never execute after its API turn has been closed. */
 export function runGate(key: string | undefined, active: boolean) {
   if (!active && key && /(?:^|:)ocw:/iu.test(key)) {
-    return { outcome: "block" as const, reason: "No active OCW turn." };
+    return { outcome: "block" as const, reason: "No active Tandem turn." };
   }
   return undefined;
 }

@@ -16,6 +16,7 @@ import {
   Pencil,
   ShieldX,
   TriangleAlert,
+  Undo2,
 } from "lucide-react";
 import Link from "next/link";
 import { type ReactNode, type Ref, useId, useState } from "react";
@@ -26,6 +27,7 @@ import { findingLine } from "@/components/skills/findings-list";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { clockFormat } from "@/lib/clock";
 import { findingSentence } from "@/lib/skills-model";
 import { cn } from "@/lib/utils";
 
@@ -57,7 +59,7 @@ const DAY = 24 * HOUR;
 const FILES_SHOWN = 3;
 const WARNINGS_SHOWN = 3;
 
-const decidedFmt = new Intl.DateTimeFormat("en", {
+const decidedFmt = clockFormat("en", {
   month: "short",
   day: "numeric",
   hour: "numeric",
@@ -77,7 +79,9 @@ export function skillCardShownState(
 export function skillCardPill(
   state: SkillDraftCardState,
   isAsker = true,
+  undone = false,
 ): { status: AgentCardStatus; label: string } {
+  if (undone) return { status: "cancelled", label: "Undone" };
   switch (state) {
     case "saved":
       return { status: "succeeded", label: "Saved" };
@@ -94,8 +98,9 @@ export function skillCardPill(
   }
 }
 
-/** The frame's title: "New skill: {title}" / "Update to {title}". */
-export function skillCardTitle(view: Pick<SkillDraftCardView, "mode" | "title">): string {
+/** The frame's title: "New skill: {title}" / "Update to {title}" / "Your copy of {title}". */
+export function skillCardTitle(view: Pick<SkillDraftCardView, "mode" | "title" | "copy">): string {
+  if (view.copy) return `Your copy of ${view.title}`;
   return view.mode === "update" ? `Update to ${view.title}` : `New skill: ${view.title}`;
 }
 
@@ -113,6 +118,12 @@ function expiresIn(iso: string, now: number): string {
 /** "Nova" at the start of a sentence. */
 const sentenceStart = (name: string) => name.charAt(0).toUpperCase() + name.slice(1);
 
+/** ADR-0160: what an undone change left behind. */
+export function skillUndoneText(view: Pick<SkillDraftCardView, "mode" | "copy" | "current">): string {
+  if (view.mode === "update") return `Undone. Version ${view.current?.version ?? "before"} is in use again.`;
+  return view.copy ? "Undone. The original skill applies again." : "Undone. The skill was removed.";
+}
+
 export interface SkillDraftCardProps {
   view: SkillDraftCardView;
   /** The agent that drafted it. */
@@ -129,6 +140,9 @@ export interface SkillDraftCardProps {
   onSave: () => void;
   onEdit: () => void;
   onDiscard: () => void;
+  /** ADR-0160: takes the saved change back. */
+  onUndo?: (() => void) | undefined;
+  undoing?: boolean;
   /** Update mode's Show changes: the caller opens `SkillDraftDiffDialog` with the draft's files. */
   onShowChanges?: () => void;
   /** Preview (default) or Source first. */
@@ -202,6 +216,20 @@ export function SkillDraftCard(props: SkillDraftCardProps) {
         </div>
       </div>
     );
+  } else if (shown === "saved" && view.undone) {
+    footer = (
+      <div className={CARD_ACTIONS}>
+        <div
+          ref={decidedRef}
+          tabIndex={-1}
+          data-testid="skill-card-undone"
+          className="flex min-w-0 items-start gap-1.5 text-[13px] text-muted-foreground leading-5 outline-none"
+        >
+          <Undo2 aria-hidden className="mt-0.5 size-3.5 shrink-0" />
+          {skillUndoneText(view)}
+        </div>
+      </div>
+    );
   } else if (shown === "saved") {
     const by = isAsker ? "you" : (view.decided?.by ?? askerName);
     footer = (
@@ -228,11 +256,28 @@ export function SkillDraftCard(props: SkillDraftCardProps) {
             </span>
           </p>
         </div>
+        {isAsker && view.mayUndo && props.onUndo ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            className={cn(ACT, "@[26rem]:ml-auto")}
+            disabled={props.undoing}
+            onClick={props.onUndo}
+            data-testid="skill-card-undo"
+          >
+            {props.undoing ? <Spinner /> : <Undo2 aria-hidden />}
+            Undo
+          </Button>
+        ) : null}
         {isAsker && view.skillId ? (
           <Link
             href={`/skills/${view.skillId}`}
             data-testid="skill-card-open"
-            className={cn(buttonVariants({ variant: "outline", size: "sm" }), ACT, "@[26rem]:ml-auto")}
+            className={cn(
+              buttonVariants({ variant: "outline", size: "sm" }),
+              ACT,
+              !view.mayUndo && "@[26rem]:ml-auto",
+            )}
           >
             <ArrowUpRight aria-hidden />
             Open skill
@@ -398,7 +443,8 @@ export function SkillDraftCard(props: SkillDraftCardProps) {
           <div data-testid="skill-card-files" className="grid min-w-0 gap-1.5">
             <p className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[12px] text-muted-foreground">
               <span>
-                {view.files.length} {view.files.length === 1 ? "file" : "files"}
+                {view.files.length} {view.partial ? "changed " : ""}
+                {view.files.length === 1 ? "file" : "files"}
               </span>
               {view.files.slice(0, FILES_SHOWN).map((f) => (
                 <span key={f.path} className="min-w-0 break-all font-mono">

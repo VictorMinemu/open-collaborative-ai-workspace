@@ -4,6 +4,7 @@ import {
   type AccountPoolView,
   BOTS_WEIGHTED_NOTE,
   CELL_CLAUDE_TOKENS,
+  CHATS_UNNAMED_TEXT,
   CLAUDE_POOL_TERMS_NOTE,
   type PoolAccount,
   type PoolPolicy,
@@ -11,7 +12,7 @@ import {
   type PoolScope,
   type UpdatePoolPolicyRequest,
 } from "@ocw/contracts";
-import { Info, Plus } from "lucide-react";
+import { Info, Plus, TriangleAlert } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import { toast } from "sonner";
 import { ServerUnreachable } from "@/components/common/server-unreachable";
@@ -54,7 +55,9 @@ const PROVIDER_COPY: Record<
   chatgpt: {
     title: "ChatGPT",
     plans: "ChatGPT Plus, Pro and Business subscriptions",
-    note: { text: "Accounts for the Work Zone serve Codex on every device through the server." },
+    note: {
+      text: "Accounts for the Work Zone serve Codex on every device through the server and name chats. Accounts for bots answer and name their own chats.",
+    },
     add: "Add ChatGPT account",
     empty: "No ChatGPT accounts yet",
     emptyHelp: "Connect one for the Work Zone, sign one in for bots, or on one device.",
@@ -157,6 +160,16 @@ export function PoolSections({
         Every member's Work Zone sessions and every bot use these accounts automatically. Nobody has to set
         anything up.
       </p>
+      {view.namesChats === false ? (
+        <p
+          role="status"
+          data-testid="pool-chats-unnamed"
+          className="flex items-start gap-2 rounded-xl border border-warning/40 bg-warning/10 px-3 py-2.5 text-sm leading-relaxed"
+        >
+          <TriangleAlert aria-hidden className="mt-0.5 size-4 shrink-0 text-warning" />
+          <span className="min-w-0">{CHATS_UNNAMED_TEXT}</span>
+        </p>
+      ) : null}
       <ProviderSection
         provider="claude"
         pool={view.claude}

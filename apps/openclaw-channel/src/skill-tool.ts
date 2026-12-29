@@ -69,7 +69,7 @@ const refused = (text: string, code: string) => answer(text, { ok: false, code }
 /** The fixed sentences of the outcomes the plugin decides itself. */
 export const SKILL_TOOL_SENTENCES = {
   no_turn: "There is no active conversation turn, so I can't use this tool now.",
-  not_in_turn: "Reading OCW skills is not available on this turn.",
+  not_in_turn: "Reading Tandem skills is not available on this turn.",
   unknown_turn: "This conversation turn is no longer active.",
   unreachable: "The workspace could not be reached, so the skill could not be read.",
   unreadable: "The workspace answered in a form I can't read, so the skill could not be read.",
@@ -226,7 +226,7 @@ export function createSkillTool(deps: SkillToolDeps, ctx: SkillToolContext): Ope
   const name = SKILL_TOOL_NAME;
   return {
     name,
-    label: "Read an OCW skill",
+    label: "Read a Tandem skill",
     description: SKILL_READ_TOOL_DESCRIPTION_0727,
     parameters: PARAMETERS as unknown as Record<string, unknown>,
     async execute(_toolCallId, params, signal) {

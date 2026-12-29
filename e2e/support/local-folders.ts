@@ -8,6 +8,7 @@ import { ADMIN, API_URL, SETUP_TOKEN } from "../tests/env";
 import { apiAs, BASE_URL, ensureMember } from "./actors";
 import { postAs } from "./chat";
 import { FakeCellPlugin } from "./fake-cell-plugin";
+import { endInterview } from "./interview-seed";
 
 const run = randomUUID().slice(0, 8);
 let initialized = false;
@@ -124,6 +125,8 @@ export async function folderTestUsers() {
       });
       expect(creation.ok(), "new synthetic personal agent").toBe(true);
       const body = (await creation.json()) as { agent: { id: string }; dmId: string };
+      // Phase 35 (D-17): a normal agent, no running interview left behind (the owner cannot skip it).
+      expect(await endInterview(body.agent.id), "the synthetic agent's interview is ended").toBe("skipped");
       await expect
         .poll(
           async () => {

@@ -46,8 +46,8 @@ import { ADMIN } from "./env";
  * `reviewScreen` (axe, names, sideways scroll, 44 px targets below 1024, light and dark): the 16 `0726-import-*`,
  * `0726-files-*` and `0726-profile-card-outside` names of UI-SPEC § Screenshots at 390 and 1440.
  *
- * Every test seeds its own world: Nova is recreated (`freshPersonalBot`) and its interview skipped through the owner
- * route, so the journeys start from a quiet DM. The daily cap (5 imports per person per 24 h, D-15) is never raised:
+ * Every test seeds its own world: Nova is recreated (`freshPersonalBot`, which ends its interview before the DM opens),
+ * so the journeys start from a quiet DM. The daily cap (5 imports per person per 24 h, D-15) is never raised:
  * each test first ages Ana's own imports past the cap window as the e2e superuser (`ageAnaImports`, test-only, on the
  * isolated database).
  */
@@ -103,7 +103,7 @@ async function importBudget(ana: APIRequestContext, needed = 14): Promise<void> 
   }
 }
 
-/** Ana (a standard member), her imports aged past the cap, and her only personal agent recreated as Nova, interview skipped. */
+/** Ana (a standard member), her imports aged past the cap, and her only personal agent recreated as Nova, interview ended. */
 async function freshWorld(): Promise<World> {
   const admin = await apiAs(ADMIN);
   const anaId = await ensureMember(admin, ANA, "standard");
@@ -111,8 +111,6 @@ async function freshWorld(): Promise<World> {
   await ageAnaImports(anaId);
   const nova = await freshPersonalBot(ANA, anaId);
   const ana = await apiAs(ANA);
-  const skip = await ana.post(`/api/v1/agents/${nova.id}/onboarding`, { data: { action: "skip" } });
-  expect(skip.ok(), `skip Nova's interview: ${skip.status()} ${await skip.text()}`).toBe(true);
   const named = await ana.patch(`/api/v1/agents/${nova.id}`, { data: { name: "Nova", color: "rose" } });
   expect(named.ok(), `name Nova: ${named.status()} ${await named.text()}`).toBe(true);
   await importBudget(ana);
@@ -661,7 +659,7 @@ test.describe("import journeys", () => {
     const { context, page } = await openAs(browser, ANA, info.project.name);
     try {
       await page.goto(importPath(w.nova.id, "?source=idem"));
-      await expect(page.getByText("IDEM's own system files are skipped.")).toBeVisible(WAIT);
+      await expect(page.getByText(/IDEM's own system files and heartbeat are skipped/)).toBeVisible(WAIT);
       await uploadExport(page, idemExport());
       expect(await waitForPreview(page)).toEqual({ state: "preview" });
       await expect(groupOf(page, "routines").getByTestId("import-item")).toHaveCount(2);

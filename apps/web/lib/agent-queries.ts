@@ -18,11 +18,13 @@ import {
   ORIGINS_LOOKUP_MAX,
   OriginsResponse,
   PersonalAgentsResponse,
+  SIDEBAR_IDS_MAX,
   topic,
   type UpdateAgentChatRequest,
 } from "@ocw/contracts";
 import {
   type InfiniteData,
+  keepPreviousData,
   type QueryClient,
   type UseMutationOptions,
   useInfiniteQuery,
@@ -33,10 +35,12 @@ import {
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { api, isApiError } from "./api";
+import { inboxKeys } from "./approval-cache";
 import { applyMessage, badgeRowOf, markConversationRead, useReadHold } from "./chat-queries";
 import { queryKeys, useMe } from "./queries";
 import { useTopic } from "./realtime";
 import { refreshAfterReplay } from "./replay-refresh";
+import { inChunks } from "./utils";
 
 /**
  * The Agent section's query layer (07.23, D-01, D-02, D-05; UI-SPEC § Routes, § 4, § 5). Every shape comes from
@@ -164,6 +168,32 @@ export function useAgentChatRows(
   return { query, ...rows };
 }
 
+/**
+ * An agent's chats of `ids`, whatever their age (ADR-0159: a group's chats may be older than the loaded pages); an
+ * archived or missing one is absent. Cached under the agent's prefix in a list's shape, so every live update reaches it.
+ */
+export function useAgentChatsById(agentId: string, ids: readonly string[]) {
+  const sorted = [...ids].sort();
+  return useQuery({
+    enabled: sorted.length > 0,
+    queryKey: [...agentKeys.chats(agentId), "by-id", ...sorted],
+    queryFn: async ({ signal }): Promise<ListData> => ({
+      pages: await Promise.all(
+        inChunks(sorted, SIDEBAR_IDS_MAX).map((part) =>
+          api.get(`/api/v1/agents/${agentId}/chats?archived=false&ids=${part.join(",")}`, {
+            schema: AgentChatListResponseSchema,
+            signal,
+          }),
+        ),
+      ),
+      pageParams: [],
+    }),
+    placeholderData: keepPreviousData,
+    retry: retryUnlessClientError,
+    staleTime: 30_000,
+  });
+}
+
 /** One chat as its list row (`GET /agent-chats/:id`, owner only; anything else is a 404). */
 export function useAgentChat(chatId: string | null) {
   return useQuery({
@@ -225,17 +255,25 @@ function refreshAgent(qc: QueryClient, agentId: string | null, restart = false) 
  * New chat (UI-SPEC § 5.8): the chat is created by its first message (`POST /agents/:id/chats`, no empty chats), and
  * that message is delivered to the agent exactly like a DM message (D-02). The new row goes into the caches at once.
  */
+export async function createAgentChat(
+  qc: QueryClient,
+  agentId: string,
+  body: CreateAgentChatRequest,
+): Promise<CreateAgentChatResponse> {
+  const created = await api.post(`/api/v1/agents/${agentId}/chats`, {
+    body,
+    schema: CreateAgentChatResponse,
+    signal: AbortSignal.timeout(30_000),
+  });
+  qc.setQueryData(agentKeys.chat(created.chat.id), created.chat);
+  applyMessage(qc, created.message);
+  refreshAgent(qc, agentId);
+  return created;
+}
+
 export function useCreateAgentChat(agentId: string) {
   const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (body: CreateAgentChatRequest) =>
-      api.post(`/api/v1/agents/${agentId}/chats`, { body, schema: CreateAgentChatResponse }),
-    onSuccess: ({ chat, message }) => {
-      qc.setQueryData(agentKeys.chat(chat.id), chat);
-      applyMessage(qc, message);
-      refreshAgent(qc, agentId);
-    },
-  });
+  return useMutation({ mutationFn: (body: CreateAgentChatRequest) => createAgentChat(qc, agentId, body) });
 }
 
 /** The row as a PATCH will leave it (UI-SPEC § 4.4): the optimistic half of `useUpdateAgentChat`. */
@@ -277,7 +315,11 @@ export function useUpdateAgentChat() {
     onSuccess: (chat) => {
       qc.setQueryData(agentKeys.chat(chat.id), chat);
     },
-    onSettled: (_data, _err, { agentId }) => refreshAgent(qc, agentId),
+    onSettled: (_data, _err, { agentId, patch }) => {
+      refreshAgent(qc, agentId);
+      // What waited in the chat leaves the inbox with it, and comes back with it (ADR-0156).
+      if (patch.archived !== undefined) void qc.invalidateQueries({ queryKey: inboxKeys.all });
+    },
   });
 }
 
@@ -551,6 +593,9 @@ export function onAgentChatFrame(
   }
   if (frame.type === EventTypes.agentChatUpdated) {
     const ev = frame.data as AgentChatUpdatedEvent;
+    // Archived on another device, or brought back by something new: what waits in the chat goes or returns with it,
+    // and the ids say neither.
+    void qc.invalidateQueries({ queryKey: inboxKeys.all });
     // A read in flight began before this change: restart it rather than keep its older answer.
     void qc.invalidateQueries({ queryKey: agentKeys.chat(ev.conversationId) });
     refreshAgent(qc, ev.agentId, true);

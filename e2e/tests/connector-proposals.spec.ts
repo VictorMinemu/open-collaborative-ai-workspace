@@ -156,7 +156,10 @@ async function waitNotice(api: APIRequestContext, kind: string, id: string): Pro
   return found as NoticeItem;
 }
 
-/** The person's only personal agent, recreated, named, its interview skipped (the onboarding route's own `skip`). */
+/**
+ * The person's only personal agent, recreated and named. `freshPersonalBot` already ended its interview through the e2e
+ * seed (35 D-16: the owner cannot skip it).
+ */
 async function freshAgent(
   api: APIRequestContext,
   user: Actor,
@@ -166,8 +169,6 @@ async function freshAgent(
   const agent = await freshPersonalBot(user, userId);
   const named = await api.patch(`/api/v1/agents/${agent.id}`, { data: { name } });
   expect(named.ok(), `name ${name}: ${named.status()} ${await named.text()}`).toBe(true);
-  const skipped = await api.post(`/api/v1/agents/${agent.id}/onboarding`, { data: { action: "skip" } });
-  expect(skipped.ok(), `skip ${name}'s interview: ${skipped.status()} ${await skipped.text()}`).toBe(true);
   await waitBotReady(api, agent.id);
   return agent;
 }

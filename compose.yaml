@@ -5,8 +5,8 @@
 # Images are tagged ocw-<svc>:${OCW_IMAGE_TAG:-local}; api and web publish on ${OCW_PUBLISH_ADDRESS:-0.0.0.0} (set it to
 # 127.0.0.1 behind a reverse proxy). Optional profiles live in included files and stay off until named in
 # COMPOSE_PROFILES: proxy (Caddy), observability (OTel Collector, Prometheus, Grafana, Loki, Tempo), vault (OpenBao),
-# pii (Presidio sensitive-data scan for memory proposals), whisper (self-hosted dictation engine). Profiles defined
-# here: search, ml, mcp-sandbox and sandbox (bot sandboxes and browser, see sandboxd below).
+# pii (Presidio sensitive-data scan for memory proposals), whisper (self-hosted dictation engine),
+# transcribe (recordings to text on the CPU, for agents). Profiles defined here: search, ml, mcp-sandbox and sandbox (bot sandboxes and browser, see sandboxd below).
 # Upgrading an install whose .env predates attachments: `pnpm setup:env --add-missing` appends the Garage/S3 keys
 # (it never rotates existing values), then `docker compose up -d`. Without them Garage does not start and the API
 # reports attachments as disabled; nothing else is affected (infra/garage/README.md).
@@ -16,6 +16,7 @@ include:
   - infra/openbao/compose.yaml
   - infra/presidio/compose.yaml
   - infra/whisper/compose.yaml
+  - infra/transcribe/compose.yaml
 
 x-db-urls: &db-urls
   DATABASE_URL: postgres://ocw_app:${OCW_DB_APP_PASSWORD:?Set OCW_DB_APP_PASSWORD in .env (run pnpm setup:env)}@postgres:5432/ocw
@@ -222,6 +223,10 @@ services:
       # together with COMPOSE_PROFILES=whisper. Groq and OpenAI are chosen by an admin in Settings › Dictation instead.
       OCW_WHISPER_URL: ${OCW_WHISPER_URL:-}
       OCW_WHISPER_MODEL: ${OCW_WHISPER_MODEL:-}
+      # Recordings to text for agents (`transcribe` profile, ADR-0164): empty URL = off; set it to
+      # http://transcribe:8000 together with COMPOSE_PROFILES=transcribe. The minutes are the longest recording (60).
+      OCW_TRANSCRIBE_URL: ${OCW_TRANSCRIBE_URL:-}
+      OCW_TRANSCRIBE_MAX_MINUTES: ${OCW_TRANSCRIBE_MAX_MINUTES:-}
       # Dictations this API transcribes at once (each holds its audio in memory); empty = 8. One per member on top.
       OCW_DICTATION_MAX_CONCURRENT: ${OCW_DICTATION_MAX_CONCURRENT:-}
       # Bot sandboxes (`sandbox` profile, 07.8): empty URL = off (Settings shows the service as down). With the profile,
@@ -233,6 +238,8 @@ services:
       OCW_MESSAGING_URL: ${OCW_MESSAGING_URL:-}
       OCW_MESSAGING_TELEGRAM: ${OCW_MESSAGING_TELEGRAM:-off}
       OCW_MESSAGING_TARIFFS: ${OCW_MESSAGING_TARIFFS:-}
+      # Personal WhatsApp workers running at once across the installation (ADR-0145); default 50.
+      OCW_MESSAGING_PERSONAL_MAX_LIVE: ${OCW_MESSAGING_PERSONAL_MAX_LIVE:-50}
       # Job workers (07.6, ADR-0028): empty = on. `off` makes a replica answer requests only; keep at least one on, or
       # no schedule, mailbox poll or watched-record check runs (docs/self-hosting/automations.md).
       OCW_JOBS_WORKER: ${OCW_JOBS_WORKER:-}
@@ -240,12 +247,13 @@ services:
       - "${OCW_PUBLISH_ADDRESS:-0.0.0.0}:${OCW_API_PORT:-4000}:4000"
     # `pii` is internal and shared only with the Presidio sidecar (empty unless that profile runs); `sandbox-control`
     # is internal and shared only with sandboxd (empty unless the `sandbox` profile runs); `whisper` is internal and
-    # shared only with the dictation engine (empty unless the `whisper` profile runs).
+    # shared only with the dictation engine (empty unless the `whisper` profile runs), and so is `transcribe` with its own.
     networks:
       - default
       - pii
       - sandbox-control
       - whisper
+      - transcribe
       - ml
     depends_on:
       migrate:
@@ -290,8 +298,9 @@ services:
     environment:
       OCW_API_URL: http://api:4000
       OCW_CELL_TOKEN_FILE: /run/secrets/ocw_cell_token
-      # The gateway peaks around 1.1-1.2 GB RSS during a turn; cap the V8 heap.
-      NODE_OPTIONS: ${OCW_CELL_NODE_OPTIONS:---max-old-space-size=512}
+      # The V8 heap may take up to a quarter of the machine's memory (or of the container's limit). A fixed 512 MB
+      # killed the gateway, and every running turn with it, once a few bots with long chats were at work.
+      NODE_OPTIONS: ${OCW_CELL_NODE_OPTIONS:---max-old-space-size-percentage=25}
       # Same meaning as on the api service: which bundled search plugins load, and the SearXNG URL.
       OCW_SEARXNG_URL: ${OCW_SEARXNG_URL:-}
       OCW_BUNDLED_PLUGINS: ${OCW_BUNDLED_PLUGINS:-}

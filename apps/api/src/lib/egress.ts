@@ -168,6 +168,8 @@ function ownPlatformHosts(env: Env): string[] {
     env.OCW_PUBLIC_API_URL,
     // 07.13.1.1.5: the self-hosted dictation engine is the API's own; no admin- or model-chosen URL may reach it.
     env.OCW_WHISPER_URL,
+    // ADR-0164: likewise the recording transcriber.
+    env.OCW_TRANSCRIBE_URL,
     // 07.28. Only the fixed internal inference clients can send data to the operator's TEI endpoints.
     env.OCW_EMBEDDINGS_URL,
     env.OCW_RERANKER_URL,

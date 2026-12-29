@@ -13,6 +13,7 @@ import {
   WORK_ZONE_START_KIND,
   WorkPrompt,
   WorkZoneProposalRefusal,
+  WorkZoneProposalState,
   WorkZoneProposalView,
   WorkZoneStartBlock,
 } from "./index";
@@ -118,10 +119,16 @@ describe("Work Zone proposal contracts (D-03, P-08)", () => {
       "runtime_unavailable",
       "too_many_pending",
     ]);
-    expect(AgentChannelWorkZoneProposeResponse.parse({ approvalId: ID, created: true })).toEqual({
-      approvalId: ID,
-      created: true,
-    });
+    // ADR-0154: the answer says where the proposal is, so the agent never guesses whether it started.
+    for (const state of WorkZoneProposalState.options)
+      expect(AgentChannelWorkZoneProposeResponse.parse({ approvalId: ID, created: false, state })).toEqual({
+        approvalId: ID,
+        created: false,
+        state,
+      });
+    expect(AgentChannelWorkZoneProposeResponse.safeParse({ approvalId: ID, created: true }).success).toBe(
+      false,
+    );
     expect(AgentChannelWorkZoneProposeResponse.parse({ refused: "tainted" })).toEqual({ refused: "tainted" });
     expect(AgentChannelWorkZoneProposeResponse.safeParse({ refused: "nope" }).success).toBe(false);
     expect(WorkZoneStartBlock.options).toEqual([
@@ -131,6 +138,8 @@ describe("Work Zone proposal contracts (D-03, P-08)", () => {
       "project_not_found",
       "not_allowed",
       "not_in_project",
+      "host_unavailable",
+      "project_archived",
     ]);
   });
 

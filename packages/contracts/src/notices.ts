@@ -46,6 +46,8 @@ export const NoticeKind = z.enum([
   "usage.budget",
   "work_session.follow",
   "connections.advanced_requested",
+  // ADR-0154: appended. Someone asks the owner of a device to allow a session on it.
+  "work_session.host_request",
 ]);
 export type NoticeKind = z.infer<typeof NoticeKind>;
 
@@ -167,6 +169,13 @@ export const NOTICE_KINDS = {
     label: "External inbox assignments",
   },
   "work_session.follow": { source: "system", mutable: true, digestible: true, label: "Followed sessions" },
+  // A person is waiting for the answer, like an approval: never muted, never kept for the daily summary.
+  "work_session.host_request": {
+    source: "system",
+    mutable: false,
+    digestible: false,
+    label: "Session requests",
+  },
 } as const satisfies Readonly<Record<NoticeKind, NoticeKindTraits>>;
 
 /** A kind the person may mute, derived from `NOTICE_KINDS` (never typed by hand). */
@@ -230,6 +239,7 @@ export const NoticeLink = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("messaging_thread"), threadId: Id }),
   z.strictObject({ kind: z.literal("messaging_queue") }),
   z.strictObject({ kind: z.literal("work_approval"), sessionId: Id }),
+  z.strictObject({ kind: z.literal("device_requests"), deviceId: Id }),
 ]);
 export type NoticeLink = z.infer<typeof NoticeLink>;
 
@@ -488,7 +498,7 @@ export interface NoticeTitleNames {
   host?: string;
   /** A skill version's label (07.27), e.g. `v3`. */
   version?: string;
-  /** Where a skill was published or made stable (07.27): a unit's name or "the company". */
+  /** Where a skill was published or made stable (07.27): a unit's name or "the company". A device (ADR-0154). */
   target?: string;
   /** Which `skill.review_decided` sentence (07.27, UI-SPEC § 6.5); without it the neutral one. */
   reviewOutcome?: "published" | "stable" | "rejected" | "expired";
@@ -645,6 +655,10 @@ const NOTICE_TITLES: Readonly<Record<ComposableNoticeKind, TitleSentence>> = {
     },
   },
   "work_session.follow": { uses: [], compose: () => FOLLOW_TITLE },
+  "work_session.host_request": {
+    uses: ["person", "target"],
+    compose: (p) => `${p.person ?? "Someone"} asks to start a session on ${p.target ?? "your device"}.`,
+  },
 };
 
 /** Markdown and HTML control characters: a name never carries markup into a title. */

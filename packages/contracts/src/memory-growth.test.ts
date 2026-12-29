@@ -20,6 +20,6 @@ describe("main memory budget", () => {
   it("leaves nested files and profiles alone", () => {
     expect(memoryRootUsage("topics/MEMORY.md", "x")).toBeNull();
     expect(memoryRootUsage("PROFILE.md", "x")).toBeNull();
-    expect(MEMORY_LIMITS).toMatchObject({ fileBytes: 262144, profileBytes: 4096, turnFileBytes: 8192 });
+    expect(MEMORY_LIMITS).toMatchObject({ fileBytes: 262144, profileBytes: 6144, turnFileBytes: 8192 });
   });
 });

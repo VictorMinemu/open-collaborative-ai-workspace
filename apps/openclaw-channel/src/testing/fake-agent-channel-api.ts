@@ -165,6 +165,7 @@
  *   POST /agent-channel/v1/pool-health   (07.13.1.1.1) validates the body with the plugin's mirror
  *                                          (`AgentChannelPoolHealthReport`; 400 when it does not parse) and records every
  *                                          accepted report (`poolHealth`), Claude token health and ChatGPT keep-alive alike
+ *   POST /agent-channel/v1/chat-titles/:requestId/result  (ADR-0156) validates and records the answer (`chatTitles`)
  *   POST /agent-channel/v1/plugins/report     records the report (`pluginReports`) and moves the row's status
  *   POST /agent-channel/v1/plugins/verify-install  approves only a row `installing` with the same package, version
  *                                          and sha256 (`verifyCalls`); like the real API, the install gate's authority
@@ -210,6 +211,7 @@ import type {
 } from "../agent-channel-protocol.js";
 // A value import runs under plain `node` in the smoke (type stripping, no extension rewrite): hence `.ts`.
 import {
+  AgentChannelChatTitleResult,
   AgentChannelDelegate,
   AgentChannelMissionProgress,
   AgentChannelMissionPropose,
@@ -338,7 +340,9 @@ const AUTOMATION_PROPOSE_KEYS = [
   "schedule",
   "target",
   "maxRunsPerDay",
+  "watch",
 ] as const;
+const WATCH_REPORT_KEYS: readonly string[] = ["eventId", "agentId", "items", "summary", "unavailable"];
 const RECORD_UPDATE_KEYS = ["eventId", "agentId", "changes"] as const;
 const refusalKnob = (v: unknown): FakeAutomations["proposeRefusal"] => {
   const r = v as { status?: unknown; code?: unknown; sentence?: unknown } | null;
@@ -777,7 +781,7 @@ function fakeBrowserResult(route: string, body: Record<string, unknown>): unknow
     case "wait":
       return { ...context, ok: true };
     case "signin":
-      return { posted: true, host: FAKE_BROWSER_HOST };
+      return { posted: true, status: "posted", host: FAKE_BROWSER_HOST };
     default:
       return { closed: true };
   }
@@ -892,6 +896,10 @@ export type FakeAgentChannelApi = {
   reminderCreates: Array<Record<string, unknown>>;
   /** Every POST /reminders/list body, in order (07.24). */
   reminderLists: Array<Record<string, unknown>>;
+  /** Every POST /watch-reports body, in order (ADR-0157). */
+  watchReports: Array<Record<string, unknown>>;
+  /** The watch report route's knobs. */
+  watchReport: FakeAskNotice;
   /** Every POST /reminders/cancel body, in order (07.24). */
   reminderCancels: Array<Record<string, unknown>>;
   /** The reminder routes' knobs (07.24). */
@@ -908,6 +916,8 @@ export type FakeAgentChannelApi = {
   mcpProbes: AgentChannelMcpProbeResult[];
   /** Every accepted POST /pool-health, in order (07.13.1.1.1). */
   poolHealth: AgentChannelPoolHealthReport[];
+  /** Every accepted POST /chat-titles/:requestId/result, in order (ADR-0156). */
+  chatTitles: Array<AgentChannelChatTitleResult & { requestId: string }>;
   /** Every accepted POST /runtime-heal, in order (07.13.1.1.1 D-03). */
   runtimeHeal: AgentChannelRuntimeHealReport[];
   /** Number of GET /cell requests served. */
@@ -1156,6 +1166,8 @@ export async function startFakeAgentChannelApi(
     questions: [] as Array<Record<string, unknown>>,
     question: {} as FakeAskNotice,
     notices: [] as Array<Record<string, unknown>>,
+    watchReports: [] as Array<Record<string, unknown>>,
+    watchReport: {} as FakeAskNotice,
     notice: {} as FakeAskNotice,
     fileSends: [] as Array<Record<string, unknown>>,
     fileSend: {} as FakeFileSend,
@@ -1176,6 +1188,7 @@ export async function startFakeAgentChannelApi(
     mcpServers: opts.mcpServers ?? ([] as CellMcpServer[]),
     mcpProbes: [] as AgentChannelMcpProbeResult[],
     poolHealth: [] as AgentChannelPoolHealthReport[],
+    chatTitles: [] as Array<AgentChannelChatTitleResult & { requestId: string }>,
     runtimeHeal: [] as AgentChannelRuntimeHealReport[],
     cellReads: 0,
     plugins: opts.plugins ?? ([] as CellApprovedPlugin[]),
@@ -1436,6 +1449,7 @@ export async function startFakeAgentChannelApi(
             chatOpens: state.chatOpens,
             questions: state.questions,
             notices: state.notices,
+            watchReports: state.watchReports,
             fileSends: state.fileSends,
             reminderCreates: state.reminderCreates,
             reminderLists: state.reminderLists,
@@ -1445,6 +1459,7 @@ export async function startFakeAgentChannelApi(
             turnsDone: state.turnsDone,
             mcpProbes: state.mcpProbes,
             poolHealth: state.poolHealth,
+            chatTitles: state.chatTitles,
             runtimeHeal: state.runtimeHeal,
             cellReads: state.cellReads,
             plugins: state.plugins,
@@ -1474,6 +1489,13 @@ export async function startFakeAgentChannelApi(
         const parsed = AgentChannelPoolHealthReport.safeParse(await readJson(req));
         if (!parsed.success) return json(res, 400, { error: { code: "bad_request" } });
         state.poolHealth.push(parsed.data);
+        return json(res, 200, { ok: true });
+      }
+      const titled = /^\/chat-titles\/([0-9a-f-]{36})\/result$/.exec(route)?.[1];
+      if (req.method === "POST" && titled) {
+        const parsed = AgentChannelChatTitleResult.safeParse(await readJson(req));
+        if (!parsed.success) return json(res, 400, { error: { code: "bad_request" } });
+        state.chatTitles.push({ requestId: titled, ...parsed.data });
         return json(res, 200, { ok: true });
       }
       if (req.method === "POST" && route === "/runtime-heal") {
@@ -1886,6 +1908,24 @@ export async function startFakeAgentChannelApi(
           ? { ok: true, questionId: FAKE_QUESTION_ID, cardMessageId: FAKE_QUESTION_CARD }
           : { ok: true, noticeId: FAKE_NOTICE_ID, delivered: true };
         return json(res, 200, knobs.answer ?? fallback);
+      }
+      if (req.method === "POST" && route === "/watch-reports") {
+        // ADR-0157: only the turn's ids and the report; the real API decides what is told.
+        const body = ((await readJson(req)) ?? {}) as Record<string, unknown>;
+        state.watchReports.push(structuredClone(body));
+        if (!Array.isArray(body.items) || Object.keys(body).some((k) => !WATCH_REPORT_KEYS.includes(k))) {
+          return json(res, 400, { error: { code: "bad_request", message: `bad body ${FAKE_ERROR_CANARY}` } });
+        }
+        if (state.watchReport.status !== undefined) {
+          return json(res, state.watchReport.status, {
+            error: { code: "internal", message: `failed by test ${FAKE_ERROR_CANARY}` },
+          });
+        }
+        return json(
+          res,
+          200,
+          state.watchReport.answer ?? { ok: true, told: body.items.length, held: 0, known: 0 },
+        );
       }
       if (req.method === "POST" && route === "/files/send") {
         // 07.25 (D-06): only the turn's ids, the name and the content; the real API decides the turn, the tool, the caps
@@ -2665,6 +2705,15 @@ export async function startFakeAgentChannelApi(
     set question(value: FakeAskNotice) {
       state.question = value;
     },
+    get watchReports() {
+      return state.watchReports;
+    },
+    get watchReport() {
+      return state.watchReport;
+    },
+    set watchReport(value: FakeAskNotice) {
+      state.watchReport = value;
+    },
     get notices() {
       return state.notices;
     },
@@ -2724,6 +2773,9 @@ export async function startFakeAgentChannelApi(
     },
     get poolHealth() {
       return state.poolHealth;
+    },
+    get chatTitles() {
+      return state.chatTitles;
     },
     get runtimeHeal() {
       return state.runtimeHeal;

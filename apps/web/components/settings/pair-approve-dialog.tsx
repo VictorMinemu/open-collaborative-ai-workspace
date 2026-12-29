@@ -81,7 +81,7 @@ export function PairCodeField({
         autoCapitalize="characters"
         spellCheck={false}
         inputMode="text"
-        maxLength={9}
+        maxLength={32}
         className={cn("min-w-0 flex-1 font-mono tracking-[0.12em] placeholder:tracking-[0.12em]", TAP)}
       />
       <Button type="submit" disabled={!canonical} data-testid="pair-code-continue" className={TAP}>

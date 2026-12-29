@@ -333,7 +333,7 @@ describe("built-in catalog sync: updates, reverts, archive, restore (07.45-03)",
       seq: 2,
       origin: "catalog",
       author_user_id: null,
-      changelog: "Updated with OCW 1.1.0",
+      changelog: "Updated with Tandem 1.1.0",
       semver: "1.1.0",
       manifest_sha256: shipped?.manifestSha256,
     });

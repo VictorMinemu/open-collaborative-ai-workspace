@@ -28,6 +28,21 @@ export function fakePackage() {
       calls.push("send");
       return { key: { id: messageId, remoteJid, fromMe: true } };
     },
+    // As Baileys 7.1.0: the code and a placeholder identity go into the mutable creds, which are emitted whole.
+    async requestPairingCode(phone, code) {
+      calls.push("pair");
+      const value = code ?? "ABCD2345";
+      const creds = config?.auth.creds;
+      if (creds) {
+        Object.assign(creds, { pairingCode: value, me: { id: `${phone}@s.whatsapp.net`, name: "~" } });
+        ev.emit("creds.update", creds);
+      }
+      return value;
+    },
+    async fetchMessageHistory() {
+      calls.push("history");
+      return "synthetic-request";
+    },
   };
   const lib: Candidate = {
     initAuthCreds: () => ({ seed: Buffer.of(1, 2, 3) }),
@@ -92,5 +107,50 @@ export function upsert(...items: string[]) {
       messageTimestamp: Math.floor(Date.now() / 1000),
       message: { conversation },
     })),
+  };
+}
+type PersonalRowOptions = {
+  id?: string;
+  fromMe?: boolean;
+  at?: number;
+  text?: string;
+  participant?: string;
+  pushName?: string;
+  message?: Record<string, unknown>;
+};
+/** One synthetic personal message as Baileys decodes it (never a real account's data). */
+export function personalRow(chat: string, o: PersonalRowOptions = {}) {
+  return {
+    key: {
+      remoteJid: chat,
+      fromMe: o.fromMe ?? false,
+      id: o.id ?? randomUUID().replaceAll("-", "").toUpperCase(),
+      ...(o.participant ? { participant: o.participant } : {}),
+    },
+    messageTimestamp: Math.floor((o.at ?? Date.now()) / 1000),
+    pushName: o.pushName ?? "Contacto",
+    message: o.message ?? { conversation: o.text ?? "Texto" },
+  };
+}
+/** A synthetic `messaging-history.set`: `count` messages spread evenly over `days` across the given chats. */
+export function historySet(chats: string[], count: number, o: { days?: number; syncType?: number } = {}) {
+  const span = (o.days ?? 30) * 86_400_000,
+    now = Date.now();
+  const messages = Array.from({ length: count }, (_, i) => {
+    const chat = chats[i % chats.length] as string;
+    return personalRow(chat, {
+      at: now - 1000 - Math.floor((i * span) / count),
+      text: `History text ${i}`,
+      ...(chat.endsWith("@g.us") ? { participant: "34600000009@s.whatsapp.net" } : {}),
+    });
+  });
+  return {
+    chats: chats.map((id, i) => ({ id, name: `Chat ${i}`, conversationTimestamp: Math.floor(now / 1000) })),
+    contacts: [],
+    messages,
+    lidPnMappings: [],
+    syncType: o.syncType ?? 0,
+    progress: 100,
+    isLatest: true,
   };
 }

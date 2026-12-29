@@ -1,4 +1,6 @@
 import {
+  AgentChannelApprovalAnswer,
+  AgentChannelApprovalAnswerResponse,
   AgentChannelAutomationManage,
   AgentChannelAutomationManageResponse,
   AgentChannelReminderCancel,
@@ -7,14 +9,19 @@ import {
   AgentChannelReminderCreateResponse,
   AgentChannelReminderList,
   AgentChannelReminderListResponse,
+  AgentChannelSettings,
+  AgentChannelSettingsResponse,
   AgentChannelWorkStatus,
   AgentChannelWorkStatusResponse,
   AgentChannelWorkZoneControl,
   AgentChannelWorkZoneControlResponse,
   AgentChannelWorkZoneSessions,
   AgentChannelWorkZoneSessionsResponse,
+  APPROVAL_ANSWER_FLAGS,
+  APPROVAL_ANSWER_SENTENCES,
   AUTOMATION_MANAGE_FLAGS,
   BUILTIN_TOOLS,
+  changesOnlyWatch,
   REMINDER_CANCEL_FLAGS,
   REMINDER_CAP_PER_BOT,
   REMINDER_CREATE_FLAGS,
@@ -22,6 +29,7 @@ import {
   REMINDER_TOOL_SENTENCES,
   type ReminderListItem,
   type ReminderRefusal,
+  SETTINGS_FLAGS,
   type TurnToolFlags,
   WORK_STATUS_FLAGS,
   WORK_ZONE_CONTROL_FLAGS,
@@ -31,7 +39,9 @@ import { agents, agentTurns, automations, type Tx, withSavepoint } from "@ocw/db
 import { and, eq, inArray } from "drizzle-orm";
 import type { App, Core } from "../../core";
 import { HttpError, notFound } from "../../lib/errors";
+import type { AgentSettings } from "../agent-settings";
 // Types only: the automation module imports this module's index (run delivery), so a value import would be a cycle.
+import type { ApprovalService } from "../approval";
 import type {
   AutomationProposals,
   AutomationProposeInput,
@@ -100,6 +110,15 @@ const LISTED_ACTIONS = ["agent_turn", "reminder"] as const;
 
 type Refused = { ok: false; code: ReminderRefusal; sentence: string };
 
+const isWatch = async (tx: Tx, automationId: string): Promise<boolean> => {
+  const [row] = await tx
+    .select({ watch: automations.watch })
+    .from(automations)
+    .where(eq(automations.id, automationId))
+    .limit(1);
+  return !!row?.watch;
+};
+
 const refusal = (code: ReminderRefusal): Refused => ({
   ok: false,
   code,
@@ -114,11 +133,15 @@ export interface ReminderDeps {
     readWorkStatus: typeof import("../background").readWorkStatus;
     /** ADR-0129: the owner's Work Zone sessions; absent = its two routes are not served. */
     sessions?: WorkSessionControl | null;
+    /** ADR-0161: settings by chat; absent = its route is not served. */
+    settings?: AgentSettings;
     create: AutomationReminders["create"];
     list: AutomationScheduled["list"];
     cancel: AutomationScheduled["cancel"];
   };
   proposals: AutomationProposals;
+  /** ADR-0150: absent = `/approvals/answer` is not served. */
+  approvals?: Pick<ApprovalService, "answerWaiting"> | undefined;
 }
 
 /**
@@ -162,6 +185,12 @@ const PROPOSAL_REFUSALS: Readonly<Record<ProposalRefusal, ReminderRefusal>> = {
   ends_before_first_run: "ends_before_first_run",
   board_not_readable: "board_not_readable",
   board_date_field_unknown: "board_date_field_unknown",
+  // Phase 34: a reminder never carries a follow-up source, so these never reach the reminder tools.
+  follow_up_not_personal: "not_personal",
+  follow_up_unavailable: "not_allowed",
+  // The reminder tools never carry a watch.
+  watch_not_allowed: "not_personal",
+  watch_never_runs: "invalid_cron",
 };
 
 const proposalRefusal = (code: string): ReminderRefusal =>
@@ -191,6 +220,8 @@ interface OwnerTurn {
     outsideContent?: boolean;
     sessionOutputExempt?: boolean;
     reason?: ReminderRefusal;
+    /** The id the call is about (ADR-0150: the session it opened). */
+    target?: string;
   }): Promise<Refused | typeof UNKNOWN | null>;
   /** A refusal decided after the claim: `agent.reminder.refused` with ids and the code only. */
   refusedAfterClaim(code: ReminderRefusal): Promise<Refused>;
@@ -244,7 +275,7 @@ export function registerReminderRoutes(scope: App, core: Core, deps: ReminderDep
             web: false,
             sourceKind: "builtin",
             sourceId: null,
-            target: null,
+            target: p.target ?? null,
             reason: p.reason ?? null,
             metadata,
             ...(p.outsideContent ? { outsideContent: true } : {}),
@@ -305,9 +336,18 @@ export function registerReminderRoutes(scope: App, core: Core, deps: ReminderDep
 
   async function claimPrivate(
     t: OwnerTurn,
-    exempt: { outsideContent?: boolean; sessionOutputExempt?: boolean } = {},
+    exempt: { outsideContent?: boolean; sessionOutputExempt?: boolean; target?: string } = {},
   ) {
     const { turn, tx } = t;
+    // ADR-0160: a wake reads the one session it is about.
+    const woken =
+      turn.originKind === "work_session" &&
+      !!turn.originRef &&
+      turn.originRef === exempt.target &&
+      !turn.privateKind &&
+      !turn.chainId &&
+      (await isOneHumanDm(tx, turn.conversationId, turn.userId));
+    if (woken) return t.claim(exempt);
     if (
       turn.privateKind ||
       turn.taskId ||
@@ -350,7 +390,13 @@ export function registerReminderRoutes(scope: App, core: Core, deps: ReminderDep
         BUILTIN_TOOLS.automationManage,
         AUTOMATION_MANAGE_FLAGS,
         async (t) => {
-          const claimed = await claimPrivate(t);
+          // ADR-0157: a watch's rhythm or pause may be proposed after outside content; everything else stays refused.
+          const afterOutside =
+            changesOnlyWatch(body) &&
+            "automationId" in body &&
+            (await taintedNow(t)) &&
+            (await isWatch(t.tx, body.automationId));
+          const claimed = await claimPrivate(t, afterOutside ? { outsideContent: true } : {});
           if (claimed) return claimed;
           return deps.reminders.manage(t.tx, t.turn, body);
         },
@@ -384,6 +430,63 @@ export function registerReminderRoutes(scope: App, core: Core, deps: ReminderDep
     },
   );
 
+  // ADR-0150: "yes" in the chat decides the card that was waiting there.
+  const approvals = deps.approvals;
+  if (approvals)
+    scope.post(
+      "/approvals/answer",
+      {
+        config: { authz: "cell" as const },
+        schema: {
+          tags,
+          security: bearer,
+          body: AgentChannelApprovalAnswer,
+          response: { 200: AgentChannelApprovalAnswerResponse },
+        },
+      },
+      async (req): Promise<AgentChannelApprovalAnswerResponse> => {
+        const body = req.body;
+        const out = await inOwnerTurn<AgentChannelApprovalAnswerResponse>(
+          cellOf(req),
+          body,
+          BUILTIN_TOOLS.approvalAnswer,
+          APPROVAL_ANSWER_FLAGS,
+          async (t) => (await claimPrivate(t)) ?? approvals.answerWaiting(t.tx, body),
+        );
+        // The shared prelude refuses with the reminder codes.
+        const known = AgentChannelApprovalAnswerResponse.safeParse(out);
+        if (known.success) return known.data;
+        const code = !out.ok && out.code === "tainted" ? "tainted" : "not_in_turn";
+        return { ok: false, code, sentence: APPROVAL_ANSWER_SENTENCES[code] };
+      },
+    );
+
+  // ADR-0161: the person's settings by chat. A change is always a card they approve, and never after outside content.
+  const settings = deps.reminders.settings;
+  if (settings)
+    scope.post(
+      "/settings",
+      {
+        config: { authz: "cell" as const },
+        schema: {
+          tags,
+          security: bearer,
+          body: AgentChannelSettings,
+          response: { 200: AgentChannelSettingsResponse },
+        },
+      },
+      async (req): Promise<AgentChannelSettingsResponse> => {
+        const body = req.body;
+        return inOwnerTurn<AgentChannelSettingsResponse>(
+          cellOf(req),
+          body,
+          BUILTIN_TOOLS.settings,
+          SETTINGS_FLAGS,
+          async (t) => (await claimPrivate(t)) ?? settings(t.tx, t.turn, body),
+        );
+      },
+    );
+
   // ADR-0129: reading a session marks the turn (`session_output_read`); a change is a proposal the owner approves, so
   // it stays possible after a read and after outside content (the proposal then carries the warning).
   const zone = deps.reminders.sessions;
@@ -407,7 +510,10 @@ export function registerReminderRoutes(scope: App, core: Core, deps: ReminderDep
           BUILTIN_TOOLS.workZoneSessions,
           WORK_ZONE_SESSIONS_FLAGS,
           async (t) => {
-            const claimed = await claimPrivate(t);
+            const claimed = await claimPrivate(
+              t,
+              body.action === "get" ? { target: body.workSessionId } : {},
+            );
             if (claimed) return claimed;
             const out = await zone.sessions(t.tx, controlTurn(t.turn), body);
             if (out.ok && out.action === "get") await markSessionOutputRead(t.tx, t.turn.eventId);
@@ -556,6 +662,7 @@ export function registerReminderRoutes(scope: App, core: Core, deps: ReminderDep
           name: item.name,
           when: item.schedule,
           nextRunAt: item.nextRunAt,
+          ...(item.watch ? { watch: item.watch, version: item.version } : {}),
         }));
         return { ok: true, items };
       });

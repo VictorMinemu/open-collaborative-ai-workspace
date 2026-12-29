@@ -69,7 +69,7 @@ const KIND_LABEL: Record<ApprovalsKind, string> = { all: "All", action: "Actions
 /** The `kinds` filter each value asks the API for (never `memory.write`). */
 export const KIND_FILTER: Record<ApprovalsKind, string> = {
   all: ACTION_KINDS,
-  action: "tool.call,agent.delegate_change",
+  action: "tool.call,agent.delegate_change,settings.change",
   work_zone: "work_zone.start,work_connector.call,work_zone.change",
 };
 const PAGE_SIZE = 30;

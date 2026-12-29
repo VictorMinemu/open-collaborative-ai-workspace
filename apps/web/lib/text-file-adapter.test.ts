@@ -377,6 +377,31 @@ async function profileWriteError(err: unknown) {
 describe("profileCardAdapter", () => {
   afterEach(() => vi.mocked(api.post).mockReset());
 
+  it("WR-02: on a tainted card, text with hidden characters is refused before anything is sent (Save profile, Keep mine)", async () => {
+    const adapter = profileCardAdapter({
+      approvalId: APPROVAL_ID,
+      scopeId: SCOPE_ID,
+      cardText: CARD_TEXT,
+      cardBaseVersion: null,
+      agentName: "Nova",
+      queryClient: new QueryClient(),
+      refuseInvisible: true,
+    });
+    const err = await adapter
+      .write({ text: "## Goals\nShip\u202E it\n", baseVersion: 0 })
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(TextSaveError);
+    expect((err as TextSaveError).detail).toEqual({
+      kind: "invalid",
+      message: "This text has hidden characters from outside content. Delete them, then save.",
+    });
+    expect(api.post).not.toHaveBeenCalled();
+    // Without the flag (an untainted card) the same text goes to the server as before.
+    vi.mocked(api.post).mockResolvedValueOnce(saved(1));
+    await profileSetup().adapter.write({ text: "## Goals\nShip\u202E it\n", baseVersion: 0 });
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
   it("refuses secrets without samples, edits Markdown and keys the draft to the request", () => {
     const { adapter } = profileSetup();
     expect(adapter.secrets).toBe("refuse");
@@ -430,25 +455,58 @@ describe("profileCardAdapter", () => {
     expect(w.refuseBody).toBe("Secrets can't be stored in memory. Remove it and save again.");
     expect(w.saveFailed("PROFILE.md")).toBe("Couldn't save your profile. Try again.");
     expect(w.savedToast).toBeNull();
-    expect(w.size(2150)).toBe("2.1 KB of 4 KB");
-    expect(w.nearFull(3686)).toBe(false);
-    expect(w.nearFull(3700)).toBe(true);
+    // Phase 33 (D-03): 6 KB from MEMORY_LIMITS.profileBytes; red above 90 % (5,529.6 bytes).
+    expect(w.size(2150)).toBe("2.1 KB of 6 KB");
+    expect(w.nearFull(5529)).toBe(false);
+    expect(w.nearFull(5530)).toBe(true);
     expect(w.discardTitle("PROFILE.md")).toBe("Discard your changes to “PROFILE.md”?");
     expect(testIdsOf(adapter).save).toBe("profile-edit-save");
   });
 
-  it("refuses more than 4 KB before any request", async () => {
+  it("refuses more than 6 KB before any request; 6,144 bytes pass the guard", async () => {
     const { adapter } = profileSetup();
-    const err = await adapter.write({ text: "a".repeat(4_097), baseVersion: 1 }).catch((e: unknown) => e);
+    const err = await adapter.write({ text: "a".repeat(6_145), baseVersion: 1 }).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(TextSaveError);
     expect((err as TextSaveError).detail).toEqual({
       kind: "too_large",
-      message: "Profiles can be up to 4 KB. Shorten it and save again.",
+      message: "Profiles can be up to 6 KB. Shorten it and save again.",
     });
-    // Multi-byte characters count as bytes: 2,049 × "é" (2 bytes) is over 4 KB too.
-    const accents = await adapter.write({ text: "é".repeat(2_049), baseVersion: 1 }).catch((e: unknown) => e);
-    expect((accents as TextSaveError).detail.kind).toBe("too_large");
+    // Multi-byte characters count as bytes: 3,073 × "é" (6,146 bytes) is over 6 KB too.
+    const accents = await adapter.write({ text: "é".repeat(3_073), baseVersion: 1 }).catch((e: unknown) => e);
+    expect((accents as TextSaveError).detail).toEqual({
+      kind: "too_large",
+      message: "Profiles can be up to 6 KB. Shorten it and save again.",
+    });
     expect(api.post).not.toHaveBeenCalled();
+
+    vi.mocked(api.post).mockResolvedValueOnce(saved(2));
+    const full = "a".repeat(6_144);
+    await expect(adapter.write({ text: full, baseVersion: 1 })).resolves.toMatchObject({ version: 2 });
+    expect(vi.mocked(api.post).mock.calls[0]?.[1]).toMatchObject({ body: { content: full, baseVersion: 1 } });
+  });
+
+  it("refuses a section heading typed twice before any request, so no text moves into another section", async () => {
+    const { adapter } = profileSetup();
+    // A second "## Goals" (here typed inside Who you are) would make the parser take the first as Goals and turn
+    // the real Goals block into other text: the card would no longer show what the person wrote there.
+    const text = "## Who you are\nVíctor\n## Goals\nnot really\n\n## Goals\nShip it\n";
+    const err = await adapter.write({ text, baseVersion: 1 }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(TextSaveError);
+    expect((err as TextSaveError).detail).toEqual({
+      kind: "invalid",
+      message: "“## Goals” appears more than once. Keep one heading per section and save again.",
+    });
+    // Indented and CRLF forms are the same heading to the parser.
+    const crlf = await adapter
+      .write({ text: "## Goals\r\nA\r\n  ## Goals  \r\nB\r\n", baseVersion: 1 })
+      .catch((e: unknown) => e);
+    expect((crlf as TextSaveError).detail.kind).toBe("invalid");
+    expect(api.post).not.toHaveBeenCalled();
+
+    // Each heading once, an unknown "## " heading and a "###" line are the person's own text and save as written.
+    vi.mocked(api.post).mockResolvedValueOnce(saved(2));
+    const fine = "## Who you are\nVíctor\n### Notes\n## Something else\nx\n\n## Goals\nShip it\n";
+    await expect(adapter.write({ text: fine, baseVersion: 1 })).resolves.toMatchObject({ version: 2 });
   });
 
   it("posts the edited text with the version the person saw; none yet is null", async () => {
@@ -540,11 +598,11 @@ describe("profileCardAdapter", () => {
     });
 
     const size = await profileWriteError(
-      new ApiRequestError(422, "profile_too_large", "big", { bytes: 4_300 }),
+      new ApiRequestError(422, "profile_too_large", "big", { bytes: 6_500 }),
     );
     expect((size as TextSaveError).detail).toEqual({
       kind: "too_large",
-      message: "Profiles can be up to 4 KB. Shorten it and save again.",
+      message: "Profiles can be up to 6 KB. Shorten it and save again.",
     });
 
     const offline = await profileWriteError(new ApiRequestError(0, "network", "down"));
@@ -670,6 +728,22 @@ describe("ProfileEditDialog (static markup)", () => {
     render(new QueryClient(), false, { ...VIEW, agentName: null, baseVersion: 3 });
     expect(h.inputs.get("profile-edit-name")?.value).toBe("Nova");
     expect(h.editor[0]?.version).toBe(3);
+  });
+
+  it("WR-02: a tainted card's dialog repeats the outside-content warning and refuses hidden characters", async () => {
+    const html = render(new QueryClient(), false, { ...VIEW, tainted: true });
+    expect(html).toContain('data-testid="profile-edit-outside"');
+    expect(html).toContain(
+      "Nova wrote this after reading outside content. Check every line before you save.",
+    );
+    const editor = h.editor[0] as {
+      adapter: { write: (w: { text: string; baseVersion: number }) => Promise<unknown> };
+    };
+    await expect(
+      editor.adapter.write({ text: "## Goals\nA\u200Bb\n", baseVersion: 0 }),
+    ).rejects.toBeInstanceOf(TextSaveError);
+    h.editor.length = 0;
+    expect(render(new QueryClient())).not.toContain("profile-edit-outside");
   });
 
   it("a stale card opens in the conflict view: the current profile against this card", () => {

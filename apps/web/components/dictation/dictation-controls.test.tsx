@@ -103,9 +103,9 @@ describe("DictationBar", () => {
     expect(html.match(/data-testid="dictation-level"/g)).toHaveLength(5);
     expect(tagOf(html, "dictation-cancel")).toContain('aria-label="Cancel dictation"');
     expect(tagOf(html, "dictation-done")).toContain('aria-label="Insert dictation"');
-    // Phones: 44 px targets.
-    expect(tagOf(html, "dictation-cancel")).toContain("max-md:h-11");
-    expect(tagOf(html, "dictation-done")).toContain("max-md:h-11");
+    // Phones and tablets below lg: 44 px targets.
+    expect(tagOf(html, "dictation-cancel")).toContain("max-lg:min-h-11");
+    expect(tagOf(html, "dictation-done")).toContain("max-lg:min-h-11");
   });
 
   it("the level bars take their heights from the levels", () => {

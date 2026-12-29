@@ -14,6 +14,7 @@ import {
   type HrTimePolicy,
   type Totals,
 } from "@ocw/contracts";
+import { clockFormat } from "./clock";
 
 /**
  * 07.19 (D-11, D-21, ADR-0054): the HR panel's words. Every amount goes through contracts' `formatMinor` (the same
@@ -77,7 +78,7 @@ export function instantDateLabel(iso: string, timeZone?: string): string {
 /** An instant with its time in `timeZone`, as "Thu 24 Dec 2026, 09:00". */
 export function instantLabel(iso: string, timeZone: string): string {
   const date = instantDateLabel(iso, timeZone);
-  const time = new Intl.DateTimeFormat("en-GB", {
+  const time = clockFormat("en-GB", {
     timeZone,
     hour: "2-digit",
     minute: "2-digit",

@@ -29,6 +29,7 @@ import {
   Pencil,
   Sparkles,
 } from "lucide-react";
+import { dateTimeText } from "@/lib/clock";
 import { cn } from "@/lib/utils";
 
 export const RUNTIMES: Record<
@@ -231,7 +232,7 @@ export function OfflineStatus({ status, offlineSince }: Presence) {
             {" "}
             since{" "}
             <time dateTime={offlineSince ?? undefined} suppressHydrationWarning>
-              {first.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}
+              {dateTimeText(first, undefined, { dateStyle: "medium", timeStyle: "short" })}
             </time>
           </>
         ) : null}

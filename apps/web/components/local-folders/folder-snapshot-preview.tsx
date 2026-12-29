@@ -2,6 +2,7 @@
 
 import type { FolderExportPreview } from "@ocw/contracts/folder-native";
 import { FileCheck2, Server } from "lucide-react";
+import { timeText } from "@/lib/clock";
 
 export function FolderSnapshotPreview({ preview: p }: { preview: FolderExportPreview }) {
   const { selection: s, exclusions: e } = p;
@@ -46,15 +47,13 @@ export function FolderSnapshotPreview({ preview: p }: { preview: FolderExportPre
         <code className="block break-all text-xs">{p.baseline}</code>
       </div>
       <p>
-        OCW keeps this folder in use until the server stops and returns the work or you discard it. Returned
-        changes stay available for 7 days for review on this computer.
+        Tandem keeps this folder in use until the server stops and returns the work or you discard it.
+        Returned changes stay available for 7 days for review on this computer.
       </p>
       <p className="text-muted-foreground">
         This preview expires at{" "}
-        <time dateTime={new Date(p.expiresAt).toISOString()}>
-          {new Date(p.expiresAt).toLocaleTimeString()}
-        </time>
-        . Confirm the same details on this computer to send.
+        <time dateTime={new Date(p.expiresAt).toISOString()}>{timeText(new Date(p.expiresAt))}</time>. Confirm
+        the same details on this computer to send.
       </p>
     </div>
   );

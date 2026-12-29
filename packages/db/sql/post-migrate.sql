@@ -3457,6 +3457,7 @@ CREATE POLICY message_context_refs_owner_backstop ON app.message_context_refs AS
 REVOKE TRUNCATE ON app.message_context_refs FROM ocw_app;
 
 -- A pre-tenant tick discovers only ids. The worker rechecks under the chat lock as the author.
+-- Replaced at the end of this file where the schema knows lost turns (ADR-0156).
 CREATE OR REPLACE FUNCTION app.due_bot_chat_queues(p_now timestamptz DEFAULT NULL, p_limit integer DEFAULT 200)
 RETURNS TABLE (organization_id uuid, agent_id uuid, conversation_id uuid)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
@@ -4610,7 +4611,7 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
 BEGIN
  IF OLD.closed_at IS NULL AND NEW.closed_at IS NOT NULL AND (OLD.private_generation IS NOT NULL OR EXISTS(
    SELECT FROM app.browser_sessions s WHERE s.organization_id=OLD.organization_id AND s.id=OLD.session_id
-     AND s.profile_id IS NOT NULL)) THEN
+     AND (s.profile_id IS NOT NULL OR s.pending))) THEN
    NEW.private_close_pending := true;
  END IF;
  RETURN NEW;
@@ -4624,7 +4625,7 @@ CREATE TRIGGER track_private_close BEFORE UPDATE OF closed_at ON app.browser_con
 CREATE OR REPLACE FUNCTION app.end_derived_contexts() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
 BEGIN
- IF OLD.profile_id IS NOT NULL THEN
+ IF OLD.profile_id IS NOT NULL OR OLD.pending THEN
    UPDATE app.browser_contexts SET state='ended',end_reason='access_lost',closed_at=clock_timestamp(),
      paused_for=NULL,held_until=NULL,controller_user_id=NULL,lease_expires_at=NULL,lease_input=false,
      private_close_pending=true
@@ -4637,6 +4638,32 @@ REVOKE ALL ON FUNCTION app.end_derived_contexts() FROM PUBLIC,ocw_app,ocw_auth;
 DROP TRIGGER IF EXISTS end_derived_contexts ON app.browser_sessions;
 CREATE TRIGGER end_derived_contexts BEFORE DELETE ON app.browser_sessions
  FOR EACH ROW EXECUTE FUNCTION app.end_derived_contexts();
+
+-- ADR-0152: a sign-in request that ends, on any path, keeps nothing of what the person was typing. Its step goes, its
+-- sealed draft goes, and its placeholder session goes, which first closes the page (`end_derived_contexts`): a page where
+-- something was typed never stays open for a sign-in that did not succeed. A success has already moved the page to the
+-- site's own session, so no placeholder is left to close it. Never touches a session that is not a placeholder.
+CREATE OR REPLACE FUNCTION app.end_signin_request() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+BEGIN
+ IF TG_OP='UPDATE' THEN
+   IF OLD.status NOT IN ('waiting','signing_in') OR NEW.status IN ('waiting','signing_in') THEN RETURN NULL; END IF;
+   UPDATE app.browser_signin_requests SET step=NULL,claimed_at=NULL
+    WHERE organization_id=OLD.organization_id AND id=OLD.id;
+ END IF;
+ DELETE FROM app.browser_sessions s
+  WHERE s.organization_id=OLD.organization_id AND s.pending AND s.user_id=OLD.requester_user_id
+    AND s.id=CASE WHEN TG_OP='UPDATE' THEN NEW.session_id ELSE OLD.session_id END;
+ DELETE FROM app.secrets x
+  WHERE x.organization_id=OLD.organization_id AND x.kind='signin_profile' AND x.created_by=OLD.requester_user_id
+    AND x.id=CASE WHEN TG_OP='UPDATE' THEN NEW.draft_secret_id ELSE OLD.draft_secret_id END;
+ RETURN NULL;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.end_signin_request() FROM PUBLIC,ocw_app,ocw_auth;
+DROP TRIGGER IF EXISTS end_signin_request ON app.browser_signin_requests;
+CREATE TRIGGER end_signin_request AFTER UPDATE OF status OR DELETE ON app.browser_signin_requests
+ FOR EACH ROW EXECUTE FUNCTION app.end_signin_request();
 
 -- Internal only. The preceding triggers retire the page and its lease before
 -- foreign keys can detach the session. No ordinary member sign-in is touched.
@@ -9387,6 +9414,12 @@ CREATE POLICY host_grant_owner ON app.work_host_grants AS RESTRICTIVE FOR ALL
       AND d.key_generation=work_host_grants.key_generation AND d.identity_state='bound' AND d.revoked_at IS NULL
   ));
 
+-- ADR-0168: whether a permission written for a shared server no longer has its reason. Replaced at the end of this file
+-- once the schema records where a permission came from.
+CREATE OR REPLACE FUNCTION app._host_grant_lapsed(p_grant uuid) RETURNS boolean
+LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $fn$ SELECT false $fn$;
+REVOKE ALL ON FUNCTION app._host_grant_lapsed(uuid) FROM PUBLIC, ocw_app;
+
 -- The caller has independently checked project visibility, device.use and the requested mode.
 -- Match only this host's current generation. A team grant also needs the assigned team and
 -- a current membership in its subtree, not just membership of the linked project.
@@ -9406,6 +9439,7 @@ LANGUAGE sql VOLATILE SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS 
       AND me.user_id=p_requester AND me.deactivated_at IS NULL
    WHERE g.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
      AND g.project_id=p_project AND g.runtime=p_runtime AND g.revoked_at IS NULL
+     AND NOT app._host_grant_lapsed(g.id)
      AND (g.team_unit_id IS NULL OR EXISTS (
        SELECT FROM app.work_project_repos r
          JOIN app.work_project_teams t ON t.organization_id=r.organization_id AND t.project_unit_id=r.unit_id
@@ -9522,6 +9556,23 @@ $fn$;
 REVOKE ALL ON FUNCTION app.due_work_admission_orgs(uuid), app.expire_work_admissions() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.due_work_admission_orgs(uuid), app.expire_work_admissions() TO ocw_app;
 
+-- ADR-0154: closes the notice of a request to the owner of a device once it is answered, withdrawn or expired, whoever
+-- ended it. Returns the notice and its owner for their live update.
+CREATE OR REPLACE FUNCTION app.resolve_host_request_notice(p_id uuid)
+RETURNS TABLE(notice_id uuid, user_id uuid)
+LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+  UPDATE app.notices n
+     SET state='done', done_at=now(), snoozed_until=NULL, updated_at=now()
+    FROM app.work_session_admissions r
+   WHERE r.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid AND r.id=p_id
+     AND r.state<>'pending' AND n.organization_id=r.organization_id AND n.kind='work_session.host_request'
+     AND n.state<>'done' AND n.link_kind='device_requests' AND n.link_ref_id=r.device_id
+     AND n.dedupe_key='device_requests:'||r.id::text
+  RETURNING n.id, n.user_id
+$fn$;
+REVOKE ALL ON FUNCTION app.resolve_host_request_notice(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.resolve_host_request_notice(uuid) TO ocw_app;
+
 -- An owner can record or retry exactly one decision for the original revision.
 -- The caller checks current device.use in this same transaction before committing.
 -- Only server-internal routing keys cross this boundary. No private intent leaves it.
@@ -9598,7 +9649,10 @@ BEGIN
          AND (item.first_prompt_id IS NULL OR EXISTS (
            SELECT FROM app.work_prompts p WHERE p.organization_id=org AND p.work_session_id=s.id
              AND p.id=item.first_prompt_id AND p.author_user_id=actor AND p.author_agent_id IS NULL
-             AND p.proposed_by_agent_id IS NULL))
+             -- ADR-0154: a prompt a bot proposed only when this request is that bot's own proposal for this person.
+             AND (p.proposed_by_agent_id IS NULL OR EXISTS (
+               SELECT FROM app.work_zone_proposals wz WHERE wz.organization_id=org AND wz.admission_id=p_id
+                 AND wz.agent_id=p.proposed_by_agent_id AND wz.requested_for_user_id=actor))))
     ) THEN RETURN; END IF;
     next_state := 'activated';
   ELSIF p_step='claim' AND item.state='accepted' THEN
@@ -9949,6 +10003,66 @@ LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS 
 $fn$;
 REVOKE ALL ON FUNCTION app.work_session_consent(uuid,uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.work_session_consent(uuid,uuid) TO ocw_app;
+
+-- ADR-0158: a session moves to another agent between turns. The owner of the host consented per agent (ADR-0085), so an
+-- activated admission follows only onto the owner's live standing grant for the new agent and the same requester. An
+-- approval of one start, or a grandfathered session, covers the agent it named and no other. `allowed` says whether the
+-- consent holds, `ceiling` its highest mode (null = no host consent is involved). With `p_mode` the row also takes the
+-- mode decided for the new agent, never above that ceiling: delivery compares a first start with exactly that mode.
+-- `work_session_consent` decides again on every use; this never extends a deadline or creates an admission.
+CREATE OR REPLACE FUNCTION app.switch_work_admission(p_session uuid,p_runtime text,p_mode text)
+RETURNS TABLE(allowed boolean, ceiling text)
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE
+  a app.work_session_admissions%ROWTYPE;
+  g record;
+  modes CONSTANT text[] := ARRAY['plan','default','acceptEdits','auto','fullAccess'];
+BEGIN
+  IF p_runtime IS NULL OR p_runtime NOT IN ('claude-code','codex') OR p_mode<>ALL(modes) OR NOT EXISTS (
+    SELECT FROM app.work_sessions s
+     WHERE s.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid AND s.id=p_session
+       AND s.started_by_agent_id IS NULL AND s.folder_preparation_id IS NULL AND s.status<>'archived'
+       AND (nullif(current_setting('app.user_id',true),'') IS NULL
+         OR app.work_session_access(p_session,nullif(current_setting('app.user_id',true),'')::uuid)
+           && ARRAY['creator','creator_left','device_owner','viewer','admin']::text[])
+     FOR UPDATE OF s
+  ) THEN
+    RETURN QUERY SELECT false, NULL::text;
+    RETURN;
+  END IF;
+  SELECT * INTO a FROM app.work_session_admissions r
+   WHERE r.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid AND r.session_id=p_session
+   FOR UPDATE;
+  IF NOT FOUND THEN
+    RETURN QUERY SELECT true, NULL::text;
+    RETURN;
+  END IF;
+  IF a.state<>'activated' OR a.activated_session_id IS DISTINCT FROM p_session OR a.grant_id IS NULL THEN
+    RETURN QUERY SELECT a.runtime=p_runtime AND a.state='activated', a.permission_mode;
+    RETURN;
+  END IF;
+  -- A session assigned to somebody else keeps its first requester here, and only that person may start it afresh.
+  IF EXISTS (SELECT FROM app.work_sessions s WHERE s.organization_id=a.organization_id AND s.id=p_session
+               AND s.created_by<>a.requester_id) THEN
+    RETURN QUERY SELECT false, NULL::text;
+    RETURN;
+  END IF;
+  SELECT h.id,h.revision,h.max_mode INTO g
+    FROM app._work_host_authority(a.project_id,p_runtime,a.requester_id) h
+   ORDER BY array_position(modes,h.max_mode) DESC, h.id
+   LIMIT 1;
+  IF NOT FOUND OR array_position(modes,p_mode)>array_position(modes,g.max_mode) THEN
+    RETURN QUERY SELECT false, NULL::text;
+    RETURN;
+  END IF;
+  UPDATE app.work_session_admissions r
+     SET runtime=p_runtime, permission_mode=coalesce(p_mode,r.permission_mode), grant_id=g.id,
+         grant_revision=g.revision, updated_at=clock_timestamp()
+   WHERE r.organization_id=a.organization_id AND r.session_id=a.session_id;
+  RETURN QUERY SELECT true, g.max_mode;
+END $fn$;
+REVOKE ALL ON FUNCTION app.switch_work_admission(uuid,text,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.switch_work_admission(uuid,text,text) TO ocw_app;
 
 -- The signed socket's system transaction can compare the exact admission for an outstanding
 -- command. It cannot list drafts, read input, or choose a different requester or grant.
@@ -12866,3 +12980,646 @@ BEGIN
   GRANT EXECUTE ON FUNCTION app.grandfather_work_session(uuid) TO ocw_app;
 END
 $grandfathered$;
+
+-- ---------------------------------------------------------------------------------------------------------------------
+-- Phase 34 personal WhatsApp (ADR-0145). Last, and guarded: some upgrade tests install this file, or its part
+-- before a split marker, on an earlier schema without `messaging_links.owner_user_id` or the personal tables. Every
+-- phase 34 change therefore lives here and the ADR-0070 section above keeps its earlier text; on a phase 34 schema
+-- this block replaces that section's `messaging_operators` policy and `messaging_monotone()` with their phase 34
+-- forms. The block needs the whole phase 34 schema: the personal tables and the sender aliases of the 34-01 security
+-- follow-up (migration 20270102092000).
+--
+-- Phase 34 (D-01, D-02, D-06). A member's own WhatsApp, for their personal agent only. The tenant loop at the top gave
+-- every new table ENABLE + FORCE RLS and `tenant_isolation`; the personal tables add the `agent_onboarding` owner pair
+-- (PERMISSIVE tenant AND owner, RESTRICTIVE owner): another member, an admin of the same organization and a user-less
+-- transaction read 0 rows and cannot write one. The worker controller reads its link user-less and writes these tables
+-- only in a second transaction as the owner. Sweeps cross owners only through the SECURITY DEFINER functions below.
+--
+-- A personal link row is hidden from every other member (an admin included); org links are unchanged and the
+-- controller's user-less reads still see every link of the tenant.
+DO $personal_whatsapp$
+DECLARE tbl text;
+BEGIN
+  IF to_regclass('app.messaging_personal') IS NULL OR NOT EXISTS (
+    SELECT FROM pg_attribute WHERE attrelid=to_regclass('app.messaging_links') AND attname='owner_user_id'
+      AND NOT attisdropped) OR to_regclass('app.messaging_personal_aliases') IS NULL OR NOT EXISTS (
+    -- The review fixes' sweep columns (migration 20270102094000).
+    SELECT FROM pg_attribute WHERE attrelid=to_regclass('app.messaging_personal') AND attname='sync_failures'
+      AND NOT attisdropped) THEN RETURN; END IF;
+
+  -- ADR-0070's operators, and the owner of a personal link (the disconnect clears its credentials as the owner).
+  DROP POLICY IF EXISTS messaging_operators ON app.messaging_credentials;
+  CREATE POLICY messaging_operators ON app.messaging_credentials AS RESTRICTIVE FOR ALL
+   USING (nullif(current_setting('app.user_id',true),'') IS NULL OR EXISTS (
+     SELECT 1 FROM app.messaging_acl a JOIN app.org_members m ON m.organization_id=a.organization_id AND m.user_id=a.user_id
+      WHERE a.organization_id=messaging_credentials.organization_id AND a.link_id=messaging_credentials.link_id
+        AND a.user_id=nullif(current_setting('app.user_id',true),'')::uuid AND a.operator AND m.deactivated_at IS NULL
+   ) OR EXISTS (
+     -- Phase 34: the owner of a personal link manages its credentials (the disconnect clears them as the owner).
+     SELECT 1 FROM app.messaging_links l JOIN app.org_members m ON m.organization_id=l.organization_id AND m.user_id=l.owner_user_id
+      WHERE l.organization_id=messaging_credentials.organization_id AND l.id=messaging_credentials.link_id
+        AND l.mode='personal' AND l.owner_user_id=nullif(current_setting('app.user_id',true),'')::uuid
+        AND m.deactivated_at IS NULL
+   ));
+
+  -- ADR-0070's sealed transitions, and a personal link's owner and released fingerprint.
+  CREATE OR REPLACE FUNCTION app.messaging_monotone()
+  RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
+  BEGIN
+   IF TG_TABLE_NAME='messaging_outbox' THEN
+     IF (OLD.state IN ('failed','cancelled','delivered') AND NEW.state<>OLD.state) OR
+        (OLD.state='unknown' AND NEW.state<>'unknown' AND NOT (NEW.state='delivered' AND OLD.provider_key IS NOT NULL AND NEW.provider_key IS NOT DISTINCT FROM OLD.provider_key)) OR
+        (OLD.state='submitted' AND NEW.state NOT IN ('submitted','delivered')) OR
+        (OLD.state='attempting' AND NEW.state='queued' AND (NEW.retry_at IS NULL OR NEW.attempts>=3)) THEN
+       RAISE EXCEPTION 'invalid delivery transition';
+     END IF;
+   ELSIF TG_TABLE_NAME='messaging_generations' THEN
+     IF (OLD.state IN ('released','settled') AND NEW.state<>OLD.state) OR
+        (OLD.attempted_at IS NOT NULL AND (NEW.attempted_at IS DISTINCT FROM OLD.attempted_at OR NEW.state NOT IN ('unknown','settled','attempted'))) OR
+        (OLD.state='unknown' AND NEW.state='attempted') OR (OLD.stopped_at IS NOT NULL AND NEW.stopped_at IS NULL) THEN
+       RAISE EXCEPTION 'invalid generation transition';
+     END IF;
+   ELSIF TG_TABLE_NAME='messaging_links' THEN
+     -- Phase 34: a personal link's owner never changes. Its fingerprint may be released (NULL) only once the identity
+     -- is unclaimed and the link disconnected, so the member can re-link another number on the same row.
+     IF OLD.provider<>NEW.provider OR OLD.created_by<>NEW.created_by OR OLD.mode<>NEW.mode OR OLD.generation>NEW.generation OR OLD.epoch>NEW.epoch
+       OR OLD.revision>NEW.revision OR OLD.owner_user_id IS DISTINCT FROM NEW.owner_user_id
+       OR (OLD.fingerprint IS NOT NULL AND OLD.fingerprint IS DISTINCT FROM NEW.fingerprint
+           AND NOT (OLD.mode='personal' AND NEW.fingerprint IS NULL AND NOT NEW.claimed AND NEW.status='disconnected')) THEN
+       RAISE EXCEPTION 'invalid account transition';
+     END IF;
+   ELSIF TG_TABLE_NAME='messaging_threads' THEN
+     IF (OLD.suppressed AND NOT NEW.suppressed AND (
+           NEW.resume_after IS NULL OR NEW.fresh OR
+           NEW.resume_after<=greatest(OLD.stopped_at,NEW.stopped_at,OLD.resume_after,OLD.last_inbound_at)))
+       OR (OLD.resume_after IS NOT NULL AND (NEW.resume_after IS NULL OR NEW.resume_after<OLD.resume_after))
+       OR (OLD.stopped_at IS NOT NULL AND (NEW.stopped_at IS NULL OR NEW.stopped_at<OLD.stopped_at))
+       OR (OLD.last_inbound_at IS NOT NULL AND (NEW.last_inbound_at IS NULL OR NEW.last_inbound_at<OLD.last_inbound_at))
+       OR OLD.revision>NEW.revision OR OLD.peer<>NEW.peer OR OLD.link_id<>NEW.link_id THEN
+       RAISE EXCEPTION 'invalid conversation transition';
+     END IF;
+   ELSIF TG_TABLE_NAME='messaging_messages' THEN
+     IF NEW.expires_at>OLD.expires_at OR (NEW.body IS NOT NULL AND NEW.body IS DISTINCT FROM OLD.body) THEN
+       RAISE EXCEPTION 'invalid retention transition';
+     END IF;
+   END IF;
+   RETURN NEW;
+  END
+  $fn$;
+  REVOKE ALL ON FUNCTION app.messaging_monotone() FROM PUBLIC;
+
+  DROP POLICY IF EXISTS messaging_personal_link_owner ON app.messaging_links;
+  CREATE POLICY messaging_personal_link_owner ON app.messaging_links AS RESTRICTIVE FOR ALL
+    USING (owner_user_id IS NULL OR nullif(current_setting('app.user_id', true), '') IS NULL
+           OR owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+    WITH CHECK (owner_user_id IS NULL OR nullif(current_setting('app.user_id', true), '') IS NULL
+           OR owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+
+  FOREACH tbl IN ARRAY ARRAY['messaging_personal','messaging_personal_chats','messaging_personal_messages',
+    'messaging_personal_cursors','messaging_personal_drafts','messaging_personal_aliases']
+  LOOP
+    EXECUTE format('DROP POLICY IF EXISTS %I ON app.%I', tbl || '_owner_only', tbl);
+    EXECUTE format(
+      'CREATE POLICY %I ON app.%I AS PERMISSIVE FOR ALL '
+      'USING (organization_id = nullif(current_setting(''app.organization_id'', true), '''')::uuid '
+      'AND owner_user_id = nullif(current_setting(''app.user_id'', true), '''')::uuid) '
+      'WITH CHECK (organization_id = nullif(current_setting(''app.organization_id'', true), '''')::uuid '
+      'AND owner_user_id = nullif(current_setting(''app.user_id'', true), '''')::uuid)',
+      tbl || '_owner_only', tbl);
+    EXECUTE format('DROP POLICY IF EXISTS %I ON app.%I', tbl || '_owner_restrict', tbl);
+    -- Expired text is unreadable before the purge runs (D-06), as in ADR-0070's inbox. A tombstone (a message its
+    -- sender deleted for everyone) is never readable: it only keeps a later copy of that message out.
+    EXECUTE format(
+      'CREATE POLICY %I ON app.%I AS RESTRICTIVE FOR ALL '
+      'USING (owner_user_id = nullif(current_setting(''app.user_id'', true), '''')::uuid%s) '
+      'WITH CHECK (owner_user_id = nullif(current_setting(''app.user_id'', true), '''')::uuid)',
+      tbl || '_owner_restrict', tbl,
+      CASE WHEN tbl = 'messaging_personal_messages'
+        THEN ' AND expires_at > statement_timestamp() AND revoked_at IS NULL' ELSE '' END);
+  END LOOP;
+  REVOKE TRUNCATE ON app.messaging_org_settings, app.messaging_personal, app.messaging_personal_chats,
+    app.messaging_personal_messages, app.messaging_personal_cursors, app.messaging_personal_drafts,
+    app.messaging_personal_aliases FROM ocw_app;
+  -- Stored text changes only by an edit of its sender, a shorter retention or the purge.
+  REVOKE UPDATE ON app.messaging_personal_messages FROM ocw_app;
+  -- 34-01 security follow-up: sender_handle moves (from a sender's phone id to their lid) only in
+  -- `app.personal_sender` below, which also sees the tombstones the owner's own policies hide.
+  GRANT UPDATE (body, expires_at, edited_at) ON app.messaging_personal_messages TO ocw_app;
+  -- The phone id → lid mapping is written only by `app.personal_sender`; the owner reads it and the purge deletes it.
+  REVOKE INSERT, UPDATE ON app.messaging_personal_aliases FROM ocw_app;
+
+  -- A lower retention shortens every stored text at once; a higher one extends nothing already stored (D-06).
+  CREATE OR REPLACE FUNCTION app.trim_personal_expiry()
+  RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  BEGIN
+   IF NEW.retention_days < OLD.retention_days THEN
+     UPDATE app.messaging_personal_messages m
+        SET expires_at=least(m.expires_at, m.sent_at+make_interval(days=>NEW.retention_days))
+      WHERE m.organization_id=NEW.organization_id AND m.link_id=NEW.link_id;
+   END IF;
+   RETURN NEW;
+  END
+  $fn$;
+  REVOKE ALL ON FUNCTION app.trim_personal_expiry() FROM PUBLIC;
+  DROP TRIGGER IF EXISTS trim_personal ON app.messaging_personal;
+  CREATE TRIGGER trim_personal AFTER UPDATE OF retention_days ON app.messaging_personal
+   FOR EACH ROW EXECUTE FUNCTION app.trim_personal_expiry();
+
+  -- A cancelled or refused draft has no further purpose: its text goes in the same statement.
+  CREATE OR REPLACE FUNCTION app.erase_personal_draft()
+  RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
+  BEGIN
+   IF NEW.state IN ('cancelled','refused') THEN NEW.body := NULL; END IF;
+   RETURN NEW;
+  END
+  $fn$;
+  REVOKE ALL ON FUNCTION app.erase_personal_draft() FROM PUBLIC;
+  DROP TRIGGER IF EXISTS erase_personal_draft ON app.messaging_personal_drafts;
+  CREATE TRIGGER erase_personal_draft BEFORE UPDATE OF state ON app.messaging_personal_drafts
+   FOR EACH ROW EXECUTE FUNCTION app.erase_personal_draft();
+
+  -- The sync sweep (plan 11): connected personal links whose owner has an active follow-up due within two minutes and
+  -- no sync in the last two, or whose history is pending. Ids only.
+  -- Phase 34 review CR-03: only links that can sync (the organization switch on, the owner an active member; the grain
+  -- stays the API's). Every pick is stamped (`sync_attempt_at`, one more `sync_failures`; a drained window resets the
+  -- count) and the next pick of that link waits 2, 4, 8, 16, 32, then 60 minutes, so links that keep failing or are
+  -- denied rotate to the back and never starve the rest of the installation. Pending history is throttled the same way.
+  -- Two concurrent sweeps never pick the same link (SKIP LOCKED).
+  CREATE OR REPLACE FUNCTION app.messaging_personal_due(p_limit integer)
+  RETURNS TABLE(organization_id uuid, link_id uuid)
+  LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+   WITH due AS (
+     SELECT p.organization_id, p.link_id
+       FROM app.messaging_links l
+       JOIN app.messaging_personal p ON p.organization_id=l.organization_id AND p.link_id=l.id
+       JOIN app.messaging_org_settings s ON s.organization_id=l.organization_id AND s.personal_whatsapp
+       JOIN app.org_members m ON m.organization_id=l.organization_id AND m.user_id=l.owner_user_id
+        AND m.deactivated_at IS NULL
+      WHERE l.mode='personal'
+        AND (p.sync_attempt_at IS NULL
+             OR p.sync_attempt_at < now()-make_interval(mins => least(2 << least(p.sync_failures, 5), 60)))
+        AND (
+          -- CR-01: a verified link in attention after a transient failure (`lost`, `unavailable`, or `sync`: the worker
+          -- stopped with too many events pending; credentials kept) is retried on its own, with the backoff above,
+          -- until a window drains and it is connected again. The API's TRANSIENT set (personal-window.ts) matches.
+          (l.status='attention' AND l.reason IN ('lost','unavailable','sync') AND l.verified_at IS NOT NULL
+           AND l.key_revision > 0 AND l.claimed AND l.fingerprint IS NOT NULL)
+          -- CR-02: a paused link (switch toggled, access withdrawn once) is synced like a connected one; the API re-checks
+          -- the grain at the window and resumes it to connected once a window drains.
+          OR (l.status IN ('connected','paused') AND (p.history_state='pending' OR (
+            (p.last_sync_at IS NULL OR p.last_sync_at < now()-interval '2 minutes') AND EXISTS (
+              SELECT 1 FROM app.automations a
+               WHERE a.organization_id=l.organization_id AND a.run_as_user_id=l.owner_user_id
+                 AND a.source_kind='personal_whatsapp' AND a.status='active'
+                 AND a.next_run_at IS NOT NULL AND a.next_run_at <= now()+interval '2 minutes')))))
+      ORDER BY p.sync_attempt_at NULLS FIRST, p.last_sync_at NULLS FIRST, l.id
+      LIMIT least(greatest(p_limit,1),100)
+      FOR UPDATE OF p SKIP LOCKED)
+   UPDATE app.messaging_personal p SET sync_attempt_at=now(), sync_failures=least(p.sync_failures+1, 100)
+     FROM due WHERE p.organization_id=due.organization_id AND p.link_id=due.link_id
+   RETURNING p.organization_id, p.link_id
+  $fn$;
+  REVOKE ALL ON FUNCTION app.messaging_personal_due(integer) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.messaging_personal_due(integer) TO ocw_app;
+
+  -- The purge job (user-less): deletes expired text (tombstones included) and erases the text of drafts nobody sent
+  -- within 60 minutes. Counts only.
+  CREATE OR REPLACE FUNCTION app.purge_expired_personal_messages()
+  RETURNS TABLE(messages integer, drafts integer)
+  LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  DECLARE v_messages integer; v_drafts integer;
+  BEGIN
+    WITH gone AS (
+      DELETE FROM app.messaging_personal_messages m
+       WHERE m.id IN (SELECT x.id FROM app.messaging_personal_messages x WHERE x.expires_at <= now()
+                      ORDER BY x.expires_at LIMIT 5000)
+      RETURNING 1)
+    SELECT count(*)::int INTO v_messages FROM gone;
+    WITH erased AS (
+      UPDATE app.messaging_personal_drafts d SET body=NULL, updated_at=now()
+       WHERE d.body IS NOT NULL AND d.state IN ('pending','queued','refused','cancelled')
+         AND d.created_at < now()-interval '60 minutes'
+      RETURNING 1)
+    SELECT count(*)::int INTO v_drafts FROM erased;
+    RETURN QUERY SELECT v_messages, v_drafts;
+  END
+  $fn$;
+  REVOKE ALL ON FUNCTION app.purge_expired_personal_messages() FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.purge_expired_personal_messages() TO ocw_app;
+
+  -- Phase 34 review WR-01: the send job runs once (no retries). An attempt that never recorded its outcome (the API
+  -- restarted mid-send) becomes unknown after 5 minutes, and a draft approved but never moved by its job (queued for
+  -- 10 minutes, the API's STALE_QUEUED_MS) was never sent and becomes refused. Neither is ever resent; both lose their
+  -- text. The tick lists the organizations with such drafts (ids only), then settles each in a user-less transaction
+  -- of that tenant and writes one `messaging.personal_sent` audit per returned row (ids only) in the same transaction.
+  CREATE OR REPLACE FUNCTION app.personal_stale_draft_orgs(p_limit integer)
+  RETURNS TABLE(organization_id uuid)
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+   SELECT DISTINCT d.organization_id FROM app.messaging_personal_drafts d
+    WHERE (d.state='attempting' AND d.attempted_at < now()-interval '5 minutes')
+       OR (d.state='queued' AND d.updated_at < now()-interval '10 minutes')
+    LIMIT least(greatest(p_limit,1),1000)
+  $fn$;
+  REVOKE ALL ON FUNCTION app.personal_stale_draft_orgs(integer) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.personal_stale_draft_orgs(integer) TO ocw_app;
+  CREATE OR REPLACE FUNCTION app.settle_stale_personal_drafts()
+  RETURNS TABLE(organization_id uuid, draft_id uuid, owner_user_id uuid, agent_id uuid, attempt_id uuid, outcome text)
+  LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  DECLARE
+    v_org uuid := nullif(current_setting('app.organization_id', true), '')::uuid;
+    v_user uuid := nullif(current_setting('app.user_id', true), '')::uuid;
+  BEGIN
+    IF v_org IS NULL OR v_user IS NOT NULL THEN
+      RAISE EXCEPTION 'settle_stale_personal_drafts_denied' USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    RETURN QUERY
+      UPDATE app.messaging_personal_drafts d
+         SET state = CASE WHEN d.state='attempting' THEN 'unknown' ELSE 'refused' END, body=NULL, updated_at=now()
+       WHERE d.organization_id = v_org
+         AND ((d.state='attempting' AND d.attempted_at < now()-interval '5 minutes')
+           OR (d.state='queued' AND d.updated_at < now()-interval '10 minutes'))
+      RETURNING d.organization_id, d.id, d.owner_user_id, d.agent_id, d.attempt_id, d.state;
+  END
+  $fn$;
+  REVOKE ALL ON FUNCTION app.settle_stale_personal_drafts() FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.settle_stale_personal_drafts() TO ocw_app;
+
+  -- Unlink, deactivation or a member's own reset: every personal chat, message, cursor and draft of `p_user` and the
+  -- sealed chat addresses go; the settings row and the link stay (the API fences the link). Only in the caller's
+  -- organization, and only by the member themselves, a user-less job or once the member is deactivated (an admin's
+  -- deactivation flow). Returns the link id.
+  CREATE OR REPLACE FUNCTION app.purge_personal_whatsapp_of(p_org uuid, p_user uuid)
+  RETURNS TABLE(link_id uuid)
+  LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  DECLARE
+    v_org uuid := nullif(current_setting('app.organization_id', true), '')::uuid;
+    v_user uuid := nullif(current_setting('app.user_id', true), '')::uuid;
+    v_link uuid;
+  BEGIN
+    IF v_org IS NULL OR v_org <> p_org OR NOT (v_user IS NULL OR v_user = p_user OR EXISTS (
+      SELECT 1 FROM app.org_members m WHERE m.organization_id = p_org AND m.user_id = p_user AND m.deactivated_at IS NOT NULL
+    )) THEN
+      RAISE EXCEPTION 'purge_personal_whatsapp_denied' USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    SELECT l.id INTO v_link FROM app.messaging_links l
+     WHERE l.organization_id = p_org AND l.owner_user_id = p_user AND l.mode = 'personal';
+    IF v_link IS NULL THEN RETURN; END IF;
+    WITH chats AS (
+      DELETE FROM app.messaging_personal_chats c WHERE c.organization_id = p_org AND c.owner_user_id = p_user
+      RETURNING c.address_id)
+    DELETE FROM app.secrets s WHERE s.organization_id = p_org AND s.id IN (SELECT address_id FROM chats);
+    DELETE FROM app.messaging_personal_aliases a WHERE a.organization_id = p_org AND a.owner_user_id = p_user;
+    -- Phase 34 review WR-04: sending after approval is off again (ADR-0145 §8), so the next number never inherits it.
+    UPDATE app.messaging_personal p SET suggested = NULL, history_state = 'idle', last_sync_at = NULL,
+           allow_send = false, sync_attempt_at = NULL, sync_failures = 0, updated_at = now()
+     WHERE p.organization_id = p_org AND p.link_id = v_link;
+    RETURN QUERY SELECT v_link;
+  END
+  $fn$;
+  REVOKE ALL ON FUNCTION app.purge_personal_whatsapp_of(uuid, uuid) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.purge_personal_whatsapp_of(uuid, uuid) TO ocw_app;
+
+  -- Key receipts are append-only for the app role and grow with every key batch (Pitfall 3): past generations go and
+  -- only the newest `p_keep` of the current one stay (dedupe needs recent operations only). Caller's tenant only.
+  CREATE OR REPLACE FUNCTION app.prune_messaging_key_receipts(p_link uuid, p_keep integer)
+  RETURNS integer
+  LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  DECLARE
+    v_org uuid := nullif(current_setting('app.organization_id', true), '')::uuid;
+    v_generation integer;
+    v_count integer;
+  BEGIN
+    -- Phase 34 review WR-05: personal links only. Organization links keep ADR-0070's receipt per batch.
+    SELECT l.generation INTO v_generation FROM app.messaging_links l
+     WHERE l.organization_id = v_org AND l.id = p_link AND l.mode = 'personal';
+    IF v_generation IS NULL THEN RETURN 0; END IF;
+    WITH keep AS (
+      SELECT r.operation FROM app.messaging_key_receipts r
+       WHERE r.organization_id = v_org AND r.link_id = p_link AND r.generation = v_generation
+       ORDER BY r.revision DESC LIMIT greatest(p_keep, 0)),
+    gone AS (
+      DELETE FROM app.messaging_key_receipts r
+       WHERE r.organization_id = v_org AND r.link_id = p_link
+         AND (r.generation <> v_generation OR r.operation NOT IN (SELECT operation FROM keep))
+      RETURNING 1)
+    SELECT count(*)::int INTO v_count FROM gone;
+    RETURN v_count;
+  END
+  $fn$;
+  REVOKE ALL ON FUNCTION app.prune_messaging_key_receipts(uuid, integer) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.prune_messaging_key_receipts(uuid, integer) TO ocw_app;
+  -- 34-01 security follow-up. One group sender, two ids: WhatsApp reports a phone id, a lid, or both. Rows stored under
+  -- the phone id must move to the lid once the mapping is known, tombstones included, and a delete under either id
+  -- must keep every later copy out. The owner's RESTRICTIVE policy hides tombstones from the app role, so an UPDATE or
+  -- NOT EXISTS under RLS never sees them and a message deleted under one id could come back under the other. This
+  -- function, called by the ingest for every item with a sender, does it with the definer's rights for one link only:
+  --   (1) a phone id + lid pair is stored (newest lid wins, opaque handles only); a phone id alone resolves through it;
+  --   (2) among one author's rows of one message (chat, provider key, from_me) under any known handle, a tombstone wins
+  --       over a readable copy, then the canonical handle's row; the others go;
+  --   (3) the rest move to the canonical handle;
+  --   (4) it returns that handle and whether this message is a tombstone for the author, so ingest skips it.
+  -- Only the link's owner (an active member, in the caller's organization) and only on a chat of that link.
+  CREATE OR REPLACE FUNCTION app.personal_sender(p_link uuid, p_phone text, p_lid text, p_chat uuid,
+    p_provider_key text, p_from_me boolean)
+  RETURNS TABLE(sender_handle text, revoked boolean)
+  LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  DECLARE
+    v_org uuid := nullif(current_setting('app.organization_id', true), '')::uuid;
+    v_user uuid := nullif(current_setting('app.user_id', true), '')::uuid;
+    v_canon text;
+    v_known text[];
+  BEGIN
+    IF v_org IS NULL OR v_user IS NULL OR NOT EXISTS (
+      SELECT 1 FROM app.messaging_links l
+        JOIN app.org_members m ON m.organization_id = l.organization_id AND m.user_id = l.owner_user_id
+        JOIN app.messaging_personal_chats c ON c.organization_id = l.organization_id AND c.link_id = l.id
+          AND c.owner_user_id = l.owner_user_id
+       WHERE l.organization_id = v_org AND l.id = p_link AND l.mode = 'personal' AND l.owner_user_id = v_user
+         AND m.deactivated_at IS NULL AND c.id = p_chat
+    ) THEN
+      RAISE EXCEPTION 'personal_sender_denied' USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    IF (p_phone IS NULL AND p_lid IS NULL) OR p_phone !~ '^[0-9a-f]{64}$' OR p_lid !~ '^[0-9a-f]{64}$'
+       OR p_provider_key IS NULL OR p_provider_key !~ '^[0-9a-f]{64}$' OR p_from_me IS NULL THEN
+      RAISE EXCEPTION 'personal_sender_invalid' USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    IF p_lid IS NOT NULL THEN
+      v_canon := p_lid;
+      IF p_phone IS NOT NULL AND p_phone <> p_lid THEN
+        INSERT INTO app.messaging_personal_aliases AS a
+               (organization_id, link_id, owner_user_id, alias_handle, canonical_handle)
+        VALUES (v_org, p_link, v_user, p_phone, p_lid)
+        ON CONFLICT (organization_id, link_id, alias_handle) DO UPDATE
+           SET canonical_handle = excluded.canonical_handle, updated_at = now()
+         WHERE a.canonical_handle <> excluded.canonical_handle;
+      END IF;
+    ELSE
+      SELECT a.canonical_handle INTO v_canon FROM app.messaging_personal_aliases a
+       WHERE a.organization_id = v_org AND a.link_id = p_link AND a.alias_handle = p_phone;
+      v_canon := coalesce(v_canon, p_phone);
+    END IF;
+    v_known := array_remove(ARRAY[v_canon, p_phone, p_lid], NULL);
+    IF cardinality(v_known) > 1 THEN
+      DELETE FROM app.messaging_personal_messages m USING (
+        SELECT x.id, row_number() OVER (PARTITION BY x.chat_id, x.provider_key, x.from_me
+                 ORDER BY (x.revoked_at IS NULL), (x.sender_handle <> v_canon), x.id) AS rn
+          FROM app.messaging_personal_messages x
+         WHERE x.organization_id = v_org AND x.link_id = p_link AND x.sender_handle = ANY (v_known)) d
+       WHERE m.id = d.id AND d.rn > 1;
+      UPDATE app.messaging_personal_messages m SET sender_handle = v_canon
+       WHERE m.organization_id = v_org AND m.link_id = p_link AND m.sender_handle = ANY (v_known)
+         AND m.sender_handle <> v_canon;
+    END IF;
+    RETURN QUERY SELECT v_canon, EXISTS (
+      SELECT 1 FROM app.messaging_personal_messages m
+       WHERE m.organization_id = v_org AND m.link_id = p_link AND m.chat_id = p_chat
+         AND m.provider_key = p_provider_key AND m.from_me = p_from_me AND m.sender_handle = v_canon
+         AND m.revoked_at IS NOT NULL);
+  END
+  $fn$;
+  REVOKE ALL ON FUNCTION app.personal_sender(uuid, text, text, uuid, text, boolean) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.personal_sender(uuid, text, text, uuid, text, boolean) TO ocw_app;
+
+  -- Phase 34 review CR-04 (ADR-0145 §5): a chat or sender name is chosen by the other party, and an unsaved contact
+  -- often shows its number. The API stores NULL for a name that carries a WhatsApp address or seven or more digits
+  -- (personal-ingest.ts `storedName`, the tool contract's `isWhatsAppAddressLike`); this clears rows stored before
+  -- that check, with the same normalization as far as SQL allows (NFKC, common format characters dropped).
+  UPDATE app.messaging_personal_chats c SET name = NULL
+   WHERE c.name IS NOT NULL AND (
+     regexp_replace(normalize(c.name, NFKC), '[\u00AD\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF]', '', 'g')
+       ~* '@(s\.whatsapp\.net|lid|g\.us|c\.us|broadcast)\M'
+     OR regexp_replace(normalize(c.name, NFKC), '[\u00AD\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF]', '', 'g')
+       ~ '[[:digit:]]([[:space:]+().-]*[[:digit:]]){6,}');
+  UPDATE app.messaging_personal_messages m SET sender_name = NULL
+   WHERE m.sender_name IS NOT NULL AND (
+     regexp_replace(normalize(m.sender_name, NFKC), '[\u00AD\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF]', '', 'g')
+       ~* '@(s\.whatsapp\.net|lid|g\.us|c\.us|broadcast)\M'
+     OR regexp_replace(normalize(m.sender_name, NFKC), '[\u00AD\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF]', '', 'g')
+       ~ '[[:digit:]]([[:space:]+().-]*[[:digit:]]){6,}');
+END
+$personal_whatsapp$;
+
+-- ADR-0156 lost turns and owed titles. Last, and guarded: some upgrade tests install this file on an earlier schema
+-- without the columns (the `due_bot_chat_queues` above then stays).
+DO $lost_turns$
+BEGIN
+  IF NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('app.agent_turns')
+                   AND attname='lost_at' AND NOT attisdropped) THEN RETURN; END IF;
+
+  -- A lost turn no longer holds its chat's queue. The grants of the first definition stay.
+  CREATE OR REPLACE FUNCTION app.due_bot_chat_queues(p_now timestamptz DEFAULT NULL, p_limit integer DEFAULT 200)
+  RETURNS TABLE (organization_id uuid, agent_id uuid, conversation_id uuid)
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+    SELECT q.organization_id, q.agent_id, q.conversation_id
+    FROM app.bot_chat_queue q
+    CROSS JOIN (SELECT coalesce(p_now, now()) AS at) c
+    WHERE nullif(current_setting('app.organization_id', true), '') IS NULL
+      AND nullif(current_setting('app.user_id', true), '') IS NULL
+      AND q.state IN ('queued','steering')
+      AND ((q.state = 'steering' AND q.steer_requested_at <= c.at - interval '2 minutes')
+        OR q.created_at <= c.at - interval '24 hours'
+        OR (q.state = 'queued' AND NOT EXISTS (
+          SELECT 1 FROM app.agent_turns t
+          WHERE t.organization_id = q.organization_id AND t.agent_id = q.agent_id
+            AND t.conversation_id = q.conversation_id AND t.private_kind IS NULL
+            AND t.done_at IS NULL AND t.stopped_at IS NULL AND t.lost_at IS NULL
+            AND t.created_at > c.at - interval '30 minutes')))
+    GROUP BY q.organization_id, q.agent_id, q.conversation_id
+    ORDER BY min(q.updated_at), q.conversation_id
+    LIMIT least(greatest(p_limit, 1), 1000)
+  $fn$;
+
+  -- ADR-0156. Private-chat turns nobody has reported done, minutes after they were sent: ids and their age only, for a
+  -- pre-tenant tick. Whether the cell still works on one is the caller's question (its signs of life are in Redis).
+  -- `answered` = the agent already wrote in the chat after the turn began.
+  CREATE OR REPLACE FUNCTION app.silent_agent_turns(p_now timestamptz DEFAULT NULL, p_limit integer DEFAULT 500)
+  RETURNS TABLE (organization_id uuid, event_id uuid, stale boolean, answered boolean)
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+    SELECT t.organization_id, t.event_id, t.created_at <= c.at - interval '30 minutes',
+      EXISTS (SELECT 1 FROM app.messages m
+        WHERE m.organization_id = t.organization_id AND m.conversation_id = t.conversation_id
+          AND m.author_kind = 'agent' AND m.author_id = t.agent_id AND m.created_at > t.created_at)
+    FROM app.agent_turns t
+    CROSS JOIN (SELECT coalesce(p_now, now()) AS at) c
+    WHERE nullif(current_setting('app.organization_id', true), '') IS NULL
+      AND nullif(current_setting('app.user_id', true), '') IS NULL
+      AND t.done_at IS NULL AND t.stopped_at IS NULL AND t.lost_at IS NULL
+      AND t.private_kind IS NULL AND t.task_id IS NULL
+      AND t.conversation_kind IN ('dm', 'agent_chat')
+      AND t.created_at <= c.at - interval '3 minutes'
+      AND t.created_at > c.at - interval '24 hours'
+    ORDER BY t.created_at DESC
+    LIMIT least(greatest(p_limit, 1), 1000)
+  $fn$;
+  REVOKE ALL ON FUNCTION app.silent_agent_turns(timestamptz, integer) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.silent_agent_turns(timestamptz, integer) TO ocw_app;
+
+  -- ADR-0156. The chats whose title is still owed and due, for a pre-tenant tick: ids only.
+  CREATE OR REPLACE FUNCTION app.owed_agent_chat_titles(p_limit integer DEFAULT 20)
+  RETURNS TABLE (organization_id uuid, conversation_id uuid)
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+    SELECT c.organization_id, c.conversation_id
+    FROM app.agent_chats c
+    WHERE nullif(current_setting('app.organization_id', true), '') IS NULL
+      AND nullif(current_setting('app.user_id', true), '') IS NULL
+      AND c.title_retry_at <= now() AND c.title_source IN ('pending', 'auto')
+      AND c.last_activity_at > now() - interval '90 days'
+    ORDER BY c.title_retry_at
+    LIMIT least(greatest(p_limit, 1), 200)
+  $fn$;
+  REVOKE ALL ON FUNCTION app.owed_agent_chat_titles(integer) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.owed_agent_chat_titles(integer) TO ocw_app;
+END
+$lost_turns$;
+
+-- A person's sidebar (ADR-0159): what they keep open and their groups of chats are theirs alone, by the RESTRICTIVE
+-- shape of the Work Zone preference on each row's own `user_id`: an admin, another member and a session without a user
+-- read 0 rows and cannot write one. FK cascades (a deleted organization, agent, conversation or group) are not subject
+-- to it. TRUNCATE ignores RLS: the app role never truncates them. Guarded: some upgrade tests install this file on an
+-- earlier schema.
+DO $sidebar$
+DECLARE t text;
+BEGIN
+  IF to_regclass('app.sidebar_sections') IS NULL THEN RETURN; END IF;
+  FOREACH t IN ARRAY ARRAY['sidebar_sections', 'sidebar_groups', 'sidebar_group_items'] LOOP
+    EXECUTE format('REVOKE TRUNCATE ON app.%I FROM ocw_app', t);
+    EXECUTE format('DROP POLICY IF EXISTS personal_owner_only ON app.%I', t);
+    EXECUTE format(
+      'CREATE POLICY personal_owner_only ON app.%I AS RESTRICTIVE FOR ALL
+         USING (user_id = nullif(current_setting(''app.user_id'', true), '''')::uuid)
+         WITH CHECK (user_id = nullif(current_setting(''app.user_id'', true), '''')::uuid)', t);
+  END LOOP;
+END
+$sidebar$;
+
+-- ADR-0163: a company's look is one tenant row (the generic policy above). TRUNCATE ignores RLS, so the app role never
+-- truncates it. Its columns in app.person_preferences follow that table's owner backstop.
+DO $appearance$
+BEGIN
+  IF to_regclass('app.organization_appearance') IS NULL THEN RETURN; END IF;
+  REVOKE TRUNCATE ON app.organization_appearance FROM ocw_app;
+END
+$appearance$;
+
+-- ADR-0161: a proposed settings change is the person's own, whoever administers the organization.
+DO $settings_proposals$
+BEGIN
+  IF to_regclass('app.settings_proposals') IS NULL THEN RETURN; END IF;
+  DROP POLICY IF EXISTS settings_proposals_owner_only ON app.settings_proposals;
+  CREATE POLICY settings_proposals_owner_only ON app.settings_proposals AS RESTRICTIVE FOR ALL
+   USING (requested_by = nullif(current_setting('app.user_id', true), '')::uuid)
+   WITH CHECK (requested_by = nullif(current_setting('app.user_id', true), '')::uuid);
+  REVOKE TRUNCATE ON app.settings_proposals FROM ocw_app;
+END
+$settings_proposals$;
+
+-- ADR-0152: the open pages whose state the API keeps up to date (ids only, keyset-paged by page). It then exports and
+-- seals each inside its owner's own withTenant() transaction. Last, and guarded: some upgrade tests install this file on
+-- an earlier schema without the column.
+DO $signed_in_pages$
+BEGIN
+  IF NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('app.browser_sessions')
+                   AND attname='pending' AND NOT attisdropped) THEN RETURN; END IF;
+
+  CREATE OR REPLACE FUNCTION app.browser_signed_in_pages(p_after uuid, p_limit integer)
+  RETURNS TABLE (organization_id uuid, user_id uuid, context_id uuid)
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+   SELECT c.organization_id,s.user_id,c.id FROM app.browser_contexts c
+   JOIN app.browser_sessions s ON s.organization_id=c.organization_id AND s.id=c.session_id
+   WHERE c.closed_at IS NULL AND c.private_generation IS NULL AND NOT s.pending AND s.profile_id IS NULL
+     AND s.expires_at>clock_timestamp() AND (p_after IS NULL OR c.id>p_after)
+   ORDER BY c.id LIMIT least(greatest(p_limit,1),500)
+  $fn$;
+  REVOKE ALL ON FUNCTION app.browser_signed_in_pages(uuid,integer) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.browser_signed_in_pages(uuid,integer) TO ocw_app;
+END
+$signed_in_pages$;
+
+-- ADR-0157: the memory of a watch. TRUNCATE ignores RLS. Last, and only where the schema has the table: upgrade paths
+-- run this file on older schemas.
+DO $watches$
+BEGIN
+  IF to_regclass('app.automation_watch_items') IS NOT NULL THEN
+    REVOKE TRUNCATE ON app.automation_watch_items FROM ocw_app;
+  END IF;
+END
+$watches$;
+
+-- ADR-0168: a server its owner shared needs no second yes for its team projects. Guarded like the blocks above.
+DO $shared_host$
+BEGIN
+  IF NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('app.work_host_grants')
+                   AND attname='source' AND NOT attisdropped) THEN RETURN; END IF;
+
+  -- The owner's yes for this folder: they shared this server, and either linked the folder to its team project
+  -- themselves or let the company create it there. A folder somebody else linked keeps asking them.
+  CREATE OR REPLACE FUNCTION app._shared_team_folder(p_project uuid) RETURNS boolean
+  LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $fn$
+    SELECT EXISTS (
+      SELECT FROM app.projects p
+        JOIN app.work_project_repos r ON r.organization_id=p.organization_id AND r.project_id=p.id
+          AND r.device_id=p.device_id
+        JOIN app.org_units u ON u.organization_id=r.organization_id AND u.id=r.unit_id AND u.kind='project'
+        JOIN app.devices d ON d.organization_id=p.organization_id AND d.id=p.device_id
+       WHERE p.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid AND p.id=p_project
+         AND p.kind='folder' AND p.removed_at IS NULL AND p.folder_preparation_id IS NULL AND NOT p.personal
+         AND d.host_kind='service' AND d.identity_state='bound' AND d.key_generation>0 AND d.revoked_at IS NULL
+         AND (d.shared OR EXISTS (SELECT FROM app.device_grants dg WHERE dg.organization_id=d.organization_id
+                                    AND dg.device_id=d.id AND dg.revoked_at IS NULL))
+         AND (r.linked_by=d.owner_user_id OR EXISTS (
+           SELECT FROM app.work_project_creations c WHERE c.organization_id=p.organization_id AND c.project_id=p.id
+             AND c.device_id=d.id AND c.state='done' AND c.source IN ('empty','clone')
+             -- Only the link that creation wrote, in its own transaction: a later one is somebody's new decision.
+             AND c.unit_id=r.unit_id AND c.requested_by=r.linked_by AND c.finished_at=r.linked_at)))
+  $fn$;
+  REVOKE ALL ON FUNCTION app._shared_team_folder(uuid) FROM PUBLIC, ocw_app;
+
+  -- Unlinking the folder, no longer sharing the server or turning it into a personal computer ends these at once.
+  -- Permissions the owner gave themselves are never read here.
+  CREATE OR REPLACE FUNCTION app._host_grant_lapsed(p_grant uuid) RETURNS boolean
+  LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $fn$
+    SELECT EXISTS (SELECT FROM app.work_host_grants g WHERE g.id=p_grant AND g.source='shared_server'
+                     AND NOT app._shared_team_folder(g.project_id))
+  $fn$;
+  REVOKE ALL ON FUNCTION app._host_grant_lapsed(uuid) FROM PUBLIC, ocw_app;
+
+  -- The first start by somebody else records ADR-0085's ordinary standing permission (one per agent) in the owner's
+  -- name; every later check, the owner's list and Revoke use that row like any other. The caller has independently
+  -- checked project visibility, device.use and the requested mode: this row never raises a mode limit, the sharing and
+  -- the workspace policy decide it on every turn. Never over a decision of the owner: a permission they revoked,
+  -- narrowed to a team or capped at a lower mode stays as they left it, whatever key the device has now.
+  CREATE OR REPLACE FUNCTION app.ensure_shared_host_grants(p_project uuid)
+  RETURNS TABLE(id uuid, owner_user_id uuid, device_id uuid, runtime text)
+  LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+    INSERT INTO app.work_host_grants AS g
+      (organization_id,owner_user_id,device_id,key_generation,project_id,runtime,max_mode,source)
+    SELECT d.organization_id,d.owner_user_id,d.id,d.key_generation,host.project_id,agent.runtime,'fullAccess',
+           'shared_server'
+      FROM (
+        SELECT p.id AS project_id,p.organization_id,p.device_id
+          FROM app.projects p
+          JOIN app.work_project_repos r ON r.organization_id=p.organization_id AND r.project_id=p.id
+          LEFT JOIN app.work_project_settings ws ON ws.organization_id=r.organization_id AND ws.unit_id=r.unit_id
+         WHERE p.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid AND p.id=p_project
+           AND ws.archived_at IS NULL AND app._shared_team_folder(p.id)
+           FOR SHARE OF p,r
+      ) host
+      JOIN app.devices d ON d.organization_id=host.organization_id AND d.id=host.device_id
+      JOIN app.org_members owner ON owner.organization_id=d.organization_id AND owner.user_id=d.owner_user_id
+        AND owner.deactivated_at IS NULL
+      JOIN app.org_members me ON me.organization_id=d.organization_id AND me.deactivated_at IS NULL
+        AND me.user_id=nullif(current_setting('app.user_id',true),'')::uuid AND me.user_id<>d.owner_user_id
+      CROSS JOIN (VALUES ('claude-code'),('codex')) agent(runtime)
+     WHERE NOT EXISTS (
+       SELECT FROM app.work_host_grants old
+        WHERE old.organization_id=d.organization_id AND old.device_id=d.id AND old.owner_user_id=d.owner_user_id
+          AND old.project_id=host.project_id AND old.runtime=agent.runtime
+          AND (old.key_generation=d.key_generation OR old.revoked_at IS NOT NULL
+               OR old.team_unit_id IS NOT NULL OR old.max_mode<>'fullAccess'))
+    ON CONFLICT DO NOTHING
+    RETURNING g.id,g.owner_user_id,g.device_id,g.runtime
+  $fn$;
+  REVOKE ALL ON FUNCTION app.ensure_shared_host_grants(uuid) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.ensure_shared_host_grants(uuid) TO ocw_app;
+END
+$shared_host$;

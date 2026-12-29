@@ -20,11 +20,21 @@ import {
   AgentCardPatch,
   BrowserHost,
 } from "./agent-cards";
-import { A2A_MAX_DEPTH, ConsultMode } from "./agent-chains";
+import { A2A_MAX_DEPTH, AgentAggregateUsage, ConsultMode } from "./agent-chains";
 import { AgentReactionSignal } from "./approval-consent";
 import { APPROVAL_NOTE_MAX, ApprovalNote } from "./approvals";
 import { EscalationTargetView, FAN_OUT_LIMITS } from "./automation-fan-out";
-import { AUTOMATION_LIMITS, AutomationRunTrigger, AutomationSchedule, JsonPointer } from "./automations";
+import {
+  AUTOMATION_LIMITS,
+  AutomationRunTrigger,
+  AutomationSchedule,
+  AutomationSource,
+  AutomationWatch,
+  FOLLOW_UP_NOT_WATCH,
+  FollowUpLanguage,
+  followUpEveryMinutes,
+  JsonPointer,
+} from "./automations";
 import {
   BOARD_CARD_DESCRIPTION_MAX,
   BOARD_MAX_COLUMNS,
@@ -77,6 +87,7 @@ import { ServerFrame } from "./realtime";
 import { SANDBOX_LIMITS, SandboxFilePath } from "./sandbox";
 import { WorkSessionStatus } from "./session-events";
 import { TOOL_APPROVAL_LIMITS } from "./tool-approvals";
+import { AutomationRunWatch } from "./watch-reports";
 
 /**
  * Agent Channel API v1 — the ONLY surface the OpenClaw channel plugin talks to (AGENTS principle 9).
@@ -168,6 +179,13 @@ export const AgentChannelEventTypes = {
    * plugins skip the unknown type.
    */
   conversationCompact: "agent.conversation_compact.v1",
+  /**
+   * ADR-0156: name a chat the person started with this bot, with one plain completion on the bot's own model and
+   * sign-in, no tools and no session (`AgentChannelChatTitle`). Sent only to a cell whose subscription says `titles`,
+   * and only when neither the owner nor the organization's pool has a model for it. The answer goes to
+   * `POST /agent-channel/v1/chat-titles/:requestId/result` (`AgentChannelChatTitleResult`).
+   */
+  chatTitle: "agent.chat_title.v1",
 } as const;
 
 const UUID_RE = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
@@ -256,7 +274,7 @@ export const AboutFile = z.discriminatedUnion("root", [
 export type AboutFile = z.infer<typeof AboutFile>;
 
 /** A capability is scoped to a live subscription. Older cells omit it and the user can run a message next. */
-export const CellCaps = z.strictObject({ steer: z.literal(1).optional() });
+export const CellCaps = z.strictObject({ steer: z.literal(1).optional(), titles: z.literal(1).optional() });
 export const TURN_STEER_EVENT = AgentChannelEventTypes.turnSteer;
 export const AgentTurnSteerEvent = z.strictObject({
   /** Added by the gateway after the durable event is appended. */
@@ -294,6 +312,267 @@ export type AgentTurnSteerEvent = z.infer<typeof AgentTurnSteerEvent>;
 export type AgentChannelTurnSteerReport = z.infer<typeof AgentChannelTurnSteerReport>;
 export type AgentChannelContextRead = z.infer<typeof AgentChannelContextRead>;
 export type AgentChannelContextReadResponse = z.infer<typeof AgentChannelContextReadResponse>;
+
+// ---------------------------------------------------------------- personal WhatsApp (Phase 34, D-03)
+
+/**
+ * Phase 34 (D-03): what `ocw_whatsapp_read` and `ocw_whatsapp_draft` exchange with `POST /whatsapp/read` and
+ * `POST /whatsapp/draft`. The API decides every call (personal agent, the owner's turns and the follow-up runs they
+ * created, the owner's allowed chats); the plugin only relays. Chats and messages travel as opaque refs (row uuids),
+ * display names and text: never a JID, a phone number or a QR. Mirrored by hand in the plugin
+ * (`agent-channel-protocol.ts`), parity in `plugin-contract.test.ts`.
+ */
+export const WHATSAPP_LIMITS = {
+  /** At most 10 reads in one turn (the route counts them). */
+  readsPerTurn: 10,
+  /** One answer is at most 32 KiB; longer answers are cut to whole messages with `more: true`. */
+  answerBytes: 32_768,
+  /** `read` and `search` return at most 50 messages. */
+  messagesPerRead: 50,
+  /** `new` returns at most 100 messages in one follow-up run. */
+  newPerRun: 100,
+  /** A search query is 1–200 characters. */
+  searchQueryMax: 200,
+  /** A drafted reply is 1–4,096 characters (WhatsApp's stored text limit here). */
+  draftMax: 4_096,
+  /** At most 10 drafts waiting for the owner's decision per agent and owner. */
+  pendingSends: 10,
+  /** `chats` lists 50 chats a page. */
+  chatsPerPage: 50,
+  /** At most 500 chats in a proposal (and in the member's chosen scope). */
+  scopeChatsMax: 500,
+} as const;
+
+/** The stored text of one message, at most 4,096 characters (the personal messages table's limit). */
+const WHATSAPP_TEXT_MAX = 4_096;
+/** A WhatsApp address suffix (person, linked id, group, legacy person, status or broadcast list). */
+const WHATSAPP_JID = /@(s\.whatsapp\.net|lid|g\.us|c\.us|broadcast)\b/iu;
+/** Seven or more digits separated only by spaces or `+().-`: a phone number anywhere in the string. */
+const PHONE_RUN = /\d(?:[\s+().-]*\d){6,}/u;
+const DECIMAL_DIGIT = /\p{Nd}/u;
+
+/** A decimal digit's value: Unicode keeps every `Nd` digit in a contiguous run from 0 to 9. */
+function digitValue(ch: string): string {
+  const cp = ch.codePointAt(0) ?? 0;
+  if (cp >= 0x30 && cp <= 0x39) return ch;
+  let start = cp;
+  while (start > 0 && cp - start < 64 && DECIMAL_DIGIT.test(String.fromCodePoint(start - 1))) start--;
+  return String((cp - start) % 10);
+}
+
+/**
+ * Phase 34 (D-03, T-34-03-03): whether a display name carries a WhatsApp address (a JID) or a phone number anywhere.
+ * Normalized first (NFKC, format characters such as bidi controls and zero-width joiners removed, every decimal digit
+ * mapped to ASCII) so wrapped, spaced or non-ASCII numbers are caught. Such a name never reaches the model: the API
+ * substitutes a neutral label before answering. One helper for every name field; mirrored in the plugin.
+ */
+export function isWhatsAppAddressLike(name: string): boolean {
+  const n = name
+    .normalize("NFKC")
+    .replace(/\p{Cf}/gu, "")
+    .replace(/\p{Nd}/gu, digitValue);
+  return WHATSAPP_JID.test(n) || PHONE_RUN.test(n);
+}
+
+const whatsAppName = (max: number) =>
+  z
+    .string()
+    .trim()
+    .min(1)
+    .max(max)
+    .refine((v) => !isWhatsAppAddressLike(v), {
+      message: "A display name may not carry a WhatsApp address or a phone number",
+    });
+
+/** A chat's opaque ref (its row id): a uuid, so a JID or a number is refused by shape. */
+export const WhatsAppChatRef = z.uuid();
+export type WhatsAppChatRef = z.infer<typeof WhatsAppChatRef>;
+/** A message's opaque ref (its row id). */
+export const WhatsAppMessageRef = z.uuid();
+export type WhatsAppMessageRef = z.infer<typeof WhatsAppMessageRef>;
+/** A chat's display name (at most 100 characters), never a number. */
+export const WhatsAppChatName = whatsAppName(100);
+/** A sender's display name (at most 80 characters), never a number. */
+export const WhatsAppSenderName = whatsAppName(80);
+
+export const WHATSAPP_READ_ACTIONS = ["chats", "read", "search", "new"] as const;
+export const WhatsAppReadAction = z.enum(WHATSAPP_READ_ACTIONS);
+export type WhatsAppReadAction = z.infer<typeof WhatsAppReadAction>;
+export const WHATSAPP_DRAFT_ACTIONS = ["reply", "propose_chats", "offer_link"] as const;
+export const WhatsAppDraftAction = z.enum(WHATSAPP_DRAFT_ACTIONS);
+export type WhatsAppDraftAction = z.infer<typeof WhatsAppDraftAction>;
+
+const whatsAppTurn = { eventId: Id, agentId: Id };
+
+/**
+ * `POST /whatsapp/read`. Strict per action: `chats` (scope `allowed`, or `names` for every chat name when proposing
+ * work chats, paged by `cursor`), `read` (one chat, newest first, paged by `before`), `search` (1–200 characters,
+ * optionally in one chat) and `new` (messages since the follow-up run's cursors).
+ */
+export const WhatsAppReadRequest = z.discriminatedUnion("action", [
+  z.strictObject({
+    ...whatsAppTurn,
+    action: z.literal("chats"),
+    scope: z.enum(["allowed", "names"]),
+    cursor: z.int().nonnegative().optional(),
+  }),
+  z.strictObject({
+    ...whatsAppTurn,
+    action: z.literal("read"),
+    chatRef: WhatsAppChatRef,
+    limit: z.int().min(1).max(WHATSAPP_LIMITS.messagesPerRead).optional(),
+    before: WhatsAppMessageRef.optional(),
+  }),
+  z.strictObject({
+    ...whatsAppTurn,
+    action: z.literal("search"),
+    query: z.string().trim().min(1).max(WHATSAPP_LIMITS.searchQueryMax),
+    chatRef: WhatsAppChatRef.optional(),
+    limit: z.int().min(1).max(WHATSAPP_LIMITS.messagesPerRead).optional(),
+  }),
+  z.strictObject({
+    ...whatsAppTurn,
+    action: z.literal("new"),
+    limit: z.int().min(1).max(WHATSAPP_LIMITS.newPerRun).optional(),
+  }),
+]);
+export type WhatsAppReadRequest = z.infer<typeof WhatsAppReadRequest>;
+
+/** One chat as the model reads it: its ref, display name, whether it is a group, allowed, and its last message time. */
+export const WhatsAppChatView = z.strictObject({
+  chatRef: WhatsAppChatRef,
+  name: WhatsAppChatName,
+  group: z.boolean(),
+  allowed: z.boolean(),
+  lastAt: IsoDateTime.nullable(),
+});
+export type WhatsAppChatView = z.infer<typeof WhatsAppChatView>;
+
+/** One message as the model reads it. `sender` is null for the owner's own messages and unnamed senders. */
+export const WhatsAppMessageView = z.strictObject({
+  messageRef: WhatsAppMessageRef,
+  chatRef: WhatsAppChatRef,
+  chatName: WhatsAppChatName,
+  sender: WhatsAppSenderName.nullable(),
+  fromMe: z.boolean(),
+  at: IsoDateTime,
+  kind: z.enum(["text", "photo", "video", "file"]),
+  text: z.string().max(WHATSAPP_TEXT_MAX),
+  edited: z.boolean(),
+});
+export type WhatsAppMessageView = z.infer<typeof WhatsAppMessageView>;
+
+/** Why a call was refused (D-03). The agent reads the fixed sentence; never a JID, a number or message text. */
+export const WHATSAPP_REFUSALS = [
+  "not_enabled",
+  "not_linked",
+  "not_owner_turn",
+  "chat_not_allowed",
+  "expired",
+  "read_limit",
+  "send_disabled",
+  "too_many_pending",
+  "already_linked",
+  // 34-16: a send whose text hides characters the owner could not read on the card.
+  "hidden_characters",
+] as const;
+export const WhatsAppRefusal = z.enum(WHATSAPP_REFUSALS);
+export type WhatsAppRefusal = z.infer<typeof WhatsAppRefusal>;
+
+/** One plain sentence per refusal code: no placeholders, no numbers, no URLs. */
+export const WHATSAPP_SENTENCES: Readonly<Record<WhatsAppRefusal, string>> = {
+  not_enabled: "Personal WhatsApp is not turned on for your owner in this organization.",
+  not_linked: "Your owner has not linked WhatsApp, so there is nothing to read or draft yet.",
+  not_owner_turn:
+    "WhatsApp is only available in your owner's own chats with you and in the follow-ups they created.",
+  chat_not_allowed: "Your owner has not allowed you to read or reply in that chat.",
+  expired:
+    "That WhatsApp item is past your owner's retention or the link has expired, so it is no longer available.",
+  read_limit: "You have read WhatsApp as many times as one turn allows. Work with what you already have.",
+  send_disabled:
+    "Sending after approval is off, so nothing was sent: show your owner the draft in this chat so they can send it themselves.",
+  too_many_pending:
+    "Your owner already has the most WhatsApp drafts waiting for a decision. Wait until they decide on some.",
+  already_linked: "Your owner's WhatsApp is already linked, so there is nothing to offer.",
+  hidden_characters:
+    "That draft contains invisible or direction-changing characters, so it cannot be sent. Write it again in plain text.",
+};
+
+const whatsAppRefused = z.strictObject({
+  ok: z.literal(false),
+  code: WhatsAppRefusal,
+  sentence: z.string().max(300),
+});
+
+/**
+ * The read answer: chats (for `chats`) or messages (for the other actions), whether more exist, the next page cursor,
+ * the answer's size and the fixed `untrusted: true` (everything here is outside content). Or a refusal.
+ */
+export const WhatsAppReadResponse = z.discriminatedUnion("ok", [
+  z.strictObject({
+    ok: z.literal(true),
+    action: WhatsAppReadAction,
+    chats: z.array(WhatsAppChatView).max(WHATSAPP_LIMITS.chatsPerPage),
+    messages: z.array(WhatsAppMessageView).max(WHATSAPP_LIMITS.newPerRun),
+    more: z.boolean(),
+    nextCursor: z.int().nonnegative().nullable(),
+    bytes: z.int().min(0).max(WHATSAPP_LIMITS.answerBytes),
+    untrusted: z.literal(true),
+  }),
+  whatsAppRefused,
+]);
+export type WhatsAppReadResponse = z.infer<typeof WhatsAppReadResponse>;
+
+/**
+ * `POST /whatsapp/draft`. Strict per action: `reply` (one chat, 1–4,096 characters, optionally quoting a message),
+ * `propose_chats` (1–500 distinct chat refs the owner then confirms) and `offer_link` (the link card).
+ */
+export const WhatsAppDraftRequest = z.discriminatedUnion("action", [
+  z.strictObject({
+    ...whatsAppTurn,
+    action: z.literal("reply"),
+    chatRef: WhatsAppChatRef,
+    text: z
+      .string()
+      .min(1)
+      .max(WHATSAPP_LIMITS.draftMax)
+      .refine((v) => v.trim().length > 0, { message: "A reply needs text" }),
+    replyTo: WhatsAppMessageRef.optional(),
+  }),
+  z.strictObject({
+    ...whatsAppTurn,
+    action: z.literal("propose_chats"),
+    chatRefs: z
+      .array(WhatsAppChatRef)
+      .min(1)
+      .max(WHATSAPP_LIMITS.scopeChatsMax)
+      .refine((refs) => new Set(refs).size === refs.length, { message: "Each chat once" }),
+  }),
+  z.strictObject({ ...whatsAppTurn, action: z.literal("offer_link") }),
+]);
+export type WhatsAppDraftRequest = z.infer<typeof WhatsAppDraftRequest>;
+
+/**
+ * The draft answer: `card_posted` (a card the owner decides is in the conversation: the link card, the chat proposal or
+ * the send approval) with its message id, or `draft_only` with the text the agent shows in chat (sending after approval
+ * is off). Or a refusal.
+ */
+export const WhatsAppDraftResponse = z.union([
+  z.strictObject({
+    ok: z.literal(true),
+    status: z.literal("card_posted"),
+    messageId: Id,
+    sentence: z.string().max(300),
+  }),
+  z.strictObject({
+    ok: z.literal(true),
+    status: z.literal("draft_only"),
+    text: z.string().min(1).max(WHATSAPP_LIMITS.draftMax),
+    sentence: z.string().max(300),
+  }),
+  whatsAppRefused,
+]);
+export type WhatsAppDraftResponse = z.infer<typeof WhatsAppDraftResponse>;
 
 export const AgentMentionEvent = z.object({
   eventId: Id,
@@ -457,6 +736,8 @@ export const AgentAutomationRunEvent = AgentMentionEvent.omit({ type: true }).ex
      * when the work is done or needs help, resolved at delivery (gone or no longer valid targets dropped).
      */
     escalation: z.array(EscalationTargetView).max(FAN_OUT_LIMITS.escalationMax).optional(),
+    /** ADR-0157: present only on a watch's run, whose turn answers with `ocw_watch_report`. Older plugins strip it. */
+    watch: AutomationRunWatch.optional(),
   }),
 });
 export type AgentAutomationRunEvent = z.infer<typeof AgentAutomationRunEvent>;
@@ -624,6 +905,25 @@ export const AgentChannelCompactionResult = z.strictObject({
   outcome: z.enum(["done", "failed", "busy"]),
 });
 export type AgentChannelCompactionResult = z.infer<typeof AgentChannelCompactionResult>;
+
+/** ADR-0156: `prompt` holds the person's first message, delimited as untrusted data; the API parses what comes back. */
+export const AgentChannelChatTitle = z.strictObject({
+  requestId: Id,
+  conversationId: Id,
+  agentId: Id,
+  instructions: z.string().min(1).max(4_000),
+  prompt: z.string().min(1).max(10_000),
+});
+export type AgentChannelChatTitle = z.infer<typeof AgentChannelChatTitle>;
+
+/** `text` null = the model gave nothing; never an error text. The API prices the counts by its own model of the bot. */
+export const AgentChannelChatTitleResult = z.strictObject({
+  conversationId: Id,
+  agentId: Id,
+  text: z.string().max(500).nullable(),
+  usage: AgentAggregateUsage.optional(),
+});
+export type AgentChannelChatTitleResult = z.infer<typeof AgentChannelChatTitleResult>;
 
 export const CellConfigChangedEvent = z.object({
   type: z.literal(AgentChannelEventTypes.configChanged),
@@ -1731,9 +2031,25 @@ export const AgentChannelConnectorTool = z.object({
 });
 export type AgentChannelConnectorTool = z.infer<typeof AgentChannelConnectorTool>;
 
+/**
+ * ADR-0166: one account as the agent tells it apart. `name` is what `account` takes. `address` is what the provider
+ * calls the person's own account (a mailbox), only when it says more than the name.
+ */
+export const AgentChannelAccount = z.object({
+  name: z.string().min(1).max(60),
+  address: z.string().min(1).max(200).optional(),
+});
+export type AgentChannelAccount = z.infer<typeof AgentChannelAccount>;
+
 export const AgentChannelConnectorEntry = z.object({
   accounts: z
-    .array(z.object({ name: z.string().min(1).max(60), default: z.boolean() }))
+    .array(
+      AgentChannelAccount.extend({
+        default: z.boolean(),
+        /** This account must sign in again before it can answer; the others keep working. */
+        needsReconnect: z.literal(true).optional(),
+      }),
+    )
     .max(5)
     .optional(),
   /** The safe name `ocw_connector_call` takes. */
@@ -1800,6 +2116,8 @@ export const AgentChannelConnectorCallResponse = z.object({
     }),
   truncated: z.boolean(),
   isError: z.boolean(),
+  /** ADR-0166: the account that answered, when the person has several or its address is known. */
+  account: AgentChannelAccount.optional(),
 });
 export type AgentChannelConnectorCallResponse = z.infer<typeof AgentChannelConnectorCallResponse>;
 
@@ -1885,11 +2203,36 @@ export const AgentChannelAutomationPropose = z
       z.strictObject({ kind: z.literal("dm") }),
     ]),
     maxRunsPerDay: z.number().int().min(1).max(AUTOMATION_LIMITS.maxRunsPerDayCeiling).optional(),
+    /**
+     * Phase 34 (D-04): a follow-up of the person's allowed personal WhatsApp chats: to the DM (one new chat per
+     * matching message), every 5 to 15 minutes. The API decides the rest (the owner's own personal agent, the link).
+     */
+    source: AutomationSource.optional(),
+    /** The conversation's language for the card's follow-up lines; only with `source` (absent = en). */
+    language: FollowUpLanguage.optional(),
+    /** ADR-0157: a watch over the person's sources, in its own chat. */
+    watch: AutomationWatch.optional(),
   })
+  .refine(
+    (v) => !v.watch || (!v.routineTemplate && v.target.kind === "dm" && "cron" in v.schedule),
+    "A watch repeats in the person's own chat.",
+  )
   .refine(
     (v) => !v.routineTemplate || (v.target.kind === "dm" && "cron" in v.schedule && !v.schedule.endsOn),
     "Routines use a recurring private schedule.",
-  );
+  )
+  .superRefine((v, ctx) => {
+    const issue = (path: string, message: string) => ctx.addIssue({ code: "custom", path: [path], message });
+    if (!v.source) {
+      if (v.language !== undefined) issue("language", "a language only travels with a follow-up");
+      return;
+    }
+    if (v.target.kind !== "dm") issue("target", "a follow-up opens chats with the person");
+    if (!("cron" in v.schedule) || followUpEveryMinutes(v.schedule.cron) === null)
+      issue("schedule", "a follow-up checks every 5 to 15 minutes");
+    if (v.routineTemplate) issue("routineTemplate", "a follow-up is not a routine");
+    if (v.watch) issue("watch", FOLLOW_UP_NOT_WATCH);
+  });
 export type AgentChannelAutomationPropose = z.infer<typeof AgentChannelAutomationPropose>;
 
 /** The model reads `sentence`; `code` is an `AutomationErrorCode` or a refusal code. */

@@ -3,6 +3,8 @@ import {
   type AgentChannelAutomationManageResponse,
   AutomationManagementChange,
   type AutomationSchedule,
+  type AutomationWatch,
+  applyWatchChange,
   BUILTIN_TOOLS,
   hasInvisible,
   isKnownTimeZone,
@@ -10,6 +12,7 @@ import {
   scheduleSummary,
   scheduleTimeCheck,
   UpdateAutomationRequest,
+  watchWords,
 } from "@ocw/contracts";
 import { approvalRequests, automationDrafts, automations, messages, type Tx, tenantOf } from "@ocw/db";
 import { and, desc, eq, inArray, lt, sql } from "drizzle-orm";
@@ -26,6 +29,7 @@ import type { AutomationRow } from "./actions";
 import { closeDraft, type ProposingTurn } from "./approval-kind";
 import { firstRunAt, gridOf, storedSchedule, validateSchedule } from "./schedule";
 import type { AutomationService } from "./service";
+import { watchPlan } from "./watch-clock";
 
 const kind = "automation.change";
 const unsafeText = (s: string | null | undefined) => !!s && (hasInvisible(s) || redactSecrets(s) !== s);
@@ -43,11 +47,17 @@ export type ManageAutomation = (
   input: AgentChannelAutomationManage,
 ) => Promise<Result>;
 const denied = (code: string, sentence: string): Result => ({ ok: false, code, sentence });
+const invalidSentences: Record<string, string> = {
+  watch_not_allowed:
+    "Watch settings only exist on a watch, and a watch has no maxRunsPerDay. To start watching something, propose a new watch.",
+  watch_never_runs:
+    "With that change it would never tell them anything. Keep some alerts or a summary time, outside the quiet hours.",
+};
 const missing = () => denied("not_found", "That scheduled item is not available to you.");
 const stale = () =>
   denied("version_conflict", "The schedule changed. Read it again before proposing changes.");
 const invalid = (code = "invalid_change") =>
-  denied(code, "Check the action, schedule and daily limit before trying again.");
+  denied(code, invalidSentences[code] ?? "Check the action, schedule and daily limit before trying again.");
 
 async function allowed(tx: Tx, deps: Deps, userId: string, agentId: string) {
   const bot = await findAgent(tx, agentId);
@@ -112,6 +122,12 @@ async function load(tx: Tx, row: ApprovalRow) {
   if (!when) return null;
   return { d, change, preapprovedToolCount, when, title: `${verbs[change.action]} “${d.name}”` };
 }
+/** ADR-0157: a watch's settings after the change, or null when nothing of them changes. */
+function changedWatch(current: AutomationWatch | null, change: AutomationManagementChange) {
+  return current && change.action === "update" && change.watch
+    ? applyWatchChange(current, change.watch)
+    : null;
+}
 
 function approval(deps: Deps): ApprovalKind {
   return {
@@ -119,6 +135,12 @@ function approval(deps: Deps): ApprovalKind {
     mode: "server_apply",
     resourceType: "automation_draft",
     ttlMs: 3600000,
+    async sameAction(tx, row) {
+      const data = await load(tx, row);
+      if (!data) return [row.id];
+      const { eventId: _event, ...change } = data.change;
+      return [change, data.d.name, data.d.instructions, data.d.reminderNote, data.when];
+    },
     async hashInput(tx, row) {
       const data = await load(tx, row);
       if (!data) throw conflict("This proposal is no longer available", "proposal_gone");
@@ -139,6 +161,8 @@ function approval(deps: Deps): ApprovalKind {
             d.targetKind,
             d.conversationId,
             d.threadRootMessageId,
+            // ADR-0157: only on a watch, so an older pending change keeps its hash.
+            ...(d.watch ? [watchWords(d.watch)] : []),
           ]),
         ),
       ];
@@ -168,6 +192,9 @@ function approval(deps: Deps): ApprovalKind {
       if (edit?.when) fields.push({ label: "New schedule", value: describe(edit.when) });
       if (edit?.maxRunsPerDay)
         fields.push({ label: "Daily limit", value: `${d.maxRunsPerDay} → ${edit.maxRunsPerDay}` });
+      const watch = changedWatch(d.watch, change);
+      if (d.watch && watch)
+        fields.push({ label: "Alerts", value: `${watchWords(d.watch)} → ${watchWords(watch)}` });
       if (edit && preapprovedToolCount)
         fields.push({
           label: "Tool permissions",
@@ -187,6 +214,11 @@ function approval(deps: Deps): ApprovalKind {
         fields,
         automationText: { action: change.action, current, ...(proposed !== undefined ? { proposed } : {}) },
       };
+    },
+    // ADR-0150: the title says the whole of a pause, a run or an end; an edit is only shown on the review.
+    async answerable(tx, row, { outside }) {
+      const data = await load(tx, row);
+      return !!data && (!outside || data.change.action !== "update");
     },
     async headline(tx, row) {
       const data = await load(tx, row);
@@ -227,6 +259,7 @@ function approval(deps: Deps): ApprovalKind {
       const actor = { userId };
       try {
         if (c.action === "update") {
+          const watch = changedWatch(live.watch, c);
           const input = UpdateAutomationRequest.parse({
             expectedVersion: c.expectedVersion,
             ...(c.instructions ? { instructions: c.instructions } : {}),
@@ -234,6 +267,7 @@ function approval(deps: Deps): ApprovalKind {
             ...(c.reminderNote !== undefined ? { reminderNote: c.reminderNote } : {}),
             ...(c.when ? { trigger: { kind: "schedule", schedule: c.when } } : {}),
             ...(c.maxRunsPerDay ? { maxRunsPerDay: c.maxRunsPerDay } : {}),
+            ...(watch ? { watch } : {}),
           });
           // Only a direct editor request may grant tools. Revoke existing consent inside
           // the approval savepoint so a refused edit restores the original selections.
@@ -333,6 +367,8 @@ export function registerManagement(deps: Deps): ManageAutomation {
           reminderNote: row.reminderNote,
           maxRunsPerDay: row.maxRunsPerDay,
           preapprovedToolCount,
+          // Only on a watch: a cell older than ADR-0157 refuses a field it does not know.
+          ...(row.watch ? { watch: row.watch } : {}),
         },
       };
     if (!(await canCreate(deps.perms, tx, actor)))
@@ -372,6 +408,19 @@ export function registerManagement(deps: Deps): ManageAutomation {
         const error = scheduleTimeCheck(s, now, grid ? firstRunAt(grid, now) : null);
         if (error) return invalid(error);
       }
+      // ADR-0157: only a watch has watch settings, and its run limit follows from them.
+      if (row.watch ? input.maxRunsPerDay !== undefined : input.watch !== undefined)
+        return invalid("watch_not_allowed");
+      if (row.watch && (input.watch || s)) {
+        const watch = input.watch ? applyWatchChange(row.watch, input.watch) : row.watch;
+        if (!watch) return invalid("watch_never_runs");
+        const plan = watchPlan(
+          s ?? storedSchedule(row),
+          watch,
+          await deps.service.watchRunsCap(tx, row.agentId, caps),
+        );
+        if (typeof plan === "string") return invalid(plan);
+      }
     }
     const management = stored.parse({ change: input, preapprovedToolCount });
     // claimToolCall already serialized requests on this delivered turn. A lost
@@ -388,6 +437,7 @@ export function registerManagement(deps: Deps): ManageAutomation {
         and(eq(approvalRequests.resourceId, automationDrafts.id), eq(approvalRequests.kind, kind)),
       )
       .where(and(eq(automationDrafts.eventId, eventId), eq(automationDrafts.management, management)));
+    if (prior?.status === "pending" && prior.active) await deps.approvals.consentPending(tx, prior.id);
     if (prior)
       return prior.status === "pending" && prior.active
         ? { ok: true, action, status: "proposed", approvalId: prior.id }
@@ -419,6 +469,7 @@ export function registerManagement(deps: Deps): ManageAutomation {
         conversationId: row.conversationId,
         threadRootMessageId: row.threadRootMessageId,
         maxRunsPerDay: row.maxRunsPerDay,
+        watch: row.watch,
       })
       .returning({ id: automationDrafts.id });
     if (!draft) throw new Error("Missing schedule change");

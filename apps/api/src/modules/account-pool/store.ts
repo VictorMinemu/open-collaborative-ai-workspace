@@ -14,12 +14,20 @@ import {
   type UpdatePoolAccountRequest,
   type UpdatePoolPolicyRequest,
 } from "@ocw/contracts";
-import { accountPoolAccounts, accountPoolPolicies, devices, type Tx, tenantOf } from "@ocw/db";
+import {
+  accountPoolAccounts,
+  accountPoolPolicies,
+  devices,
+  modelProviders,
+  type Tx,
+  tenantOf,
+} from "@ocw/db";
 import { and, asc, count, eq, inArray, isNull, max, sql } from "drizzle-orm";
 import { badRequest, conflict, notFound } from "../../lib/errors";
 import type { AuditService } from "../audit";
 import type { SecretsService } from "../secrets";
 import { type PoolHealthPorts, setCredentialHealth } from "./health";
+import { servesConsumer } from "./selection";
 import { openPoolChatgptBundle, replacePoolToken, sealPoolToken } from "./tokens";
 
 /**
@@ -171,6 +179,22 @@ export async function poolDevices(
   return new Map(found.map((d) => [d.id, { name: d.name, online: d.status === "online" }]));
 }
 
+/**
+ * ADR-0156: whether a chat whose owner has no model of their own can be named: by a server-held ChatGPT account, by the
+ * agent itself (whatever account its bots answer with), or on an API key. A temporary limit is not a reason to warn.
+ */
+async function namesChats(tx: Tx, rows: PoolAccountRow[], claude: PoolPolicy): Promise<boolean> {
+  const serves = (consumer: "utility" | "bots") =>
+    rows.some((r) => servesConsumer(r, { deviceId: null, consumer, scope: claude.scope }));
+  if (serves("utility") || serves("bots")) return true;
+  const [key] = await tx
+    .select({ id: modelProviders.id })
+    .from(modelProviders)
+    .where(eq(modelProviders.enabled, true))
+    .limit(1);
+  return key !== undefined;
+}
+
 /** Settings › Account pool (D-10): both providers, each with its policy and its accounts in order. */
 export async function loadPoolView(tx: Tx, now: Date): Promise<AccountPoolView> {
   const rows = await listPoolAccounts(tx);
@@ -183,7 +207,8 @@ export async function loadPoolView(tx: Tx, now: Date): Promise<AccountPoolView> 
       accounts: rows.filter((r) => r.provider === provider).map((r) => toPoolAccount(r, deviceById, now)),
     };
   };
-  return { claude: pool("claude"), chatgpt: pool("chatgpt") };
+  const view = { claude: pool("claude"), chatgpt: pool("chatgpt") };
+  return { ...view, namesChats: await namesChats(tx, rows, view.claude.policy) };
 }
 
 /** Serializes the writes of one provider's pool in the organization (priority, the 20-account cap, the order). */

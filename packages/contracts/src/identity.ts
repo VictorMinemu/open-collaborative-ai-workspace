@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { PersonalAgentsSummary } from "./agent-chats";
+import { MyAppearance } from "./appearance";
 import { AutomationTimeZone } from "./automations";
 import { ClientKind, Id, IsoDateTime, OrgRole } from "./common";
 import { Permission } from "./permissions";
@@ -36,6 +37,14 @@ export const CurrentOrg = z.object({
 });
 export type CurrentOrg = z.infer<typeof CurrentOrg>;
 
+/** Phase 35 (D-11): how the person left the guided tour; either way it never opens again by itself. */
+export const TourState = z.enum(["done", "skipped"]);
+export type TourState = z.infer<typeof TourState>;
+
+/** Phase 35 (D-11): the tour state on the person's own preferences row in this organization, and when it was set. */
+export const PersonTour = z.strictObject({ state: TourState, at: IsoDateTime });
+export type PersonTour = z.infer<typeof PersonTour>;
+
 export const MeResponse = z.object({
   user: CurrentUser,
   organization: CurrentOrg,
@@ -50,12 +59,23 @@ export const MeResponse = z.object({
    * the web sets it from the browser on first use. Absent from older servers.
    */
   timeZone: AutomationTimeZone.nullable().optional(),
+  /**
+   * Phase 35 (D-11): the guided tour's per-person state; null until the person finishes or skips it. Absent from older
+   * servers.
+   */
+  tour: PersonTour.nullable().optional(),
+  /** ADR-0163: how the app looks for this person, and their company's defaults. Absent from older servers. */
+  appearance: MyAppearance.optional(),
 });
 export type MeResponse = z.infer<typeof MeResponse>;
 
 /** `PUT /me/time-zone` (07.24, D-32): one known IANA zone (400 `invalid_time_zone` otherwise). */
 export const TimeZoneUpdate = z.strictObject({ timeZone: AutomationTimeZone });
 export type TimeZoneUpdate = z.infer<typeof TimeZoneUpdate>;
+
+/** `PUT /me/tour` (Phase 35, D-11): the tour's end state (400 `invalid_tour_state` otherwise). */
+export const TourUpdate = z.strictObject({ state: TourState });
+export type TourUpdate = z.infer<typeof TourUpdate>;
 
 export const SetupResponse = MeResponse;
 export type SetupResponse = MeResponse;

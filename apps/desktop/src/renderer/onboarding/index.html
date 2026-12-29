@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" class="dark">
+<html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta
@@ -7,7 +7,7 @@
       content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
     />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Welcome to OCW</title>
+    <title>Welcome to Tandem</title>
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
@@ -16,8 +16,8 @@
       <header class="brand">
         <img class="logo" src="./logo.svg" alt="" width="40" height="40" />
         <div>
-          <div class="brand-name">OCW Desktop</div>
-          <div class="brand-sub">Open Collaborative AI Workspace</div>
+          <div class="brand-name">Tandem Desktop</div>
+          <div class="brand-sub">Where people and AI agents work together</div>
         </div>
         <ol class="steps" aria-label="Setup progress">
           <li data-step-dot="server" class="active"><span class="sr">Server</span></li>
@@ -40,7 +40,7 @@
       <!-- Step 1: server -->
       <section class="step" data-step="server">
         <h1>Connect to your workspace</h1>
-        <p class="lead">Enter the address of your OCW server. This computer will open it and run Work Zone sessions for your team.</p>
+        <p class="lead">Enter the address of your Tandem server. This computer will open it and run Work Zone sessions for your team.</p>
         <form id="server-form" class="card" novalidate>
           <label class="field">
             <span class="label">Server address</span>
@@ -71,7 +71,11 @@
           </label>
           <div id="pair-review" class="field" hidden>
             <span class="label">Verification code</span>
-            <output id="pair-code" class="pair-code" aria-label="Verification code"></output>
+            <div class="pair-code-row">
+              <output id="pair-code" class="pair-code" aria-label="Verification code"></output>
+              <button class="btn ghost" type="button" id="pair-copy" aria-describedby="pair-code">Copy</button>
+            </div>
+            <span id="pair-copy-status" class="sr" role="status"></span>
             <span class="label">Computer</span>
             <strong id="pair-machine"></strong>
             <span class="label">Key checksum</span>
@@ -86,6 +90,7 @@
           <button class="btn primary" type="submit" id="pair-submit">
             <span class="btn-label" id="pair-action">Request pairing</span><span class="spinner" aria-hidden="true"></span>
           </button>
+          <button class="btn primary" type="button" id="pair-open" hidden>Open in browser</button>
           <button class="btn ghost" type="button" id="pair-cancel" hidden>Cancel request</button>
           <div class="row-between" id="pair-options">
             <button class="btn ghost" type="button" id="pair-back">Back</button>
@@ -106,6 +111,10 @@
           <li data-check="claude-code"><span class="dot"></span><span class="name">Claude Code</span><span class="state">Checking…</span></li>
           <li data-check="codex"><span class="dot"></span><span class="name">Codex</span><span class="state">Checking…</span></li>
         </ul>
+        <div class="alert runtime-problem" id="runtime-problem" data-shown="false">
+          <p id="runtime-problem-text" role="status"></p>
+          <button class="btn ghost" type="button" id="runtime-retry" hidden>Retry</button>
+        </div>
         <button class="btn primary" type="button" id="open-workspace">Open workspace</button>
       </section>
 

@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { PageHeader } from "@/components/shell/page-header";
 import { Button } from "@/components/ui/button";
+import { dateTimeText } from "@/lib/clock";
 import { actionClass, Failure, Loading, MessagingGate, root, rowClass, usePrivateQuery } from "./private";
 import { ThreadPanel, threadLabel } from "./thread";
 
@@ -41,7 +42,7 @@ function Row({ item, open, selected }: { item: MessagingThread; open: () => void
         <span className="break-words text-muted-foreground text-xs">
           {item.account} ·{" "}
           <time dateTime={item.updatedAt}>
-            {new Date(item.updatedAt).toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" })}
+            {dateTimeText(new Date(item.updatedAt), undefined, { dateStyle: "short", timeStyle: "short" })}
           </time>
         </span>
         <span className="flex min-w-0 items-start gap-2">

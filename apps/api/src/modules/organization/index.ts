@@ -8,6 +8,7 @@ import {
 import type { Tx } from "@ocw/db";
 import { type ApiModule, type Core, tenant } from "../../core";
 import { registerAgentMessagingRoutes } from "./agent-messaging";
+import { registerAppearanceRoutes } from "./appearance";
 import { registerMemberRoutes } from "./members";
 import { registerModuleAccessRoutes } from "./module-access";
 import { orgResource, userResource } from "./permissions/policy";
@@ -18,6 +19,8 @@ import { registerUnitRoutes } from "./units";
 export { type OrganizationAccessChange, observeOrganizationAccess } from "./access-changes";
 /** Phase 07.7 (P-05): the canonical `agent.message` decision, for the consult route and the offered targets. */
 export { type MessagingDecisionInput, messagingDecision } from "./agent-messaging";
+/** ADR-0163: the company's look, which `GET /me` carries. */
+export { companyAppearance } from "./appearance";
 export { invalidateDelegationEpochs, lockDelegationEpoch } from "./delegation-epochs";
 /** Phase 07.22 (D-14, R11): invitations that carry a unit; identity calls these, never the tables. */
 export {
@@ -166,6 +169,7 @@ export function createOrganizationModule(core: Core, deps: OrganizationDeps): Ap
       registerRuleRoutes(app, core, perms, deps);
       registerModuleAccessRoutes(app, core, perms);
       registerAgentMessagingRoutes(app, core, perms);
+      registerAppearanceRoutes(app, core, perms);
 
       app.get(
         "/me/permissions",

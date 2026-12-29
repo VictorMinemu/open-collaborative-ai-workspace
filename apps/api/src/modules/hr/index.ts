@@ -1,4 +1,5 @@
 import type { ApiModule, App, Core } from "../../core";
+import type { SettingsAreaHandler } from "../agent-settings";
 import type { ApprovalService } from "../approval";
 import type { ObjectStorage } from "../artifact";
 import type { InvitationService } from "../identity";
@@ -13,6 +14,7 @@ import { registerHrJobs } from "./jobs";
 import { registerHrMonthRoutes } from "./month-routes";
 import { registerHrReceiptRoutes } from "./receipts";
 import { registerHrRoutes } from "./routes";
+import { hrSettingsArea } from "./settings-chat";
 import { registerHrTimeRoutes } from "./time-routes";
 
 export {
@@ -53,6 +55,8 @@ export interface HrModule {
   module: ApiModule;
   /** The HR agent's tools (07.19-15): the one thing the Agent Channel takes from this module. */
   agent: HrAgentService;
+  /** ADR-0161: the configuration a manager changes by asking their own agent. */
+  settings: SettingsAreaHandler;
 }
 
 /**
@@ -72,6 +76,7 @@ export function createHrModule(core: Core, deps: HrModuleDeps): HrModule {
   });
   return {
     agent: createHrAgentService(core, perms),
+    settings: hrSettingsArea(core, perms),
     module: {
       name: "hr",
       register(app: App) {

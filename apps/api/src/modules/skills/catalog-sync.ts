@@ -116,7 +116,7 @@ async function applyCatalogContent(
       manifestSha256: skill.manifestSha256,
       findings: skill.findings,
       semver: skill.semver,
-      changelog: `Updated with OCW ${skill.semver}`,
+      changelog: `Updated with Tandem ${skill.semver}`,
     }));
   }
   await tx.execute(sql`

@@ -299,6 +299,20 @@ export async function listableSkillDescriptions(
              or exists (select 1 from app.skill_reviews r where r.version_id = v.id and r.status = 'approved')
            )
          )
+         -- ADR-0160: their own copy keeps the description it was copied with, when that one was reviewed or built in.
+         or exists (
+           select 1 from app.skill_drafts d
+             join app.skill_versions c on c.id = d.saved_version_id and c.skill_id = v.skill_id
+             join app.skill_versions o on o.id = (d.payload->'keep'->>'versionId')::uuid
+             join app.skills os on os.id = o.skill_id
+            where d.owner_user_id = ${p.userId}::uuid and d.skill_id is null and s.owner_user_id = d.owner_user_id
+              and o.frontmatter->>'description' = v.frontmatter->>'description'
+              and (
+                (o.origin = 'catalog' and os.catalog_key is not null)
+                or ((not o.outside_content or o.reviewed_at is not null)
+                  and ((os.scope <> 'personal' and o.id = os.stable_version_id)
+                    or exists (select 1 from app.skill_reviews r where r.version_id = o.id and r.status = 'approved'))))
+         )
        )`);
   return new Set((res.rows as { id: string }[]).map((r) => r.id));
 }

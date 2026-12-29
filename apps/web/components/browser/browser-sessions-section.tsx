@@ -172,8 +172,8 @@ export function BrowserSessionsSection() {
       {body}
       <p className="flex items-start gap-1.5 text-muted-foreground text-xs">
         <ShieldCheck className="mt-px size-3.5 shrink-0" aria-hidden />
-        Saved sign-ins are encrypted on the server and used only for your turns. Revoking one doesn't sign you
-        out at the site.
+        Sessions are encrypted on the server and used only for your turns. Revoking one doesn't sign you out
+        at the site, and a password under Saved sign-ins can open a new one until you remove it.
       </p>
       <RevokeDialog item={toRevoke} onDone={() => setToRevoke(null)} />
     </section>

@@ -476,8 +476,11 @@ async function expectLastLine(pre: Locator): Promise<void> {
     .toBe(true);
 }
 
+/** No technical word of ours; an account's address (ADR-0166) is the person's own at the service. */
 async function plainWords(...parts: Locator[]): Promise<void> {
   for (const part of parts)
     for (const text of await part.allInnerTexts())
-      expect(hasForbiddenConnectWord(text), `a technical word in: ${text}`).toBe(false);
+      expect(hasForbiddenConnectWord(text.replace(/\S+@\S+/g, "")), `a technical word in: ${text}`).toBe(
+        false,
+      );
 }

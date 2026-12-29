@@ -20,12 +20,15 @@ let sdk: any;
 type Live = typeof import("./live-testing");
 let T: Live;
 let l: Awaited<ReturnType<Live["startLiveStack"]>>;
-let second: { baseUrl: string; close(): Promise<void> } | null = null;
+let second: Instance | null = null;
 const redisMessages: string[] = [];
 let redisTap: ReturnType<typeof createClient> | null = null;
 
 // biome-ignore lint/suspicious/noExplicitAny: loose JSON access keeps the assertions readable
 type Json = Record<string, any>;
+type Instance = { baseUrl: string; close(): Promise<void> };
+/** How long the second instance waits for a holder whose connection dropped. */
+const GRACE_MS = 5_000;
 
 beforeAll(async () => {
   const [{ NodeSDK }, { HttpInstrumentation }, { PgInstrumentation }, { FastifyOtelInstrumentation }] =
@@ -51,10 +54,16 @@ beforeAll(async () => {
   redisTap = createClient({ url: l.s.stack.redis.getConnectionUrl() });
   await redisTap.connect();
   await redisTap.pSubscribe("*", (message) => void redisMessages.push(message));
+  second = await instance();
+});
+
+/** Another API instance over the same database, Redis and sandboxd, with a short wait for dropped holders. */
+async function instance() {
   const { buildApp } = await import("../../app");
   const built = await buildApp(l.s.stack.env, {
     logger: true,
     logStream: { write: (line: string) => void l.s.logs.push(line) },
+    liveGraceMs: GRACE_MS,
   });
   try {
     await built.app.listen({ host: "127.0.0.1", port: 0 });
@@ -63,11 +72,11 @@ beforeAll(async () => {
     throw err;
   }
   const addr = built.app.server.address();
-  second = {
+  return {
     baseUrl: `http://127.0.0.1:${typeof addr === "object" && addr ? addr.port : 0}`,
     close: () => built.close(),
   };
-});
+}
 
 afterAll(async () => {
   try {
@@ -236,7 +245,7 @@ describe("member-session privacy (U-2, T-07.8-16-02)", () => {
         await l.s.su.query(
           `insert into app.browser_sessions (organization_id, user_id, agent_id, site_key, secret_id, expires_at)
            values ($1, $2, $3, 'panel.fake.test', $4, now() + interval '30 days')
-           on conflict (organization_id, user_id, agent_id, site_key) do update set secret_id = excluded.secret_id
+           on conflict (organization_id, user_id, agent_id, site_key) where not pending do update set secret_id = excluded.secret_id
            returning id`,
           [l.s.orgA, l.s.samId, l.s.scoutId, secret],
         )
@@ -332,8 +341,8 @@ describe("input reaches the page and nothing else (P-10, T-07.8-16-03)", () => {
   });
 });
 
-describe("the idle lease (D-07: warning at 9 minutes, released at 10)", () => {
-  it("no input for 9 minutes → a lease warning; at 10 → released `idle`, audited with ids and host only", async () => {
+describe("the idle lease (ADR-0153: with the view open, warned at 55 minutes, released at 60)", () => {
+  it("no input for 55 minutes → a lease warning; at 60 → released `idle`, audited with ids and host only", async () => {
     const { contextId, sam, alex } = await pageWithViewers();
     try {
       sam.send({ type: "take" });
@@ -341,11 +350,16 @@ describe("the idle lease (D-07: warning at 9 minutes, released at 10)", () => {
       const hub = l.s.stack.built.browser.live();
       const leases = () => sam.json.filter((f) => f.type === "lease").length;
       const first = leases();
-      await hub?.sweep(Date.now() + 8 * 60_000);
+      const lastState = () => states(sam).at(-1)?.state;
+      // The old limit is not one any more: the browser stays open while someone holds it.
+      await hub?.sweep(Date.now() + 54 * 60_000);
+      expect(lastState()).toBe("controlling");
       expect(leases()).toBe(first);
-      await hub?.sweep(Date.now() + 9 * 60_000 + 30_000);
+      await hub?.sweep(Date.now() + 55 * 60_000 + 30_000);
       await T.waitFor(() => leases() === first + 1);
-      await hub?.sweep(Date.now() + 10 * 60_000 + 30_000);
+      const warned = sam.json.filter((f) => f.type === "lease").at(-1);
+      expect(Date.parse(warned?.expiresAt) - Date.now()).toBeGreaterThan(59 * 60_000);
+      await hub?.sweep(Date.now() + 60 * 60_000 + 30_000);
       await T.waitState(sam, "live");
       await T.waitState(alex, "live");
       expect(fakeContext(contextId)?.takeover).toBe(false);
@@ -355,6 +369,249 @@ describe("the idle lease (D-07: warning at 9 minutes, released at 10)", () => {
     } finally {
       sam.close();
       alex.close();
+    }
+  });
+});
+
+/** ADR-0153: a network cut, an API restart or a sleeping laptop does not end the control of the person holding it. */
+describe("the holder's connection drops (ADR-0153)", () => {
+  const leaseRow = async (contextId: string) =>
+    (
+      await l.s.su.query(
+        `select controller_user_id, lease_id, closed_at, extract(epoch from lease_expires_at - now()) as seconds
+           from app.browser_contexts where id = $1`,
+        [contextId],
+      )
+    ).rows[0] as Json;
+  /** Sam takes the page on `baseUrl` with a key, types into it, and returns the key. */
+  async function control(baseUrl: string, contextId: string) {
+    const sam = await T.liveSocket(baseUrl, await l.s.sam.token(), contextId);
+    sam.send({ type: "take", resume: null });
+    await T.waitState(sam, "controlling");
+    const before = fakeContext(contextId)?.inputs.text ?? 0;
+    sam.send({ type: "text", text: "half-typed" });
+    await T.waitFor(() => (fakeContext(contextId)?.inputs.text ?? 0) > before);
+    const key = sam.json.find((f) => f.type === "lease")?.resume as string;
+    expect(key).toMatch(/^[0-9a-f-]{36}$/);
+    return { sam, key };
+  }
+  const page = async () => {
+    const ev = await l.turnIn(l.s.sam);
+    return { ev, contextId: await l.open(ev) };
+  };
+
+  it("the page waits for them, private and with the bot paused; the same person comes back to it and hands it back", async () => {
+    const { ev, contextId } = await page();
+    const alex = await T.liveSocket(l.s.stack.baseUrl, await l.s.alex.token(), contextId);
+    const { sam, key } = await control(l.s.stack.baseUrl, contextId);
+    let back: Awaited<ReturnType<typeof T.liveSocket>> | null = null;
+    try {
+      await T.waitState(alex, "private");
+      sam.socket.terminate();
+      const alexAt = alex.binary.length;
+      await T.waitFor(() => l.s.stack.built.browser.live()?.stats().contexts.length);
+      await T.sleep(1500);
+      expect(T.lastState(alex)).toMatchObject({ state: "private", privateReason: "takeover" });
+      expect(alex.binary.length).toBe(alexAt);
+      expect(fakeContext(contextId)?.takeover).toBe(true);
+      expect(codeOf(await l.browser("snapshot", ev))).toBe("paused");
+      // Bounded in the row too: an instance that dies now leaves no lease longer than this.
+      expect(Number((await leaseRow(contextId)).seconds)).toBeLessThan(126);
+      expect(await auditOf("browser.takeover_ended", contextId)).toEqual([]);
+
+      back = await T.liveSocket(l.s.stack.baseUrl, await l.s.sam.token(), contextId);
+      expect(await T.waitState(back, "private")).toMatchObject({ controller: "other_device" });
+      back.send({ type: "take", resume: key });
+      await T.waitState(back, "controlling");
+      expect(back.json.find((f) => f.type === "lease")?.resume).toBe(key);
+      const typed = fakeContext(contextId)?.inputs.text ?? 0;
+      back.send({ type: "text", text: "-the rest" });
+      await T.waitFor(() => (fakeContext(contextId)?.inputs.text ?? 0) > typed);
+      const at = back.binary.length;
+      await T.waitFor(() => (back?.binary.length ?? 0) > at);
+      expect(Number((await leaseRow(contextId)).seconds)).toBeGreaterThan(500);
+      // One takeover all along: nothing was taken again, nothing ended.
+      expect(await auditOf("browser.takeover_started", contextId)).toHaveLength(1);
+
+      back.send({ type: "release" });
+      await T.waitState(alex, "live");
+      expect((await auditOf("browser.takeover_ended", contextId)).map((a) => a.metadata.reason)).toEqual([
+        "released",
+      ]);
+      expect(await leaseRow(contextId)).toMatchObject({ controller_user_id: null, lease_id: null });
+    } finally {
+      sam.socket.terminate();
+      back?.close();
+      alex.close();
+    }
+  });
+
+  it("the key belongs to one person and one lease: a reader, the member's own other socket and an ended lease are refused", async () => {
+    const { contextId } = await page();
+    const { sam, key } = await control(l.s.stack.baseUrl, contextId);
+    const alex = await T.liveSocket(l.s.stack.baseUrl, await l.s.alex.token(), contextId);
+    const eve = await T.liveSocket(l.s.stack.baseUrl, await l.s.eve.token(), contextId);
+    const other = await T.liveSocket(l.s.stack.baseUrl, await l.s.sam.token(), contextId);
+    const refusal = (s: typeof alex) => T.waitFor(() => s.json.find((f) => f.type === "refused"));
+    try {
+      // Sam without the key while the holder is connected.
+      other.send({ type: "take" });
+      expect(await refusal(other)).toMatchObject({ reason: "someone_else" });
+      other.json.length = 0;
+      sam.socket.terminate();
+      alex.send({ type: "take", resume: key });
+      expect(await refusal(alex)).toMatchObject({ op: "take", reason: "not_allowed" });
+      // Another organization: the page does not exist there.
+      await eve.closed;
+      expect(eve.binary).toHaveLength(0);
+      expect(eve.json.some((f) => f.type === "lease")).toBe(false);
+      // Sam with a key that names no lease.
+      other.send({ type: "take", resume: "7b3a1f8e-2c55-4c1a-9a0e-6a6f0c0f7d11" });
+      expect(await refusal(other)).toMatchObject({ reason: "expired" });
+      expect(await leaseRow(contextId)).toMatchObject({ controller_user_id: l.s.samId, lease_id: key });
+      // The key appears only in the holder's own answer.
+      for (const s of [alex, eve, other]) expect(JSON.stringify(s.json)).not.toContain(key);
+      other.send({ type: "take", resume: key });
+      await T.waitState(other, "controlling");
+      other.send({ type: "release" });
+      await T.waitState(other, "live");
+      other.json.length = 0;
+      other.send({ type: "take", resume: key });
+      expect(await refusal(other)).toMatchObject({ reason: "expired" });
+      expect(await leaseRow(contextId)).toMatchObject({ controller_user_id: null, lease_id: null });
+    } finally {
+      for (const s of [sam, alex, eve, other]) s.socket.terminate();
+    }
+  });
+
+  it("the same person without the key (a reloaded page, a phone) continues it while the page waits; a reader is never offered it", async () => {
+    const { contextId } = await page();
+    const { sam, key } = await control(l.s.stack.baseUrl, contextId);
+    const alex = await T.liveSocket(l.s.stack.baseUrl, await l.s.alex.token(), contextId);
+    const other = await T.liveSocket(l.s.stack.baseUrl, await l.s.sam.token(), contextId);
+    try {
+      expect(await T.waitState(other, "private")).not.toHaveProperty("resumable");
+      sam.socket.terminate();
+      await T.waitFor(() => T.lastState(other)?.resumable === true);
+      expect(other.binary).toHaveLength(0);
+      other.send({ type: "take", resume: null });
+      await T.waitState(other, "controlling");
+      expect(other.json.find((f) => f.type === "lease")?.resume).toBe(key);
+      expect(await auditOf("browser.takeover_started", contextId)).toHaveLength(1);
+      expect(JSON.stringify(alex.json)).not.toContain("resumable");
+      other.send({ type: "release" });
+      await T.waitState(other, "live");
+    } finally {
+      for (const s of [sam, alex, other]) s.socket.terminate();
+    }
+  });
+
+  it("nobody comes back: the page closes as abandoned once the wait is over, and never opens to anyone in between", async () => {
+    const { contextId } = await page();
+    const alex = await T.liveSocket((second as Instance).baseUrl, await l.s.alex.token(), contextId);
+    const { sam } = await control((second as Instance).baseUrl, contextId);
+    try {
+      await T.waitState(alex, "private");
+      const alexAt = alex.binary.length;
+      sam.socket.terminate();
+      expect(await T.waitState(alex, "ended", GRACE_MS + 8_000)).toMatchObject({
+        endReason: "takeover_abandoned",
+      });
+      expect(alex.binary.length).toBe(alexAt);
+      expect((await auditOf("browser.takeover_ended", contextId)).map((a) => a.metadata.reason)).toEqual([
+        "closed",
+      ]);
+      await T.waitFor(() => !fakeContext(contextId));
+    } finally {
+      sam.socket.terminate();
+      alex.close();
+    }
+  });
+
+  it("they come back through another API instance: the first one's wait ends nothing", async () => {
+    const { contextId } = await page();
+    const { sam, key } = await control((second as Instance).baseUrl, contextId);
+    sam.socket.terminate();
+    const back = await T.liveSocket(l.s.stack.baseUrl, await l.s.sam.token(), contextId);
+    try {
+      back.send({ type: "take", resume: key });
+      await T.waitState(back, "controlling");
+      await T.sleep(GRACE_MS + 1_500);
+      expect(T.lastState(back)).toMatchObject({ state: "controlling" });
+      expect(await leaseRow(contextId)).toMatchObject({ lease_id: key, closed_at: null });
+      expect(await auditOf("browser.takeover_ended", contextId)).toEqual([]);
+      back.send({ type: "release" });
+      await T.waitState(back, "live");
+    } finally {
+      back.close();
+    }
+  });
+
+  it("the API instance restarts: its holder goes on through the next one", async () => {
+    const { contextId } = await page();
+    const third = await instance();
+    let stopped = false;
+    try {
+      const { sam, key } = await control(third.baseUrl, contextId);
+      await third.close();
+      stopped = true;
+      expect((await sam.closed).code).not.toBe(1000);
+      const back = await T.liveSocket(l.s.stack.baseUrl, await l.s.sam.token(), contextId);
+      back.send({ type: "take", resume: key });
+      await T.waitState(back, "controlling");
+      expect(await auditOf("browser.takeover_ended", contextId)).toEqual([]);
+      back.send({ type: "release" });
+      await T.waitState(back, "live");
+      back.close();
+    } finally {
+      if (!stopped) await third.close();
+    }
+  });
+
+  it("a client that stops answering is a dropped connection; one that never asked for a key ends as before", async () => {
+    const { contextId } = await page();
+    const alex = await T.liveSocket(l.s.stack.baseUrl, await l.s.alex.token(), contextId);
+    const { sam, key } = await control(l.s.stack.baseUrl, contextId);
+    const hub = l.s.stack.built.browser.live();
+    try {
+      // Paused: the frozen client reads no ping, so it answers none.
+      sam.socket.pause();
+      for (let i = 0; i < 4; i++) {
+        hub?.heartbeat();
+        await T.sleep(100);
+      }
+      const back = await T.liveSocket(l.s.stack.baseUrl, await l.s.sam.token(), contextId);
+      back.send({ type: "take", resume: key });
+      await T.waitState(back, "controlling");
+      expect(T.lastState(alex)).toMatchObject({ state: "private" });
+      back.send({ type: "release" });
+      await T.waitState(alex, "live");
+
+      back.send({ type: "take" });
+      await T.waitState(back, "controlling");
+      expect(back.json.filter((f) => f.type === "lease").at(-1)).not.toHaveProperty("resume");
+      back.send({ type: "text", text: "x" });
+      await T.waitFor(() => (fakeContext(contextId)?.inputs.text ?? 0) >= 2);
+      back.socket.terminate();
+      expect(await T.waitState(alex, "ended")).toMatchObject({ endReason: "takeover_abandoned" });
+    } finally {
+      sam.socket.terminate();
+      alex.close();
+    }
+  });
+
+  it("while the holder watches, the row's expiry is written ahead again, whatever they type", async () => {
+    const { contextId } = await page();
+    const { sam } = await control(l.s.stack.baseUrl, contextId);
+    try {
+      await l.s.su.query(
+        "update app.browser_contexts set lease_expires_at = now() + interval '1 minute' where id = $1",
+        [contextId],
+      );
+      await l.s.stack.built.browser.live()?.sweep(Date.now() + 31_000);
+      expect(Number((await leaseRow(contextId)).seconds)).toBeGreaterThan(500);
+    } finally {
+      sam.close();
     }
   });
 });
@@ -418,7 +675,7 @@ describe("a lease left by a dead API instance (WINDOWS #271, #244)", () => {
 // ---------------------------------------------------------------- an abandoned takeover closes the page (ADR-0029)
 
 /**
- * A takeover that ends WITHOUT a hand back (the socket closed, the 10-minute idle release, access lost, or a dead API
+ * A takeover that ends WITHOUT a hand back (the socket closed, the idle release, access lost, or a dead API
  * instance's lease swept) after the member sent input in that lease (typed, clicked, pasted), or with a member's session
  * loaded, closes the page (`takeover_abandoned`): it never goes back to the bot and its watchers with whatever the member
  * left in it. Without input (looking, moving the pointer) the page stays and is public again, as before.
@@ -474,7 +731,7 @@ describe("a takeover abandoned after input closes the page (takeover_abandoned)"
       await T.waitState(sam, "controlling");
       typeSomething(sam);
       await T.waitFor(() => (fakeContext(contextId)?.inputs.text ?? 0) >= 1);
-      await l.s.stack.built.browser.live()?.sweep(Date.now() + 10 * 60_000 + 30_000);
+      await l.s.stack.built.browser.live()?.sweep(Date.now() + 60 * 60_000 + 30_000);
       for (const s of [sam, alex, victor]) {
         expect(await T.waitState(s, "ended")).toMatchObject({ endReason: ABANDONED });
       }
@@ -564,6 +821,33 @@ describe("a takeover abandoned after input closes the page (takeover_abandoned)"
     }
   });
 
+  it("an expired lease after input is not taken again as if nothing had been typed; one without input is", async () => {
+    const { take } = await import("./takeover");
+    const core = l.s.stack.built.core;
+    // Nobody watches these pages, so only the take itself decides.
+    const taken = async (input: boolean) => {
+      const contextId = await l.open(await l.turnIn(l.s.sam));
+      await l.s.su.query(
+        "update app.browser_contexts set controller_user_id = $2, lease_expires_at = now() - interval '1 second', lease_input = $3 where id = $1",
+        [contextId, l.s.samId, input],
+      );
+      const result = await core.db.withTenant({ organizationId: l.s.orgA, userId: l.s.samId }, (tx) =>
+        take(tx, core, { contextId, userId: l.s.samId }),
+      );
+      const { rows } = await l.s.su.query("select lease_input from app.browser_contexts where id = $1", [
+        contextId,
+      ]);
+      // The bot gets its page back, for the next one it opens.
+      await l.s.su.query(
+        "update app.browser_contexts set controller_user_id = null, lease_expires_at = null, lease_input = false where id = $1",
+        [contextId],
+      );
+      return { result, input: rows[0]?.lease_input };
+    };
+    expect(await taken(true)).toEqual({ result: { refused: "expired" }, input: true });
+    expect(await taken(false)).toMatchObject({ result: { lease: {} }, input: false });
+  });
+
   it("no input (Sam only looked and moved the pointer): the socket closes, the page stays and is public again", async () => {
     const { contextId, sam, alex } = await pageWithViewers();
     try {
@@ -601,7 +885,7 @@ describe("a takeover abandoned after input closes the page (takeover_abandoned)"
       await l.s.su.query(
         `insert into app.browser_sessions (organization_id, user_id, agent_id, site_key, secret_id, expires_at)
          values ($1, $2, $3, 'panel.fake.test', $4, now() + interval '30 days')
-         on conflict (organization_id, user_id, agent_id, site_key) do update set secret_id = excluded.secret_id
+         on conflict (organization_id, user_id, agent_id, site_key) where not pending do update set secret_id = excluded.secret_id
          returning id`,
         [l.s.orgA, l.s.samId, l.s.scoutId, secret],
       )

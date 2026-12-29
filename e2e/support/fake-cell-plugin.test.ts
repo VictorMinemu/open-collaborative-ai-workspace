@@ -2767,6 +2767,68 @@ describe("FakeCellPlugin ocw_ask, ocw_notice and the reminder tools (07.24-12, D
     });
   });
 
+  it("answers a waiting card on its own route", async () => {
+    const path = "/agent-channel/v1/approvals/answer";
+    const answer = {
+      ok: true,
+      approvalId: APPROVAL_ID,
+      title: "Rename",
+      status: "applied",
+      resultRoute: null,
+    };
+    const route: Route = (method, url) => (method === "POST" && url === path ? [200, answer] : undefined);
+    await withRoutes([route], async () => {
+      const m = turn({ turn: { tools: ["ocw_approval_answer"] } });
+      const from = seen.length;
+      expect(
+        await plugin.simulateToolCalls(m, [{ tool: "ocw_approval_answer", args: { outcome: "approved" } }]),
+      ).toEqual([`Tool ocw_approval_answer: applied ${APPROVAL_ID}`]);
+      expect(seen.slice(from)).toEqual([
+        { path, body: { outcome: "approved", eventId: m.eventId, agentId: NOVA.id } },
+      ]);
+    });
+  });
+
+  it("reads OCW's settings and proposes a change on the settings route", async () => {
+    const path = "/agent-channel/v1/settings";
+    const settings = {
+      area: "hr",
+      canChange: true,
+      askInstead: [],
+      current: { setUp: false },
+      missing: ["HR is not set up"],
+      operations: [{ op: "hr.setup", needsId: false, values: "preset" }],
+    };
+    const answers: unknown[] = [
+      { ok: true, action: "read", settings },
+      { ok: true, action: "change", status: "proposed", approvalId: APPROVAL_ID },
+    ];
+    const route: Route = (method, url) =>
+      method === "POST" && url === path ? [200, answers.shift()] : undefined;
+    await withRoutes([route], async () => {
+      const m = turn({ turn: { tools: ["ocw_settings"] } });
+      const change = { action: "change", changes: [{ op: "hr.setup", values: { preset: "A" } }] };
+      const from = seen.length;
+      expect(
+        await plugin.simulateToolCalls(m, [
+          { tool: "ocw_settings", args: { action: "read", area: "hr" } },
+          // The permission never reaches the body.
+          { tool: "ocw_settings", args: { ...change, allowed_by_message: "current" } },
+          { tool: "ocw_settings", args: { ...change, route: "/api/v1/hr" } },
+        ]),
+      ).toEqual([
+        "Tool ocw_settings: read hr, 1 missing",
+        `Tool ocw_settings: proposed ${APPROVAL_ID}`,
+        "Tool ocw_settings: refused (bad_args)",
+      ]);
+      const ids = { eventId: m.eventId, agentId: NOVA.id };
+      expect(seen.slice(from)).toEqual([
+        { path, body: { action: "read", area: "hr", ...ids } },
+        { path, body: { ...change, ...ids } },
+      ]);
+    });
+  });
+
   it("ocw_reminder_list posts only the turn to /reminders/list (`<n> reminders`); ocw_reminder_cancel posts the automationId to /reminders/cancel (`Cancelled.`)", async () => {
     let cancel: readonly [number, unknown] = [200, { ok: true }];
     const list: Route = (method, url) =>
@@ -3026,7 +3088,7 @@ describe("FakeCellPlugin 07.26 tools, blocks and the interview hook (07.26-17, D
       turn: {
         tools: [],
         onboarding: ONBOARDING_BLOCK,
-        skills: [{ name: "about-ocw", description: "What OCW is and how to use it." }],
+        skills: [{ name: "about-ocw", description: "What Tandem is and how to use it." }],
         importReview: {
           importId: IMPORT_ID,
           sourceLabel: "ChatGPT",
@@ -3062,7 +3124,7 @@ describe("FakeCellPlugin 07.26 tools, blocks and the interview hook (07.26-17, D
             name: "about-ocw",
             file: "SKILL.md",
             version: SKILL_VERSION,
-            text: "# About OCW",
+            text: "# About Tandem",
             files: ["SKILL.md", "chats.md"],
           },
         ];
@@ -3175,7 +3237,7 @@ describe("FakeCellPlugin 07.26 tools, blocks and the interview hook (07.26-17, D
       expect(await call("ocw_profile_propose", { sections: {} })).toEqual([
         "Tool ocw_profile_propose: refused (bad_args)",
       ]);
-      expect(await call("ocw_skill_read", { name: "About OCW" })).toEqual([
+      expect(await call("ocw_skill_read", { name: "About Tandem" })).toEqual([
         "Tool ocw_skill_read: refused (bad_args)",
       ]);
       const without = { turn: { tools: ["web_search"] } };
@@ -3584,7 +3646,7 @@ describe("FakeCellPlugin skill drafts, compaction and invoked skills (07.27-20, 
         tools: [],
         skills: [
           { name: "brand-voice", description: "How we sound.", required: true },
-          { name: "about-ocw", description: "What OCW is." },
+          { name: "about-ocw", description: "What Tandem is." },
         ],
         moreInstalled: 4,
         invokedSkill: { name: "canary-personal", version: "1.0.0", text: "# Canary" },

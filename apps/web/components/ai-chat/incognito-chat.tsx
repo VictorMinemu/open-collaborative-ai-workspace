@@ -12,7 +12,7 @@ import { monitorLease } from "./incognito-lifecycle";
 
 const endedText = "This incognito chat has ended. Its messages are gone.";
 const coreExplanation =
-  "This chat ends 30 minutes after you start. This tab holds the conversation while it is open. Leaving or hiding it clears the text. OCW keeps a record that the session existed and records usage. It does not keep the messages or add them to memory.";
+  "This chat ends 30 minutes after you start. This tab holds the conversation while it is open. Leaving or hiding it clears the text. Tandem keeps a record that the session existed and records usage. It does not keep the messages or add them to memory.";
 const button = "min-h-11 min-w-11";
 type Offer = Extract<PrivateOffer, { available: true }>;
 type Live = { offer: Offer; lease: PrivateLease; issued: number };

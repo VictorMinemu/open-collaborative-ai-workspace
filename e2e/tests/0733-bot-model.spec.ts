@@ -140,7 +140,7 @@ async function modelFixture(f: Fixture) {
 
 test("automatic and fixed models, effort, cost history, policy fallback and the team DM catalog", async ({
   browser,
-}) => {
+}, info) => {
   test.setTimeout(270_000);
   const f = await botChat(browser);
   const { sam, admin, nova, page, cell } = f;
@@ -161,7 +161,11 @@ test("automatic and fixed models, effort, cost history, policy fallback and the 
     await expect(chip).toHaveAccessibleName(/^Model: Automatic · Balanced/);
     await expect(chip).toContainText("×1.4");
     await expect(chip.getByTestId("chat-model-factor")).toBeVisible();
-    await expect(effort.getByText("Thinking:", { exact: true })).toBeVisible();
+    // A phone's composer has no room for the word: the chip keeps the value and says the rest in its name.
+    await expect(effort.getByText("Thinking:", { exact: true })).toBeVisible({
+      visible: info.project.name !== "mobile",
+    });
+    await expect(effort).toHaveAccessibleName("How much to think: Auto");
     await expect(effort).toContainText("Auto");
     const editor = page.getByTestId("composer");
     const controls = page.getByTestId("chat-controls");

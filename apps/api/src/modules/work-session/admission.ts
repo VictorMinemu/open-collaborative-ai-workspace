@@ -39,12 +39,14 @@ import { z } from "zod";
 import type { Core } from "../../core";
 import { safeEqual } from "../../lib/crypto";
 import { badRequest, conflict, HttpError, notFound } from "../../lib/errors";
+import { closeHostRequestNotice, openHostRequestNotice } from "../../lib/notices";
 import { type DeviceCommandRow, deviceFacts, loadDeviceAccess } from "../device";
 import { orgResource, type PermissionService } from "../organization";
 import { sessionFacts } from "./facts";
 import { closeAdmissionReview } from "./launch-review";
 import { isProjectArchived } from "./projects";
 import { lockPromptOperation, type PromptSource } from "./prompt-identity";
+import type { ProposalStartOptions } from "./proposal-starts";
 import type { WorkSessionActor, WorkSessionStartDeps, WorkSessionStartResult } from "./start";
 import { audienceTarget, projectAccessDenial } from "./visibility";
 
@@ -718,16 +720,48 @@ export async function commandAdmissionCurrent(
   );
 }
 
+/** ADR-0168: a service device its owner shared needs no second yes for a team project. The first start by somebody
+ * else records the owner's ordinary standing permission, which they see and revoke like any other. */
+async function ensureSharedHostGrants(tx: Tx, core: Pick<Core, "audit">, projectId: string) {
+  const { rows } = await tx.execute<{
+    id: string;
+    owner_user_id: string;
+    device_id: string;
+    runtime: RuntimeId;
+  }>(sql`select * from app.ensure_shared_host_grants(${projectId}::uuid)`);
+  for (const row of rows)
+    await core.audit.record(tx, {
+      action: "work_host_grant.created",
+      resourceType: "work_host_grant",
+      resourceId: row.id,
+      actorKind: "system",
+      actorId: null,
+      userId: row.owner_user_id,
+      deviceId: row.device_id,
+      metadata: { projectId, runtime: row.runtime, source: "shared_server" },
+    });
+}
+
 /** Read the exact same host decision for review and launch. Only admission can create a draft. */
-export async function currentWorkHostGrant(tx: Tx, perms: PermissionService, scope: Scope) {
+export async function currentWorkHostGrant(
+  tx: Tx,
+  { core, perms }: { core: Pick<Core, "audit">; perms: PermissionService },
+  scope: Scope,
+) {
   const current = await verifiedHost(tx, scope);
   if (!current) throw conflict("The host is unavailable.", "host_unavailable");
-  const { rows } = await tx.execute<Grant>(
-    sql`select * from app.work_host_authority(${scope.projectId}::uuid,${scope.runtime})`,
-  );
-  let grant = rows.find((g) => modeWithin(scope.permissionMode, g.max_mode));
-  if (grant && !(await ownerCanUse(tx, perms, current))) grant = undefined;
-  return grant;
+  const read = async () => {
+    const { rows } = await tx.execute<Grant>(
+      sql`select * from app.work_host_authority(${scope.projectId}::uuid,${scope.runtime})`,
+    );
+    return rows.find((g) => modeWithin(scope.permissionMode, g.max_mode));
+  };
+  const grant = await read();
+  if (!(await ownerCanUse(tx, perms, current))) return undefined;
+  if (grant) return grant;
+  // A start at the same moment may have written it first: read again either way.
+  await ensureSharedHostGrants(tx, core, scope.projectId);
+  return read();
 }
 
 /** All project, sharing, audience and mode checks are independent and have already passed. */
@@ -743,7 +777,7 @@ export async function admitRemote(
   reservation?: Pick<Request, "sessionId" | "createdAt" | "expiresAt">,
 ): Promise<{ draft: WorkSessionDraft } | { launch: Launch; grant: Grant }> {
   const actor = requester(tx);
-  const grant = await currentWorkHostGrant(tx, perms, scope);
+  const grant = await currentWorkHostGrant(tx, { core, perms }, scope);
   // Throw through proposal savepoints so tentative votes, approval consumption and other writes roll back.
   if (!grant && !allowDraft) throw conflict("Host consent is required.", "host_consent_required");
   if (Boolean(input.origin) !== Boolean(reservation)) throw missing();
@@ -791,7 +825,31 @@ export async function admitRemote(
         }
       : undefined,
   );
+  await askOwner(tx, core, { ...launch, id: row.id });
   return { draft: draft(row) };
+}
+
+/** ADR-0154: the owner of the device learns that someone waits for them: who and where, never the title or the text. */
+async function askOwner(
+  tx: Tx,
+  core: Pick<Core, "notices">,
+  r: Pick<Request, "id" | "requesterId" | "ownerUserId" | "deviceId">,
+) {
+  const [names] = await tx
+    .select({ person: orgMembers.displayName, device: devices.name })
+    .from(devices)
+    .innerJoin(
+      orgMembers,
+      and(eq(orgMembers.organizationId, devices.organizationId), eq(orgMembers.userId, r.requesterId)),
+    )
+    .where(eq(devices.id, r.deviceId));
+  if (!names) return;
+  await openHostRequestNotice(tx, core, {
+    ownerUserId: r.ownerUserId,
+    requestId: r.id,
+    deviceId: r.deviceId,
+    ...names,
+  });
 }
 
 export async function recordHostGrant(
@@ -889,14 +947,21 @@ function terminal(row: Result): Receipt {
 }
 /** The reviewing owner never acquires requester access to protected input.
  * A terminal receipt remains the fence even if the process exits before cleanup. */
-async function retireReview(tx: Tx, db: Core["db"], row: Pick<Result, "session_id" | "requester_id">) {
+async function retireReview(
+  tx: Tx,
+  core: Pick<Core, "db" | "realtime"> & Partial<Pick<Core, "notices">>,
+  svc: Pick<WorkSessionStartDeps["svc"], "proposalStarts">,
+  row: Result,
+) {
   const { organizationId, userId, afterCommit } = tenantOf(tx);
-  if (row.requester_id === userId) return closeAdmissionReview(tx, row.session_id);
-  afterCommit(() =>
-    db.withTenant({ organizationId, userId: row.requester_id }, (requesterTx) =>
-      closeAdmissionReview(requesterTx, row.session_id),
-    ),
-  );
+  await closeHostRequestNotice(tx, core, row.id);
+  const retire = async (requesterTx: Tx) => {
+    await closeAdmissionReview(requesterTx, row.session_id);
+    // ADR-0154: the proposal this request came from ends with it, and its agent hears why.
+    await svc.proposalStarts?.end(requesterTx, row.id, { ok: false, code: `host_request_${row.state}` });
+  };
+  if (row.requester_id === userId) return retire(tx);
+  afterCommit(() => core.db.withTenant({ organizationId, userId: row.requester_id }, retire));
 }
 
 export async function endAdmission(
@@ -921,12 +986,15 @@ export async function endAdmission(
     throw missing();
   }
   await audit(tx, deps.core, terminal(row));
-  await retireReview(tx, deps.core.db, row);
+  await retireReview(tx, deps.core, deps.svc, row);
   return row.state;
 }
 
 /** Share the Work Zone maintenance tick. No draft content, credentials or paths enter the job queue. */
-export async function expireAdmissions(core: Pick<Core, "db" | "audit">) {
+export async function expireAdmissions(
+  core: Pick<Core, "db" | "audit" | "realtime"> & Partial<Pick<Core, "notices">>,
+  svc: Pick<WorkSessionStartDeps["svc"], "proposalStarts">,
+) {
   let cursor: string | null = null;
   for (;;) {
     const due: { rows: { organization_id: string }[] } = await core.db.pool.query<{
@@ -937,7 +1005,7 @@ export async function expireAdmissions(core: Pick<Core, "db" | "audit">) {
         const { rows } = await tx.execute<Result>(sql`select * from app.expire_work_admissions()`);
         for (const row of rows) {
           await audit(tx, core, terminal(row));
-          await retireReview(tx, core.db, row);
+          await retireReview(tx, core, svc, row);
         }
       });
       cursor = organizationId;
@@ -983,7 +1051,9 @@ export async function acceptAdmission(tx: Tx, deps: WorkSessionStartDeps, id: st
   if (!device || !(await ownerCanUse(tx, deps.perms, device))) throw missing();
   if (record.state === "stale") throw conflict("The request changed.", "admission_changed");
   await transitionAudit(tx, deps.core, record);
-  if (record.state === "expired") await retireReview(tx, deps.core.db, record);
+  if (record.state === "expired")
+    await retireReview(tx, deps.core, deps.svc, { ...record, state: "expired" });
+  else await closeHostRequestNotice(tx, deps.core, record.id);
   return {
     state: record.state,
     target: { organizationId, requesterId: record.requester_id, requestId: record.id },
@@ -992,7 +1062,7 @@ export async function acceptAdmission(tx: Tx, deps: WorkSessionStartDeps, id: st
 
 async function step(
   tx: Tx,
-  core: Pick<Core, "audit">,
+  { core, svc }: Pick<WorkSessionStartDeps, "core" | "svc">,
   id: string,
   action: "claim" | "lock" | "activate" | "fail",
   revision: number,
@@ -1004,6 +1074,8 @@ async function step(
   );
   if (row) await transitionAudit(tx, core, row);
   if (row?.state === "failed" || row?.state === "expired") await closeAdmissionReview(tx, row.session_id);
+  if (row?.state === "expired")
+    await svc.proposalStarts?.end(tx, id, { ok: false, code: "host_request_expired" });
   return row?.state;
 }
 
@@ -1166,11 +1238,14 @@ export async function promoteAdmission(
     actor: WorkSessionActor,
     input: CreateWorkSessionRequest,
     promotion: Promotion,
+    /** ADR-0154: whose proposal it was, so the session and its first prompt keep saying so. */
+    proposal: ProposalStartOptions | null,
   ) => Promise<WorkSessionStartResult>,
 ) {
+  const starts = deps.svc.proposalStarts;
   const { organizationId, requesterId: userId, requestId: id } = target;
   const context = { organizationId, userId };
-  await db.withTenant(context, (tx) => step(tx, deps.core, id, "claim", 2));
+  await db.withTenant(context, (tx) => step(tx, deps, id, "claim", 2));
   await db.withTenant(context, async (tx) => {
     // Use the same order as a retry on another replica. Never hold the
     // project or host while waiting for the operation key.
@@ -1186,7 +1261,7 @@ export async function promoteAdmission(
       );
     if (!receipt) return;
     await lockPromptOperation(tx, receipt.operationId);
-    if ((await step(tx, deps.core, id, "lock", 3)) !== "promoting") return;
+    if ((await step(tx, deps, id, "lock", 3)) !== "promoting") return;
     const [r] = await tx
       .select()
       .from(workSessionAdmissions)
@@ -1227,7 +1302,7 @@ export async function promoteAdmission(
             s.permissionMode !== r.permissionMode
           )
             return false;
-          if ((await step(sp, deps.core, id, "activate", r.revision)) !== "activated") return false;
+          if ((await step(sp, deps, id, "activate", r.revision)) !== "activated") return false;
           if ((await sessionAdmission(sp, deps.perms, s, userId, s.permissionMode, true)) !== "allowed")
             return false;
           await deps.svc.resumeAdmitted(sp, s, reattach.data.missingOn);
@@ -1235,10 +1310,13 @@ export async function promoteAdmission(
         },
         (ok) => ok,
       );
-      if (!active) await step(tx, deps.core, id, "fail", r.revision);
+      if (!active) await step(tx, deps, id, "fail", r.revision);
       return;
     }
     const intent = decodeIntent(tx, deps.core, r);
+    // Before the session's own writes: the card's streams are locked in the order a decision takes them.
+    const proposal = (await starts?.begin(tx, id)) ?? null;
+    let refusal = "start_failed";
     const activated =
       intent &&
       (await withSavepoint(
@@ -1294,22 +1372,30 @@ export async function promoteAdmission(
             runtime: r.runtime,
             permissionMode: r.permissionMode,
           };
-          const outcome = await start(sp, actor, intent.input, permit);
+          const outcome = await start(sp, actor, intent.input, permit, proposal);
+          if (!outcome.ok) refusal = outcome.code;
           if (!outcome.ok || outcome.session.id !== r.sessionId) return false;
-          return (await step(sp, deps.core, id, "activate", r.revision)) === "activated";
+          if ((await step(sp, deps, id, "activate", r.revision)) !== "activated") return false;
+          await starts?.end(sp, id, { ok: true, workSessionId: outcome.session.id });
+          return true;
         },
         (ok) => ok,
       ).catch((error: unknown) => {
         // Only a definitive reviewed refusal is terminal. An interrupted
         // transaction remains resumable from its already committed claim.
         if (
-          intent.original.origin &&
+          (intent.original.origin || proposal) &&
           error instanceof HttpError &&
           [400, 403, 404, 409, 410].includes(error.statusCode)
-        )
+        ) {
+          refusal = error.code;
           return false;
+        }
         throw error;
       }));
-    if (!activated) await step(tx, deps.core, id, "fail", r.revision);
+    if (!activated) {
+      if ((await step(tx, deps, id, "fail", r.revision)) === "failed")
+        await starts?.end(tx, id, { ok: false, code: refusal });
+    }
   });
 }

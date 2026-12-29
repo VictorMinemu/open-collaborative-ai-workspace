@@ -274,6 +274,28 @@ describe("fan-out settings (D-02, D-16, PD-05)", () => {
     await expectRefused(patch(digest.id, { fanOut }), "fan_out_not_allowed");
     expect(await automationRow(a.id)).toMatchObject({ fan_out_enabled: true, target_kind: "board" });
   });
+
+  it("phase 34 (D-04): the database takes fan-out on a DM target only for a WhatsApp follow-up", async () => {
+    const insert = (source: string | null) =>
+      s.su.query(
+        `insert into app.automations (organization_id, name, agent_id, run_as_user_id, created_by, instructions,
+           trigger_kind, schedule_cron, time_zone, target_kind, max_runs_per_day, fan_out_enabled, source_kind)
+         values ($1, 'Follow-up', $2, $3, $3, 'Open a chat per matching message.', 'schedule', '*/10 * * * *',
+           'Europe/Madrid', 'dm', 144, true, $4) returning id`,
+        [s.orgA, s.scoutId, s.victorId, source],
+      );
+    await expect(insert(null)).rejects.toMatchObject({ constraint: "automations_fan_out_check" });
+    await expect(insert("mail")).rejects.toMatchObject({ code: "23514" });
+    const [row] = (await insert("personal_whatsapp")).rows as [Json];
+    expect(await automationRow(row.id)).toMatchObject({
+      target_kind: "dm",
+      fan_out_enabled: true,
+      source_kind: "personal_whatsapp",
+    });
+    await s.su.query("delete from app.automations where id = $1", [row.id]);
+    // The REST resource still refuses DM fan-out without the source (no form creates a follow-up).
+    await expectRefused(create({ fanOut: { enabled: true }, target: { kind: "dm" } }), "fan_out_not_allowed");
+  });
 });
 
 describe("the “<name> · Runs” thread (D-10, PD-06)", () => {

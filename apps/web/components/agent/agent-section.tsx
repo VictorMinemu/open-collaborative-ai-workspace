@@ -11,6 +11,7 @@ import { EmptyState } from "@/components/common/empty-state";
 import { FilesPage } from "@/components/files/files-page";
 import { SharedWithMe } from "@/components/files/shared-with-me";
 import { OwnerConsents } from "@/components/messaging/owner-consent";
+import { WhatsAppPage } from "@/components/messaging/personal/whatsapp-page";
 import { ModuleOff, useModule } from "@/components/shell/module-gate";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -43,10 +44,13 @@ import {
   pickAgent,
   readLastAgent,
   resolveAgentRoute,
+  welcomePath,
   writeLastAgent,
 } from "./model";
 import { NewAgentChat } from "./new-agent-chat";
 import { NoticesPage } from "./notices/notices-page";
+import { useInterviewGate } from "./onboarding/interview-gate";
+import { OnboardingStage } from "./onboarding/stage/onboarding-stage";
 import { PersonalUsagePage } from "./personal-usage";
 import { QuickChat } from "./quick-chat";
 import { ScheduledPage } from "./scheduled/scheduled-page";
@@ -84,6 +88,8 @@ export function AgentSection({ slug }: { slug: string[] | undefined }) {
     route.kind === "chat" ||
     route.kind === "new" ||
     route.kind === "scheduled" ||
+    route.kind === "whatsapp" ||
+    route.kind === "welcome" ||
     route.kind === "follow-ups" ||
     route.kind === "missions" ||
     route.kind === "import" ||
@@ -95,6 +101,23 @@ export function AgentSection({ slug }: { slug: string[] | undefined }) {
   const bots = useModule("bots");
   const mine = agents.data?.bots ?? [];
   const agent = botId ? (mine.find((b) => b.id === botId) ?? null) : null;
+
+  // `/agent` opens the last-used enabled agent (else the first by name), the same pick the home branch renders.
+  const enabled = mine.filter((bot) => bot.status !== "disabled");
+  const homeAgent =
+    route.kind === "home" && agents.isSuccess
+      ? pickAgent(enabled.length ? enabled : mine, readLastAgent())
+      : null;
+
+  // Phase 35 (D-17): while this agent's interview runs, its routes land on the stage (`replace`, so Back never loops),
+  // except the stage and the interview conversation. Viewer-wide pages and the rest of the product are never gated.
+  const router = useRouter();
+  const gateAgent = route.kind === "home" ? homeAgent : agent;
+  const gate = useInterviewGate(bots === "on" ? (gateAgent?.id ?? null) : null);
+  const decision = gate.decide(route);
+  useEffect(() => {
+    if (decision === "stage" && gateAgent) router.replace(welcomePath(gateAgent.id), { scroll: false });
+  }, [decision, gateAgent, router]);
 
   // Opening an agent (or one of its chats) makes it the one `/agent` opens next time.
   useEffect(() => {
@@ -145,8 +168,9 @@ export function AgentSection({ slug }: { slug: string[] | undefined }) {
       return <MissionsPage agentId={route.botId} id={route.id} backHref={isDesktop ? null : "/chat"} />;
     if (agents.isError) return <AgentLoadError onRetry={() => void agents.refetch()} />;
     if (route.kind === "home") {
-      const enabled = mine.filter((bot) => bot.status !== "disabled");
-      const selected = pickAgent(enabled.length ? enabled : mine, readLastAgent());
+      const selected = homeAgent;
+      // A pending read, or the stage on its way, shows the skeleton: never a flash of the gated page.
+      if (selected && decision !== "open") return <SectionSkeleton wide={isDesktop} />;
       if (selected)
         return <AgentWorkspace agent={selected} route={route} chat={chat} isDesktop={isDesktop} />;
       return <AgentHome max={agents.data.max} wide={isDesktop} />;
@@ -160,6 +184,10 @@ export function AgentSection({ slug }: { slug: string[] | undefined }) {
         <AgentUnavailable kind="agent" />
       );
     }
+    // Phase 35 (D-01, UI-SPEC § 1.1): the onboarding stage replaces the list and chat panes for this agent only; an id
+    // that is not one of the viewer's agents never gets here (the unavailable states above).
+    if (route.kind === "welcome") return <OnboardingStage agent={agent} isDesktop={isDesktop} />;
+    if (decision !== "open") return <SectionSkeleton wide={isDesktop} />;
     // `/agent/<botId>/scheduled` (D-20), `/agent/<botId>/files[/…]` (07.25 D-01) and `/agent/<botId>/import` (07.26
     // R1): that agent's own pages beside its list; anyone else's id is unavailable above.
     const page = agentOwnPage(route, agent, isDesktop);
@@ -185,6 +213,7 @@ export function agentOwnPage(route: AgentRoute, agent: PersonalAgent, isDesktop:
     return <MissionsPage agent={agent} agentId={agent.id} id={route.id} backHref={backHref} />;
   if (route.kind === "follow-ups") return <FollowUpsPage agent={agent} id={route.id} backHref={backHref} />;
   if (route.kind === "scheduled") return <ScheduledPage agent={agent} backHref={backHref} />;
+  if (route.kind === "whatsapp") return <WhatsAppPage agent={agent} backHref={backHref} />;
   if (route.kind === "import") return <ImportPage agent={agent} backHref={backHref} />;
   if (route.kind === "files") return <FilesPage agent={agent} route={route} />;
   return undefined;

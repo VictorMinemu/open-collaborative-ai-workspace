@@ -1,4 +1,5 @@
 import { type APIRequestContext, expect, type Locator, type Page, test } from "@playwright/test";
+import { OnboardingState } from "../../packages/contracts/src/onboarding";
 import { apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
 import {
   type AgentRef,
@@ -46,7 +47,7 @@ import { ADMIN, API_URL } from "./env";
  * with both agents' colours and an unread pill, and the Colour field. A new chat names itself after the first exchange,
  * the owner's rename wins over an automatic title still in flight, the emoji grid moves by 1 and 6 with the arrows and
  * picks with Enter, and the row menu pins, marks unread and archives with Undo. Search finds titles and messages
- * (archived on request), ⌘K opens an agent chat, the agent opens a chat of its own (notification, intro), a scheduled
+ * (archived ones too), ⌘K opens an agent chat, the agent opens a chat of its own (notification, intro), a scheduled
  * task opens a new chat per run with its chip while no origin name ever travels on the websocket, and Stop ends a turn
  * whose late tool call and post the API refuses. The Chat sidebar keeps the team bot's DM and drops the personal one.
  *
@@ -57,16 +58,12 @@ import { ADMIN, API_URL } from "./env";
 
 test.describe.configure({ mode: "serial" });
 
-/**
- * 07.26 (D-01, D-44): a new personal agent starts its onboarding interview by itself. This spec is not about the
- * interview, so the owner skips it right after creating each agent (`POST /agents/:id/onboarding { action: "skip" }`):
- * the start job then finds no running interview and posts nothing in the first chat.
+/*
+ * Phase 35 (D-16, the fixtures rule): the owner can no longer skip the interview. This spec is not about it, so every
+ * agent comes from the shared creation helpers (`freshNamedAgent`, `freshPersonalAgent`, `addAgent`), which end the
+ * interview right after the create (35-16's `endInterview`): the start job then finds no running interview and posts
+ * nothing in the first chat.
  */
-async function skipInterview(api: APIRequestContext, agentId: string): Promise<void> {
-  const res = await api.post(`/api/v1/agents/${agentId}/onboarding`, { data: { action: "skip" } });
-  expect(res.ok(), `skip the interview: ${res.status()}`).toBe(true);
-  expect(((await res.json()) as { status: string | null }).status).toBe("skipped");
-}
 
 const MORNING_TEXT =
   "Good morning. Three things need you today: the supplier contract, the Q1 plan and the invoices.";
@@ -102,9 +99,7 @@ async function seedHome(sam: APIRequestContext, samId: string): Promise<Home> {
   await clearAllAutomations();
   await removePersonalAgents(sam, samId);
   const nova = await freshNamedAgent(sam, samId, "Nova", "rose");
-  await skipInterview(sam, nova.id);
   const atlas = await addAgent(sam, "Atlas", "sky");
-  await skipInterview(sam, atlas.id);
   const cell = await startCell({ replyText: replyOf });
   let chats: Omit<Home, "nova" | "atlas" | "morning" | "heldEventId">;
   try {
@@ -166,9 +161,6 @@ test("tracer: Agent opens Today and the owner selects a chat, a message gets the
   const samId = await ensureMember(admin, SAM, "developer");
   await admin.dispose();
   const agent = await freshPersonalAgent(SAM, samId);
-  const samApiCtx = await apiAs(SAM);
-  await skipInterview(samApiCtx, agent.id);
-  await samApiCtx.dispose();
 
   const plugin = new FakeCellPlugin({
     apiUrl: API_URL,
@@ -365,7 +357,6 @@ test("a new chat names itself, the owner's rename wins over a title in flight, t
   const mobile = info.project.name === "mobile";
   const { sam: api, samId } = await samApi();
   const nova = await freshNamedAgent(api, samId, "Nova", "rose");
-  await skipInterview(api, nova.id);
   const cell = await startCell();
   const sam = await openAs(browser, SAM, info.project.name);
   try {
@@ -463,11 +454,12 @@ test("a new chat names itself, the owner's rename wins over a title in flight, t
       "Pin to top",
       "Rename",
       "Change icon",
+      "Move to group",
       "Mark as unread",
       "Invite a colleague",
       "Hand off to a team bot",
     ]);
-    if (!mobile) await expect(menu.getByRole("menuitem")).toHaveCount(7);
+    if (!mobile) await expect(menu.getByRole("menuitem")).toHaveCount(8);
     await reviewScreen(page, "0723-agent-row-menu", { touch: menu });
     await page.getByTestId("agent-row-pin").click();
     await expect(row).toHaveAttribute("data-pinned", "true");
@@ -489,7 +481,7 @@ test("a new chat names itself, the owner's rename wins over a title in flight, t
   }
 });
 
-test("no agent yet: Create your agent opens its first chat; at the cap the section says why", async ({
+test("no agent yet: the hero offers Set up my Alter, the typed path still asks first; at the cap the section says why", async ({
   browser,
 }, info) => {
   test.setTimeout(120_000);
@@ -499,13 +491,15 @@ test("no agent yet: Create your agent opens its first chat; at the cap the secti
   try {
     const { page } = sam;
 
-    // ---- Create your agent: the toast names it and its first chat opens
+    // ---- Phase 33 (D-01): with no agent the section is the onboarding hero over the hero fog. The one-tap start is
+    // proven in proactive-onboarding.spec.ts; here the typed path keeps its own confirmation.
     await page.goto(`${BASE_URL}/agent`);
     const empty = page.getByTestId("agent-empty");
     await expect(empty).toHaveAttribute("data-case", "create");
-    await expect(empty).toContainText(
-      /Would you like me to set one up|I can also set up your personal agent/,
-    );
+    const hero = empty.getByTestId("onboarding-hero");
+    await expect(hero).toHaveAttribute("data-case", "create");
+    await expect(hero.getByTestId("onboarding-start")).toHaveText(/Set up my Alter/);
+    await expect(empty.locator('[data-testid="fog-background"][data-variant="hero"]')).toHaveCount(1);
     await reviewScreen(page, "0723-agent-empty");
     const composer = page.getByTestId("composer");
     // Scroll a long conversation on the narrowest supported layout before the first agent exists.
@@ -537,11 +531,39 @@ test("no agent yet: Create your agent opens its first chat; at the cap the secti
     if (previousViewport) await page.setViewportSize(previousViewport);
     await page.getByTestId("composer").fill("Create my agent");
     await page.getByTestId("composer").press("Enter");
-    await expect(empty).toContainText("Shall I create it?");
+    // The fifth proposal of this log: the four discarded ones above still read "Shall I create it?".
+    await expect(
+      empty
+        .getByRole("log")
+        .getByText(/Shall I create it/)
+        .nth(4),
+    ).toBeVisible();
     await page.getByTestId("composer").fill("Yes");
     await page.getByTestId("composer").press("Enter");
-    await expect(page.getByText(/ is ready$/)).toBeVisible();
-    await expect(page).toHaveURL(/\/agent\/[0-9a-f-]{36}\/c\/[0-9a-f-]{36}$/, { timeout: 15_000 });
+    // Phase 35 (D-05): the typed yes opens the onboarding stage like the hero's tap, with no "is ready" toast. Its Exit
+    // lands in Team chat with the interview still running (D-17); the interview conversation, which the gate keeps
+    // open (35-19), is the agent's first chat.
+    await expect(page).toHaveURL(/\/agent\/[0-9a-f-]{36}\/welcome$/, { timeout: 15_000 });
+    const [, typedId = ""] = new URL(page.url()).pathname.match(/^\/agent\/([0-9a-f-]{36})\/welcome$/) ?? [];
+    await expect(page.getByTestId("onboarding-stage")).toBeVisible();
+    await expect(page.getByText(/ is ready\./)).toHaveCount(0);
+    await page.getByTestId("stage-exit").click();
+    await expect(page).toHaveURL(`${BASE_URL}/chat`, { timeout: 15_000 });
+    const readRow = async () => {
+      const res = await api.get(`/api/v1/agents/${typedId}/onboarding`);
+      expect(res.ok(), `the owner's onboarding read: ${res.status()}`).toBe(true);
+      return OnboardingState.parse(await res.json());
+    };
+    await expect
+      .poll(async () => (await readRow()).status, {
+        timeout: 20_000,
+        message: "Exit leaves the interview running",
+      })
+      .toBe("running");
+    const row = await readRow();
+    expect(row.conversationId, "the interview's conversation").toMatch(/^[0-9a-f-]{36}$/);
+    await page.goto(`${BASE_URL}/agent/${typedId}/c/${row.conversationId}`);
+    await expect(page).toHaveURL(`${BASE_URL}/agent/${typedId}/c/${row.conversationId}`, { timeout: 15_000 });
     await expect(page.getByTestId("agent-chat-title")).toHaveText("First chat");
 
     // ---- At the cap: the create answer is routed to `personal_bot_limit` for this state screen only (no member is
@@ -579,7 +601,7 @@ test("no agent yet: Create your agent opens its first chat; at the cap the secti
     await expect(empty).toContainText(
       "Your organization has reached its limit of personal agents. Ask an admin to raise it.",
     );
-    await expect(page.getByTestId("agent-create")).toHaveCount(0);
+    await expect(page.getByTestId("onboarding-start")).toHaveCount(0);
     await reviewScreen(page, "0723-agent-cap");
   } finally {
     await sam.context.close();
@@ -595,7 +617,6 @@ test("the Chat sidebar keeps a team bot's DM and no longer lists the personal ag
   const admin = await apiAs(ADMIN);
   const { sam: api, samId } = await samApi();
   const nova = await freshNamedAgent(api, samId, "Nova", "rose");
-  await skipInterview(api, nova.id);
   const helpdesk = await freshTeamBot(admin, "Helpdesk");
   const opened = await api.post(`/api/v1/agents/${helpdesk}/dm`);
   expect(opened.ok(), `open the Helpdesk DM: ${opened.status()}`).toBe(true);
@@ -627,7 +648,7 @@ test("the Chat sidebar keeps a team bot's DM and no longer lists the personal ag
 
 // ---------------------------------------------------------------- Task 2: search, ⌘K, opened chats, scheduled tasks
 
-test("search finds titles and messages (archived on request), an empty search says why, ⌘K opens an agent chat", async ({
+test("search finds titles and messages (archived ones too), an empty search says why, ⌘K opens an agent chat", async ({
   browser,
 }, info) => {
   test.setTimeout(240_000);
@@ -635,7 +656,6 @@ test("search finds titles and messages (archived on request), an empty search sa
   const mobile = info.project.name === "mobile";
   const { sam: api, samId } = await samApi();
   const nova = await freshNamedAgent(api, samId, "Nova", "rose");
-  await skipInterview(api, nova.id);
   const cell = await startCell();
   let plan: string;
   let supplier: string;
@@ -657,7 +677,7 @@ test("search finds titles and messages (archived on request), an empty search sa
     const { page } = sam;
     await page.goto(`${BASE_URL}/agent/${nova.id}${mobile ? "" : `/c/${nova.dmId}`}`);
 
-    // ---- Search: titles (Chats) and content (Messages); Include archived adds the archived chat with its pill
+    // ---- Search: titles (Chats) and content (Messages); archived chats are there from the start, with their pill (ADR-0156)
     const toggle = page.getByTestId("agent-search-toggle");
     await toggle.click();
     await expect(toggle).toHaveAttribute("aria-expanded", "true");
@@ -668,9 +688,7 @@ test("search finds titles and messages (archived on request), an empty search sa
     const chatHits = page.locator('[data-testid="agent-search-result"][data-kind="chat"]');
     const messageHits = page.locator('[data-testid="agent-search-result"][data-kind="message"]');
     await expect(chatHits.filter({ hasText: "Q1 launch plan" })).toBeVisible({ timeout: 10_000 });
-    await expect(chatHits.filter({ hasText: "Launch retro" })).toHaveCount(0);
     await expect(messageHits.filter({ hasText: "Supplier contract" }).first()).toBeVisible();
-    await page.getByTestId("agent-search-archived").click();
     await expect(page.getByTestId("agent-search-archived")).toHaveAttribute("aria-checked", "true");
     const archivedHit = chatHits.filter({ hasText: "Launch retro" });
     await expect(archivedHit).toBeVisible({ timeout: 10_000 });
@@ -681,6 +699,7 @@ test("search finds titles and messages (archived on request), an empty search sa
     // ---- No results: the sentence, and with archived chats left out, the way to include them
     await page.getByTestId("agent-search-archived").click();
     await expect(page.getByTestId("agent-search-archived")).toHaveAttribute("aria-checked", "false");
+    await expect(archivedHit).toHaveCount(0, { timeout: 10_000 });
     await query.fill("zebra");
     const none = page.getByTestId("agent-search-empty");
     await expect(none).toContainText("No chats match “zebra”.", { timeout: 10_000 });
@@ -726,7 +745,6 @@ test("the agent opens a chat: a new row at the top of Today, the notice, and the
   const mobile = info.project.name === "mobile";
   const { sam: api, samId } = await samApi();
   const nova = await freshNamedAgent(api, samId, "Nova", "rose");
-  await skipInterview(api, nova.id);
   // The chat Sam asks in is pinned, so the chat the agent opens is the newest row of Today (the answer in the asking chat
   // lands after the open).
   await updateChat(api, nova.dmId, { pinned: true });
@@ -808,7 +826,6 @@ test("a scheduled task: A new chat each run by default, two runs open two chats 
   const { sam: api, samId } = await samApi();
   await clearAllAutomations();
   const nova = await freshNamedAgent(api, samId, "Nova", "rose");
-  await skipInterview(api, nova.id);
   // Nova's runs are answered by hand once their chat is open (no automatic reply: `holdAgents` holds mention turns only),
   // so each answer arrives on the websocket of the open chat.
   const cell = await startCell({ autoReply: false });
@@ -945,7 +962,6 @@ test("Stop: Working… · Stop, then Stopped; the turn's late tool call and post
   test.skip(!cellToken(), "OCW_CELL_TOKEN is not configured");
   const { sam: api, samId } = await samApi();
   const nova = await freshNamedAgent(api, samId, "Nova", "rose");
-  await skipInterview(api, nova.id);
   const LATE = "A late line the stopped turn must never post.";
   const cell = await startCell({ holdAgents: new Set([nova.id]), afterStop: { text: LATE } });
   const sam = await openAs(browser, SAM, info.project.name);
@@ -1014,7 +1030,6 @@ test("the first page opens private work, negotiates a deadline and returns the r
   const { sam: api, samId } = await samApi();
   const admin = await apiAs(ADMIN);
   const agent = await freshNamedAgent(api, samId, "Nova", "rose");
-  await skipInterview(api, agent.id);
   const sam = await openAs(browser, SAM, info.project.name);
   const { page } = sam;
   const route = "/api/v1/coordination";
@@ -1065,10 +1080,16 @@ test("the first page opens private work, negotiates a deadline and returns the r
     await say("Confirmo", /Enviaste el resultado/);
     await decide("verify", 5);
     await expect(desk).toContainText("Resultado verificado", { timeout: 12000 });
-    await say("Oye, avisa a Nacho de que llega mañana", /A quién te refieres|Avisaré/);
-    await say("Cancela", /No he aplicado/);
     await expect(page.getByRole("dialog")).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    // An ordinary turn belongs to the agent (.planning/debug/agent-led-conversations.md, c919b17c4): the desk gives no
+    // canned answer and the message opens a private chat with the agent, which drafts any notice for review.
+    const ordinary = "Oye, avisa a Nacho de que llega mañana";
+    await composer.fill(ordinary);
+    await composer.press("Enter");
+    await expect(page).toHaveURL(new RegExp(`/agent/${agent.id}/c/[0-9a-f-]{36}$`));
+    await expect(page.getByTestId("agent-chat").getByText(ordinary).first()).toBeVisible();
+    await expect(page.getByText(/A quién te refieres|Avisaré/)).toHaveCount(0);
   } finally {
     await sam.context.close();
     await admin.dispose();

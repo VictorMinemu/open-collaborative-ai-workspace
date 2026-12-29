@@ -113,7 +113,18 @@ describe("ocw_automation_propose (07.6 AUTO-03, D-03, C-01): a thin caller of PO
     expect(t.name).toBe("ocw_automation_propose");
     expect(t.parameters.additionalProperties).toBe(false);
     expect(Object.keys(t.parameters.properties).sort()).toEqual(
-      ["cron", "deliverTo", "instructions", "maxRunsPerDay", "name", "timeZone", "routineTemplate"].sort(),
+      [
+        "cron",
+        "deliverTo",
+        "instructions",
+        "maxRunsPerDay",
+        "name",
+        "timeZone",
+        "routineTemplate",
+        "source",
+        "language",
+        "watch",
+      ].sort(),
     );
     expect(t.parameters.required?.sort()).toEqual(
       ["cron", "deliverTo", "instructions", "name", "timeZone"].sort(),
@@ -152,6 +163,27 @@ describe("ocw_automation_propose (07.6 AUTO-03, D-03, C-01): a thin caller of PO
     ]);
     expect(text(r)).toBe(PROPOSED);
     expect(r.details).toEqual({ ok: true });
+  });
+
+  it("a watch goes to the person's private chat with only the settings named (ADR-0157)", async () => {
+    const { calls, begin, tool } = setup();
+    begin();
+    const ask = { ...CALL, cron: "0 8-19 * * 1-5", maxRunsPerDay: 3 };
+    await tool().execute("tc-1", { ...ask, watch: { summaryAt: "08:00" } });
+    await tool().execute("tc-2", { ...ask, watch: {} });
+    expect(calls.map((c) => [c.target, c.watch, c.maxRunsPerDay])).toEqual([
+      [{ kind: "dm" }, { summaryAt: "08:00" }, undefined],
+      [{ kind: "dm" }, {}, undefined],
+    ]);
+    for (const extra of [
+      { watch: { alertsPerDay: 99 } },
+      { watch: { summaryAt: "8am" } },
+      { watch: { sources: ["mail"] } },
+      { watch: null },
+      { watch: {}, deliverTo: "dm", routineTemplate: "morning" },
+    ])
+      expect((await tool().execute("tc-3", { ...ask, ...extra })).details.code).toBe("bad_params");
+    expect(calls).toHaveLength(2);
   });
 
   it("deliverTo dm maps to {kind: dm}; maxRunsPerDay passes through when given", async () => {

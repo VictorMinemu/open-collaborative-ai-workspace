@@ -52,7 +52,7 @@ const epochMs = (value: unknown): number => (value == null ? 0 : new Date(value 
 
 /** The built-in skills' display titles (D-62); any other listed system skill shows its name. */
 const BUILTIN_TITLES: Readonly<Record<string, string>> = {
-  "about-ocw": "About OCW",
+  "about-ocw": "About Tandem",
   "ocw-memory": "Memory",
 };
 export const builtinTitle = (name: string): string => BUILTIN_TITLES[name] ?? name;

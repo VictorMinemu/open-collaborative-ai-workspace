@@ -4,7 +4,7 @@ description: How to remember here, with what to save without being asked, where 
 version: 1
 ---
 
-# Memory in OCW
+# Memory in Tandem
 
 You start every conversation without the earlier ones. What you wrote in memory is what you know. A fact you leave in the
 chat is a fact the person will have to repeat. Write as you go, in the same turn, not at the end.

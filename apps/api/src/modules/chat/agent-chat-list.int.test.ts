@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { sql } from "drizzle-orm";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { FakeCellPlugin } from "../../../../../e2e/support/fake-cell-plugin";
@@ -279,7 +280,7 @@ describe("Task 1: the owner lists their chats with one agent, the DM first chat 
     expect([...times].sort((a, b) => b - a)).toEqual(times);
     expect(chats.find((c) => c.id === dmB)).toMatchObject({
       agentId: botB,
-      title: "First chat",
+      title: "A note in the first",
       emoji: "chat",
       isFirstChat: true,
       openedByAgent: false,
@@ -355,7 +356,7 @@ describe("Task 1: the owner lists their chats with one agent, the DM first chat 
       id: dmB,
       agentId: botB,
       isFirstChat: true,
-      title: "First chat",
+      title: "A note in the first",
     });
     // A channel and a missing id are not agent chats of Sam's.
     const channel = (
@@ -417,6 +418,24 @@ describe("Task 2: the owner renames, picks an emoji, pins, archives and marks ev
     expect((await rowOf(botB, c2))?.title).toBe("Supplier contract");
   });
 
+  it("a rename waits for the titler or a post on the same chat instead of deadlocking with it", async () => {
+    let rename: ReturnType<typeof patch> | undefined;
+    await stack.built.core.db.withTenant({ organizationId: orgId, userId: null }, async (tx) => {
+      await stack.built.core.realtime.lockStreams(tx, [`conv:${c2}`, `user:${samId}`]);
+      rename = patch(sam, c2, { title: "Renamed meanwhile" });
+      await expect
+        .poll(async () => {
+          const { rows } = await su.query(
+            "select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'",
+          );
+          return rows.length;
+        })
+        .toBeGreaterThan(0);
+      await tx.execute(sql`update app.agent_chats set emoji = emoji where conversation_id = ${c2}`);
+    });
+    expect((await rename)?.status).toBe(200);
+  });
+
   it("an emoji from the closed list is stored and leaves the title source alone; any other is 400", async () => {
     // c1 has had its first exchange, so the titler (07.23-17) may already have settled its title: compare, not assume.
     const before = (await rowOf(botB, c1))?.titleSource;
@@ -467,7 +486,7 @@ describe("Task 2: the owner renames, picks an emoji, pins, archives and marks ev
     expect((await rowOf(botB, c3))?.archived).toBe(false);
   });
 
-  it("the DM first chat takes the same four changes", async () => {
+  it("the DM first chat takes the same changes but is never archived: every notice lands there (ADR-0156)", async () => {
     expect(await ok(patch(sam, dmB, { title: "Inbox" }))).toMatchObject({
       title: "Inbox",
       titleSource: "user",
@@ -476,8 +495,10 @@ describe("Task 2: the owner renames, picks an emoji, pins, archives and marks ev
     expect((await ok(patch(sam, dmB, { emoji: "brain" }))).emoji).toBe("brain");
     expect((await ok(patch(sam, dmB, { pinned: true }))).pinnedAt).not.toBeNull();
     expect((await ok(patch(sam, dmB, { pinned: false }))).pinnedAt).toBeNull();
-    expect((await ok(patch(sam, dmB, { archived: true }))).archived).toBe(true);
-    expect((await rowsOf(botB)).map((c) => c.id)).not.toContain(dmB);
+    const refused = await patch(sam, dmB, { title: "Not saved either", archived: true });
+    expect(refused.status).toBe(409);
+    expect(refused.body).toMatchObject({ error: { code: "first_chat" } });
+    expect(await rowOf(botB, dmB)).toMatchObject({ archived: false, title: "Inbox" });
     const conv = (await su.query("select archived_at from app.conversations where id = $1", [dmB])).rows[0];
     expect(conv.archived_at).toBeNull();
     expect((await ok(patch(sam, dmB, { archived: false }))).archived).toBe(false);

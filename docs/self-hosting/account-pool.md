@@ -18,6 +18,12 @@ Order of preference, always: the pool's subscription accounts, then the device's
 one is already configured (for bots, the organization's Anthropic key stays last). AI chats are not part of the pool:
 each member still signs in with their own ChatGPT plan there (ADR-0017).
 
+**Chat names.** A chat with an agent gets its title and icon from the person's own model when they have one, else from a
+ChatGPT account signed in **For the Work Zone**, else from the agent itself on the account its bots answer with
+([ADR-0156](../adr/0156-chats-that-name-archive-and-recover-by-themselves.md)). Any account that serves the bots is
+enough; a ChatGPT account that lives **on a device** cannot name chats. When nothing can, this page says so, chats are
+called by their first message, and they get their name a few minutes after you add an account.
+
 ## Work Zone through the server (model proxy)
 
 A device updated to this release needs **no Claude Code or Codex sign-in at all**. Install the desktop app (or a
@@ -35,7 +41,7 @@ headless runtime), pair it, and its sessions run on the organization's accounts:
   is not signed in. The new-session dialog, a bot's Work Zone profile and the desktop app's onboarding say the same.
 - A device that still runs an older app keeps working as before (a Claude setup-token sent to the device, ChatGPT
   accounts **On a device**). Where only an update would let the pool serve it, it shows
-  **Update OCW on this device to use the account pool** until it updates: desktop apps update themselves (or from the
+  **Update Tandem on this device to use the account pool** until it updates: desktop apps update themselves (or from the
   tray), and headless servers update with one click in Settings › Devices › the server › Runtime updates, or by
   themselves at the *Automatic* level.
 - When no pool account is ready and **Use the device's own login** is on, the session runs on the device's own login,
@@ -105,7 +111,7 @@ asks "Where will this account be used?".
 ### For the Work Zone
 
 The account serves Codex on **every** device updated to this release, through the server ("Codex on every device,
-through the server. No sign-in on devices."). It uses the same Sign in with ChatGPT that members use for AI chats:
+through the server. Also names chats. No sign-in on devices."). It uses the same Sign in with ChatGPT that members use for AI chats:
 
 1. Choose **For the Work Zone**, type a **Label** and press **Continue with ChatGPT**. ChatGPT's sign-in opens in a new
    tab (the desktop app opens your browser and may finish by itself).
@@ -282,7 +288,7 @@ confirmation. Quoted from ADR-0044 and ADR-0057:
 - OpenAI, Sign in with ChatGPT: a server may hold the tokens of its signed-in user, and running Codex on such a token is
   documented. Those pages say nothing about one account serving several people; the general terms above still apply.
 
-**The organization owns the accounts and the risk.** OCW does not provide accounts, does not pool across
+**The organization owns the accounts and the risk.** Tandem does not provide accounts, does not pool across
 organizations, sends only the official CLIs' own requests (Claude Code, the Agent SDK, Codex) or OpenClaw's, and never
 rotates per request. It does not claim this use is permitted by those terms: Anthropic (and possibly OpenAI) may
 suspend pool accounts without notice.

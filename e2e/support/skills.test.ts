@@ -7,14 +7,7 @@ import {
   SkillRuleView,
 } from "../../packages/contracts/src/skill-store";
 import type { FakeCellEvent, FakeCellPlugin, TurnToolRequest } from "./fake-cell-plugin";
-import {
-  canaryToken,
-  openSkills,
-  publishSkill,
-  requireSkill,
-  seedPersonalSkill,
-  skipInterview,
-} from "./skills";
+import { canaryToken, openSkills, publishSkill, requireSkill, seedPersonalSkill } from "./skills";
 
 /**
  * 07.27-20 (D-38): the skills helpers seed only through public routes. A recording stub request context answers from a
@@ -67,22 +60,6 @@ const INPUT = {
 };
 
 describe("skills helpers (07.27-20, D-38)", () => {
-  it("skipInterview calls POST /agents/:id/onboarding {action:'skip'} (D-38)", async () => {
-    const ok = stub((c) =>
-      c.method === "POST" && c.url === `/api/v1/agents/${AGENT}/onboarding`
-        ? { status: 200, body: { status: "skipped" } }
-        : undefined,
-    );
-    await skipInterview(ok.api, AGENT);
-    expect(ok.calls).toEqual([
-      { method: "POST", url: `/api/v1/agents/${AGENT}/onboarding`, data: { action: "skip" } },
-    ]);
-
-    const refused = stub(() => ({ status: 403, body: { code: "forbidden" } }));
-    await expect(skipInterview(refused.api, AGENT)).rejects.toThrow(/403/u);
-    expect(refused.calls).toHaveLength(1);
-  });
-
   it("seedSkill creates a personal skill through the draft path and publishSkill through review", async () => {
     // Form path, no extra files: exactly one POST /skills, its body the contracts' CreateSkillRequest.
     const form = stub((c) =>

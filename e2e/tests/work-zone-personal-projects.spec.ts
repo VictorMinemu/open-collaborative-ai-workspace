@@ -12,6 +12,7 @@ import {
   startSession,
   typeFirstPrompt,
 } from "../support/new-session";
+import { unfoldWorkZone } from "../support/sidebar";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
 import { ADMIN, shot } from "./env";
 
@@ -131,6 +132,7 @@ test("Personal projects: create on my other computer from the web, start a sessi
 
     // ---- the sidebar lists it under Personal (desktop: the sidebar is visible)
     if (!mobile) {
+      await unfoldWorkZone(page);
       await page.goto(`${BASE_URL}/work-zone`);
       await expect(page.getByTestId("personal-section")).toContainText(projectName, { timeout: 15_000 });
     }
@@ -467,11 +469,11 @@ test("Personal projects: Personal is the default in a team too, and a project ca
 
     // ---- and a personal one can be removed as well
     await page.goto(`${BASE_URL}/work-zone/projects`);
-    const remove = page.getByRole("button", { name: `Remove ${folder} from OCW` });
+    const remove = page.getByRole("button", { name: `Remove ${folder} from Tandem` });
     await remove.scrollIntoViewIfNeeded();
     await dialogShot(page, `delete-personal-row-${tag}`);
     await remove.click();
-    await expect(confirm).toContainText(`Remove ${folder} from OCW?`);
+    await expect(confirm).toContainText(`Remove ${folder} from Tandem?`);
     await dialogShot(page, `delete-personal-confirm-${tag}`);
     await confirm.getByTestId("confirm-delete").click();
     await expect(remove).toHaveCount(0, { timeout: 15_000 });

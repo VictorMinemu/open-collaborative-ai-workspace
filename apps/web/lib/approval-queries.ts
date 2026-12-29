@@ -24,6 +24,7 @@ import {
 } from "./approval-cache";
 import { invalidateHelperDecision } from "./background-keys";
 import { currentBackgroundViewer, useBackgroundViewer } from "./background-viewer";
+import { clockFormat } from "./clock";
 import { useMe } from "./queries";
 import { useTopic } from "./realtime";
 
@@ -314,7 +315,7 @@ export function expiresText(iso: string, now: number = Date.now()): string {
   return `Expires in ${days} ${days === 1 ? "day" : "days"}`;
 }
 
-const dateFmt = new Intl.DateTimeFormat("en", {
+const dateFmt = clockFormat("en", {
   month: "short",
   day: "numeric",
   hour: "numeric",
@@ -346,6 +347,11 @@ export function failedReason(code: string | null | undefined, bot: string): stri
       return `${bot.charAt(0).toUpperCase()}${bot.slice(1)} was deleted. Nothing was changed.`;
     case "bot_disabled":
       return `${bot.charAt(0).toUpperCase()}${bot.slice(1)} is turned off. Nothing was changed.`;
+    // ADR-0161: a change of settings asked for in chat.
+    case "settings_changed":
+      return `These settings changed since this card was posted. Ask ${bot} to propose the change again.`;
+    case "settings_not_allowed":
+      return "You can't change these settings any more. Nothing was changed.";
     default:
       return "Couldn't apply this change.";
   }

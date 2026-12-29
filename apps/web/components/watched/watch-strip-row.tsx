@@ -303,7 +303,7 @@ export function StopWatchingDialog({
         <DialogHeader>
           <DialogTitle>Stop watching {watch.externalRef}?</DialogTitle>
           <DialogDescription>
-            OCW stops checking it. Past change reports stay in the thread.
+            Tandem stops checking it. Past change reports stay in the thread.
           </DialogDescription>
         </DialogHeader>
         {error ? (

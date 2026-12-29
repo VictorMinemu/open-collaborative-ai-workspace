@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { setImmediate as turn } from "node:timers/promises";
-import type { MessagingFrame } from "@ocw/contracts";
+import { type MessagingFrame, PAIR_CODE_WINDOW_MS } from "@ocw/contracts";
 import { expect, it, vi } from "vitest";
 import { startSession } from "./lifecycle";
 import { fakePackage, testStore, upsert } from "./testing";
@@ -305,4 +305,248 @@ it("ignores unrelated envelopes and refuses a silent restart past an incomplete 
   expect(!!ready).toBe(true);
   expect(close).toHaveBeenCalledWith("sync");
   expect(lib.calls.filter((k) => k === "connect")).toHaveLength(1);
+});
+
+const DAY = 86_400_000;
+async function personalSession(
+  chats: string[] = [],
+  mode: "all" | "chosen" | "none" = "chosen",
+  phone?: string,
+) {
+  const lib = fakePackage();
+  const frames: MessagingFrame[] = [];
+  const network = createTransport("http://172.19.0.2:3128", true);
+  const scope = { organizationId: randomUUID(), linkId: randomUUID(), writer: randomUUID(), epoch: 3 };
+  const close = vi.fn();
+  const worker = await startSession({
+    provider: lib,
+    network,
+    scope,
+    store: testStore(),
+    revision: 0,
+    pairing: true,
+    personal: { scope: { mode, chats, since: Date.now() - 14 * DAY }, ...(phone ? { phone } : {}) },
+    live: () => true,
+    emit: async (e) => {
+      frames.push(e);
+    },
+    close,
+    pause: async () => {},
+  });
+  const open = () =>
+    lib.ev.emit("connection.update", { connection: "open", receivedPendingNotifications: true });
+  return { lib, frames, worker, scope, close, open, network };
+}
+const PA = "34600000001@s.whatsapp.net",
+  PB = "34600000002@s.whatsapp.net",
+  PG = "120363000000000001@g.us";
+
+it("personal mode accepts the bootstrap, recent and on-demand history within the inline bound; org only the bootstrap", async () => {
+  const { lib, worker } = await personalSession();
+  const accept = lib.config()?.shouldSyncHistoryMessage;
+  if (!accept) throw Error("No configuration");
+  const inline = Buffer.of(1);
+  expect(accept({ syncType: 0, initialHistBootstrapInlinePayload: inline })).toBe(true);
+  for (const syncType of [3, 6]) {
+    expect(accept({ syncType })).toBe(true);
+    expect(accept({ syncType, fileLength: 1024 })).toBe(true);
+    expect(accept({ syncType, fileLength: 64 * 1024 * 1024 })).toBe(false);
+    expect(accept({ syncType, initialHistBootstrapInlinePayload: Buffer.alloc(256 * 1024 + 1) })).toBe(false);
+  }
+  for (const syncType of [1, 2, 4, 5, 7]) expect(accept({ syncType })).toBe(false);
+  expect(accept({})).toBe(false);
+  await worker.stop(false);
+  const org = await session();
+  expect(org.lib.config()?.shouldSyncHistoryMessage({ syncType: 3 })).toBe(false);
+  expect(org.lib.config()?.shouldSyncHistoryMessage({ syncType: 6 })).toBe(false);
+  await org.worker.stop(false);
+});
+
+it("transport allows the history download path on the reviewed media host only in personal mode", async () => {
+  const { allowData } = await import("./transport");
+  const history =
+    "https://mmg.whatsapp.net/v/t62.7114-24/12345_67890_n.enc?ccb=11-4&oh=01_Q5&oe=6789ABCD&_nc_sid=5e03e0";
+  expect(allowData(history, true)).toBe(true);
+  expect(allowData(history)).toBe(false);
+  expect(allowData("https://mmg.whatsapp.net/mms/md-app-state/x.enc", true)).toBe(true);
+  for (const url of [
+    "https://media-mad1-1.cdn.whatsapp.net/v/t62.7114-24/12345_67890_n.enc",
+    "https://mmg.whatsapp.net/v/t62.7118-24/12345_67890_n.enc",
+    "https://mmg.whatsapp.net/v/t62.7114-24/../x.enc",
+    "https://mmg.whatsapp.net/v/t62.7114-24/%2e%2e/x.enc",
+    "http://mmg.whatsapp.net/v/t62.7114-24/x.enc",
+    "https://mmg.whatsapp.net:8443/v/t62.7114-24/x.enc",
+    "https://mmg.whatsapp.net/mms/image/x.enc",
+  ])
+    expect(allowData(url, true)).toBe(false);
+});
+
+it("personal history waits for the verified identity, then forwards names, allowed recent messages and counts", async () => {
+  const { lib, frames, worker, open } = await personalSession([PA]);
+  const { historySet } = await import("./testing");
+  lib.ev.emit("lid-mapping.update", { lid: "90001@lid", pn: PB });
+  lib.ev.emit("messaging-history.set", historySet([PA, PB, PG], 40));
+  await worker.flush();
+  expect(frames).toEqual([]);
+  open();
+  await worker.flush();
+  const kinds = frames.map((f) => f.kind);
+  expect(kinds.slice(0, 2)).toEqual(["identity", "chats"]);
+  expect(kinds).toContain("history_done");
+  const personal = frames.flatMap((f) => (f.kind === "personal" ? f.items : []));
+  expect(personal.length).toBeGreaterThan(0);
+  expect(personal.every((m) => m.chat === PA && m.source === "history")).toBe(true);
+  expect(kinds).not.toContain("mapping");
+  expect(kinds).not.toContain("direct");
+  await worker.stop(false);
+});
+
+it("personal live traffic goes through the filter: own and group messages in scope, nothing else, no direct frames", async () => {
+  const { lib, frames, worker, open } = await personalSession([PA, PG]);
+  const { personalRow } = await import("./testing");
+  open();
+  await worker.flush();
+  lib.ev.emit("messages.upsert", {
+    type: "notify",
+    messages: [
+      personalRow(PA, { text: "Mío", fromMe: true }),
+      personalRow(PG, { text: "Grupo", participant: "90001@lid" }),
+      personalRow(PB, { text: "Fuera" }),
+    ],
+  });
+  await worker.flush();
+  const personal = frames.flatMap((f) => (f.kind === "personal" ? f.items : []));
+  expect(personal.map((m) => [m.chat, m.fromMe, m.text])).toEqual([
+    [PA, true, "Mío"],
+    [PG, false, "Grupo"],
+  ]);
+  expect(frames.map((f) => f.kind)).not.toContain("direct");
+  expect(JSON.stringify(frames)).not.toContain("Fuera");
+  worker.setScope({ mode: "chosen", chats: [PB], since: Date.now() - DAY });
+  lib.ev.emit("messages.upsert", {
+    type: "notify",
+    messages: [personalRow(PA, { text: "Ya no" }), personalRow(PB, { text: "Ahora sí" })],
+  });
+  await worker.flush();
+  const later = frames.flatMap((f) => (f.kind === "personal" ? f.items : [])).slice(2);
+  expect(later.map((m) => m.text)).toEqual(["Ahora sí"]);
+  await worker.stop(false);
+});
+
+it("pairs by code: one request with the number once the socket asks for a QR, one code frame, no QR and no number kept", async () => {
+  const phone = "34600111222";
+  const writes: string[] = [];
+  const capture = (chunk: unknown) => {
+    writes.push(String(chunk));
+    return true;
+  };
+  const out = vi.spyOn(process.stdout, "write").mockImplementation(capture);
+  const err = vi.spyOn(process.stderr, "write").mockImplementation(capture);
+  const logs = (["log", "info", "warn", "error", "debug"] as const).map((k) =>
+    vi.spyOn(console, k).mockImplementation((...a) => void writes.push(a.map(String).join(" "))),
+  );
+  const timers = vi.spyOn(globalThis, "setTimeout");
+  try {
+    const { lib, frames, worker } = await personalSession([], "chosen", phone);
+    const request = vi.spyOn(lib.peer, "requestPairingCode");
+    lib.ev.emit("connection.update", { qr: "synthetic-1" });
+    await worker.flush();
+    lib.ev.emit("connection.update", { qr: "synthetic-2" });
+    await worker.flush();
+    expect(request).toHaveBeenCalledOnce();
+    expect(request.mock.calls[0]?.[0]).toBe(phone);
+    const codes = frames.filter((f) => f.kind === "code");
+    expect(codes).toHaveLength(1);
+    expect(codes[0]).toEqual({ kind: "code", value: expect.stringMatching(/^[0-9A-HJKMNP-TV-Z]{8}$/) });
+    expect(frames.map((f) => f.kind)).not.toContain("qr");
+    expect(timers.mock.calls.some((c) => c[1] === PAIR_CODE_WINDOW_MS)).toBe(true);
+    expect(JSON.stringify(frames)).not.toContain(phone);
+    await worker.stop(false);
+  } finally {
+    out.mockRestore();
+    err.mockRestore();
+    for (const l of logs) l.mockRestore();
+    timers.mockRestore();
+  }
+  expect(writes.join("\n")).not.toMatch(/\d{7,}/);
+});
+
+it("fetches older messages of an allowed chat from its anchor and forwards only the filtered result", async () => {
+  const { lib, frames, worker, open } = await personalSession([PA]);
+  const { historySet, personalRow } = await import("./testing");
+  open();
+  await worker.flush();
+  lib.ev.emit("messaging-history.set", historySet([PA, PB], 10));
+  await worker.flush();
+  const fetch = vi.spyOn(lib.peer, "fetchMessageHistory");
+  expect(await worker.fetchHistory({ chat: PA, count: 50 })).toEqual({ kind: "ack" });
+  expect(fetch).toHaveBeenCalledOnce();
+  const [count, key, at] = fetch.mock.calls[0] ?? [];
+  expect(count).toBeLessThanOrEqual(50);
+  expect(key).toMatchObject({ remoteJid: PA, id: expect.any(String), fromMe: false });
+  expect(typeof at).toBe("number");
+  frames.length = 0;
+  lib.ev.emit("messaging-history.set", {
+    syncType: 6,
+    chats: [],
+    contacts: [],
+    messages: [
+      personalRow(PA, { text: "Antiguo", at: Date.now() - 3 * DAY }),
+      personalRow(PB, { text: "Ajeno", at: Date.now() - 3 * DAY }),
+    ],
+  });
+  await worker.flush();
+  const personal = frames.flatMap((f) => (f.kind === "personal" ? f.items : []));
+  expect(personal.map((m) => [m.chat, m.text, m.source])).toEqual([[PA, "Antiguo", "history"]]);
+  expect(frames.at(-1)).toEqual({ kind: "history_done", chats: 0, messages: 1 });
+  const unavailable = { kind: "history_done", chats: 0, messages: 0, unavailable: true };
+  // No anchor, or not allowed: nothing asked of the phone.
+  expect(await worker.fetchHistory({ chat: PG, count: 10 })).toEqual(unavailable);
+  worker.setScope({ mode: "chosen", chats: [PA, PG], since: Date.now() - 14 * DAY });
+  expect(await worker.fetchHistory({ chat: PG, count: 10 })).toEqual(unavailable);
+  expect(await worker.fetchHistory({ chat: PB, count: 10 })).toEqual(unavailable);
+  expect(fetch).toHaveBeenCalledOnce();
+  await worker.stop(false);
+});
+
+it("sends one prepared personal message to a group, refuses a reused ticket and refuses personal sends in org mode", async () => {
+  const { lib, worker, open, scope } = await personalSession([PG]);
+  open();
+  await worker.flush();
+  const submit = vi.spyOn(lib.peer, "sendMessage");
+  const outboxId = randomUUID();
+  const ticket = await worker.prepare(outboxId);
+  if (!ticket) throw Error("No ticket");
+  const permit = {
+    linkId: scope.linkId,
+    epoch: scope.epoch,
+    providerId: "B".repeat(32),
+    outboxId,
+    attemptId: randomUUID(),
+    peer: PG,
+    text: "Hecho",
+    expiresAt: Date.now() + 2000,
+    digest: "a".repeat(64),
+  };
+  expect(await worker.personalSend(ticket, permit)).toBe("submitted");
+  expect(await worker.personalSend(ticket, permit)).toBe("refused");
+  expect(submit).toHaveBeenCalledOnce();
+  expect(submit.mock.calls[0]?.[0]).toBe(PG);
+  // Outside the scope: refused even with a fresh ticket.
+  const other = randomUUID();
+  const second = await worker.prepare(other);
+  if (!second) throw Error("No ticket");
+  expect(await worker.personalSend(second, { ...permit, outboxId: other, peer: PB })).toBe("refused");
+  await worker.stop(false);
+  const org = await session();
+  org.open();
+  await org.worker.flush();
+  const id = randomUUID();
+  const t = await org.worker.prepare(id);
+  if (!t) throw Error("No ticket");
+  expect(await org.worker.personalSend(t, { ...permit, outboxId: id, linkId: org.scope.linkId })).toBe(
+    "refused",
+  );
+  expect(org.submit).not.toHaveBeenCalled();
+  await org.worker.stop(false);
 });

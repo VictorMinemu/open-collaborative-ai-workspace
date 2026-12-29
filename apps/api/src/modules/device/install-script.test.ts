@@ -196,7 +196,7 @@ describe("renderInstallScript (07.12-06, PD-04)", () => {
   // lockfile checks moved to `runtimeExternalFiles` in contracts; a change to the template or its values breaks it.
   it("renders byte-identical install.sh (golden sha256, 07.17.1-03 E27)", () => {
     const golden = renderInstallScript({ serverUrl: "https://ocw.example.com/", manifest: MANIFEST });
-    expect(sha256Hex(golden)).toBe("03ce2465754239086595d9b37b2f67e8fd6f224de2d0b12feb654f12684d8b40");
+    expect(sha256Hex(golden)).toBe("50edd11ba0b8d91ad833d7deffd2fe4e5952a3101e7d3a762887dada0424772b");
   });
 });
 
@@ -350,9 +350,9 @@ it("keeps the published installer byte-for-byte for both earlier manifest genera
   const { manifest, lock } = await writeRuntimeDist(join(root, "published"));
   const render = (m: RuntimeDistManifest) =>
     sha256Hex(renderInstallScript({ serverUrl: "https://ocw.example.com", manifest: m, externalLock: lock }));
-  expect(render(manifest)).toBe("ce8a22e283b9261445194b3448b9d5b3246cc8f553b3f9644ec698012dc6a2ed");
+  expect(render(manifest)).toBe("e847fbb8a15a4b62a16d33f8969fa5821dd9db87d6eabc2dc0138ca4bcbbea32");
   expect(render({ ...manifest, folderHelpers: [] })).toBe(
-    "eee0f429960d7adaae7528be63386762a207958fb2aaac4f2c009bb775b83dac",
+    "afa6d332d3e27fc9821b64f264243e44cb8c175856f411951db072a411da6e87",
   );
 });
 

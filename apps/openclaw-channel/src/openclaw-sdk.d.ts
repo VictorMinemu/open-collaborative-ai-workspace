@@ -439,4 +439,12 @@ declare module "openclaw/plugin-sdk/session-store-runtime" {
     expectedSessionId?: string;
     expectedUpdatedAt?: number;
   }): Promise<boolean>;
+
+  /** Patches one existing entry under the store's lock; `update` answers null to leave it as it is. */
+  export function patchSessionEntry(params: {
+    sessionKey: string;
+    agentId?: string;
+    preserveActivity?: boolean;
+    update: (entry: { status?: string; abortedLastRun?: boolean }) => Record<string, unknown> | null;
+  }): Promise<unknown>;
 }

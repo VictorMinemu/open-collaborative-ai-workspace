@@ -7,6 +7,7 @@ import { PrincipalAvatar } from "@/components/chat/principal-avatar";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useWatchSentence, WatchedIndicator } from "@/components/watched/watched-indicator";
 import { shortAgo } from "@/components/work-zone/session-sidebar";
+import { dateTimeText } from "@/lib/clock";
 import { cn, relativeTime } from "@/lib/utils";
 import { WAITING, WaitingOnBadge } from "./waiting-on-badge";
 
@@ -55,7 +56,7 @@ export function lastActivityOf(card: Pick<BoardCard, "lastReplyAt" | "movedAt" |
 const replies = (n: number) => (n === 1 ? "1 reply" : `${n} replies`);
 
 const fullDate = (iso: string) =>
-  new Date(iso).toLocaleString("en", {
+  dateTimeText(new Date(iso), "en", {
     month: "short",
     day: "numeric",
     year: "numeric",

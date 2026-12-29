@@ -29,6 +29,7 @@ import { useOpenChatWindow } from "@/lib/chat-window";
 import type { TransferMode } from "@/lib/transfer-queries";
 import { cn } from "@/lib/utils";
 import {
+  AgentArchiveButton,
   AgentChatMenu,
   archiveDestination,
   cachedActiveChats,
@@ -305,6 +306,12 @@ function OpenChatHeader({
           onClose={() => setTransfer(null)}
         />
       ) : null}
+      <AgentArchiveButton
+        chat={chat}
+        onToggle={() => void actions.toggleArchive()}
+        testId="agent-chat-archive-button"
+        className={iconButton}
+      />
       <AgentChatMenu
         chat={chat}
         items={[

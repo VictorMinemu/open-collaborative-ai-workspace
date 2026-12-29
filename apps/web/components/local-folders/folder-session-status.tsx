@@ -4,6 +4,7 @@ import { FOLDER_LIMITS as L, type FolderSessionStatus as Status } from "@ocw/con
 import { Clock3, FolderCheck, LockKeyhole, RefreshCw } from "lucide-react";
 import { type ReactNode, useEffect, useId, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { dateTimeText } from "@/lib/clock";
 import { FolderReviewActions } from "./folder-change-review";
 import { useFolderStatus } from "./folder-status-provider";
 import { FolderStopDialog } from "./folder-stop";
@@ -49,7 +50,7 @@ function line(s: Status, defensive: boolean) {
       return null;
   }
 }
-const time = (iso: string) => new Date(iso).toLocaleString();
+const time = (iso: string) => dateTimeText(new Date(iso));
 export function FolderSessionStatus({
   status: s,
   connected = true,

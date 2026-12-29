@@ -229,3 +229,19 @@ it("routes the exact release's WSS request and application-state stream through 
     origin.close();
   }
 }, 15000);
+
+it("the pinned release socket exposes the pairing code and on-demand history methods of the Peer port", async () => {
+  const { installedCandidate } = await import("./release");
+  const provider = await installedCandidate();
+  if (!provider) throw new Error("Reviewed offline package is missing");
+  const network = uplink({ hostname: "127.0.0.1", port: 1 }, true);
+  try {
+    const state = { creds: provider.initAuthCreds(), keys: { get: async () => ({}), set: async () => {} } };
+    const peer = makePeer(provider, state, network, true);
+    expect(typeof peer.requestPairingCode).toBe("function");
+    expect(typeof peer.fetchMessageHistory).toBe("function");
+    await peer.destroy();
+  } finally {
+    await network.close();
+  }
+});

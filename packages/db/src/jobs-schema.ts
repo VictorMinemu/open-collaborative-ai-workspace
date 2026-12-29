@@ -109,6 +109,12 @@ export const JOB_QUEUE_NAMES = [
   "messaging.tick",
   "messaging.maintain",
   "messaging.deliver",
+  // Phase 34: one personal WhatsApp sync window (ids and a reason only).
+  "messaging.personal.sync",
+  // Phase 34: the personal retention purge and follow-up sync sweep (no identity, no content).
+  "messaging.personal.tick",
+  // Phase 34-16: one approved personal WhatsApp send (organization, owner and draft ids only).
+  "messaging.personal.send",
   // ADR-0074. Discovery ticks carry no identity. Per-resource jobs carry only a stable generation.
   "personal_export.build",
   "personal_export.sweep",
@@ -140,6 +146,14 @@ export const JOB_QUEUE_NAMES = [
   // 07.45 (D-10, D-37): the per-organization built-in skill catalog sync (ids only). Appended last, not beside the
   // 07.27 skill queues, so the pinned positions of the queues after them stay where the tests expect them.
   "skills.catalog_sync",
+  // ADR-0151: the steps of a request between two people through their agents (ids only).
+  "person_request.step",
+  // ADR-0156. Private chat turns whose cell went silent; ids are read from the database, never from the job.
+  "agent_turn.lost_sweep",
+  // ADR-0156. Chats that still carry the rule-based title.
+  "agent_chat.title_sweep",
+  // ADR-0158: a child session's answer on its way to its parent (ids only).
+  "work_session.child_result",
 ] as const;
 export type JobQueueName = (typeof JOB_QUEUE_NAMES)[number];
 

@@ -21,6 +21,7 @@ import {
 } from "@playwright/test";
 import { ProjectList } from "../../packages/contracts/src/device";
 import { WORK_SESSION_GRAINS as G } from "../../packages/contracts/src/permissions";
+import { WORK_PROMPT_LOCAL_DIR } from "../../packages/contracts/src/work-prompt-files";
 import {
   WorkCheckoutDecision,
   WorkSession,
@@ -337,12 +338,12 @@ test("one late checkout choice survives reconnect and starts one separate copy a
     expect(realpathSync(copy) === copy && statSync(copy).ino !== statSync(repo).ino).toBe(true);
     expect(git(copy, "branch", "--show-current") === `ocw/${late.id}`).toBe(true);
     expect(git(copy, "rev-parse", "HEAD") === initial).toBe(true);
-    const uploadsDir = join(copy, ".ocw", "uploads");
+    const uploadsDir = join(copy, WORK_PROMPT_LOCAL_DIR);
     expect(readdirSync(uploadsDir)).toEqual([filename]);
     expect(readFileSync(join(uploadsDir, filename)).equals(brief)).toBe(true);
     expect(readdirSync(join(copy, "notes"))).toEqual(["ocw-change-1.md"]);
     expect(readFileSync(join(copy, "notes", "ocw-change-1.md"), "utf8")).toContain(body);
-    expect(existsSync(join(repo, ".ocw", "uploads", filename))).toBe(false);
+    expect(existsSync(join(repo, WORK_PROMPT_LOCAL_DIR, filename))).toBe(false);
     expect(existsSync(join(repo, "notes"))).toBe(false);
     expect(git(repo, "branch", "--show-current")).toBe("main");
     expect(git(repo, "rev-parse", "HEAD") === initial).toBe(true);

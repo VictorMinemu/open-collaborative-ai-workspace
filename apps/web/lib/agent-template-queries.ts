@@ -16,6 +16,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, isApiError } from "./api";
 import { botKeys } from "./bots-queries";
+import { browserLocale } from "./onboarding-queries";
 
 /**
  * Agent templates (07.4-08, D-05): the Bots page lists the templates the caller may see, previews what their own
@@ -73,11 +74,14 @@ export function useTemplateOptions(unitId: string | null, enabled: boolean) {
 export function useInstantiateTemplate() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ id, body }: { id: string; body: InstantiateAgentTemplateRequest }) =>
-      api.post(`/api/v1/agent-templates/${id}/instantiate`, {
-        body,
+    // Phase 35 D-21: the new agent's interview starts in the browser's language.
+    mutationFn: ({ id, body }: { id: string; body: InstantiateAgentTemplateRequest }) => {
+      const locale = body.locale ?? browserLocale();
+      return api.post(`/api/v1/agent-templates/${id}/instantiate`, {
+        body: locale ? { ...body, locale } : body,
         schema: InstantiateAgentTemplateResponse,
-      }),
+      });
+    },
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: botKeys.agents });
       void qc.invalidateQueries({ queryKey: ["chat", "dms"] });

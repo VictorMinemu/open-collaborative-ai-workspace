@@ -121,7 +121,7 @@ export {
   ModelUnavailableError,
   PlanTokenUnavailableError,
 } from "./errors";
-export { loadAiChatPolicy, webPolicyReason } from "./policy";
+export { changeAiChatPolicy, loadAiChatPolicy, webPolicyReason } from "./policy";
 export {
   PLAN_SMALL_MODELS,
   POOL_UTILITY_MAX_ACCOUNTS,
@@ -135,6 +135,8 @@ export { type OrgProviderKind, orgLanguageModel } from "./registry";
 export {
   DICTATION_ENGINE_TIMEOUT_MS,
   type ResolvedTranscription,
+  recordingTranscription,
+  runTranscription,
   type TranscriptionChoice,
   TranscriptionError,
   type TranscriptionErrorCode,

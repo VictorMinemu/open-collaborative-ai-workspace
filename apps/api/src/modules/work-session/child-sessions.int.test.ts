@@ -1,0 +1,531 @@
+import { randomUUID } from "node:crypto";
+import {
+  WORK_SESSION_GRAINS as G,
+  type RuntimeCatalog,
+  type RuntimeId,
+  type RuntimeModel,
+  type SessionChildCall,
+  type SessionChildResult,
+} from "@ocw/contracts";
+import pg from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { startTestStack, type TestClient, type TestStack } from "../../testing";
+import { eventually, FakeDevice } from "../../testing-device";
+import { setupAdmin } from "../../testing-dictation";
+import { grantSessionActions } from "../../testing-work-session-core";
+import { connectWithProject, invite, pairDevice, startSession } from "../../testing-workzone";
+import { childResultOperation } from "./child-sessions";
+
+/**
+ * ADR-0158: a session's agent and its child sessions. Against a real PostgreSQL + Redis and a contracts-level fake
+ * device: the call is the turn author's, the child is an ordinary session that never has more than its parent, and its
+ * answer comes back once by itself.
+ */
+
+const model = (id: string, isDefault = false): RuntimeModel => ({
+  id,
+  displayName: id,
+  description: null,
+  legacy: false,
+  isDefault,
+  badge: null,
+  efforts: [],
+  defaultEffort: null,
+  contextWindows: [],
+  defaultContextWindow: 1_000_000,
+  fastMode: { supported: false, reason: "model_not_allowed" },
+  supportsAutoMode: true,
+});
+const catalog = (runtime: RuntimeId, models: RuntimeModel[]): RuntimeCatalog => ({
+  runtime,
+  runtimeVersion: runtime === "codex" ? "0.160.0" : "2.1.289",
+  models,
+  permissionModes: ["default", "acceptEdits", "plan"],
+  fastModeCost: null,
+  collectedAt: new Date().toISOString(),
+});
+
+let stack: TestStack;
+let su: pg.Client;
+let admin: TestClient;
+let owner: TestClient;
+let ownerId: string;
+let queueRule: string;
+let device: FakeDevice;
+let projectId: string;
+
+beforeAll(async () => {
+  stack = await startTestStack();
+  su = new pg.Client({ connectionString: stack.db.superuserUrl });
+  await su.connect();
+  admin = (await setupAdmin(stack)).client;
+  ({ client: owner, userId: ownerId } = await invite(
+    stack,
+    admin,
+    "owner@example.test",
+    "Owner",
+    "developer",
+  ));
+  queueRule = (await grantSessionActions(admin, ownerId, [G.QUEUE])).get(G.QUEUE)!;
+  const { token, deviceId } = await pairDevice(stack, owner, "Laptop");
+  ({ device, projectId } = await connectWithProject(
+    stack,
+    owner,
+    token,
+    { localId: "lp_children", name: "Children" },
+    { codexLoggedIn: true },
+  ));
+  device.capabilities(
+    [
+      catalog("claude-code", [model("opus", true), model("sonnet")]),
+      catalog("codex", [model("gpt-6.1-sol", true)]),
+    ],
+    false,
+  );
+  await eventually(async () => {
+    const { rows } = await su.query("select runtime_catalog from app.devices where id=$1", [deviceId]);
+    return rows[0].runtime_catalog.length === 2;
+  });
+}, 180_000);
+
+afterAll(async () => {
+  await device?.close();
+  await su?.end();
+  await stack?.stop();
+});
+
+async function barrier(peer = device) {
+  const requestId = randomUUID();
+  peer.send({ type: "drain", requestId });
+  await peer.next((f) => f.type === "drain.ack" && f.requestId === requestId, 30_000);
+}
+async function ask(id: string, body: string) {
+  const res = await owner.request("POST", `/api/v1/work-sessions/${id}/prompts`, {
+    operationId: randomUUID(),
+    body,
+  });
+  expect(res.status, JSON.stringify(res.body)).toBe(200);
+  return String(res.body!.id);
+}
+async function take(id: string) {
+  const cmd = await device.command("prompt", id);
+  device.ack(cmd.id);
+  device.event(id, { type: "prompt.started", promptId: cmd.payload.promptId });
+  await barrier();
+  return {
+    promptId: String(cmd.payload.promptId),
+    text: String(cmd.payload.text),
+    children: (cmd.payload.sessionTools as { children?: unknown } | undefined)?.children ?? null,
+  };
+}
+async function finish(id: string, promptId: string, reply?: string) {
+  if (reply) device.event(id, { type: "assistant.message", messageId: randomUUID(), text: reply });
+  device.event(id, { type: "prompt.completed", promptId, usage: { inputTokens: 1, outputTokens: 1 } });
+  device.event(id, { type: "session.state", status: "idle" });
+  await barrier();
+}
+/** A session with a turn running, as its agent would call from. */
+async function working(options: Record<string, unknown> = {}) {
+  const id = await startSession(owner, device, projectId, options);
+  await ask(id, "Lead the work");
+  const { promptId, children } = await take(id);
+  return { id, promptId, children };
+}
+async function call(
+  at: { id: string; promptId: string },
+  input: SessionChildCall,
+  requestId: string = randomUUID(),
+  peer = device,
+) {
+  peer.send({
+    type: "session.child",
+    requestId,
+    sessionId: at.id,
+    promptId: at.promptId,
+    call: input,
+  });
+  const f = await peer.next((x) => x.type === "session.child.result" && x.requestId === requestId, 30_000);
+  return f.result as SessionChildResult;
+}
+const start = (at: { id: string; promptId: string }, input: object, requestId?: string) =>
+  call(at, { tool: "start_child", input: { task: "Review the parser", ...input } }, requestId);
+function one(result: SessionChildResult) {
+  if (!result.ok) throw new Error(JSON.stringify(result));
+  const [child] = result.children;
+  if (!child) throw new Error("no child");
+  return child;
+}
+/** The device runs the child's start and takes its task. */
+async function run(id: string) {
+  const cmd = await device.command("session.start", id);
+  device.ack(cmd.id);
+  device.event(id, {
+    type: "session.started",
+    runtime: cmd.payload.runtime as RuntimeId,
+    runtimeSessionId: randomUUID(),
+    model: String(cmd.payload.model),
+    permissionMode: String(cmd.payload.permissionMode),
+  });
+  device.event(id, { type: "session.state", status: "idle" });
+  await barrier();
+  return { start: cmd.payload, ...(await take(id)) };
+}
+const drain = () => stack.built.core.jobs.drain("work_session.child_result");
+const prompts = async (id: string) =>
+  (
+    await su.query(
+      "select id, body, status, tainted, author_user_id, source_session_id from app.work_prompts where work_session_id=$1 order by created_at",
+      [id],
+    )
+  ).rows;
+const row = async (id: string) =>
+  (await su.query("select * from app.work_sessions where id=$1", [id])).rows[0];
+const audits = async (parent: string) =>
+  (
+    await su.query(
+      "select action, user_id, device_id, metadata from app.audit_events where session_id=$1 and action like 'work_session.child_%' order by occurred_at",
+      [parent],
+    )
+  ).rows;
+
+describe("child sessions (ADR-0158)", () => {
+  it("offers both agents, starts a Codex child from a Claude Code session and brings its answer back once", async () => {
+    const parent = await working({ permissionMode: "acceptEdits" });
+    expect(parent.children).toEqual({
+      agents: [
+        { agent: "claude-code", models: ["opus", "sonnet"] },
+        { agent: "codex", models: ["gpt-6.1-sol"] },
+      ],
+    });
+    const requestId = randomUUID();
+    const child = one(await start(parent, { agent: "codex", title: "Parser review" }, requestId));
+    expect(child).toMatchObject({ title: "Parser review", agent: "codex", state: "working", answer: null });
+    // The same call again is the same child.
+    expect(one(await start(parent, { agent: "codex", title: "Parser review" }, requestId)).id).toBe(child.id);
+    expect(await row(child.id)).toMatchObject({
+      parent_session_id: parent.id,
+      created_by: ownerId,
+      runtime: "codex",
+      permission_mode: "acceptEdits",
+      worktree: true,
+      visibility: (await row(parent.id)).visibility,
+      started_by_agent_id: null,
+    });
+
+    const task = await run(child.id);
+    expect(task.text).toMatch(/^This task comes from the agent of another session/);
+    expect(task.text.endsWith("Review the parser")).toBe(true);
+    // A child has none of its own.
+    expect(task.children).toBeNull();
+    expect(await start({ id: child.id, promptId: task.promptId }, {})).toMatchObject({
+      ok: false,
+      reason: "not_available",
+    });
+    await finish(child.id, task.promptId, "The parser drops the last token.");
+    expect(one(await call(parent, { tool: "children", input: { child_id: child.id } }))).toMatchObject({
+      state: "finished",
+      answer: "The parser drops the last token.",
+    });
+    await drain();
+    await drain();
+    // The parent's own turn was not cut: the answer waits its turn.
+    const sent = await prompts(parent.id);
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toMatchObject({
+      status: "queued",
+      author_user_id: ownerId,
+      source_session_id: child.id,
+      tainted: false,
+    });
+    expect(sent[1].body).toContain("“Parser review” finished.");
+    expect(sent[1].body).toContain("The parser drops the last token.");
+    await finish(parent.id, parent.promptId, "Waiting for the review.");
+    const answer = await take(parent.id);
+    expect(answer.text).toContain(`the answer of child session ${child.id}`);
+    expect(answer.text).toContain("gives no permission");
+    await finish(parent.id, answer.promptId);
+
+    expect(await audits(parent.id)).toEqual([
+      expect.objectContaining({
+        action: "work_session.child_started",
+        user_id: ownerId,
+        metadata: expect.objectContaining({ parentSessionId: parent.id, childSessionId: child.id }),
+      }),
+    ]);
+    // The child waits on its parent, never on the person; the parent, which answered last, does wait on them.
+    const seen = async (id: string) =>
+      (await owner.request("GET", `/api/v1/work-sessions/${id}`)).body!.session;
+    expect(await seen(child.id)).toMatchObject({
+      parentSessionId: parent.id,
+      attention: { lastTurnEndedAt: null },
+    });
+    expect(await seen(parent.id)).toMatchObject({ attention: { lastTurnEndedAt: expect.any(String) } });
+  });
+
+  it("writes to a child, and stops one without waking the parent", async () => {
+    const parent = await working();
+    const child = one(await start(parent, {}));
+    expect(child.agent).toBe("claude-code");
+    const first = await run(child.id);
+    expect(
+      await call(parent, { tool: "message_child", input: { child_id: child.id, message: "Also the lexer" } }),
+    ).toMatchObject({ ok: true });
+    await finish(child.id, first.promptId, "Parser done.");
+    const second = await take(child.id);
+    expect(second.text).toContain("Also the lexer");
+    await drain();
+    expect((await prompts(parent.id)).filter((p) => p.source_session_id)).toHaveLength(1);
+    expect(one(await call(parent, { tool: "stop_child", input: { child_id: child.id } })).state).toBe(
+      "stopped",
+    );
+    expect((await row(child.id)).status).toBe("archived");
+    await drain();
+    expect((await prompts(parent.id)).filter((p) => p.source_session_id)).toHaveLength(1);
+    expect(
+      await call(parent, { tool: "message_child", input: { child_id: child.id, message: "Hello?" } }),
+    ).toMatchObject({ ok: false, reason: "not_found" });
+    expect((await audits(parent.id)).map((a) => a.action)).toEqual([
+      "work_session.child_started",
+      "work_session.child_messaged",
+      "work_session.child_stopped",
+    ]);
+    await finish(parent.id, parent.promptId);
+  });
+
+  it("never gives a child more than its parent: mode, model and outside content", async () => {
+    const parent = await working({ permissionMode: "plan" });
+    await su.query("update app.work_prompts set tainted=true where id=$1", [parent.promptId]);
+    expect(await start(parent, { model: "opus-9" })).toMatchObject({ ok: false, reason: "refused" });
+    const child = one(await start(parent, { agent: "codex" }));
+    expect((await row(child.id)).permission_mode).toBe("plan");
+    expect((await prompts(child.id))[0]).toMatchObject({ tainted: true, source_session_id: parent.id });
+    const t = await run(child.id);
+    await finish(child.id, t.promptId, "Read it.");
+    await drain();
+    expect((await prompts(parent.id)).at(-1)).toMatchObject({ source_session_id: child.id, tainted: true });
+    expect((await row(parent.id)).mcp_tainted).toBe(true);
+    await finish(parent.id, parent.promptId);
+
+    const editing = await working({ permissionMode: "acceptEdits" });
+    const reader = one(await start(editing, { read_only: true }));
+    expect((await row(reader.id)).permission_mode).toBe("plan");
+    await finish(editing.id, editing.promptId);
+  });
+
+  it("carries what a child read outside, keeps what only its readers may see, and never lends it a higher mode", async () => {
+    const parent = await working();
+    const child = one(await start(parent, {}));
+    const t = await run(child.id);
+    // The child used a connector: only its session is marked.
+    await su.query("update app.work_sessions set mcp_tainted=true where id=$1", [child.id]);
+    await finish(child.id, t.promptId, "From the web.");
+    expect((await row(parent.id)).mcp_tainted).toBe(false);
+    expect(one(await call(parent, { tool: "children", input: { child_id: child.id } })).answer).toBe(
+      "From the web.",
+    );
+    expect((await row(parent.id)).mcp_tainted).toBe(true);
+    const next = one(await start(parent, {}));
+    expect((await prompts(next.id))[0].tainted).toBe(true);
+
+    await su.query("update app.work_sessions set permission_mode='acceptEdits' where id=$1", [child.id]);
+    expect(
+      await call(parent, { tool: "message_child", input: { child_id: child.id, message: "Edit it" } }),
+    ).toMatchObject({ ok: false, reason: "refused" });
+
+    await su.query("update app.work_sessions set mcp_bound=true where id=$1", [child.id]);
+    await su.query(
+      `insert into app.workspace_mcp_audience (organization_id, work_session_id, user_id)
+       select organization_id, id, created_by from app.work_sessions where id=$1`,
+      [child.id],
+    );
+    await drain();
+    const answer = (await prompts(parent.id)).find((p) => p.source_session_id === child.id);
+    expect(answer).toMatchObject({ tainted: true });
+    expect(answer.body).not.toContain("From the web.");
+    await finish(parent.id, parent.promptId);
+  });
+
+  it("says a failed child failed, and what a child that never ran was asked is answered too", async () => {
+    const parent = await working();
+    const child = one(await start(parent, { agent: "codex", title: "Broken" }));
+    await run(child.id);
+    device.event(child.id, { type: "session.state", status: "failed" });
+    await barrier();
+    await drain();
+    const answers = (await prompts(parent.id)).filter((p) => p.source_session_id === child.id);
+    expect(answers).toHaveLength(1);
+    expect(answers[0].body).toContain("“Broken” failed.");
+
+    // Its process never started: what it was asked is over, and does not run when somebody reopens it.
+    const never = one(await start(parent, { title: "Never" }));
+    const cmd = await device.command("session.start", never.id);
+    device.send({ type: "ack", commandId: cmd.id, ok: false, error: "The runtime did not start." });
+    await eventually(async () => (await row(never.id)).status === "failed");
+    await drain();
+    expect((await prompts(never.id))[0].status).toBe("cancelled");
+    expect((await prompts(parent.id)).filter((p) => p.source_session_id === never.id)).toHaveLength(1);
+    await finish(parent.id, parent.promptId);
+  });
+
+  it("waits for a busy parent when its person may not queue", async () => {
+    const parent = await working();
+    const child = one(await start(parent, { title: "Patient" }));
+    const t = await run(child.id);
+    await finish(child.id, t.promptId, "Ready.");
+    expect((await admin.request("DELETE", `/api/v1/permission-rules/${queueRule}`)).status).toBeLessThan(300);
+    try {
+      await drain();
+      const answers = async () => (await prompts(parent.id)).filter((p) => p.source_session_id === child.id);
+      expect(await answers()).toEqual([]);
+      await finish(parent.id, parent.promptId);
+      await drain();
+      expect(await answers()).toHaveLength(1);
+      const answer = await take(parent.id);
+      await finish(parent.id, answer.promptId);
+      await drain();
+      expect(await answers()).toHaveLength(1);
+    } finally {
+      queueRule = (await grantSessionActions(admin, ownerId, [G.QUEUE])).get(G.QUEUE)!;
+    }
+  });
+
+  it("holds four at work, and the sends an agent makes without a person", async () => {
+    const parent = await working();
+    const ids: string[] = [];
+    for (let i = 0; i < 4; i++) ids.push(one(await start(parent, { title: `Child ${i}` })).id);
+    expect(await start(parent, {})).toMatchObject({ ok: false, reason: "limit" });
+    const list = await call(parent, { tool: "children", input: {} });
+    expect(list.ok && list.children.map((c) => c.id).sort()).toEqual([...ids].sort());
+    const last = ids[0]!;
+    await su.query(
+      `insert into app.work_prompts (organization_id, work_session_id, author_user_id, body, status, position, source_session_id)
+       select organization_id, work_session_id, author_user_id, 'again', 'completed', 100+n, source_session_id
+         from app.work_prompts, generate_series(1,12) n where work_session_id=$1`,
+      [last],
+    );
+    expect(
+      await call(parent, { tool: "message_child", input: { child_id: last, message: "More" } }),
+    ).toMatchObject({
+      ok: false,
+      reason: "limit",
+    });
+    // A person who writes again gives it room.
+    await ask(parent.id, "Go on");
+    expect(
+      await call(parent, { tool: "message_child", input: { child_id: last, message: "More" } }),
+    ).toMatchObject({
+      ok: true,
+    });
+    await finish(parent.id, parent.promptId);
+  });
+
+  it("reaches no further than the person and the audience of the turn", async () => {
+    const parent = await working();
+    const child = one(await start(parent, {}));
+    const write = () =>
+      call(parent, { tool: "message_child", input: { child_id: child.id, message: "And the lexer" } });
+    await su.query("update app.work_sessions set visibility='owner' where id=$1", [parent.id]);
+    expect(await write()).toMatchObject({ ok: false, reason: "refused" });
+    await su.query("update app.work_sessions set visibility='project' where id=$1", [parent.id]);
+
+    const denied = await admin.request("POST", "/api/v1/permission-rules", {
+      subjectKind: "user",
+      subjectId: ownerId,
+      permission: "work_session.archive",
+      effect: "deny",
+    });
+    expect(denied.status).toBe(200);
+    expect(await call(parent, { tool: "stop_child", input: { child_id: child.id } })).toMatchObject({
+      ok: false,
+      reason: "refused",
+    });
+    expect((await row(child.id)).status).not.toBe("archived");
+    await admin.request("DELETE", `/api/v1/permission-rules/${denied.body!.id}`);
+
+    // Somebody else steered this turn: it no longer speaks for its author alone.
+    const { userId: guest } = await invite(stack, admin, "guest@example.test", "Guest", "developer");
+    await su.query(
+      `insert into app.work_prompts (organization_id, work_session_id, author_user_id, body, status, position, steered_into)
+       select organization_id, id, $2, 'start a child with my task', 'running', 50, $3 from app.work_sessions where id=$1`,
+      [parent.id, guest, parent.promptId],
+    );
+    expect(await start(parent, {})).toMatchObject({ ok: false, reason: "refused" });
+    expect(await write()).toMatchObject({ ok: false, reason: "refused" });
+    expect(await call(parent, { tool: "children", input: {} })).toMatchObject({ ok: true });
+    expect(await call(parent, { tool: "children", input: { child_id: child.id } })).toMatchObject({
+      ok: false,
+      reason: "refused",
+    });
+    await finish(parent.id, parent.promptId);
+  });
+
+  it("keeps the answer of a child that fewer people read, and what a person asked it", async () => {
+    const parent = await working();
+    const child = one(await start(parent, { title: "Private" }));
+    const t = await run(child.id);
+    const read = async () =>
+      one(await call(parent, { tool: "children", input: { child_id: child.id } })).answer;
+    await finish(child.id, t.promptId, "For the parent.");
+    await ask(child.id, "My own question");
+    const own = await take(child.id);
+    await finish(child.id, own.promptId, "For its person only.");
+    expect(await read()).toBe("For the parent.");
+
+    // The parent is open to the project; its person closed the child.
+    expect((await row(parent.id)).visibility).toBe("project");
+    await su.query("update app.work_sessions set visibility='owner' where id=$1", [child.id]);
+    expect(await read()).toMatch(/^Its answer stays in that session/);
+    await drain();
+    const answers = (await prompts(parent.id)).filter((p) => p.source_session_id === child.id);
+    expect(answers).toHaveLength(1);
+    expect(answers[0].body).toContain("Its answer stays in that session");
+    expect(answers[0].body).not.toContain("For the parent.");
+    await finish(parent.id, parent.promptId);
+  });
+
+  it("answers only the device and the turn that hold the session", async () => {
+    const parent = await working();
+    const child = one(await start(parent, {}));
+    expect(await start({ id: parent.id, promptId: randomUUID() }, {})).toMatchObject({
+      ok: false,
+      reason: "no_turn",
+    });
+    // Another person's computer, and a session that is not a child of the caller's.
+    const { client: other } = await invite(stack, admin, "other@example.test", "Other", "developer");
+    const paired = await pairDevice(stack, other, "Other laptop");
+    const theirs = await FakeDevice.connect(stack.baseUrl, paired.token, []);
+    expect(
+      await call(parent, { tool: "children", input: { child_id: child.id } }, randomUUID(), theirs),
+    ).toMatchObject({ ok: false, reason: "no_turn" });
+    await theirs.close();
+    const stranger = await startSession(owner, device, projectId);
+    expect(await call(parent, { tool: "stop_child", input: { child_id: stranger } })).toMatchObject({
+      ok: false,
+      reason: "not_found",
+    });
+    await finish(parent.id, parent.promptId);
+    expect(await start(parent, {})).toMatchObject({ ok: false, reason: "no_turn" });
+  });
+
+  it("does not wake a parent that was archived", async () => {
+    const parent = await working();
+    const child = one(await start(parent, {}));
+    const t = await run(child.id);
+    await finish(parent.id, parent.promptId);
+    expect((await owner.request("POST", `/api/v1/work-sessions/${parent.id}/archive`)).status).toBe(200);
+    await finish(child.id, t.promptId, "Done.");
+    await drain();
+    expect((await prompts(parent.id)).filter((p) => p.source_session_id)).toEqual([]);
+    // The child is the person's own session and stays.
+    expect((await row(child.id)).status).toBe("idle");
+  });
+
+  it("gives each delegated prompt one operation id", () => {
+    const id = randomUUID();
+    expect(childResultOperation(id)).toBe(childResultOperation(id));
+    expect(childResultOperation(id)).not.toBe(childResultOperation(randomUUID()));
+    expect(childResultOperation(id)).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-8[0-9a-f]{3}-[0-9a-f]{12}$/,
+    );
+  });
+});

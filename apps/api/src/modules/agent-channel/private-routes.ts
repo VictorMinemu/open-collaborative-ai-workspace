@@ -9,14 +9,15 @@ import {
   Id,
 } from "@ocw/contracts";
 import { backgroundOccurrences as Q, agentTurns as T, type Tx, backgroundExecutions as X } from "@ocw/db";
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNull, or } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import type { App, Core } from "../../core";
-import { notFound } from "../../lib/errors";
+import { conflict, notFound } from "../../lib/errors";
 import { consumeTurn, privateTurnPolicy } from "../bot-capabilities";
 import type { PermissionService } from "../organization";
 import { type CellPrincipal, cellOf } from "./auth";
 import { cancelPrivateEvents } from "./background-turn";
+import { auditUnknownTurn } from "./claim";
 import { admitHelper, interruptHelper } from "./private-admission";
 import { selectPrivateConnection } from "./private-capabilities";
 import { guardPrivateTurn, lockHelperExecution } from "./private-guard";
@@ -43,6 +44,27 @@ const helperPaths = new Set([
   "/connectors/call",
   "/http-requests",
 ]);
+/**
+ * ADR-0151: all a turn working on a colleague's request may call. The offered tool set already says so; this holds it
+ * for a cell or a model that calls a route it was not given, whatever that route checks on its own. Everything new is
+ * refused until it is listed here.
+ */
+const requestPaths = new Set([
+  "/teammate",
+  "/search",
+  "/search/recall",
+  "/web/search",
+  "/web/read",
+  "/connectors/call",
+  "/connectors/list",
+  // Decided against the turn's own tools.
+  "/tool-calls",
+  "/messages",
+  "/typing",
+  "/usage-receipts",
+]);
+const requestPath = (path: string | undefined) =>
+  !!path && (requestPaths.has(path) || path.startsWith("/turns/:eventId/"));
 function helperPath(path: string | undefined, body: unknown) {
   if (!path) return false;
   if (path === "/tool-calls")
@@ -90,11 +112,27 @@ async function privateGate(req: FastifyRequest, deps: Deps) {
   const [turn] = eventId
     ? await deps.core.db.withTenant({ organizationId }, (tx) =>
         tx
-          .select({ kind: T.privateKind, userId: T.userId, agentId: T.agentId })
+          .select({ kind: T.privateKind, origin: T.originKind, userId: T.userId, agentId: T.agentId })
           .from(T)
-          .where(and(eq(T.eventId, eventId), inArray(T.privateKind, ["helper", "review"]))),
+          .where(
+            and(
+              eq(T.eventId, eventId),
+              or(inArray(T.privateKind, ["helper", "review"]), eq(T.originKind, "person_request")),
+            ),
+          ),
       )
     : [];
+  if (turn?.origin === "person_request" && !requestPath(path)) {
+    await deps.core.db.withTenant({ organizationId }, (tx) =>
+      auditUnknownTurn(tx, deps.core, {
+        cell,
+        tool: path ?? "",
+        reason: "not_in_turn",
+        metadata: { eventId },
+      }),
+    );
+    throw conflict("This tool is not available on this turn.", "not_in_turn");
+  }
   if (!turn?.kind || !eventId) {
     if (required) throw notFound();
     return;

@@ -484,9 +484,15 @@ describe("desktop enrollment control", () => {
       },
     );
     const start = { action: "start" as const, intent: "new" as const, deviceName: work.deviceName };
+    expect(c.approval()).toBeNull();
     expect(c.handle(start).state).toBe("working");
     expect(c.handle(start).state).toBe("working");
+    expect(c.approval()).toBeNull();
     await ready.promise;
+    expect(c.approval()).toEqual({
+      userCode: "ABCD-EFGH",
+      url: `${work.webUrl}/settings/devices?pair=ABCD-EFGH`,
+    });
     const view = c.handle({ action: "status" });
     expect(view.state).toBe("waiting");
     expect(Object.keys(view).sort()).toEqual([
@@ -499,6 +505,7 @@ describe("desktop enrollment control", () => {
     ]);
     expect(f.seen).toEqual([""]);
     c.handle({ action: "cancel" });
+    expect(c.approval()).toBeNull();
     release.resolve();
     await c.settled();
     expect(f.seen).toEqual([""]);

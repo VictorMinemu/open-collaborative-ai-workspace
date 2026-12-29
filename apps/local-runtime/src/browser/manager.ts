@@ -1430,8 +1430,11 @@ export class BrowserManager {
 
   /** The session's screencast on or off in its child (a no-op without a running page). */
   private frameControl(sessionId: string, on: boolean): void {
-    const child = this.sessions.get(sessionId)?.child;
+    const s = this.sessions.get(sessionId);
+    const child = s?.child;
     if (child?.state !== "running") return;
+    // Nobody watches any more: the idle time counts from now (a call running now arms it again when it ends).
+    if (!on && s?.idle) this.armIdle(s);
     void child.call("frames", { on }).catch(() => {});
   }
 
@@ -1557,14 +1560,17 @@ export class BrowserManager {
     }
   }
 
-  /** The idle close (PD-24): a page with no call for `idleMs` closes; a held lease keeps it (a person is on it). */
+  /**
+   * The idle close (PD-24): a page with no call for `idleMs` closes. A held lease keeps it (a person is on it), and so
+   * does an open live view (ADR-0153): the time counts again once nobody watches.
+   */
   private armIdle(s: SessionState): void {
     this.clearIdle(s);
     if (!s.child || this.sessions.get(s.id) !== s) return;
     s.idle = setTimeout(
       () => {
         s.idle = null;
-        if (this.takeover.isPaused(s.id)) return this.armIdle(s);
+        if (this.takeover.isPaused(s.id) || this.live.watching(s.id)) return this.armIdle(s);
         void this.serial(s, () => this.closePage(s, "closed", null));
       },
       this.opts.idleMs ?? WORK_BROWSER_LIMITS.idleMinutes * 60_000,

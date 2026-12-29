@@ -561,7 +561,15 @@ export const SandboxSettingsView = z.object({
 });
 export type SandboxSettingsView = z.infer<typeof SandboxSettingsView>;
 
-/** `GET /api/v1/agents/:id/sandbox`: the bot page's Sandbox tab header (R4). */
+/** Which switch keeps a bot's sandbox from starting: the organization's, its kill switch, or the bot's own. */
+export const SandboxBlocked = z.enum(["org_off", "killed", "bot_off"]);
+export type SandboxBlocked = z.infer<typeof SandboxBlocked>;
+
+/**
+ * `GET /api/v1/agents/:id/sandbox`: the bot page's Sandbox tab header (R4). `blocked` and `viewerCan.settings`
+ * (ADR-0155) are optional so an installed desktop still reads an older server: without them the page explains nothing
+ * and offers nothing. A blocked sandbox keeps its files, which still list.
+ */
 export const SandboxStatusView = z.object({
   agentId: Id,
   state: SandboxState,
@@ -581,7 +589,13 @@ export const SandboxStatusView = z.object({
   packages: z.number().int().nonnegative(),
   teamBot: z.boolean(),
   stopReason: SandboxStopReason.nullable(),
-  viewerCan: z.object({ files: z.boolean(), control: z.boolean() }),
+  blocked: SandboxBlocked.nullable().optional(),
+  viewerCan: z.object({
+    files: z.boolean(),
+    control: z.boolean(),
+    /** Whether the viewer may open the organization's Sandbox & Browser settings. */
+    settings: z.boolean().optional(),
+  }),
 });
 export type SandboxStatusView = z.infer<typeof SandboxStatusView>;
 
@@ -619,6 +633,9 @@ export const ActivityVerb = z.enum([
   "chose",
   "pressed",
   "scrolled",
+  /** ADR-0167: the publication was approved and its files wait next to the page. Nothing is posted yet. */
+  "prepared_post",
+  "attached",
   "waited",
   "asked_signin",
   "closed",
@@ -864,13 +881,17 @@ export const TOOL_ACTIVITY: Readonly<Record<string, readonly [ActivityVerb, stri
   ocw_agent_card: ["posted_card", "a card"],
   ocw_board_card: ["posted_card", "a board card"],
   ocw_notice: ["used_tool", "notifications"],
+  ocw_watch_report: ["used_tool", "what it found"],
   ocw_reminder_create: ["scheduled", "a reminder"],
   ocw_reminder_list: ["used_tool", "reminders"],
   ocw_reminder_cancel: ["used_tool", "reminders"],
   ocw_automation_manage: ["used_tool", "scheduled work"],
+  ocw_teammate: ["used_tool", "messages with colleagues"],
   ocw_work_status: ["used_tool", "work status"],
   ocw_work_zone_read: ["used_tool", "Work Zone sessions"],
   ocw_work_zone_control: ["used_tool", "a Work Zone session"],
+  ocw_approval_answer: ["used_tool", "a waiting approval"],
+  ocw_settings: ["used_tool", "settings"],
   ocw_work_session_start: ["started_session", "a Work Zone session"],
   ocw_start_work_zone: ["posted_card", "a session proposal"],
   ocw_work_project_targets: ["used_tool", "project locations"],
@@ -883,7 +904,7 @@ export const TOOL_ACTIVITY: Readonly<Record<string, readonly [ActivityVerb, stri
   ocw_connector_list: ["used_tool", "the connector list"],
   ocw_http_request: ["called", "a service"],
   ocw_connector_find: ["searched", "available connectors"],
-  ocw_skill_find: ["searched", "the OCW skill catalog"],
+  ocw_skill_find: ["searched", "the Tandem skill catalog"],
   ocw_skill_read: ["read", "a skill"],
   ocw_skill_draft: ["posted_card", "a skill draft"],
   ocw_api_draft: ["posted_card", "a connection draft"],

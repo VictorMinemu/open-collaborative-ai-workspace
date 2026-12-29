@@ -3,8 +3,10 @@ import {
   AgentChannelEventTypes,
   cellTopic,
   type ModelRef,
+  ONBOARDING_ANCHOR_TITLES,
   ONBOARDING_LIMITS,
   onboardingAnchorText,
+  onboardingLanguage,
   PRIVATE_BOT_CHAT_KINDS,
 } from "@ocw/contracts";
 import { agentOnboarding, agentTurns, conversationMembers, type Tx, tenantOf } from "@ocw/db";
@@ -28,6 +30,8 @@ import { buildMentionEvents } from "./mentions";
  * so the handler opens its transaction as the owner and decides everything again under the row's lock:
  * - the row missing or not `running` → nothing;
  * - the run's turn already delivered (its event id is derived from the row and its run) → nothing;
+ * - the run already has a turn (the owner wrote before the job ran, so their own message carried the interview) →
+ *   nothing, no retry;
  * - the agent deleted, not personal, not the owner's, `error` or `disabled` → nothing, nothing queued;
  * - the agent still `provisioning` → one retry job about `ONBOARDING_RETRY_SECONDS` later while the run is younger than
  *   `ONBOARDING_LIMITS.startRetries` steps (a retry key of its own, so an in-flight base job never hides it);
@@ -45,9 +49,6 @@ export interface OnboardingTurnsDeps {
 
 /** What one `agent.onboarding_start` run did (tests and the log). */
 export type OnboardingStartOutcome = "delivered" | "retry" | "none";
-
-/** The anchor card's title (UI-SPEC: "Getting to know you"). */
-const ANCHOR_TITLE = "Getting to know you";
 
 /**
  * The interview turn's event id of a run: a UUID of version 8 (RFC 9562, custom) from SHA-256 under its own domain
@@ -98,6 +99,10 @@ export async function deliverOnboardingStart(
     if (row?.status !== "running" || row.ownerUserId !== owner) return "none" as const;
     // The run moved to another chat meanwhile: that run has its own start (or its own anchor message).
     if (row.conversationId !== seen.conversationId) return "none" as const;
+    // The owner wrote first (meeting 2026-12-28): their own message already carried the interview, so it is the run's
+    // anchor (D-43, as for `/perfil`). An anchor posted after it would hide it from the stage's step, and a second
+    // opening turn would run beside theirs. The stream lock above orders this read after any owner post.
+    if (row.turns > 0) return "none" as const;
     const eventId = onboardingEventId(row.id, row.runs);
     if (await delivered(tx, eventId)) return "none" as const;
 
@@ -139,8 +144,10 @@ export async function deliverOnboardingStart(
       .limit(1);
     if (!membership) return "none" as const;
 
-    // D-43: every turn anchors on a stored message; here a platform-owned info card, one per run.
-    const sentence = onboardingAnchorText(agent.name);
+    // D-43: every turn anchors on a stored message; here a platform-owned info card, one per run, in the run's
+    // language (Phase 35 D-21): the card and the message the first turn answers speak the owner's language.
+    const language = onboardingLanguage(row.locale);
+    const sentence = onboardingAnchorText(agent.name, row.locale);
     const anchor = await core.chatAgent.postAgentMessageIn(tx, {
       agentId: agent.id,
       conversationId: row.conversationId,
@@ -152,7 +159,7 @@ export async function deliverOnboardingStart(
       cardPlatformOwned: true,
       card: {
         kind: "generic",
-        title: ANCHOR_TITLE,
+        title: ONBOARDING_ANCHOR_TITLES[language],
         summary: sentence,
         status: "info",
         fields: [],

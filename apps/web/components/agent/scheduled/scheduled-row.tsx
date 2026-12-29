@@ -3,6 +3,7 @@
 import { type AutomationModel, isKnownTimeZone, onceInstant, type ScheduledItem } from "@ocw/contracts";
 import {
   AlarmClock,
+  BellRing,
   CalendarCheck,
   CalendarClock,
   CalendarDays,
@@ -12,6 +13,7 @@ import {
 import { StatusMark } from "@/components/automations/automations-list";
 import { Badge } from "@/components/ui/badge";
 import { RESULT_TONE, runResult } from "@/lib/automation-queries";
+import { wallTimeText, watchText } from "@/lib/clock";
 import { cn } from "@/lib/utils";
 import { calendarDayLabel, inPersonZone, localDateOf, scheduleSummary, zoneCity } from "../time";
 import { ScheduledRowMenu } from "./scheduled-row-menu";
@@ -50,7 +52,7 @@ function dayLabel(at: Date, zone: string, now: Date): string {
 /** "16:00" in `zone`. */
 function timeLabel(at: Date, zone: string): string {
   const p = inPersonZone(at, zone);
-  return `${pad(p.hour)}:${pad(p.minute)}`;
+  return wallTimeText(`${pad(p.hour)}:${pad(p.minute)}`);
 }
 
 /**
@@ -111,9 +113,9 @@ export function doneReason(
   }
 }
 
-/** Reminder or Task (UI-SPEC § 7.3). */
-export const kindWord = (item: Pick<ScheduledItem, "actionKind">) =>
-  item.actionKind === "reminder" ? "Reminder" : "Task";
+/** Reminder or Task (UI-SPEC § 7.3), or Watch (ADR-0157). */
+export const kindWord = (item: Pick<ScheduledItem, "actionKind" | "watch">) =>
+  item.actionKind === "reminder" ? "Reminder" : item.watch ? "Watch" : "Task";
 
 /** `data-schedule`: once, repeats (a cron) or board_date. */
 export function scheduleKindOf(item: Pick<ScheduledItem, "schedule">): "once" | "repeats" | "board_date" {
@@ -133,10 +135,11 @@ export function scheduleWords(item: ScheduledItem, ctx: ScheduledRowContext): st
   });
 }
 
-/** "{Reminder|Task} · {schedule}{ · until {date}}{ · {model label}}" (UI-SPEC § 7.3 Summary). */
+/** "{Reminder|Task|Watch} · {schedule}{ · until {date}}{ · {watch settings}}{ · {model label}}" (UI-SPEC § 7.3 Summary). */
 export function scheduledSummary(item: ScheduledItem, ctx: ScheduledRowContext): string {
   const model = item.model ? ` · ${ctx.modelLabel(item.model)}` : "";
-  return `${kindWord(item)} · ${scheduleWords(item, ctx)}${model}`;
+  const watch = item.watch ? ` · ${watchText(item.watch)}` : "";
+  return `${kindWord(item)} · ${scheduleWords(item, ctx)}${watch}${model}`;
 }
 
 /**
@@ -155,6 +158,7 @@ export function reasonLine(item: Pick<ScheduledItem, "endedAt" | "status" | "las
 /** The tile's icon: reminder `AlarmClock`; a task once `CalendarCheck`, repeating `CalendarClock`, before a date `CalendarDays`. */
 function iconOf(item: ScheduledItem): LucideIcon {
   if (item.actionKind === "reminder") return AlarmClock;
+  if (item.watch) return BellRing;
   const kind = scheduleKindOf(item);
   return kind === "once" ? CalendarCheck : kind === "board_date" ? CalendarDays : CalendarClock;
 }

@@ -23,6 +23,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Popover, PopoverClose, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
 import { errorMessage } from "@/lib/api";
+import { clockFormat } from "@/lib/clock";
 import { useClockTap, useHrClock, useHrClockLive } from "@/lib/hr-clock-queries";
 import { cn } from "@/lib/utils";
 
@@ -100,7 +101,7 @@ function hm(seconds: number): string {
 
 /** `09:02` of an instant in `timeZone`. */
 export function clockTime(at: string, timeZone?: string): string {
-  return new Intl.DateTimeFormat("en-GB", {
+  return clockFormat("en-GB", {
     hour: "2-digit",
     minute: "2-digit",
     hourCycle: "h23",

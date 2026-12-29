@@ -20,6 +20,7 @@ import { registerAutomationRoutes } from "./routes";
 import { registerRunner, settleBlockedRun } from "./runner";
 import { type AutomationScheduled, createScheduled } from "./scheduled";
 import { type AutomationService, createAutomationService } from "./service";
+import { type AutomationWatches, createAutomationWatches } from "./watch";
 import { registerWebhookRoutes } from "./webhook-routes";
 
 /**
@@ -82,6 +83,7 @@ export {
 } from "./service";
 export { createSignInMail, type SignInMail } from "./signin-mail";
 export { refusalReason } from "./targets";
+export type { AutomationWatches } from "./watch";
 export { recordBackgroundFailure };
 export type AutomationFailurePort = {
   record: typeof recordBackgroundFailure;
@@ -108,6 +110,8 @@ export function createAutomationModule(
   manage: ManageAutomation;
   /** 07.17 (PD-07): the open call of a fan-out run, served by the Agent Channel's `/conversations/open`. */
   fanOut: AutomationFanOut;
+  /** ADR-0157: the report of a watch's run, served by the Agent Channel's `/watch-reports`. */
+  watches: AutomationWatches;
   /** 07.24 (D-19, D-20, D-26): one person's scheduled items on one agent, listed and cancelled. */
   scheduled: AutomationScheduled;
   /** 07.24 (D-16, D-19): reminders created for a person (the reminder tools of plan 07.24-31). */
@@ -135,6 +139,7 @@ export function createAutomationModule(
     manage: registerManagement({ core, service, perms: deps.perms, approvals: deps.approvals }),
     proposals,
     fanOut,
+    watches: createAutomationWatches(core),
     scheduled,
     reminders,
     module: {

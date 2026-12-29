@@ -47,7 +47,7 @@ describe("isSupervised (07.17.1, D-05, D-12, PD-11, E15)", () => {
     }
   });
 
-  it("is supervised under launchd only with the OCW job label", async () => {
+  it("is supervised under launchd only with the Tandem job label", async () => {
     expect(
       await isSupervised({
         env: { OCW_RUNTIME_HOST: "service", XPC_SERVICE_NAME: "org.ocw.runtime" },

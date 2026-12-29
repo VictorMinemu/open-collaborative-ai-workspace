@@ -28,6 +28,7 @@ import { CONNECTOR_ROW_SUMMARY, connectorToolLabel, FOREIGN_CONNECTOR_ROW } from
 import { TOOL_OUTPUT_READ_MAX_BYTES, truncateBytes } from "../sanitize.js";
 import {
   canonicalSessionTool,
+  childCompletedSummary,
   RENAME_STARTED_SUMMARY,
   sessionToolStartedSummary,
 } from "../session-tools/tools.js";
@@ -215,6 +216,8 @@ const SETTLE_REFUSALS: ReadonlySet<string> = new Set(Object.values(SESSION_SETTL
 /** `tool.completed` summary: the result's first line when it is one of that tool's sentences, else a fixed one. */
 function sessionCompletedSummary(name: string, ok: boolean, content: unknown): string {
   const line = firstTextLine(content);
+  const child = childCompletedSummary(name, ok, line);
+  if (child) return child;
   const known =
     name === canonicalSessionTool("settle")
       ? ok

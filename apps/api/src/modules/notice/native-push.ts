@@ -48,7 +48,7 @@ const fcm = z.strictObject({
     .max(200)
     .regex(/^[a-z0-9-]+@[a-z0-9-]+\.iam\.gserviceaccount\.com$/u),
 });
-const title = "OCW",
+const title = "Tandem",
   body = "Open the app to check your inbox.";
 export function fixedPayload(platform: NativePlatform, token: string) {
   return platform === "ios"

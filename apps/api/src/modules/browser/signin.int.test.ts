@@ -23,6 +23,8 @@ import { browserSessionAad } from "./sessions";
 
 const SENTINEL = "OCW-SENTINEL-COOKIE-3307";
 const HOST = "panel.fake.test";
+/** What a sign-in there is kept for: its registrable domain (ADR-0152). */
+const SITE = "fake.test";
 
 let l: LiveStack;
 const responses: string[] = [];
@@ -106,7 +108,7 @@ describe("Sam signs in for Scout by typing in the page himself (tracer)", () => 
     contextId = await l.open(ev, `https://${HOST}/login`);
     const r = keep(await l.browser("signin", ev, { reason: "I need the orders dashboard" }));
     expect(r.status, JSON.stringify(r.body)).toBe(200);
-    expect(r.body).toEqual({ posted: true, host: HOST });
+    expect(r.body).toEqual({ posted: true, status: "posted", host: HOST });
 
     const all = await requestsOf(contextId);
     const req = all[0] as Json;
@@ -186,7 +188,7 @@ describe("Sam signs in for Scout by typing in the page himself (tracer)", () => 
       ).rows as Json[];
       expect(sessions).toHaveLength(1);
       const session = sessions[0] as Json;
-      expect(session).toMatchObject({ agent_id: l.s.scoutId, site_key: HOST, id: req.session_id });
+      expect(session).toMatchObject({ agent_id: l.s.scoutId, site_key: SITE, id: req.session_id });
       const secret = (
         await l.s.su.query("select kind, organization_id from app.secrets where id = $1", [session.secret_id])
       ).rows[0] as Json;
@@ -195,7 +197,7 @@ describe("Sam signs in for Scout by typing in the page himself (tracer)", () => 
         organizationId: l.s.orgA,
         userId: l.s.samId,
         agentId: l.s.scoutId,
-        siteKey: HOST,
+        siteKey: SITE,
       });
       const core = l.s.stack.built.core;
       const opened = await core.db.withTenant({ organizationId: l.s.orgA, userId: l.s.samId }, (tx) =>
@@ -207,13 +209,13 @@ describe("Sam signs in for Scout by typing in the page himself (tracer)", () => 
           organizationId: l.s.orgA,
           userId: l.s.alexId,
           agentId: l.s.scoutId,
-          siteKey: HOST,
+          siteKey: SITE,
         }),
         browserSessionAad({
           organizationId: l.s.orgA,
           userId: l.s.samId,
           agentId: l.s.victorId,
-          siteKey: HOST,
+          siteKey: SITE,
         }),
         browserSessionAad({
           organizationId: l.s.orgA,
@@ -230,7 +232,7 @@ describe("Sam signs in for Scout by typing in the page himself (tracer)", () => 
       }
 
       // The page is now Sam's signed-in page: site-locked in sandboxd, linked to the session, no longer held.
-      expect(fakeContext(contextId)).toMatchObject({ siteLock: HOST, held: false });
+      expect(fakeContext(contextId)).toMatchObject({ siteLock: SITE, held: false });
       expect(await contextRow(contextId)).toMatchObject({ session_id: req.session_id, paused_for: null });
 
       // The card reads Signed in (with the session's expiry), announced to the conversation's readers.
@@ -295,10 +297,11 @@ describe("Sam signs in for Scout by typing in the page himself (tracer)", () => 
               "agentId",
               "site",
               "outcome",
+              "kind",
             ],
             `${a.action}.${key}`,
           ).toContain(key);
-          if (typeof value === "string" && !["host", "site", "reason", "outcome"].includes(key)) {
+          if (typeof value === "string" && !["host", "site", "reason", "outcome", "kind"].includes(key)) {
             expect(value, `${a.action}.${key}`).toMatch(/^[0-9a-f-]{36}$/);
           }
         }
@@ -327,7 +330,7 @@ describe("Sam signs in for Scout by typing in the page himself (tracer)", () => 
 
 // ---------------------------------------------------------------- Task 3: every way a sign-in can end
 
-const CRM = "crm.fake.test";
+const CRM = "crm-fake.test";
 
 /** A fresh page on `host` in Sam's DM and the bot's sign-in request for it; returns the turn, page and card. */
 async function asked(host = CRM) {
@@ -447,7 +450,7 @@ describe("every way a sign-in ends: skipped, expired, refused takes, stopped (Ta
   });
 
   it("the kill switch during a takeover: the lease ends, the card reads stopped (kill_switch), nothing is sealed", async () => {
-    const { contextId, messageId } = await asked("billing.fake.test");
+    const { contextId, messageId } = await asked("billing-fake.test");
     const sam = await liveSocket(l.s.stack.baseUrl, await l.s.sam.token(), contextId);
     try {
       sam.send({ type: "take" });
@@ -463,7 +466,7 @@ describe("every way a sign-in ends: skipped, expired, refused takes, stopped (Ta
         status: "cancelled",
         browserSignIn: { status: "stopped", stopReason: "kill_switch" },
       });
-      expect(await sessionsOf("billing.fake.test")).toEqual([]);
+      expect(await sessionsOf("billing-fake.test")).toEqual([]);
       expect(await columnsHolding("KILLED-NOT-SEALED")).toEqual([]);
       expect(await cardActionsOf(messageId)).toEqual([]);
     } finally {
@@ -475,7 +478,7 @@ describe("every way a sign-in ends: skipped, expired, refused takes, stopped (Ta
 
 describe("a sign-in signal, not just a cookie (07.8-28, WINDOWS #284)", () => {
   it("a site that set a cookie before Sam took control: a hand back that changed nothing seals nothing and the card waits; signing in for real then seals", async () => {
-    const site = "consent.fake.test";
+    const site = "consent-fake.test";
     const { contextId, messageId } = await asked(site);
     await control("/browser/pre-cookie", { contextId, name: "consent", value: "accepted" });
     const sam = await liveSocket(l.s.stack.baseUrl, await l.s.sam.token(), contextId);
@@ -515,7 +518,7 @@ describe("a sign-in signal, not just a cookie (07.8-28, WINDOWS #284)", () => {
   });
 
   it("a page that cannot be locked after the seal ends at once, never silently: closed in sandboxd, audited with lockFailed; the next open loads the session locked", async () => {
-    const site = "locks.fake.test";
+    const site = "locks-fake.test";
     const since = new Date(Date.now() - 1000);
     const { contextId } = await asked(site);
     const sam = await liveSocket(l.s.stack.baseUrl, await l.s.sam.token(), contextId);
@@ -583,7 +586,7 @@ describe("the hand back never opens the page to anyone else (F-5, U-2; proof pip
   }
 
   it("a slow hand back: while sandboxd locks the page, nobody but Sam's controlling socket gets a frame or a frame state", async () => {
-    const { contextId, victor, other, sam } = await takenWithWatchers("slow.fake.test");
+    const { contextId, victor, other, sam } = await takenWithWatchers("slow-fake.test");
     try {
       await control("/browser/signed-in", { contextId, cookieValue: "slow-hand-back-session" });
       await control("/browser/delay", { op: "contextLock", ms: 2500 });
@@ -617,7 +620,7 @@ describe("the hand back never opens the page to anyone else (F-5, U-2; proof pip
   });
 
   it("a plain hand back: from the take on, the owner only ever receives `private` and never a frame", async () => {
-    const { contextId, victor, other, sam } = await takenWithWatchers("fast.fake.test");
+    const { contextId, victor, other, sam } = await takenWithWatchers("fast-fake.test");
     try {
       const v = { json: victor.json.length, bin: victor.binary.length };
       await control("/browser/signed-in", { contextId, cookieValue: "fast-hand-back-session" });

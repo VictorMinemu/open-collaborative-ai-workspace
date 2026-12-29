@@ -281,7 +281,7 @@ export function EgressForm({
             </Button>
           </div>
           <p className="text-muted-foreground text-xs leading-4">
-            Private networks and OCW's own services are always refused. Private hosts come from Private
+            Private networks and Tandem's own services are always refused. Private hosts come from Private
             network hosts in MCP servers.
           </p>
         </div>

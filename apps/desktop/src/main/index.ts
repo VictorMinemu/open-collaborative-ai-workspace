@@ -18,7 +18,8 @@
 // - The app's own update (07.13.1, ADR-0046): the platform's one updater (NSIS, AppImage or the ad-hoc macOS updater,
 //   platform-updater.ts; release builds only) is driven by one AppUpdateController at the org ∩ device 07.11 level.
 //   "Check for updates…", progress, "Restart to update" and the wait for running sessions live in the tray and the
-//   Runtime menu (and the onboarding window), never in the web app. The install starts only from Electron's `quit`
+//   Runtime menu (and the onboarding window), and in the main window's title bar when there is something to do
+//   (ADR-0162: the page gets a finished view and sends one action of a closed list; never in a browser). The install starts only from Electron's `quit`
 //   event, after `before-quit` stopped the daemon. Where the app cannot update itself (.deb, a Mac from the disk image
 //   or an unwritable folder, other builds) the daily 07.13 GitHub notice links the release page instead.
 //   ADR-0109: "Update channel" (Stable / Staging) in the tray and the Runtime menu, where the updater can follow
@@ -34,7 +35,7 @@ import { basename, join } from "node:path";
 import { Duplex } from "node:stream";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { LOCAL_CONTROL_PROOF_MS, type WorkspaceViewer } from "@ocw/contracts";
+import { LOCAL_CONTROL_PROOF_MS, PRODUCT_NAME, type WorkspaceViewer } from "@ocw/contracts";
 import {
   FolderChoose,
   type FolderDesktopIdentity,
@@ -45,6 +46,7 @@ import {
 import {
   app,
   BrowserWindow,
+  clipboard,
   dialog,
   globalShortcut,
   type IpcMainInvokeEvent,
@@ -74,7 +76,7 @@ import {
   CompareFolderFileArgs,
   CompareFolderResultArgs,
   DaemonStatusPayload,
-  type DesktopRuntimeUpdatesLevel,
+  DesktopRuntimeUpdatesLevel,
   type DesktopStatus,
   EnrollArgs,
   EnrollResult,
@@ -86,6 +88,7 @@ import {
   type OnboardingStatus,
   OpenChatWindowArgs,
   OpenFileWindowArgs,
+  PairingCodeArgs,
   type PublicProject,
   parseArgs,
   QuickChatOpenInAppArgs,
@@ -94,10 +97,14 @@ import {
   SetBadgeCountArgs,
   ShowAppMenuArgs,
   TitleBarThemeArgs,
+  type TitleBarUpdate,
+  type TitleBarUpdateAction,
+  TitleBarUpdateActionArgs,
   toPublicProject,
   UpdateActionArgs,
 } from "../shared/ipc";
 import { ProjectPathError, validateProjectDir } from "../shared/project-path";
+import { runtimeProblem } from "../shared/runtime-problem";
 import { pairingMenuItems, protectedRuntimeState } from "../shared/runtime-state";
 import { runtimeUpdateLines, runtimeUpdatesMenuModel } from "../shared/runtime-updates";
 import { type DaemonProcessState, deriveStatus, sameStatus } from "../shared/status";
@@ -105,6 +112,7 @@ import { deriveApiUrl, isSafeExternalUrl, normalizeServerUrl, UrlError } from ".
 import {
   AppUpdateController,
   type AppUpdateMenuAction,
+  type AppUpdateView,
   appImageUpdateNotice,
   appUpdateMenuModel,
   type DaemonKind,
@@ -188,6 +196,9 @@ import { hardenedPreferences, installGlobalGuards, isTrustedSender, restrictNavi
 import { createSessionEditor } from "./session-editor";
 import { acquireSingleInstanceLock } from "./single-instance";
 import { DaemonSupervisor } from "./supervisor";
+import { offeredTitleBarAction, releasePage, titleBarUpdate } from "./title-bar-update";
+import { hasUnsentWork } from "./unsent-work";
+import { failedAttempt, recordUpdateAttempt } from "./update-attempt";
 import { initialUpdateChannel, type UpdateChannel } from "./update-channel";
 import {
   checkForUpdate,
@@ -196,7 +207,14 @@ import {
   UPDATE_CHECK_INTERVAL_MS,
   type UpdateCheckResult,
 } from "./update-check";
-import { drawsTitleBar, isMainChromeSender, mainWindowChrome, titleBarOverlay } from "./window-chrome";
+import {
+  drawsTitleBar,
+  drawsWindowButtons,
+  isMainChromeFrame,
+  isMainChromeSender,
+  mainWindowChrome,
+  titleBarOverlay,
+} from "./window-chrome";
 import { createInstalledWindow, LOGIN, registerWorkspaceScheme } from "./workspace-origin";
 import { createWorkspaceSessionStore, type WorkspaceSessionPersistence } from "./workspace-session-store";
 import type { WorkspacePromptSource } from "./workspace-transport";
@@ -208,7 +226,8 @@ const DEFAULT_WEB_URL = "http://localhost:3000";
 const STATUS_POLL_MS = 2500;
 /** After Electron's mover said it moved the app, the process should exit at once; still running after this, it did not. */
 const MOVE_EXIT_BOUND_MS = 15_000;
-const BG = "#0f0f12";
+/** What a window shows until its page paints: the app's own background, light or dark as the computer is now. */
+const background = () => (nativeTheme.shouldUseDarkColors ? "#0c0c0e" : "#ffffff");
 
 // Test/dev isolation: a separate profile directory (must be set before `ready`).
 if (process.env.OCW_DESKTOP_USER_DATA) app.setPath("userData", process.env.OCW_DESKTOP_USER_DATA);
@@ -268,6 +287,8 @@ let appUpdate: AppUpdateController | null = null;
 let hasPlatformUpdater = false;
 /** What the update lines last showed, so a download's progress events rebuild the menus only when a line changes. */
 let appUpdateChromeKey = "";
+/** What the main window's title bar was last told about the app update (ADR-0162). */
+let titleBarShown: TitleBarUpdate | null = null;
 /**
  * The pid of the app's own daemon, captured before the daemon is stopped: when the restart hold is asked and again in
  * `before-quit` right before `shutdown()`, because `shutdown()` clears the supervisor's child and reading
@@ -277,6 +298,11 @@ let appUpdateChromeKey = "";
  */
 let recordedDaemonPid = 0;
 let polling = false;
+/** For the onboarding window's reason and Retry (`runtimeProblem`): since when the runtime is in its state, and how the
+ * last start ended. */
+let runtimeSince = Date.now();
+let runtimeExit: number | "blocked" | null = null;
+let runtimeProblemShown: string | null = null;
 let quitting = false;
 let cleanedUp = false;
 
@@ -550,8 +576,15 @@ function computeStatus(): DesktopStatus {
     daemon: gate.start ? daemonState() : store.storageState() === "locked" ? "locked" : "unavailable",
     report: gate.start ? lastReport : null,
     localFullAccess,
+    deviceId: store.config.deviceId,
   });
-  if (gate.label) return { ...current, state: "offline", label: gate.label };
+  if (gate.label)
+    return {
+      ...current,
+      state: "offline",
+      label: gate.label,
+      ...(runtimeStorageState() === "revoked" ? { pairAgain: true as const } : {}),
+    };
   if (powerStatus.parkedOwner && supervisor.instanceId === powerStatus.parkedOwner && gate.start && !paused)
     return { ...current, state: "offline", label: "Runtime offline" };
   return current;
@@ -565,6 +598,11 @@ function publishStatus(): void {
     ((supervisor.state !== "starting" && !folderPipe.matches(supervisor.instanceId)) || !storageGate().start)
   )
     folderPipe.close();
+  const problem = currentRuntimeProblem();
+  if (problem !== runtimeProblemShown) {
+    runtimeProblemShown = problem;
+    sendOnboardingStatus();
+  }
   const next = computeStatus();
   const updatesKey = JSON.stringify([
     folderMenuState(),
@@ -573,6 +611,11 @@ function publishStatus(): void {
   ]);
   const statusChanged = !sameStatus(status, next);
   if (!statusChanged && updatesKey === updatesChromeKey) return;
+  if (next.pairAgain && !status?.pairAgain && !resetting)
+    notify(
+      "This computer needs pairing again",
+      "Your workspace no longer recognizes it. Open the Tandem menu and choose “Pair this computer again…”.",
+    );
   status = next;
   updatesChromeKey = updatesKey;
   if (statusChanged) {
@@ -588,7 +631,34 @@ function publishStatus(): void {
 function onboardingStatus(): OnboardingStatus {
   const s = status ?? computeStatus();
   const line = appUpdate ? onboardingUpdateView(appUpdate.view()) : undefined;
-  return line ? { ...s, appUpdate: line } : s;
+  const problem = currentRuntimeProblem();
+  return { ...s, ...(line ? { appUpdate: line } : {}), ...(problem ? { runtimeProblem: problem } : {}) };
+}
+
+function currentRuntimeProblem(): string | null {
+  if (paused || stoppedByUser || resetting || quitting || !storageGate().start) return null;
+  return runtimeProblem({
+    daemon: daemonState(),
+    failures: supervisor.failures,
+    lastExit: runtimeExit,
+    waitedMs: Date.now() - runtimeSince,
+    toolsKnown: !!lastReport?.runtimes,
+  });
+}
+
+/** "Retry" in the onboarding window: only a new start or a new question, never a stop. */
+async function retryRuntime(): Promise<void> {
+  if (lifecycleAction || quitting || resetting || paused || stoppedByUser || !storageGate().start) return;
+  runtimeSince = Date.now();
+  runtimeExit = null;
+  await starting;
+  await supervisor.retry();
+  await pollStatus();
+}
+
+/** The workspace no longer accepts this computer: refused now, or a removal already on record. */
+function removedFromWorkspace(): boolean {
+  return store.storageState() === "revoked" || computeStatus().pairAgain === true;
 }
 
 function sendOnboardingStatus(): void {
@@ -665,8 +735,8 @@ async function moveToApplications(): Promise<void> {
       controller.cancelWait();
       if (notMoved)
         notify(
-          "OCW was not moved",
-          "Move OCW to the Applications folder in the Finder, then open it from there.",
+          "Tandem was not moved",
+          "Move Tandem to the Applications folder in the Finder, then open it from there.",
         );
       void pollStatus();
     };
@@ -754,7 +824,45 @@ function appUpdateItems(): MenuItemConstructorOptions[] {
   ];
 }
 
-/** The controller changed: rebuild the menus (only when a line changed) and tell the onboarding window. */
+/** ADR-0162: one action from the title bar, only while it offers it. Every address is chosen here. */
+function runTitleBarAction(action: TitleBarUpdateAction): void {
+  const controller = appUpdate;
+  if (!controller) return;
+  const view = controller.view();
+  if (!offeredTitleBarAction(view, action)) return;
+  switch (action) {
+    case "check":
+      if (hasPlatformUpdater) void controller.check("click");
+      else void runUpdateCheck({ force: true });
+      return;
+    case "restart":
+      void controller.restart();
+      return;
+    case "cancelWait":
+      controller.cancelWait();
+      return;
+    case "postpone":
+      controller.postpone();
+      return;
+    case "openRelease":
+      openReleasePage(releasePage(view));
+      return;
+    case "moveToApplications":
+      void moveToApplications();
+      return;
+  }
+}
+
+/** Tells the installed page in the main window what its title bar shows, only when that changed. */
+function sendTitleBarUpdate(view: AppUpdateView | undefined): void {
+  const next = view ? titleBarUpdate(view) : null;
+  if (isDeepStrictEqual(next, titleBarShown)) return;
+  titleBarShown = next;
+  const contents = mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null;
+  if (contents && isMainChromeFrame(contents.mainFrame)) contents.send(Channels.appUpdateChanged, next);
+}
+
+/** The controller changed: rebuild the menus (only when a line changed), the title bar and the onboarding window. */
 function onAppUpdateChange(): void {
   const view = appUpdate?.view();
   const key = view ? JSON.stringify([appUpdateMenuModel(view), updateChannelMenu(view)]) : "";
@@ -762,6 +870,7 @@ function onAppUpdateChange(): void {
     appUpdateChromeKey = key;
     refreshChrome();
   }
+  sendTitleBarUpdate(view);
   sendOnboardingStatus();
 }
 
@@ -769,6 +878,9 @@ function appDaemonKind(): DaemonKind {
   if (lifecycleAction || resetting || enrollment?.busy || externalDaemon) return "external_install";
   if (supervisor.state === "running" && storageGate().start) return "ours";
   if (supervisor.state === "stopped" && storageGate().start) return paused ? "paused" : "stopped";
+  // It fails on every start and none is running now: the update that repairs it must be able to install.
+  // `stopForInstall` proves again that no runtime owns this installation.
+  if (supervisor.waitingToRestart && storageGate().start) return "stopped";
   return "external_install";
 }
 
@@ -877,6 +989,13 @@ function setUpAppUpdate(mode: UpdaterMode): void {
     // Review WR-01: an install that did not start relaunches this version and is reported once at the next start.
     relaunch: () => app.relaunch(),
     recordFailure: (version) => recordInstallFailure(app.getPath("userData"), version),
+    recordAttempt: (version) => recordUpdateAttempt(app.getPath("userData"), version),
+    unsentWork: () =>
+      hasUnsentWork(
+        BrowserWindow.getAllWindows()
+          .filter((win) => win !== onboardingWindow && !win.isDestroyed())
+          .map((win) => win.webContents),
+      ),
     idleSeconds: () => powerMonitor.getSystemIdleTime(),
     notify,
     onChange: onAppUpdateChange,
@@ -896,8 +1015,14 @@ async function afterUpdateNotices(mode: UpdaterMode): Promise<void> {
     const testApp = process.platform === "darwin" && mode.kind === "test" ? mode.macTestApp : null;
     // The macOS swap's result, or an install that did not start on any platform (review WR-01), read once.
     if (app.isPackaged || testApp) {
-      const notice = installFailureNotice(await readSwapResult(app.getPath("userData")), app.getVersion());
+      const userData = app.getPath("userData");
+      const result = await readSwapResult(userData);
+      const notice = installFailureNotice(result, app.getVersion());
       if (notice) notify(notice.title, notice.body);
+      // ADR-0162: an installer that did not finish leaves no result. The title bar says it and offers to try again.
+      const failed = await failedAttempt(userData, app.getVersion());
+      const version = result?.outcome === "failed" ? result.version : failed;
+      if (version) appUpdate?.installFailed(version);
     }
     if (process.platform === "darwin") {
       if (!app.isPackaged && !testApp) return;
@@ -918,7 +1043,7 @@ async function afterUpdateNotices(mode: UpdaterMode): Promise<void> {
       previousVersion: store.config.lastAppVersion ?? null,
       version,
     });
-    if (notice) notify("OCW was updated", notice);
+    if (notice) notify("Tandem was updated", notice);
     if (name !== previous || version !== store.config.lastAppVersion)
       await store.update({ lastAppImageName: name, lastAppVersion: version });
   } catch {
@@ -939,6 +1064,7 @@ async function pollStatus(): Promise<void> {
     appUpdate?.onDaemonStatus({
       reported: lastReport !== null,
       level: lastReport?.runtimeUpdates?.effectiveLevel ?? null,
+      ownerLevel: unpairedLevel(),
       appUpdate: lastReport?.appUpdate ?? null,
     });
   } finally {
@@ -1086,11 +1212,11 @@ function openOnboarding(): void {
     resizable: false,
     maximizable: false,
     fullscreenable: false,
-    title: "Welcome to OCW",
+    title: `Welcome to ${PRODUCT_NAME}`,
     // hiddenInset exists only on macOS; elsewhere a hidden title bar would leave no close button.
     ...(process.platform === "darwin" ? { titleBarStyle: "hiddenInset" as const } : {}),
     ...windowIcon(),
-    backgroundColor: BG,
+    backgroundColor: background(),
     show: false,
     webPreferences: hardenedPreferences(join(DIST, "preload", "onboarding.cjs")),
   });
@@ -1159,11 +1285,11 @@ function openMain(target?: string): void {
       // The installed layout reflows at the same narrow widths as a detached Files view.
       minWidth: 360,
       minHeight: 600,
-      title: "OCW",
+      title: PRODUCT_NAME,
       ...windowIcon(),
-      // Windows and Linux: the page draws the title bar; only the native window buttons stay (window-chrome.ts).
+      // The page draws the title bar; only the native window buttons stay (window-chrome.ts).
       ...mainWindowChrome(process.platform, nativeTheme.shouldUseDarkColors ? "dark" : "light"),
-      backgroundColor: BG,
+      backgroundColor: background(),
     },
     live: () =>
       primary === current &&
@@ -1217,7 +1343,7 @@ function openDetached(role: "chat" | "file" | "quick", path: string) {
     attachment,
     server: attachment.server,
     api: attachment.api,
-    options: { ...options, title: "OCW", ...windowIcon(), backgroundColor: BG },
+    options: { ...options, title: PRODUCT_NAME, ...windowIcon(), backgroundColor: background() },
     live: () => !quitting && !resetting && detached.get(window.win) === window,
   });
   const { win } = window;
@@ -1597,20 +1723,30 @@ function registerIpc(): void {
   // 07.25 (D-24, D-48, T-0725-13-T): the same checks for a file window: trusted web sender only, `{ agentId, root, ref }`
   // only (strict); the URL is built here from the configured origin, never taken from the renderer.
   handle(Channels.openFileWindow, fromWeb, (arg) => fileWindows.open(parseArgs(OpenFileWindowArgs, arg)));
-  // Windows and Linux: the drawn title bar's menu and button colours. The login screen uses them too (pairing lives in
-  // that menu), so the sender is the main window's installed document, signed in or not; neither reaches the workspace.
+  // The drawn title bar: the app update (every platform), and the menu and button colours on Windows and Linux. The
+  // login screen uses them too (pairing lives in that menu), so the sender is the main window's installed document,
+  // signed in or not; none of them reaches the workspace.
   const fromMainChrome = (e: IpcMainInvokeEvent) => {
     const win = mainWindow;
     if (!drawsTitleBar(process.platform) || !win || win.isDestroyed()) return null;
     const live = () => mainWindow === win && !win.isDestroyed() && isMainChromeSender(e, win.webContents);
     return live() ? live : null;
   };
-  handle(Channels.showAppMenu, fromMainChrome, (arg) => {
+  const fromMenuChrome = (e: IpcMainInvokeEvent) =>
+    drawsWindowButtons(process.platform) ? fromMainChrome(e) : null;
+  handle(Channels.appUpdate, fromMainChrome, (arg) => {
+    parseArgs(NoArgs, arg);
+    return appUpdate ? titleBarUpdate(appUpdate.view()) : null;
+  });
+  handle(Channels.appUpdateAction, fromMainChrome, (arg) =>
+    runTitleBarAction(parseArgs(TitleBarUpdateActionArgs, arg)),
+  );
+  handle(Channels.showAppMenu, fromMenuChrome, (arg) => {
     const { x, y } = parseArgs(ShowAppMenuArgs, arg);
     const win = mainWindow;
     if (win && !win.isDestroyed()) appMenu().popup({ window: win, x, y });
   });
-  handle(Channels.setTitleBarTheme, fromMainChrome, (arg) => {
+  handle(Channels.setTitleBarTheme, fromMenuChrome, (arg) => {
     const theme = parseArgs(TitleBarThemeArgs, arg);
     const win = mainWindow;
     if (win && !win.isDestroyed()) win.setTitleBarOverlay(titleBarOverlay(theme));
@@ -1672,6 +1808,12 @@ function registerIpc(): void {
       }
     }
     if (resetting || !active()) return { state: "locked" };
+    if (!enrollment?.busy && removedFromWorkspace()) {
+      if (args.action !== "again") return { state: "removed" };
+      await unpair(true);
+      if (resetting || !active()) return { state: "locked" };
+      if (removedFromWorkspace()) return { state: "removed" };
+    }
     enrollment ??= new DesktopEnrollment(store, async () => {
       if (!paused && !stoppedByUser && !quitting) {
         await starting;
@@ -1680,12 +1822,25 @@ function registerIpc(): void {
       }
       publishStatus();
     });
-    return parseArgs(EnrollResult, enrollment.handle(args));
+    return parseArgs(EnrollResult, enrollment.handle(args.action === "again" ? { action: "status" } : args));
+  });
+  // The page names an action only. Opening the review never approves it: a signed-in person does, in the browser.
+  handle(Channels.onboardingPairingCode, fromOnboarding, async (arg) => {
+    const action = parseArgs(PairingCodeArgs, arg);
+    const approval = enrollment?.approval();
+    if (!approval) return false;
+    if (action === "copy") await clipboard.writeText(approval.userCode);
+    else await shell.openExternal(approval.url);
+    return true;
   });
   // 07.13.1 (D-09, T-07.13.1-06-01/02): the update panel's buttons run the menu's action, from a closed list and the
   // onboarding page only. Its release link stays an <a> the window-open guard checks, so it is not an action.
   handle(Channels.onboardingUpdateAction, fromOnboarding, (arg) => {
     runUpdateAction(parseArgs(UpdateActionArgs, arg));
+  });
+  handle(Channels.onboardingRetryRuntime, fromOnboarding, async (arg) => {
+    parseArgs(NoArgs, arg);
+    await retryRuntime();
   });
   handle(Channels.onboardingFinish, fromOnboarding, async (arg, _event, active) => {
     const { skipPairing } = parseArgs(FinishArgs, arg);
@@ -1736,15 +1891,17 @@ function changeRuntime(action: "pause" | "stop" | "start", instanceId: string | 
   refreshChrome();
 }
 
-async function unpair(): Promise<void> {
+async function unpair(again = false): Promise<void> {
   if (resetting) return;
   const { response } = await dialog.showMessageBox({
     type: "question",
-    buttons: ["Unpair", "Cancel"],
+    buttons: [again ? "Pair again" : "Unpair", "Cancel"],
     defaultId: 1,
     cancelId: 1,
-    message: "Unpair this computer?",
-    detail: "The local runtime stops accepting Work Zone sessions until you pair it again.",
+    message: again ? "Pair this computer again?" : "Unpair this computer?",
+    detail: again
+      ? "Tandem forgets the old pairing and asks for a new code. The files on this computer stay as they are."
+      : "The local runtime stops accepting Work Zone sessions until you pair it again.",
   });
   if (response !== 0 || resetting) return;
   resetting = true;
@@ -1901,6 +2058,13 @@ function browserItem(): MenuItemConstructorOptions {
   };
 }
 
+/** ADR-0162: an unpaired computer's own updates level (null once paired: its runtime reports the effective one). */
+function unpairedLevel(): DesktopRuntimeUpdatesLevel | null {
+  if (store.storageState() !== "unpaired") return null;
+  const env = DesktopRuntimeUpdatesLevel.safeParse(process.env.OCW_RUNTIME_UPDATES?.trim().toLowerCase());
+  return env.success ? env.data : localUpdatesLevel;
+}
+
 async function readLocalUpdatesLevel(): Promise<void> {
   try {
     localUpdatesLevel = await readDaemonRuntimeUpdates(ocwHome);
@@ -2034,11 +2198,16 @@ function runtimeItems(s: DesktopStatus): MenuItemConstructorOptions[] {
     { label: `${statusDot(s)}  ${s.label}`, enabled: false },
     ...(s.deviceName ? [{ label: `This device: ${s.deviceName}`, enabled: false }] : []),
     { type: "separator" },
-    ...pairingMenuItems(state, s.state, {
-      onboard: openOnboarding,
-      unpair: () => void unpair(),
-      retry: () => void startDaemon(),
-    }),
+    ...pairingMenuItems(
+      state,
+      s.state,
+      {
+        onboard: openOnboarding,
+        unpair: () => void unpair(),
+        retry: () => void startDaemon(),
+      },
+      s.pairAgain,
+    ),
     { label: "Open workspace", accelerator: "CmdOrCtrl+O", click: () => openMain() },
     ...quickChatItems(),
     { label: "Add project…", click: () => void addProjectFlow() },
@@ -2098,13 +2267,13 @@ function refreshChrome(): void {
   if (tray) {
     const online = s.state === "online";
     tray.setImage(trayImage(online));
-    tray.setToolTip(`OCW · ${s.label}`);
+    tray.setToolTip(`${PRODUCT_NAME} · ${s.label}`);
     tray.setContextMenu(
       Menu.buildFromTemplate([
         ...appUpdateItems(),
         ...runtimeItems(s),
         { type: "separator" },
-        { label: "Quit OCW", role: "quit" },
+        { label: `Quit ${PRODUCT_NAME}`, role: "quit" },
       ]),
     );
   }
@@ -2112,25 +2281,29 @@ function refreshChrome(): void {
   const template: MenuItemConstructorOptions[] = [
     isMac
       ? {
-          label: app.name,
+          label: PRODUCT_NAME,
           submenu: [
-            { role: "about" },
+            { role: "about", label: `About ${PRODUCT_NAME}` },
             { type: "separator" },
             ...accountItems(s),
             { type: "separator" },
             { role: "services" },
             { type: "separator" },
-            { role: "hide" },
+            { role: "hide", label: `Hide ${PRODUCT_NAME}` },
             { role: "hideOthers" },
             { role: "unhide" },
             { type: "separator" },
-            { role: "quit" },
+            { role: "quit", label: `Quit ${PRODUCT_NAME}` },
           ],
         }
       : // Windows and Linux had no place for pairing outside the tray: the same OCW menu, first.
         {
-          label: "OCW",
-          submenu: [...accountItems(s), { type: "separator" }, { label: "Quit OCW", role: "quit" }],
+          label: PRODUCT_NAME,
+          submenu: [
+            ...accountItems(s),
+            { type: "separator" },
+            { label: `Quit ${PRODUCT_NAME}`, role: "quit" },
+          ],
         },
     { role: "fileMenu" },
     { role: "editMenu" },
@@ -2145,6 +2318,7 @@ function refreshChrome(): void {
 function accountItems(s: DesktopStatus): MenuItemConstructorOptions[] {
   return [
     { label: "Server and pairing…", click: () => openOnboarding() },
+    ...(s.pairAgain ? [{ label: "Pair this computer again…", click: () => openOnboarding() }] : []),
     ...(s.paired ? [{ label: "Unpair this computer…", click: () => void unpair() }] : []),
   ];
 }
@@ -2185,7 +2359,7 @@ function appMenu(): Menu {
     { label: "Edit", role: "editMenu" },
     { label: "View", submenu: viewItems() },
     { type: "separator" },
-    { label: "Quit OCW", role: "quit" },
+    { label: `Quit ${PRODUCT_NAME}`, role: "quit" },
   ]);
 }
 
@@ -2200,7 +2374,7 @@ function matchesUpdateOwner(owner: UpdateOwner) {
 async function shutdown(
   holdId: string | null = updateHold?.holdId ?? null,
   current: () => boolean = () => true,
-  automatic = false,
+  automatic: boolean | "required" = false,
 ): Promise<boolean> {
   const scope = desktopScope();
   const hold = updateHold;
@@ -2230,11 +2404,12 @@ function detach() {
 }
 
 async function main(): Promise<void> {
+  // ADR-0165: an identity, not the visible name. It decides the keychain entry that opens the stored session.
   app.setName("OCW");
   app.setAboutPanelOptions({
-    applicationName: "OCW",
+    applicationName: PRODUCT_NAME,
     applicationVersion: app.getVersion(),
-    copyright: "Open Collaborative AI Workspace · AGPL-3.0",
+    copyright: "Tandem · AGPL-3.0",
   });
 
   app.on("second-instance", () => {
@@ -2276,15 +2451,23 @@ async function main(): Promise<void> {
         ? Promise.resolve(null)
         : requestIdleHold({ control, instanceId }, socketPath),
     releaseHold: ({ instanceId }, holdId) => releaseIdleHold({ control, instanceId }, socketPath, holdId),
+    unpairedLevel,
   });
   supervisor.on("state", () => {
     powerStatus.parkedOwner = undefined;
     externalDaemon = supervisor.state === "external";
+    runtimeSince = Date.now();
     lastReport = supervisor.report;
     publishStatus();
   });
   supervisor.on("restart-scheduled", (ms: number) => log(`daemon exited; restarting in ${ms} ms`));
-  supervisor.on("spawn-error", () => log("daemon failed to spawn"));
+  supervisor.on("spawn-error", () => {
+    runtimeExit = "blocked";
+    log("daemon failed to spawn");
+  });
+  supervisor.on("exit", ({ code }: { code: number | null }) => {
+    if (code !== null) runtimeExit = code;
+  });
   const closePower = bindPower(powerMonitor, supervisor, {
     enabled: () =>
       !quitting && !resetting && !paused && !stoppedByUser && !lifecycleAction && !externalDaemon,

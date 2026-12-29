@@ -291,7 +291,7 @@ describe("tracer: Ops helper sets SO-10442 to Shipped from the card thread and t
     expect(r.body).toEqual({ ok: true, code: null, sentence: "Updated SO-10442 in ERP." });
 
     expect(record()).toMatchObject({ status: "Shipped", delivery_date: "2026-10-14" });
-    expect(notes()).toEqual(["Updated from OCW by Ops helper for Víctor Ruiz: Status"]);
+    expect(notes()).toEqual(["Updated from Tandem by Ops helper for Víctor Ruiz: Status"]);
     const write = callsOf("update_record");
     expect(write).toHaveLength(1);
     // The record id is bound from the watch; the ERP's own version guard rides along.
@@ -320,7 +320,7 @@ describe("tracer: Ops helper sets SO-10442 to Shipped from the card thread and t
       fieldCount: 1,
     });
     expect(audits[0]?.user_id).toBe(s.victorId);
-    expect(JSON.stringify(audits)).not.toMatch(/SO-10442|Shipped|Confirmed|Updated from OCW/u);
+    expect(JSON.stringify(audits)).not.toMatch(/SO-10442|Shipped|Confirmed|Updated from Tandem/u);
 
     const toolCall = (
       await s.su.query(
@@ -1027,7 +1027,7 @@ describe("per-member connector: written with the requester's own account, only w
     const r = await update(second.eventId, { "/status": "Shipped" });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     expect(record().status).toBe("Shipped");
-    expect(notes()).toEqual(["Updated from OCW by Ops helper for Sam Lee: Status"]);
+    expect(notes()).toEqual(["Updated from Tandem by Ops helper for Sam Lee: Status"]);
     const used = (
       await s.su.query(
         "select custody, audience_kind, owner_user_id, last_used_at from app.connector_accounts where custody = 'member' and owner_user_id = $1 and server_id = $2",

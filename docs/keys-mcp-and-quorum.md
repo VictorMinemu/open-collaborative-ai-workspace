@@ -137,7 +137,7 @@ is filled. Both orders work, and both decisions bind to the same reviewed action
 policy changes, a lost role or changed arguments can make a decision stale. Refresh before reviewing
 again. A quorum cannot replace member consent, and an ordinary one-person rule continues to work.
 
-## Use OCW tools in Work Zone
+## Use Tandem tools in Work Zone
 
 The daemon offers the `ocw` server automatically on a supported active prompt. The recorded adapter
 baselines are Claude Code 2.1.332 with Claude Agent SDK 0.3.282 and Codex app-server 0.172.0. The
@@ -146,7 +146,7 @@ unsupported revision gets no usable registration. OpenCode has no workspace-tool
 release. Adapter checks use the installed SDK, scripted runtime messages and the bundled stdio
 transport. No live provider account is part of these checks.
 
-Open **OCW tools** in the session to inspect availability. Update an old daemon and check for a
+Open **Tandem tools** in the session to inspect availability. Update an old daemon and check for a
 conflicting project registration if the tools are unavailable. The device uses its existing
 authenticated link. Do not paste a bearer or add a listening port. A controller change or reconnect
 requires a current grant. The prompt's human is the actor. Sponsored prompts retain the original
@@ -236,7 +236,7 @@ generated credentials outside the private proof.
    this Keycloak profile. Both confidential clients use `client_secret_basic`. Supply distinct
    secret references. The client profile contains only identifiers and public metadata.
 5. Register each reviewed external client separately. Configure only the allowed redirect URIs,
-   browser origins and explicit OCW operation scopes. Omit general profile, role and email scopes.
+   browser origins and explicit Tandem operation scopes. Omit general profile, role and email scopes.
    Use RS256, a session-bound Bearer access token and an access lifetime of at most one hour.
    The local proof uses five minutes. The active introspection response must agree on issuer,
    subject, client, resource, token ID, issuance time, expiry, type and scope. A signed token
@@ -303,11 +303,11 @@ MCP POSTs. No credentials are accepted in query parameters. A supplied Origin mu
 
 ### Administrator and member checks
 
-1. As an authorized administrator, open **Settings → MCP servers → External access to OCW**.
+1. As an authorized administrator, open **Settings → MCP servers → External access to Tandem**.
    Confirm the issuer, resource, generation, organization and reviewed client. Select operations and
    specific target IDs. Start with **Identify the acting member** only. Confirm **Enable access**.
    Other registered clients stay disabled.
-2. As the intended member, open **Settings → Security → Connected OCW clients**. Choose
+2. As the intended member, open **Settings → Security → Connected Tandem clients**. Choose
    **Connect a client**, check the authorization server, and complete its fresh login. The return
    address must be the clean Security page. Stop and report an unexpected client or server.
 3. Review operations, resources and expiry. No scope is preselected. Choose only the required access

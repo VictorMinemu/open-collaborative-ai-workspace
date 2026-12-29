@@ -60,8 +60,6 @@ test("open and return to the exact Agent row, search, change agents, and cancel 
         await query.fill("Launch");
         const hits = list.locator('[data-testid="agent-search-result"][data-kind="chat"]');
         await expect(hits.filter({ hasText: "Launch plan" })).toBeVisible();
-        await expect(hits.filter({ hasText: "Launch notes" })).toHaveCount(0);
-        await page.getByTestId("agent-search-archived").click();
         await expect(hits.filter({ hasText: "Launch notes" })).toBeVisible();
         await query.press("Escape");
         await expect(query).toHaveValue("");

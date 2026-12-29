@@ -7,7 +7,7 @@ import { PresenceStack, workPresenceLabel } from "@/components/presence/presence
 import { queryKeys } from "@/lib/queries";
 import { changeWorkSessionFollow, workSignal } from "@/lib/use-work-live";
 import { currentCheckoutViewer, wzKeys } from "@/lib/workzone-queries";
-import { retainComposerDraft } from "./composer";
+import { composerRetention } from "./composer";
 import {
   accessLostCopy,
   canAnswerApproval,
@@ -37,13 +37,15 @@ it("explains a failed Codex start without inviting a duplicate prompt", () => {
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: () => undefined }) }));
 
-it("keeps unsent text while checking permissions and drops it on a confirmed loss", () => {
+it("keeps unsent text through a confirmed loss of the right to write, and ends only the send in flight", () => {
   const text = "Draft a release note";
-  expect(retainComposerDraft(text, true, false, false)).toBe(true);
-  expect(retainComposerDraft(text, false, true, false)).toBe(true);
-  expect(retainComposerDraft(text, false, false, true)).toBe(false);
-  expect(retainComposerDraft("/model", false, false, true)).toBe(true);
-  expect(retainComposerDraft("/model", false, false, false)).toBe(false);
+  expect(composerRetention(text, false, true, false, false)).toBe("all");
+  expect(composerRetention(text, false, false, true, false)).toBe("all");
+  expect(composerRetention(text, false, false, false, false)).toBe("text");
+  expect(composerRetention(text, false, false, false, true)).toBe("text");
+  expect(composerRetention("/model", false, false, false, true)).toBe("all");
+  expect(composerRetention("/model", false, false, false, false)).toBe("text");
+  expect(composerRetention(text, true, false, true, true)).toBe("nothing");
 });
 
 /** The session view's words for a lost session and for a creator who left the project (07.9-10, R7, D-12). */

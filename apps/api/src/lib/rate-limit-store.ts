@@ -48,7 +48,7 @@ class MemoryWindows {
 }
 
 /** Resolves with Redis' answer, or rejects when the client is not connected or does not answer within `ms`. */
-function answered<T>(client: RedisClient, ms: number, run: () => Promise<T>): Promise<T> {
+export function answered<T>(client: RedisClient, ms: number, run: () => Promise<T>): Promise<T> {
   // A client that is reconnecting would queue the command until Redis is back: never wait for that.
   if (!client.isReady) return Promise.reject(new Error("redis not ready"));
   return new Promise<T>((resolve, reject) => {
