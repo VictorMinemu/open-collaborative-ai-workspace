@@ -190,7 +190,8 @@ const EN = {
   "page.disconnectAction": "Disconnect and delete",
   "page.disconnectKeep": "Stay connected",
   "page.disconnectedRevoked": "Done. WhatsApp removed this device.",
-  "page.disconnectedUnconfirmed": "Done in Tandem. Also remove this device under Linked devices on your phone.",
+  "page.disconnectedUnconfirmed":
+    "Done in Tandem. Also remove this device under Linked devices on your phone.",
   "page.loading": "Loading WhatsApp…",
 
   // Follow-ups (§ 5).

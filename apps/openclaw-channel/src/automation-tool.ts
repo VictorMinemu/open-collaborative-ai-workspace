@@ -129,7 +129,12 @@ export function automationProposalOf(
   // ADR-0157: a watch always tells its owner in private, and its run limit follows the schedule.
   const watch = p.watch === undefined ? undefined : AutomationWatchSettings.safeParse(p.watch);
   if (watch) {
-    if (!watch.success || p.routineTemplate !== undefined || p.source !== undefined || p.language !== undefined) {
+    if (
+      !watch.success ||
+      p.routineTemplate !== undefined ||
+      p.source !== undefined ||
+      p.language !== undefined
+    ) {
       return {
         error:
           "watch takes only alertsPerDay (0 to " +
