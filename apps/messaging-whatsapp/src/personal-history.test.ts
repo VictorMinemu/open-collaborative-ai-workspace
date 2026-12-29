@@ -1,14 +1,19 @@
 import { createCipheriv, createHmac, hkdfSync, randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import http from "node:http";
 import https from "node:https";
+import { createRequire } from "node:module";
 import net from "node:net";
+import { dirname, join } from "node:path";
 import { deflateSync } from "node:zlib";
 import { type MessagingFrame, MessagingKeyBatch } from "@ocw/contracts";
 import { expect, it } from "vitest";
 import { ephemeralCertificate, listenLocal } from "../../../infra/messaging/tls-fixture";
 import { startSession } from "./lifecycle";
+import { contactPaths } from "./names";
 import { installedCandidate } from "./release";
-import type { Candidate, Peer } from "./socket";
+import { RELEASE_LINES } from "./release-log";
+import type { Candidate, Peer, SocketConfig } from "./socket";
 import { uplink } from "./transport";
 
 // The member's first history, through the pinned release itself: its media host selection, its download and its key
@@ -26,21 +31,32 @@ type Real = Peer & {
   upsertMessage(message: unknown, type: string): Promise<void>;
 };
 
-/** Encrypts a history archive as the phone does: deflate, AES-256-CBC and the first 10 bytes of the MAC. */
-function sealed(plain: Uint8Array, mediaKey: Buffer) {
-  const k = Buffer.from(hkdfSync("sha256", mediaKey, Buffer.alloc(32), "WhatsApp History Keys", 112));
+/** Encrypts a file as WhatsApp does: AES-256-CBC and the first 10 bytes of the MAC, by keys of its kind. */
+function sealed(plain: Uint8Array, mediaKey: Buffer, kind: "History" | "App State") {
+  const k = Buffer.from(hkdfSync("sha256", mediaKey, Buffer.alloc(32), `WhatsApp ${kind} Keys`, 112));
   const iv = k.subarray(0, 16);
   const aes = createCipheriv("aes-256-cbc", k.subarray(16, 48), iv);
-  const body = Buffer.concat([aes.update(deflateSync(plain)), aes.final()]);
+  const body = Buffer.concat([aes.update(plain), aes.final()]);
   const mac = createHmac("sha256", k.subarray(48, 80)).update(iv).update(body).digest();
   return Buffer.concat([body, mac.subarray(0, 10)]);
 }
 
-async function linked(chats: number, served = true) {
+const CONTACTS_PATH = "/v/t62.36161-24/98765_43210_n.enc?ccb=11-4&oh=01_Q5&oe=6789ABCD&_nc_sid=5e03e0";
+type Served = "ok" | "gone" | "corrupt" | "cut" | "closed";
+type Setup = { history?: Served; contacts?: number; relink?: false; namesAfterMs?: number };
+async function linked(chats: number, setup: Setup = {}) {
+  const served = setup.history ?? "ok";
+  const pairing = setup.relink !== false;
   const provider = await installedCandidate();
   if (!provider) throw new Error("Reviewed offline package is missing");
-  const { proto } = await import("@whiskeysockets/baileys");
+  const { proto, encodeSyncdPatch, newLTHashState } = await import("@whiskeysockets/baileys");
   const at = Math.floor(Date.now() / 1000) - 3600;
+  const inline = deflateSync(
+    proto.HistorySync.encode({
+      syncType: 0,
+      conversations: [{ id: "34610000001@s.whatsapp.net", name: "Inline", conversationTimestamp: at }],
+    }).finish(),
+  );
   const history = proto.HistorySync.encode({
     syncType: 3,
     progress: 100,
@@ -55,18 +71,88 @@ async function linked(chats: number, served = true) {
     })),
   }).finish();
   const mediaKey = Buffer.alloc(32, 7);
-  const archive = sealed(history, mediaKey);
+  const archive = sealed(deflateSync(history), mediaKey, "History");
+  // The member's contacts, as the account's synced collection holds them.
+  const keyId = Buffer.of(0, 0, 0, 1).toString("base64");
+  const keyData = { keyData: Buffer.alloc(32, 9), fingerprint: {}, timestamp: at };
+  const records = [];
+  for (let i = 0; i < (setup.contacts ?? 0); i++) {
+    const { patch } = await encodeSyncdPatch(
+      {
+        type: "critical_unblock_low",
+        index: ["contact", `${34620000000 + i}@s.whatsapp.net`],
+        syncAction: {
+          timestamp: at,
+          contactAction: { fullName: `Agenda ${i}`, lidJid: `${80000000 + i}@lid` },
+        },
+        apiVersion: 2,
+        operation: 0,
+      },
+      keyId,
+      newLTHashState(),
+      async () => proto.Message.AppStateSyncKeyData.fromObject(keyData),
+    );
+    records.push(...(patch.mutations ?? []).map((m) => m.record ?? {}));
+  }
+  const contacts = sealed(
+    proto.SyncdSnapshot.encode({
+      version: { version: 7 },
+      records,
+      mac: Buffer.alloc(32),
+      keyId: { id: Buffer.from(keyId, "base64") },
+    }).finish(),
+    mediaKey,
+    "App State",
+  );
+  const collection = {
+    tag: "sync",
+    attrs: {},
+    content: [
+      {
+        tag: "collection",
+        attrs: { name: "critical_unblock_low", version: "7" },
+        content: [
+          {
+            tag: "snapshot",
+            attrs: {},
+            content: proto.ExternalBlobReference.encode({
+              mediaKey,
+              directPath: CONTACTS_PATH,
+              fileSizeBytes: contacts.length,
+            }).finish(),
+          },
+        ],
+      },
+    ],
+  };
+  const groups = {
+    tag: "groups",
+    attrs: {},
+    content: [
+      {
+        tag: "group",
+        attrs: { id: "120363000000000009", subject: "Fixture group", creation: `${at}` },
+        content: [],
+      },
+    ],
+  };
   const tls = ephemeralCertificate();
   const hosts: string[] = [];
   const origin = https.createServer(tls, (req, res) => {
     hosts.push(String(req.headers.host));
-    if (!served) res.writeHead(404);
-    res.end(served ? archive : "");
+    if (req.url === CONTACTS_PATH) return void res.end(contacts);
+    if (served === "gone") return void res.writeHead(404).end();
+    if (served === "corrupt") return void res.end(Buffer.alloc(archive.length, 1));
+    if (served !== "cut") return void res.end(archive);
+    res.writeHead(200, { "content-length": archive.length });
+    res.write(archive.subarray(0, 16));
+    setTimeout(() => res.destroy(), 20);
   });
   const target = await listenLocal(origin);
   const tunnels = new Set<string>();
   const proxy = http.createServer();
   proxy.on("connect", (req, client) => {
+    if (served === "closed") return void client.end("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
     tunnels.add(req.url ?? "");
     const server = net.connect(target, "127.0.0.1", () => {
       client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
@@ -78,9 +164,11 @@ async function linked(chats: number, served = true) {
   });
   const network = uplink({ hostname: "127.0.0.1", port: await listenLocal(proxy), ca: tls.cert }, true);
   let peer: Real | undefined;
+  let config: SocketConfig | undefined;
   const offline: Candidate = {
     ...provider,
     makeWASocket(options) {
+      config = options;
       peer = provider.makeWASocket(options) as unknown as Real;
       peer.connect = async () => {};
       return peer;
@@ -89,14 +177,22 @@ async function linked(chats: number, served = true) {
   const frames: MessagingFrame[] = [];
   const stored = new Map<string, string | null>();
   const closed: string[] = [];
+  if (!pairing) {
+    const saved = { ...provider.initAuthCreds(), accountSyncCounter: 1 };
+    stored.set("creds/account", JSON.stringify(saved, provider.BufferJSON.replacer));
+  }
   const worker = await startSession({
     provider: offline,
     network,
     scope: { linkId: randomUUID(), organizationId: randomUUID(), writer: randomUUID(), epoch: 1 } as never,
-    revision: 0,
-    pairing: true,
+    revision: pairing ? 0 : 1,
+    pairing,
+    namesAfterMs: setup.namesAfterMs ?? 60_000,
     live: () => true,
-    personal: { scope: { mode: "chosen", chats: [], since: 0 } },
+    personal: {
+      scope: { mode: "chosen", chats: [], since: 0 },
+      ...(pairing ? {} : { names: true as const }),
+    },
     store: {
       read: async (keys) => keys.map((k) => stored.get(`${k.kind}/${k.id}`) ?? null),
       write: async (given) => {
@@ -110,14 +206,16 @@ async function linked(chats: number, served = true) {
   });
   if (!peer) throw new Error("No socket");
   const socket = peer;
+  await config?.auth.keys.set({ "app-state-sync-key": { [keyId]: keyData } });
   const me = { id: `${PHONE}:3@s.whatsapp.net`, lid: "90099999:3@lid", name: "Member" };
   (socket.ev as unknown as { emit(event: string, data: unknown): void }).emit("creds.update", { me });
   // Every query gets an answer: `media_conn` names the regional host first, like a real session, the rest are empty.
   const [, prefix = "", from = ""] = /^(.*?)(\d+)$/.exec(socket.generateMessageTag()) ?? [];
   const answer = (content: unknown[]) => {
-    for (let i = Number(from) + 1; i < Number(from) + 200; i++)
+    for (let i = Number(from) + 1; i < Number(from) + 400; i++)
       if (socket.ws.listenerCount(`TAG:${prefix}${i}`))
-        socket.ws.emit(`TAG:${prefix}${i}`, { tag: "iq", attrs: { type: "result" }, content });
+        for (const event of ["frame", `TAG:${prefix}${i}`])
+          socket.ws.emit(event, { tag: "iq", attrs: { type: "result" }, content });
   };
   const hostList = [
     {
@@ -136,17 +234,20 @@ async function linked(chats: number, served = true) {
   };
   const asked = socket.refreshMediaConn();
   expect((await asked).hosts[0]?.hostname).toBe(REGIONAL);
-  content = [];
+  content = setup.contacts ? [collection, groups] : [];
   (socket.ev as unknown as { emit(event: string, data: unknown): void }).emit("connection.update", {
     connection: "open",
+    ...(pairing ? {} : { receivedPendingNotifications: true }),
   });
   return {
     frames,
+    stored,
     hosts,
     tunnels,
+    inline,
     closed,
     worker,
-    notify: (directPath: string) =>
+    notify: (directPath: string | undefined, given: Record<string, unknown> = {}) =>
       socket
         .upsertMessage(
           proto.WebMessageInfo.fromObject({
@@ -161,13 +262,20 @@ async function linked(chats: number, served = true) {
                   directPath,
                   mediaKey,
                   fileLength: archive.length,
+                  ...given,
                 },
               },
             },
           }),
           "notify",
         )
-        .catch(() => {}),
+        // As the release's own receive loop does with whatever fails while it handles a message.
+        .catch((error: unknown) =>
+          config?.logger.error(
+            { error, node: `<message id='1' category='peer' from='${PHONE}@s.whatsapp.net'/>` },
+            RELEASE_LINES.handling,
+          ),
+        ),
     async end() {
       socket.ws.socket = null;
       await worker.stop(false);
@@ -177,6 +285,9 @@ async function linked(chats: number, served = true) {
   };
 }
 
+const words = (frames: MessagingFrame[]) =>
+  Object.assign({}, ...frames.map((f) => (f.kind === "trace" ? f.counts : {}))) as Record<string, number>;
+const unavailable = { kind: "history_done", chats: 0, messages: 0, unavailable: true };
 const names = (frames: MessagingFrame[]) => frames.flatMap((f) => (f.kind === "chats" ? f.items : []));
 
 it.each([
@@ -212,7 +323,7 @@ it("keeps the link when the history brings more keys than one batch takes", asyn
 });
 
 it("says the history is unavailable when its download fails, so nobody waits for chats that will not come", async () => {
-  const s = await linked(3, false);
+  const s = await linked(3, { history: "gone" });
   try {
     void s.notify("/v/t62.7114-24/gone_n.enc?ccb=11-4");
     await expect
@@ -222,4 +333,157 @@ it("says the history is unavailable when its download fails, so nobody waits for
   } finally {
     await s.end();
   }
+});
+
+it("lists the chats of a first history sent inside the notice", async () => {
+  const s = await linked(3);
+  try {
+    void s.notify(undefined, {
+      syncType: 0,
+      initialHistBootstrapInlinePayload: s.inline,
+      mediaKey: undefined,
+      fileLength: undefined,
+    });
+    await expect.poll(() => names(s.frames).length, { timeout: 8000 }).toBe(1);
+  } finally {
+    await s.end();
+  }
+});
+
+it.each([
+  ["gone", "failed_http"],
+  ["corrupt", "failed_content"],
+  ["cut", "failed_network"],
+  ["closed", "failed_network"],
+] as const)("says a history that could not be read is unavailable, and why (%s)", async (history, why) => {
+  const s = await linked(3, { history });
+  try {
+    void s.notify("/v/t62.7114-24/x_n.enc?ccb=11-4");
+    await expect.poll(() => s.frames, { timeout: 8000 }).toContainEqual(unavailable);
+    await expect.poll(() => words(s.frames), { timeout: 4000 }).toMatchObject({ notice_recent: 1, [why]: 1 });
+    expect(s.frames.filter((f) => f.kind === "history_done")).toHaveLength(1);
+  } finally {
+    await s.end();
+  }
+});
+
+it.each([
+  ["refused_type", "notice_full", { syncType: 2 }],
+  ["refused_size", "notice_recent", { fileLength: 17 * 1024 * 1024 }],
+  ["refused_path", "notice_recent", { directPath: "/v/a b" }],
+] as const)("says a refused history is unavailable, and why (%s)", async (why, notice, given) => {
+  const s = await linked(3);
+  try {
+    void s.notify("/v/t62.7114-24/x_n.enc?ccb=11-4", given);
+    await expect.poll(() => s.frames, { timeout: 8000 }).toContainEqual(unavailable);
+    await expect.poll(() => words(s.frames), { timeout: 4000 }).toMatchObject({ [notice]: 1, [why]: 1 });
+  } finally {
+    await s.end();
+  }
+});
+
+it("a refused notice without conversations is counted and loses nothing", async () => {
+  const s = await linked(3);
+  try {
+    void s.notify("/v/t62.7114-24/x_n.enc?ccb=11-4", { syncType: 4 });
+    await expect.poll(() => words(s.frames), { timeout: 4000 }).toMatchObject({ notice_other: 1 });
+    expect(s.frames.some((f) => f.kind === "history_done")).toBe(false);
+  } finally {
+    await s.end();
+  }
+});
+
+it("lists the member's contacts and groups when the history is lost (ADR-0180)", async () => {
+  const s = await linked(3, { history: "gone", contacts: 3 });
+  try {
+    void s.notify("/v/t62.7114-24/gone_n.enc?ccb=11-4");
+    await expect.poll(() => names(s.frames).length, { timeout: 8000 }).toBe(4);
+    expect(names(s.frames).map((c) => [c.name, c.nameSource, c.group, c.lastAt])).toEqual([
+      ["Fixture group", "subject", true, null],
+      ["Agenda 0", "contact", false, null],
+      ["Agenda 1", "contact", false, null],
+      ["Agenda 2", "contact", false, null],
+    ]);
+    await expect.poll(() => s.frames).toContainEqual({ ...unavailable, chats: 4 });
+    expect(s.tunnels).toEqual(new Set(["mmg.whatsapp.net:443"]));
+    expect(s.closed).toEqual([]);
+  } finally {
+    await s.end();
+  }
+});
+
+it("asks for the names by itself when the phone sends no history at all", async () => {
+  const s = await linked(0, { contacts: 2, namesAfterMs: 50, relink: false });
+  try {
+    await expect.poll(() => names(s.frames).length, { timeout: 8000 }).toBe(3);
+    // An existing link: its history state is not touched, and nothing had to be linked again.
+    expect(s.frames.some((f) => f.kind === "history_done")).toBe(false);
+    await expect.poll(() => words(s.frames), { timeout: 4000 }).toMatchObject({ contacts: 2, groups: 1 });
+    expect(JSON.stringify(s.frames.filter((f) => f.kind === "trace"))).not.toMatch(/\d{7}|Agenda|whatsapp/);
+  } finally {
+    await s.end();
+  }
+});
+
+it("a large contact list neither ends the link nor stores where the collection stands", async () => {
+  const s = await linked(0, { contacts: 1500, relink: false });
+  try {
+    await expect.poll(() => names(s.frames).length, { timeout: 20_000 }).toBe(1501);
+    expect([...s.stored.keys()].filter((k) => k.startsWith("app-state-sync-version"))).toEqual([]);
+    expect(s.closed).toEqual([]);
+  } finally {
+    await s.end();
+  }
+}, 30_000);
+
+it("allows only the contacts' own paths of an answer", async () => {
+  const provider = await installedCandidate();
+  if (!provider) throw new Error("Reviewed offline package is missing");
+  const { proto } = await import("@whiskeysockets/baileys");
+  const answer = (name: string) => ({
+    tag: "iq",
+    attrs: {},
+    content: [
+      {
+        tag: "sync",
+        attrs: {},
+        content: [
+          {
+            tag: "collection",
+            attrs: { name },
+            content: [
+              {
+                tag: "snapshot",
+                content: proto.ExternalBlobReference.encode({ directPath: "/a/1" }).finish(),
+              },
+              {
+                tag: "patches",
+                content: [
+                  {
+                    tag: "patch",
+                    content: proto.SyncdPatch.encode({ externalMutations: { directPath: "/a/2" } }).finish(),
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+  expect(contactPaths(provider.proto, answer("critical_unblock_low"))).toEqual(["/a/1", "/a/2"]);
+  expect(contactPaths(provider.proto, answer("regular"))).toEqual([]);
+  expect(contactPaths(provider.proto, { tag: "message" })).toEqual([]);
+});
+
+it("the pinned release still writes the log sentences the counts depend on", async () => {
+  const lib = dirname(createRequire(import.meta.url).resolve("@whiskeysockets/baileys"));
+  const read = (file: string) => readFile(join(lib, file), "utf8");
+  expect(await read("Socket/messages-recv.js")).toContain(
+    `logger.error({ error, node: binaryNodeToString(node) }, '${RELEASE_LINES.handling}')`,
+  );
+  expect(await read("Utils/decode-wa-message.js")).toContain(`'${RELEASE_LINES.decrypting}'`);
+  const chats = await read("Socket/chats.js");
+  expect(chats).toContain(`'${RELEASE_LINES.collection}'`);
+  expect(chats).toContain(`logger.warn('${RELEASE_LINES.waited}`);
 });
