@@ -1,6 +1,12 @@
 // Onboarding page logic (bundled local renderer, talks to main only via window.ocwOnboarding).
 
-import type { EnrollArgs, EnrollResult, OnboardingStatus, RuntimeInfo } from "../../shared/ipc";
+import type {
+  EnrollArgs,
+  EnrollResult,
+  OnboardingStatus,
+  PairingCodeArgs,
+  RuntimeInfo,
+} from "../../shared/ipc";
 import { onboardingRuntimeState } from "../../shared/runtime-state";
 import { updatePanel } from "../../shared/update-panel";
 
@@ -22,6 +28,8 @@ interface OnboardingApi {
   status(): Promise<OnboardingStatus>;
   checkServer(input: { webUrl: string; apiUrl?: string }): Promise<CheckResult>;
   enroll(input: EnrollArgs): Promise<EnrollResult>;
+  /** Main copies the waiting code, or opens its review in the browser; false when no request is waiting. */
+  pairingCode(action: PairingCodeArgs): Promise<boolean>;
   finish(skipPairing: boolean): Promise<unknown>;
   /** 07.13.1 (D-09): one of `UpdateActionArgs`; main checks it again. */
   updateAction(action: string): Promise<unknown>;
@@ -39,6 +47,12 @@ function $(id: string): HTMLElement {
 }
 const input = (id: string) => $(id) as HTMLInputElement;
 const button = (id: string) => $(id) as HTMLButtonElement;
+
+/** Writes only a change: the pairing poll runs twice a second, and rewriting a text drops the person's selection. */
+function setText(id: string, text: string): void {
+  const el = $(id);
+  if (el.textContent !== text) el.textContent = text;
+}
 
 let apiTouched = false;
 let skipped = false;
@@ -231,10 +245,12 @@ function displayPairing(view: EnrollResult) {
   $("pair-name").hidden = !editable;
   $("pair-options").hidden = active;
   $("pair-target-row").hidden = !target;
-  $("pair-target").textContent = target ?? "";
-  $("pair-code").textContent = waiting ? view.userCode : "";
-  $("pair-machine").textContent = waiting ? view.deviceName : "";
-  $("pair-checksum").textContent = waiting ? view.fingerprint : "";
+  setText("pair-target", target ?? "");
+  setText("pair-code", waiting ? view.userCode : "");
+  setText("pair-machine", waiting ? view.deviceName : "");
+  setText("pair-checksum", waiting ? view.fingerprint : "");
+  if (changed) showCopied(false);
+  button("pair-open").hidden = !waiting;
   button("pair-cancel").hidden = !waiting;
   button("pair-submit").hidden = waiting;
   busy(button("pair-submit"), working);
@@ -252,7 +268,7 @@ function displayPairing(view: EnrollResult) {
               ? "Unlock secure storage"
               : "Pair this computer";
   $("pair-lead").textContent = waiting
-    ? "Open Settings › Devices in your workspace. Enter this code and compare the computer, organization and key checksum before approving."
+    ? "Open your workspace in the browser, or enter this code in Settings › Devices › Add device. Compare the computer, organization and key checksum before approving."
     : recovering
       ? "Check the original request using the key saved on this computer."
       : replacement
@@ -279,9 +295,10 @@ function displayPairing(view: EnrollResult) {
             : view.state === "locked"
               ? "Check again"
               : "Request pairing";
-  $("pair-progress").textContent = waiting
-    ? `Waiting for approval. Code expires at ${new Date(view.expiresAt).toLocaleTimeString()}.`
-    : "";
+  setText(
+    "pair-progress",
+    waiting ? `Waiting for approval. Code expires at ${new Date(view.expiresAt).toLocaleTimeString()}.` : "",
+  );
   setError(
     "pair-error",
     recovering && !reconnect && view.failure === "refused"
@@ -291,9 +308,7 @@ function displayPairing(view: EnrollResult) {
         : null,
   );
   if (changed && !working)
-    requestAnimationFrame(() =>
-      $(waiting ? "pair-cancel" : editable ? "device-name" : "pair-submit").focus(),
-    );
+    requestAnimationFrame(() => $(waiting ? "pair-open" : editable ? "device-name" : "pair-submit").focus());
 }
 
 async function updatePairing(action: EnrollArgs) {
@@ -322,6 +337,29 @@ async function updatePairing(action: EnrollArgs) {
     displayPairing({ state: "locked" });
     setError("pair-error", "Could not read pairing status. Try again.");
   }
+}
+
+let copiedTimer: number | undefined;
+
+function showCopied(on: boolean): void {
+  clearTimeout(copiedTimer);
+  setText("pair-copy", on ? "Copied" : "Copy");
+  setText("pair-copy-status", on ? "Code copied" : "");
+  if (on) copiedTimer = window.setTimeout(() => showCopied(false), 2000);
+}
+
+async function onPairingCode(action: PairingCodeArgs): Promise<void> {
+  const done = await api.pairingCode(action).catch(() => false);
+  if (pairing?.state !== "waiting") return;
+  if (done && action === "copy") showCopied(true);
+  setError(
+    "pair-error",
+    done
+      ? null
+      : action === "copy"
+        ? "Could not copy the code. Select it and copy it."
+        : "Could not open the browser. Enter the code in Settings › Devices › Add device.",
+  );
 }
 
 function cancelPairing() {
@@ -358,6 +396,8 @@ async function init(): Promise<void> {
   input("device-name").addEventListener("input", () => setError("pair-error", null, input("device-name")));
   $("server-form").addEventListener("submit", (e) => void onServerSubmit(e));
   $("pair-form").addEventListener("submit", (e) => void onPairSubmit(e));
+  button("pair-copy").addEventListener("click", () => void onPairingCode("copy"));
+  button("pair-open").addEventListener("click", () => void onPairingCode("open"));
   button("pair-cancel").addEventListener("click", cancelPairing);
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && !button("pair-cancel").hidden) {

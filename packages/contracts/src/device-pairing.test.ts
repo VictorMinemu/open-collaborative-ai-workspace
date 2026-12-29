@@ -39,6 +39,9 @@ describe("user codes (07.12, D-03)", () => {
     [" ABCDEFGH ", "ABCDEFGH"],
     ["0OIL-1234", "00111234"],
     ["oil0 1234", "01101234"],
+    ["  abcd - efgh\u00a0", "ABCDEFGH"],
+    ["ABCD\u2013EFGH", "ABCDEFGH"],
+    ["ABCD\u2011EFGH", "ABCDEFGH"],
   ])("normalizes %j to %j", (typed, canonical) => {
     expect(normalizeUserCode(typed)).toBe(canonical);
   });

@@ -13,6 +13,7 @@ import {
   NoArgs,
   OpenChatWindowArgs,
   OpenFileWindowArgs,
+  PairingCodeArgs,
   parseArgs,
   QuickChatOpenInAppArgs,
   QuickChatSizeArgs,
@@ -57,6 +58,12 @@ describe("IPC argument validation", () => {
     }
     expect(EnrollArgs.safeParse({ ...start, deviceName: "" }).success).toBe(false);
     expect(EnrollArgs.safeParse({ ...start, intent: "rotate" }).success).toBe(false);
+  });
+
+  it("the pairing code's buttons are a closed list: the page never sends a code or an address", () => {
+    for (const action of ["copy", "open"]) expect(parseArgs(PairingCodeArgs, action)).toBe(action);
+    for (const bad of ["ABCD-EFGH", "https://evil.example", "", undefined, { action: "copy" }])
+      expect(() => parseArgs(PairingCodeArgs, bad)).toThrow();
   });
 
   it("permits bounded comparison details and rejects leaked private results and missing targets", () => {

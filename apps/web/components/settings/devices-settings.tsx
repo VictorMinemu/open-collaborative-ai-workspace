@@ -763,7 +763,7 @@ export function DeviceSteps({
         <Steps
           steps={[
             "Open the OCW desktop app on the computer you want to pair.",
-            "Start pairing and enter the code it shows below.",
+            "Request pairing there, then choose Open in browser or paste its code below.",
           ]}
         />
       ) : (
