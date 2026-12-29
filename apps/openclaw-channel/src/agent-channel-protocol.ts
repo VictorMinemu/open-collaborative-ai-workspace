@@ -2472,7 +2472,8 @@ export const WATCH_REPORT_LIMITS = {
   keyMax: 200,
   titleMax: 160,
   reasonMax: 300,
-  itemsMax: 20,
+  statusMax: 100,
+  itemsMax: 50,
   summaryMax: 1500,
   servicesMax: 5,
   serviceMax: 80,
@@ -2481,7 +2482,7 @@ export const WATCH_REPORT_LIMITS = {
 export const WATCH_REPORT_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
 /** Contracts `WATCH_REPORT_TOOL_DESCRIPTION`. */
 export const WATCH_REPORT_TOOL_DESCRIPTION =
-  "End a watch's check. Call it once, with an empty list when nothing matters: then the person hears nothing. For each item give its own id at the source as key, a short title, why it matters to them, and whether it is urgent. List the services you could not read, with how to fix each one. The platform removes what they already know.";
+  "End a watch's check. Call it once, with an empty list when nothing matters: then the person hears nothing. For each item give its id at the source as key, its status if that changes over time, a short title, why it matters and whether it is urgent. List the services you could not read and how to fix each. The platform removes what they already know.";
 
 const clock = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/u);
 /** A watch's settings, all of them (contracts `AutomationWatch`). */
@@ -2521,6 +2522,7 @@ export const AgentChannelWatchReport = z.strictObject({
     .array(
       z.strictObject({
         key: z.string().trim().min(1).max(WATCH_REPORT_LIMITS.keyMax),
+        status: z.string().trim().min(1).max(WATCH_REPORT_LIMITS.statusMax).optional(),
         title: z.string().trim().min(1).max(WATCH_REPORT_LIMITS.titleMax),
         reason: z.string().trim().min(1).max(WATCH_REPORT_LIMITS.reasonMax),
         urgent: z.boolean(),

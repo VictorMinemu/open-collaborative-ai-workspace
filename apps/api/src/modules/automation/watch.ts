@@ -7,9 +7,19 @@ import {
   composeNoticeTitle,
   inQuietHours,
   WATCH_LIMITS,
+  type WatchItem,
 } from "@ocw/contracts";
-import { agents, automationRuns, automations, automationWatchItems, messages, type Tx } from "@ocw/db";
-import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lt, min } from "drizzle-orm";
+import {
+  agents,
+  agentToolCalls,
+  automationRuns,
+  automations,
+  automationWatchItems,
+  mcpServers,
+  messages,
+  type Tx,
+} from "@ocw/db";
+import { and, asc, desc, eq, gte, inArray, isNull, lt, max, min, ne } from "drizzle-orm";
 import type { Core } from "../../core";
 import type { PlatformCardInput } from "../../lib/chat-agent-bridge";
 import { markRunAnswered } from "../agent-channel";
@@ -33,10 +43,45 @@ import { isSummaryRun } from "./watch-clock";
 const DAY_MS = 86_400_000;
 /** A watch paused for weeks does not read weeks of mail when it comes back. */
 const SINCE_MAX_MS = 7 * DAY_MS;
-/** Answered runs read back to find the last one of a kind: more than two days of the most frequent watch. */
-const RUNS_BACK = 600;
 /** The episode of an account that failed without the agent naming its service. */
 const UNNAMED_SERVICE = "\u0000connection";
+
+const SIGN_IN = "It needs you to connect it again in Settings, Connections.";
+const NO_ANSWER = "I couldn't read it. I'll keep trying.";
+/** Refusals that leave a service unread; the others are about the tool the agent asked for. */
+const SIGN_IN_REFUSALS = ["not_connected", "needs_reconnect"];
+const UNREAD_REFUSALS = [
+  ...SIGN_IN_REFUSALS,
+  "account_not_found",
+  "account_choice_required",
+  "connector_unavailable",
+  "cap_reached",
+];
+
+/** The services this turn tried to read and never could, from the platform's own record of its calls. */
+async function unreadServices(tx: Tx, eventId: string): Promise<{ name: string; signIn: boolean }[]> {
+  const calls = await tx
+    .select({
+      id: agentToolCalls.sourceId,
+      name: mcpServers.name,
+      reason: agentToolCalls.reason,
+      status: agentToolCalls.status,
+    })
+    .from(agentToolCalls)
+    .innerJoin(mcpServers, eq(mcpServers.id, agentToolCalls.sourceId))
+    .where(and(eq(agentToolCalls.eventId, eventId), eq(agentToolCalls.sourceKind, "mcp")))
+    .orderBy(asc(agentToolCalls.createdAt), asc(agentToolCalls.id));
+  const read = new Set(calls.filter((c) => c.status === "ok").map((c) => c.id));
+  const failed = new Map<string, { name: string; signIn: boolean }>();
+  for (const c of calls) {
+    if (!c.id || read.has(c.id)) continue;
+    const refused = c.reason !== null && UNREAD_REFUSALS.includes(c.reason);
+    if (!refused && c.status !== "error" && c.status !== "blocked") continue;
+    const signIn = c.status === "blocked" || (c.reason !== null && SIGN_IN_REFUSALS.includes(c.reason));
+    failed.set(c.id, { name: c.name, signIn: signIn || !!failed.get(c.id)?.signIn });
+  }
+  return [...failed.values()];
+}
 
 /** The watch's chat and its standing card, posted by the first run and again if its owner deleted it. */
 export async function watchAnchor(
@@ -92,21 +137,16 @@ export async function watchAnchor(
 }
 
 /** Alerts told since the watch's local midnight: messages, not items. A summary is not an interruption. */
-async function alertsToday(tx: Tx, a: AutomationRow, watch: AutomationWatch, now: Date): Promise<number> {
+async function alertsToday(tx: Tx, a: AutomationRow, now: Date): Promise<number> {
   const since = localDayStart(now, a.timeZone ?? "UTC").toISOString();
-  const rows = await tx
-    .selectDistinct({ runId: automationWatchItems.toldRunId, scheduledFor: automationRuns.scheduledFor })
-    .from(automationWatchItems)
-    .innerJoin(automationRuns, eq(automationRuns.id, automationWatchItems.toldRunId))
-    .where(
-      and(
-        eq(automationWatchItems.automationId, a.id),
-        eq(automationWatchItems.kind, "item"),
-        gte(automationWatchItems.toldAt, since),
-      ),
-    );
-  const schedule = storedSchedule(a);
-  return rows.filter((r) => !isSummaryRun(schedule, watch, instant(r.scheduledFor))).length;
+  return tx.$count(
+    automationWatchItems,
+    and(
+      eq(automationWatchItems.automationId, a.id),
+      eq(automationWatchItems.kind, "alert"),
+      gte(automationWatchItems.toldAt, since),
+    ),
+  );
 }
 
 const instant = (v: string | null) => (v === null ? null : new Date(v));
@@ -119,18 +159,17 @@ export async function watchFacts(
   run: Pick<RunRow, "id" | "scheduledFor">,
   now: Date,
 ): Promise<AutomationRunWatch> {
-  const schedule = storedSchedule(a);
-  const summary = isSummaryRun(schedule, watch, instant(run.scheduledFor));
-  const answered = await tx
-    .select({ scheduledFor: automationRuns.scheduledFor, createdAt: automationRuns.createdAt })
-    .from(automationRuns)
-    .where(and(eq(automationRuns.automationId, a.id), eq(automationRuns.status, "answered")))
-    .orderBy(desc(automationRuns.createdAt))
-    .limit(summary ? RUNS_BACK : 1);
-  // A summary goes back to the last summary; a check, to whatever looked last.
-  const last = answered.find(
-    (r) => !summary || isSummaryRun(schedule, watch, instant(r.scheduledFor)),
-  )?.createdAt;
+  const summary = isSummaryRun(storedSchedule(a), watch, instant(run.scheduledFor));
+  // A summary goes back to the last summary, whatever its time was then; a check, to whatever looked last.
+  const [last] = summary
+    ? await tx
+        .select({ at: max(automationWatchItems.createdAt) })
+        .from(automationWatchItems)
+        .where(and(eq(automationWatchItems.automationId, a.id), eq(automationWatchItems.kind, "summary")))
+    : await tx
+        .select({ at: max(automationRuns.createdAt) })
+        .from(automationRuns)
+        .where(and(eq(automationRuns.automationId, a.id), eq(automationRuns.status, "answered")));
   // While an account was down nobody read it: the first check after the repair goes back to before it failed.
   const [down] = await tx
     .select({ at: min(automationWatchItems.createdAt) })
@@ -151,7 +190,7 @@ export async function watchFacts(
         .limit(1)
     : [];
   const day = now.getTime() - DAY_MS;
-  const looked = last ? new Date(last).getTime() : day;
+  const looked = last?.at ? new Date(last.at).getTime() : day;
   const beforeDown = !down?.at
     ? looked
     : worked
@@ -161,7 +200,7 @@ export async function watchFacts(
   return {
     kind: summary ? "summary" : "check",
     since: new Date(since).toISOString(),
-    alertsLeft: Math.max(0, watch.alertsPerDay - (await alertsToday(tx, a, watch, now))),
+    alertsLeft: Math.max(0, watch.alertsPerDay - (await alertsToday(tx, a, now))),
     summary: watch.summaryAt !== null,
   };
 }
@@ -212,7 +251,7 @@ export function watchNotice(n: { summary: boolean; items: number; services: numb
   const count = (k: number, one: string, many: string) => (k === 0 ? "" : k === 1 ? one : `${k} ${many}`);
   return [
     n.summary ? "Your summary is ready." : count(n.items, "1 new alert.", "new alerts."),
-    count(n.services, "1 service needs you to connect it again.", "services need you to connect them again."),
+    count(n.services, "1 service could not be read.", "services could not be read."),
   ]
     .filter((x) => x !== "")
     .join(" ");
@@ -234,7 +273,7 @@ export function createAutomationWatches(core: Core): AutomationWatches {
       const mine = (kind: "item" | "service") =>
         and(eq(automationWatchItems.automationId, a.id), eq(automationWatchItems.kind, kind));
       const toldNow = { toldRunId: run.id, toldAt: now.toISOString(), heldTitle: null, heldReason: null };
-      const row = (kind: "item" | "service", keyHash: string) => ({
+      const row = (kind: (typeof automationWatchItems.$inferSelect)["kind"], keyHash: string) => ({
         organizationId: a.organizationId,
         userId: a.runAsUserId,
         agentId: a.agentId,
@@ -247,35 +286,52 @@ export function createAutomationWatches(core: Core): AutomationWatches {
       const manual = run.trigger === "manual";
       const quiet =
         !summary && !manual && inQuietHours(watch.quiet, localWallTime(now, a.timeZone ?? "UTC").slice(11));
-      const capped = !summary && !manual && (await alertsToday(tx, a, watch, now)) >= watch.alertsPerDay;
+      const capped = !summary && !manual && (await alertsToday(tx, a, now)) >= watch.alertsPerDay;
+      // After its last run nothing would carry what waits, so that run tells it all.
+      const last = a.endedAt !== null;
       // Paused while it was looking: its owner asked for silence, so what it found waits.
-      const mute = a.status !== "active" || quiet;
+      const mute = a.status !== "active" || (quiet && !last);
 
       const found = new Map(report.items.map((i) => [hash(i.key), i]));
+      const statusOf = (i: WatchItem) => (i.status ? hash(`status:${i.status.toLowerCase()}`) : null);
       const stored = found.size
         ? await tx
-            .select({ keyHash: automationWatchItems.keyHash, toldAt: automationWatchItems.toldAt })
+            .select({
+              keyHash: automationWatchItems.keyHash,
+              statusHash: automationWatchItems.statusHash,
+              toldAt: automationWatchItems.toldAt,
+            })
             .from(automationWatchItems)
             .where(and(mine("item"), inArray(automationWatchItems.keyHash, [...found.keys()])))
         : [];
-      const known = new Set(stored.filter((r) => r.toldAt !== null).map((r) => r.keyHash));
+      // Told, and still as it was: an order told as due on Friday is news again once it is cancelled.
+      const before = new Map(stored.map((r) => [r.keyHash, r]));
+      const known = new Set(
+        [...found].flatMap(([key, i]) => {
+          const [was, status] = [before.get(key), statusOf(i)];
+          return was?.toldAt && (!status || status === was.statusHash) ? [key] : [];
+        }),
+      );
       const fresh = [...found].filter(([key]) => !known.has(key));
       // Without a summary nothing else would ever carry a minor item, so it is told like the rest.
-      const alerts = fresh.filter(([, i]) => summary || manual || i.urgent || watch.summaryAt === null);
-      const speaks = !mute && !capped;
-      const telling = new Map(speaks ? alerts : []);
+      const all = summary || last || watch.summaryAt === null;
+      const alerts = fresh.filter(([, i]) => all || manual || i.urgent);
+      const speaks = !mute && (!capped || last);
+      const telling = new Map(speaks ? alerts.slice(0, WATCH_LIMITS.linesPerMessage) : []);
 
       // Waiting items leave with the summary or, when there is none, with the next alert the cap allows.
       const waiting =
-        speaks && (summary || watch.summaryAt === null)
+        speaks && all
           ? (
               await tx
                 .select()
                 .from(automationWatchItems)
                 .where(and(mine("item"), isNull(automationWatchItems.toldAt)))
                 .orderBy(asc(automationWatchItems.createdAt), asc(automationWatchItems.id))
-                .limit(WATCH_LIMITS.heldPerMessage)
-            ).filter((r) => !telling.has(r.keyHash))
+                .limit(WATCH_LIMITS.linesPerMessage)
+            )
+              .filter((r) => !telling.has(r.keyHash))
+              .slice(0, WATCH_LIMITS.linesPerMessage - telling.size)
           : [];
       const lines: Line[] = [
         ...telling.values(),
@@ -286,9 +342,12 @@ export function createAutomationWatches(core: Core): AutomationWatches {
       for (const [key, item] of fresh) {
         const told = telling.has(key);
         if (!told) held += 1;
-        const state = told
-          ? toldNow
-          : { toldRunId: null, toldAt: null, heldTitle: item.title, heldReason: item.reason };
+        const state = {
+          statusHash: statusOf(item) ?? before.get(key)?.statusHash ?? null,
+          ...(told
+            ? toldNow
+            : { toldRunId: null, toldAt: null, heldTitle: item.title, heldReason: item.reason }),
+        };
         await tx
           .insert(automationWatchItems)
           .values({ ...row("item", key), ...state })
@@ -312,7 +371,13 @@ export function createAutomationWatches(core: Core): AutomationWatches {
             ),
           );
 
-      const services = mute ? [] : await episode();
+      const services = await episode();
+      // What the next runs count: the alerts of the day, and when the last summary looked.
+      const told = summary ? "summary" : lines.length > 0 ? "alert" : null;
+      if (told)
+        await tx
+          .insert(automationWatchItems)
+          .values({ ...row(told, hash(run.id)), ...toldNow, createdAt: run.createdAt });
       const overview = summary && speaks ? (report.summary ?? null) : null;
       const said = [...lines, ...services];
       if (overview || said.length > 0) {
@@ -354,8 +419,8 @@ export function createAutomationWatches(core: Core): AutomationWatches {
         .delete(automationWatchItems)
         .where(
           and(
-            mine("item"),
-            isNotNull(automationWatchItems.toldAt),
+            eq(automationWatchItems.automationId, a.id),
+            ne(automationWatchItems.kind, "service"),
             lt(
               automationWatchItems.toldAt,
               new Date(now.getTime() - WATCH_LIMITS.memoryDays * DAY_MS).toISOString(),
@@ -386,38 +451,83 @@ export function createAutomationWatches(core: Core): AutomationWatches {
 
       /**
        * The services to tell about: each once, from when it stops working until a check where everything worked. Closing
-       * them together keeps a service the agent names in two ways from being told on every check.
+       * them together keeps a service the agent names in two ways from being told on every check. One that fails while
+       * the watch must stay silent is kept, and told by the next check that finds it failing.
        */
       async function episode(): Promise<Line[]> {
         if (!a || !run) return [];
         const blocked = BackgroundFailureCause.safeParse(run.reason).success;
-        const named = new Map(report.unavailable.map((u) => [hash(u.service.toLowerCase()), u]));
-        if (named.size === 0 && !blocked) {
+        const lost = new Map<string, Line & { blip: boolean }>();
+        const unread = await unreadServices(tx, turn.eventId);
+        for (const u of report.unavailable) {
+          // "your Gmail" is the Gmail the platform saw fail.
+          const seen = unread.find((s) => {
+            const [x, y] = [s.name.toLowerCase(), u.service.toLowerCase()];
+            return x.includes(y) || y.includes(x);
+          });
+          const service = seen?.name ?? u.service;
+          lost.set(hash(service.toLowerCase()), { title: service, reason: u.fix, blip: false });
+        }
+        for (const s of unread) {
+          const key = hash(s.name.toLowerCase());
+          if (lost.has(key)) continue;
+          // A read that fails once may work in an hour. A summary has no check soon after it.
+          lost.set(key, {
+            title: s.name,
+            reason: s.signIn ? SIGN_IN : NO_ANSWER,
+            blip: !s.signIn && !summary,
+          });
+        }
+        if (lost.size === 0 && !blocked) {
           await tx.delete(automationWatchItems).where(mine("service"));
           return [];
         }
-        const open = new Set(
+        const open = new Map(
           (
             await tx
-              .select({ keyHash: automationWatchItems.keyHash })
+              .select({ keyHash: automationWatchItems.keyHash, toldAt: automationWatchItems.toldAt })
               .from(automationWatchItems)
               .where(mine("service"))
-          ).map((r) => r.keyHash),
+          ).map((r) => [r.keyHash, r.toldAt]),
         );
         // `createdAt` is this run's: the first check after the repair looks from the one before it (`watchFacts`).
-        const lose = (key: string) => ({ ...row("service", key), ...toldNow, createdAt: run.createdAt });
-        // An account failed and the agent did not say which: the platform's own notice opens the way to repair it.
-        if (named.size === 0 && open.size === 0) {
-          await tx.insert(automationWatchItems).values(lose(hash(UNNAMED_SERVICE)));
-          await writeAutomationNotice(tx, core, a, {
-            kind: "automation.run_failed",
-            dedupeKey: `automation:${a.id}:service:${localDate(now, a.timeZone ?? "UTC")}`,
-            runId: run.id,
-          });
+        const lose = (key: string) => ({ ...row("service", key), createdAt: run.createdAt });
+        // An account failed and nobody knows which: the platform's own notice opens the way to repair it.
+        const unnamed = hash(UNNAMED_SERVICE);
+        if (lost.size === 0 && ![...open.values()].some((at) => at !== null))
+          lost.set(unnamed, { title: "A service", reason: SIGN_IN, blip: false });
+        const out: Line[] = [];
+        for (const [key, s] of lost) {
+          if (open.get(key)) continue;
+          const tell = !mute && (open.has(key) || !s.blip);
+          const state = tell
+            ? toldNow
+            : {
+                toldRunId: null,
+                toldAt: null,
+                heldTitle: s.title.slice(0, WATCH_LIMITS.titleMax),
+                heldReason: s.reason,
+              };
+          await tx
+            .insert(automationWatchItems)
+            .values({ ...lose(key), ...state })
+            .onConflictDoUpdate({
+              target: [
+                automationWatchItems.automationId,
+                automationWatchItems.kind,
+                automationWatchItems.keyHash,
+              ],
+              set: state,
+            });
+          if (tell && key !== unnamed) out.push({ title: s.title, reason: s.reason });
+          if (tell && key === unnamed)
+            await writeAutomationNotice(tx, core, a, {
+              kind: "automation.run_failed",
+              dedupeKey: `automation:${a.id}:service:${localDate(now, a.timeZone ?? "UTC")}`,
+              runId: run.id,
+            });
         }
-        const lost = [...named].filter(([key]) => !open.has(key));
-        if (lost.length > 0) await tx.insert(automationWatchItems).values(lost.map(([key]) => lose(key)));
-        return lost.map(([, u]) => ({ title: u.service, reason: u.fix }));
+        return out;
       }
     },
   };

@@ -7,6 +7,7 @@ import {
   CreateAutomationRequest,
   inQuietHours,
   UpdateAutomationRequest,
+  WATCH_LIMITS,
 } from "./automations";
 import { BUILTIN_TOOLS } from "./bot-capabilities";
 import { isApprovableTool } from "./tool-approvals";
@@ -125,7 +126,11 @@ describe("ocw_watch_report", () => {
       AgentChannelWatchReport.safeParse({ eventId: id, agentId: id, items: [], conversationId: id }).success,
     ).toBe(false);
     expect(
-      AgentChannelWatchReport.safeParse({ eventId: id, agentId: id, items: Array(21).fill(item) }).success,
+      AgentChannelWatchReport.safeParse({
+        eventId: id,
+        agentId: id,
+        items: Array(WATCH_LIMITS.itemsMax + 1).fill(item),
+      }).success,
     ).toBe(false);
   });
 

@@ -398,6 +398,149 @@ it("says once that a service is lost, keeps the rest working, and says it again 
   }
 });
 
+it("tells a thing again when its status changes, in the words of now", async () => {
+  const id = await watchOf(watching);
+  const order = (status: string | undefined, reason: string) => [item("S1", { status, reason })];
+  const tells = async (status: string | undefined, reason: string) =>
+    ok(report((await fire(id)).ev, { items: order(status, reason) }));
+  expect(await tells("Due Friday", "Due in three days")).toMatchObject({ told: 1 });
+  expect(await tells(" due  friday ", "Due in two days")).toMatchObject({ told: 0, known: 1 });
+  expect(await tells(undefined, "Due tomorrow")).toMatchObject({ told: 0, known: 1 });
+  expect(await tells("Cancelled", "The supplier cancelled it")).toMatchObject({ told: 1, known: 0 });
+  const { ev } = await fire(id);
+  // Told twice today: two alerts, not one.
+  expect(ev.automationRun.watch.alertsLeft).toBe(3);
+  expect(await ok(report(ev, { items: order("Cancelled", "The supplier cancelled it") }))).toMatchObject({
+    told: 0,
+  });
+  expect(await said(ev)).toHaveLength(2);
+  // Nothing of the status stays in clear.
+  const rows = JSON.stringify(
+    await query("select * from app.automation_watch_items where automation_id=$1", [id]),
+  );
+  expect(rows).not.toMatch(/cancel/iu);
+});
+
+it("a restart during the summary delays it and never drops it", async () => {
+  const minute = 60_000;
+  const at = new Date(Math.floor(Date.now() / minute) * minute - 5 * minute);
+  const id = await watchOf({ quiet: null, alertsPerDay: 5, summaryAt: hhmm(at) });
+  const { ev } = await fire(id, new Date(at.getTime() - 30 * minute));
+  await ok(report(ev, { items: [item("R1", { urgent: false })] }));
+  expect(new Date((await automation(id)).next_run_at)).toEqual(at);
+  await tickOnce(core());
+  await core().jobs.drain("automation.fire");
+  const [run] = await query(
+    "select id, status, scheduled_for from app.automation_runs where automation_id=$1 order by created_at desc, id desc limit 1",
+    [id],
+  );
+  expect(new Date(run?.scheduled_for)).toEqual(at);
+  expect(new Date((await automation(id)).next_run_at).getTime()).toBeGreaterThan(Date.now());
+});
+
+it("its last check tells all that was waiting", async () => {
+  const id = await watchOf({ quiet: null, alertsPerDay: 1, summaryAt: null });
+  await ok(report((await fire(id)).ev, { items: [item("L1")] }));
+  await ok(report((await fire(id)).ev, { items: [item("L2")] }));
+  const { ev } = await fire(id);
+  await f.s.su.query(
+    "update app.automations set ended_at=now(), end_reason='end_date', next_run_at=null where id=$1",
+    [id],
+  );
+  expect(await ok(report(ev, { items: [item("L3")] }))).toMatchObject({ told: 2, held: 0 });
+});
+
+it("a summary moved to another time still goes back to the last one", async () => {
+  const at = new Date(Math.floor(Date.now() / 60_000) * 60_000 - 60_000);
+  const id = await watchOf({ quiet: null, alertsPerDay: 0, summaryAt: hhmm(at) });
+  const { ev, run } = await fire(id, at);
+  await f.s.su.query(
+    "update app.automation_runs set created_at=now()-interval '3 days', scheduled_for=scheduled_for-interval '3 days' where id=$1",
+    [run.id],
+  );
+  await ok(report(ev, { summary: "Nothing to do." }));
+  const later = new Date(at.getTime() - 10 * 60_000);
+  await f.s.su.query(
+    "update app.automations set watch=jsonb_set(watch,'{summaryAt}',to_jsonb($2::text)) where id=$1",
+    [id, hhmm(later)],
+  );
+  const { ev: moved } = await fire(id, later);
+  expect(moved.automationRun.watch.kind).toBe("summary");
+  const back = Date.now() - new Date(moved.automationRun.watch.since).getTime();
+  expect(Math.round(back / 3_600_000)).toBe(72);
+});
+
+/** A read of the connected service in this check, and how it ended. */
+async function reads(ev: Json, status: "ok" | "error" | "blocked") {
+  await ok(
+    f.cell("/connectors/call", {
+      agentId: f.novaId,
+      eventId: ev.eventId,
+      connector: notes,
+      tool: "whoami",
+      arguments: {},
+    }),
+  );
+  await f.s.su.query("update app.agent_tool_calls set status=$2 where event_id=$1 and source_kind='mcp'", [
+    ev.eventId,
+    status,
+  ]);
+}
+
+it("what the platform saw fail is said even when the agent does not say it", async () => {
+  const id = await watchOf(watching);
+  const other = { unavailable: [{ service: "Shopify", fix: "Connect it in Settings." }] };
+  await ok(report((await fire(id)).ev, other));
+  // A second one expires, and the agent names only the first.
+  const second = await fire(id);
+  await reads(second.ev, "blocked");
+  await ok(report(second.ev, other));
+  const after = await said(second.ev);
+  expect(after).toHaveLength(2);
+  expect(after[1]).toContain("**Meeting Notes**");
+  expect(after[1]).toContain("Settings, Connections");
+  const third = await fire(id);
+  await reads(third.ev, "blocked");
+  await ok(report(third.ev, { unavailable: [{ service: "your Meeting Notes", fix: "Connect it again." }] }));
+  expect(await said(second.ev)).toHaveLength(2);
+
+  // One read that fails may be a blip: the next check looks at the same time again, and says it if it goes on.
+  const blip = await watchOf(watching);
+  const start = await fire(blip);
+  await ok(report(start.ev));
+  const failed = await fire(blip);
+  await reads(failed.ev, "error");
+  await ok(report(failed.ev));
+  expect(await said(failed.ev)).toEqual([]);
+  const again = await fire(blip);
+  expect(new Date(again.ev.automationRun.watch.since)).toEqual(new Date(start.run.created_at));
+  await reads(again.ev, "error");
+  await ok(report(again.ev));
+  expect(await said(again.ev)).toEqual([expect.stringContaining("**Meeting Notes**")]);
+  const works = await fire(blip);
+  await reads(works.ev, "ok");
+  await ok(report(works.ev));
+  expect(new Date((await fire(blip)).ev.automationRun.watch.since)).toEqual(new Date(works.run.created_at));
+});
+
+it("a service lost in quiet hours is said when they end, and its time is looked at again", async () => {
+  const id = await watchOf(watching);
+  const lost = { unavailable: [{ service: "Gmail", fix: "Connect it again." }] };
+  const before = await fire(id);
+  await ok(report(before.ev));
+  const set = (watch: Json) =>
+    f.s.su.query("update app.automations set watch=$2 where id=$1", [id, JSON.stringify(watch)]);
+  const atNight = await fire(id);
+  await set({ ...watching, quiet: { from: fromNow(-30), to: fromNow(30) } });
+  await ok(report(atNight.ev, lost));
+  expect(await said(atNight.ev)).toEqual([]);
+  await set(watching);
+  const morning = await fire(id);
+  expect(new Date(morning.ev.automationRun.watch.since)).toEqual(new Date(before.run.created_at));
+  await ok(report(morning.ev, lost));
+  expect(await said(morning.ev)).toEqual(["- **Gmail**: Connect it again."]);
+});
+
 it("after a repair it looks from before the service was lost", async () => {
   const id = await watchOf(watching);
   const lost = { unavailable: [{ service: "Gmail", fix: "Connect it again." }] };
@@ -616,7 +759,9 @@ it("starts from one sentence and one tap, and changes the same way", async () =>
   // The same call again is the same card.
   expect((await ok(f.cell("/automations/propose", proposal))).approvalId).toBe(approvalId);
   const detail = await inbox(approvalId);
-  expect(field(detail, "Alerts")).toBe("Up to 5 alerts a day · summary at 08:30 · quiet 13:30–15:00");
+  expect(field(detail, "Alerts")).toBe(
+    "Up to 5 alerts a day · summary at 8:30 AM · quiet 1:30 PM to 3:00 PM",
+  );
   // Ten hours, less the one at 14:00, plus the summary.
   expect(field(detail, "Checks")).toContain("Up to 10 a day");
   expect(field(detail, "Deliver to")).toBe("One chat with Nova");
@@ -651,7 +796,7 @@ it("starts from one sentence and one tap, and changes the same way", async () =>
   const proposed = await manage({ ...change, watch: { alertsPerDay: 2, summaryAt: "08:00" } });
   const review = await inbox(proposed.approvalId);
   expect(field(review, "Alerts")).toBe(
-    "Up to 5 alerts a day · summary at 08:30 · quiet 13:30–15:00 → Up to 2 alerts a day · summary at 08:00 · quiet 13:30–15:00",
+    "Up to 5 alerts a day · summary at 8:30 AM · quiet 1:30 PM to 3:00 PM → Up to 2 alerts a day · summary at 8:00 AM · quiet 1:30 PM to 3:00 PM",
   );
   expect(await accept(proposed.approvalId)).toBe("applied");
   expect(await automation(id)).toMatchObject({

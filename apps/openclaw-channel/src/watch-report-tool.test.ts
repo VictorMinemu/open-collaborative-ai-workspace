@@ -99,6 +99,14 @@ describe("the tool", () => {
     begin();
     await call({ items: [{ ...ITEM, title: "t".repeat(900), reason: "r".repeat(900) }], summary: "" });
     await call({ items: [], unavailable: [{ service: "Gmail", fix: "f".repeat(900) }] });
+    await call({
+      items: [
+        { ...ITEM, status: "" },
+        { ...ITEM, key: "k2", status: "s".repeat(900) },
+      ],
+    });
+    const statuses = (api.watchReports[2] as { items: { status?: string }[] }).items.map((i) => i.status);
+    expect(statuses).toEqual([undefined, "s".repeat(WATCH_REPORT_LIMITS.statusMax)]);
     const [long, none] = api.watchReports as { items: { title: string; reason: string }[] }[];
     expect(long?.items[0]?.title).toHaveLength(WATCH_REPORT_LIMITS.titleMax);
     expect(long?.items[0]?.reason).toHaveLength(WATCH_REPORT_LIMITS.reasonMax);
@@ -285,6 +293,8 @@ describe("parity with packages/contracts (ADR-0157)", () => {
     const max = WATCH_REPORT_LIMITS;
     for (const [body, ok] of [
       [{ ...ids, items: [ITEM], unavailable: [] }, true],
+      [{ ...ids, items: [{ ...ITEM, status: "Cancelled" }], unavailable: [] }, true],
+      [{ ...ids, items: [{ ...ITEM, status: "s".repeat(max.statusMax + 1) }], unavailable: [] }, false],
       [
         { ...ids, items: [], summary: "Two things.", unavailable: [{ service: "Gmail", fix: "Sign in." }] },
         true,

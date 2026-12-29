@@ -37,7 +37,7 @@ import { routineDefaultAllowed } from "./routines";
 import { endReasonOf, missedPolicy, storedSchedule } from "./schedule";
 import { isRefusal, postAnchor, reasonSentence, refusalReason, runCardFields, runPeople } from "./targets";
 import { watchAnchor, watchFacts } from "./watch";
-import { nextFire } from "./watch-clock";
+import { nextFireLate } from "./watch-clock";
 
 /**
  * The runner (07.6-09; AUTO-01, D-01, D-03, D-07, D-12, P-07, P-09; Pitfalls 1 and 6). Scheduled automations run
@@ -109,8 +109,7 @@ async function tickAutomation(
     const onceMissed =
       schedule.kind === "once" && now.getTime() - scheduledFor.getTime() > ONCE_MISSED_HOURS * 3_600_000;
     // The grid is kept (next from the scheduled instant, never from now); a late tick jumps past now once.
-    let next = nextFire(schedule, a.watch, scheduledFor);
-    if (next && next.getTime() <= now.getTime()) next = nextFire(schedule, a.watch, now);
+    const next = nextFireLate(schedule, a.watch, scheduledFor, now);
     // 07.24 (D-26): no next instant (a once fired or missed, an end date passed) ends the automation in this same row
     // lock; `status` keeps its value, so every existing query (lists, pause, due_automations) works unchanged.
     const endReason = next === null ? endReasonOf(schedule, onceMissed) : null;

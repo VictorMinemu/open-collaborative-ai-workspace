@@ -1,7 +1,7 @@
 import type { AutomationWatch, CronSchedule } from "@ocw/contracts";
 import { describe, expect, it } from "vitest";
 import { localWallTime, nextInstant } from "./schedule";
-import { isSummaryRun, nextFire, watchRunsPerDay } from "./watch-clock";
+import { isSummaryRun, nextFire, nextFireLate, watchRunsPerDay } from "./watch-clock";
 
 const zone = "Europe/Madrid";
 const hourly: CronSchedule = { kind: "cron", cron: "0 * * * 1-5", timeZone: zone };
@@ -69,6 +69,21 @@ describe("when a watch runs (ADR-0157)", () => {
       at = nextFire(s, w, at);
     }
     expect(summaries).toEqual(["2027-03-28", "2027-03-29"]);
+  });
+
+  it("a late run never steps over a summary the server was down for", () => {
+    const late = (w: AutomationWatch | null, due: string, now: string) => {
+      const next = nextFireLate(hourly, w, new Date(due), new Date(now));
+      return next && localWallTime(next, zone);
+    };
+    const w = watch({ quiet: null, summaryAt: "12:30" });
+    // Friday 15 January 2027. Down from 11:59 to 12:35: the 12:00 check is running late, the summary comes next.
+    expect(late(w, "2027-01-15T11:00:00Z", "2027-01-15T11:35:00Z")).toBe("2027-01-15T12:30");
+    expect(late(w, "2027-01-15T11:30:00Z", "2027-01-15T11:35:00Z")).toBe("2027-01-15T13:00");
+    expect(late(w, "2027-01-15T11:00:00Z", "2027-01-15T11:10:00Z")).toBe("2027-01-15T12:30");
+    // Down since Tuesday: only the last summary, never one a day.
+    expect(late(w, "2027-01-12T11:00:00Z", "2027-01-15T11:35:00Z")).toBe("2027-01-15T12:30");
+    expect(late(null, "2027-01-15T11:00:00Z", "2027-01-15T12:35:00Z")).toBe("2027-01-15T14:00");
   });
 
   it("Run now checks, or writes the summary when that is all it does", () => {

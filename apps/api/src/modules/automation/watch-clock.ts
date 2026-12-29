@@ -14,6 +14,7 @@ import { endsBefore, localWallTime, nextInstant, nextRunAfter } from "./schedule
 
 /** Instants looked at before a schedule whose checks are all quiet is given up on (more than a year of daily ones). */
 const LOOK_AHEAD = 400;
+const DAY_MS = 86_400_000;
 
 /** The summary's own schedule: `summaryAt` on the days the watch runs. */
 function summarySchedule(s: CronSchedule, summaryAt: string): CronSchedule {
@@ -55,6 +56,31 @@ export function nextFire(s: AutomationSchedule, watch: AutomationWatch | null, a
   const summary = watch.summaryAt ? nextSummary(s, watch.summaryAt, after) : null;
   const next = check && summary ? (check < summary ? check : summary) : (check ?? summary);
   return next && !endsBefore(s, next) ? next : null;
+}
+
+/**
+ * The next instant after a run that fired late, when `due` was missed and the grid went on without it. An ordinary
+ * schedule goes on from `now`. A watch's checks do too, but never over a summary: the last one missed comes first.
+ */
+export function nextFireLate(
+  s: AutomationSchedule,
+  watch: AutomationWatch | null,
+  due: Date,
+  now: Date,
+): Date | null {
+  const next = nextFire(s, watch, due);
+  if (!next || next > now) return next;
+  if (watch?.summaryAt && isCronSchedule(s)) {
+    let missed: Date | null = null;
+    // A day back is enough: what waits is told by one summary, not by one for each day the server was down.
+    let at = nextSummary(s, watch.summaryAt, new Date(Math.max(due.getTime(), now.getTime() - DAY_MS)));
+    while (at <= now && !endsBefore(s, at)) {
+      missed = at;
+      at = nextSummary(s, watch.summaryAt, at);
+    }
+    if (missed) return missed;
+  }
+  return nextFire(s, watch, now);
 }
 
 /** Whether the run due at `at` is the day's summary. Asked of the schedule, so a clock change cannot lose one. */

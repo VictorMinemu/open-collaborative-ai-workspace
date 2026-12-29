@@ -489,6 +489,8 @@ function clock(hour: number, minute: number): string {
   return `${h12}:${String(minute).padStart(2, "0")} ${hour < 12 ? "AM" : "PM"}`;
 }
 
+const clockOf = (time: string) => clock(Number(time.slice(0, 2)), Number(time.slice(3)));
+
 function listWords(words: readonly string[]): string {
   if (words.length <= 1) return words.join("");
   return `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`;
@@ -716,13 +718,15 @@ export const WATCH_LIMITS = {
   keyMax: 200,
   titleMax: 160,
   reasonMax: 300,
-  /** Items of one report. */
-  itemsMax: 20,
+  /** The status of an item that changes over time, as its source says it. */
+  statusMax: 100,
+  /** Items of one report: a week of what matters, when a check goes back to before a lost account. */
+  itemsMax: 50,
   summaryMax: 1500,
   servicesMax: 5,
   serviceMax: 80,
-  /** Waiting items one message lists at most; the rest wait for the next one. */
-  heldPerMessage: 20,
+  /** Items one message lists at most; the rest wait for the next one. */
+  linesPerMessage: 40,
   /** How long an item stays "already told". */
   memoryDays: 180,
 } as const;
@@ -775,7 +779,7 @@ export function applyWatchChange(
   return AutomationWatch.safeParse(next).data ?? null;
 }
 
-/** A watch's settings in words, the same on its card, its change and the list: "Up to 5 alerts a day · summary at 08:00". */
+/** A watch's settings in words, the same on its card, its change and the list: "Up to 5 alerts a day · summary at 8:00 AM". */
 export function watchWords(w: AutomationWatch): string {
   const alerts =
     w.alertsPerDay === 0
@@ -783,8 +787,8 @@ export function watchWords(w: AutomationWatch): string {
       : `Up to ${w.alertsPerDay} ${w.alertsPerDay === 1 ? "alert" : "alerts"} a day`;
   return [
     alerts,
-    ...(w.summaryAt ? [`summary at ${w.summaryAt}`] : []),
-    ...(w.quiet ? [`quiet ${w.quiet.from}–${w.quiet.to}`] : []),
+    ...(w.summaryAt ? [`summary at ${clockOf(w.summaryAt)}`] : []),
+    ...(w.quiet ? [`quiet ${clockOf(w.quiet.from)} to ${clockOf(w.quiet.to)}`] : []),
   ].join(" · ");
 }
 

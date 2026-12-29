@@ -821,7 +821,8 @@ export const backgroundFailures = appSchema.table(
 /**
  * ADR-0157: what a watch already told its owner, and what waits to be told. The key is a keyed hash, never the source's
  * id in clear. A waiting item keeps its words until it is told; then the row keeps the hash only. A `service` row is a
- * source the agent could not read and its owner already knows about.
+ * source that could not be read, waiting or told; an `alert` or `summary` row is one message of that kind, or a summary
+ * with nothing to say (its key is the run).
  */
 export const automationWatchItems = appSchema.table(
   "automation_watch_items",
@@ -829,8 +830,10 @@ export const automationWatchItems = appSchema.table(
     id: id(),
     ...actor(),
     automationId: uuid("automation_id").notNull(),
-    kind: text("kind", { enum: ["item", "service"] }).notNull(),
+    kind: text("kind", { enum: ["item", "service", "alert", "summary"] }).notNull(),
     keyHash: text("key_hash").notNull(),
+    /** The status an item had, as a keyed hash: another one is told again. */
+    statusHash: text("status_hash"),
     heldTitle: text("held_title"),
     heldReason: text("held_reason"),
     /** The run that told it (counted for the daily cap); null while it waits. Not a reference: the memory outlives runs. */
@@ -842,11 +845,15 @@ export const automationWatchItems = appSchema.table(
     ...personal(t, "automation_watch_items"),
     automationFk(t, "automation_watch_items"),
     unique("automation_watch_items_key_uq").on(t.automationId, t.kind, t.keyHash),
-    check("automation_watch_items_hash_ck", sql`key_hash ~ '^[0-9a-f]{64}$'`),
+    check(
+      "automation_watch_items_hash_ck",
+      sql`key_hash ~ '^[0-9a-f]{64}$' and (status_hash is null or status_hash ~ '^[0-9a-f]{64}$')`,
+    ),
     check(
       "automation_watch_items_state_ck",
-      sql`kind in ('item','service') and (told_at is null)=(told_run_id is null) and
- ((told_at is null and kind='item' and num_nonnulls(held_title,held_reason)=2 and char_length(held_title) between 1 and 160 and char_length(held_reason) between 1 and 300)
+      sql`kind in ('item','service','alert','summary') and (told_at is null)=(told_run_id is null) and
+ (kind='item' or status_hash is null) and
+ ((told_at is null and kind in ('item','service') and num_nonnulls(held_title,held_reason)=2 and char_length(held_title) between 1 and 160 and char_length(held_reason) between 1 and 300)
  or (told_at is not null and held_title is null and held_reason is null))`,
     ),
     index("automation_watch_items_told_idx").on(t.automationId, t.toldAt),

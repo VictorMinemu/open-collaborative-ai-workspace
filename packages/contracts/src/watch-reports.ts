@@ -33,6 +33,11 @@ export type AutomationRunWatch = z.infer<typeof AutomationRunWatch>;
 export const WatchItem = z.strictObject({
   /** The item's own id at its source (a message id, an order number), the same every time it is seen. */
   key: z.string().trim().min(1).max(WATCH_LIMITS.keyMax),
+  /**
+   * How an order, a task or an invoice is now, in its source's own words. It is told again when this changes. Absent for
+   * what never changes, like a message.
+   */
+  status: line(WATCH_LIMITS.statusMax).optional(),
   title: line(WATCH_LIMITS.titleMax),
   /** Why it matters to this person. */
   reason: line(WATCH_LIMITS.reasonMax),
@@ -83,4 +88,4 @@ export type AgentChannelWatchReportResponse = z.infer<typeof AgentChannelWatchRe
 export const WATCH_REPORT_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
 
 export const WATCH_REPORT_TOOL_DESCRIPTION =
-  "End a watch's check. Call it once, with an empty list when nothing matters: then the person hears nothing. For each item give its own id at the source as key, a short title, why it matters to them, and whether it is urgent. List the services you could not read, with how to fix each one. The platform removes what they already know.";
+  "End a watch's check. Call it once, with an empty list when nothing matters: then the person hears nothing. For each item give its id at the source as key, its status if that changes over time, a short title, why it matters and whether it is urgent. List the services you could not read and how to fix each. The platform removes what they already know.";

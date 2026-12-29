@@ -8,15 +8,17 @@ CREATE TABLE "app"."automation_watch_items" (
 	"automation_id" uuid NOT NULL,
 	"kind" text NOT NULL,
 	"key_hash" text NOT NULL,
+	"status_hash" text,
 	"held_title" text,
 	"held_reason" text,
 	"told_run_id" uuid,
 	"told_at" timestamp with time zone,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "automation_watch_items_key_uq" UNIQUE("automation_id","kind","key_hash"),
-	CONSTRAINT "automation_watch_items_hash_ck" CHECK (key_hash ~ '^[0-9a-f]{64}$'),
-	CONSTRAINT "automation_watch_items_state_ck" CHECK (kind in ('item','service') and (told_at is null)=(told_run_id is null) and
- ((told_at is null and kind='item' and num_nonnulls(held_title,held_reason)=2 and char_length(held_title) between 1 and 160 and char_length(held_reason) between 1 and 300)
+	CONSTRAINT "automation_watch_items_hash_ck" CHECK (key_hash ~ '^[0-9a-f]{64}$' and (status_hash is null or status_hash ~ '^[0-9a-f]{64}$')),
+	CONSTRAINT "automation_watch_items_state_ck" CHECK (kind in ('item','service','alert','summary') and (told_at is null)=(told_run_id is null) and
+ (kind='item' or status_hash is null) and
+ ((told_at is null and kind in ('item','service') and num_nonnulls(held_title,held_reason)=2 and char_length(held_title) between 1 and 160 and char_length(held_reason) between 1 and 300)
  or (told_at is not null and held_title is null and held_reason is null)))
 );
 --> statement-breakpoint

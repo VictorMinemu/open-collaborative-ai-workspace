@@ -68,14 +68,19 @@ export function watchReportOf(
   const body = AgentChannelWatchReport.safeParse({
     eventId: t.eventId,
     agentId: t.agentId,
-    items: Array.isArray(items)
-      ? items.map((i) => ({
-          ...record(i),
-          title: cut(record(i).title, WATCH_REPORT_LIMITS.titleMax),
-          reason: cut(record(i).reason, WATCH_REPORT_LIMITS.reasonMax),
-        }))
-      : items,
     // Models send "" for "nothing".
+    items: Array.isArray(items)
+      ? items.map((i) => {
+          const { status, ...rest } = record(i);
+          const now = cut(status, WATCH_REPORT_LIMITS.statusMax);
+          return {
+            ...rest,
+            ...(now === undefined || now === null || now === "" ? {} : { status: now }),
+            title: cut(rest.title, WATCH_REPORT_LIMITS.titleMax),
+            reason: cut(rest.reason, WATCH_REPORT_LIMITS.reasonMax),
+          };
+        })
+      : items,
     ...(overview === undefined || overview === null || overview === "" ? {} : { summary: overview }),
     unavailable: Array.isArray(unavailable)
       ? unavailable.map((s) => ({
@@ -119,6 +124,12 @@ const PARAMETERS = {
             WATCH_REPORT_LIMITS.keyMax,
             "The item's own id at its source (message id, order number), the same every time you see it.",
           ),
+          status: {
+            type: "string",
+            maxLength: WATCH_REPORT_LIMITS.statusMax,
+            description:
+              "Only for what changes over time (an order, a task, an invoice): how it is now, in the source's own words without counting days, like “Cancelled”, or “Late” once its date has passed. Leave it out for a message.",
+          },
           title: text(WATCH_REPORT_LIMITS.titleMax, "What it is, like “Invoice 1042 from Acme”."),
           reason: text(
             WATCH_REPORT_LIMITS.reasonMax,

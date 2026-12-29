@@ -61573,6 +61573,19 @@
       "default": null,
       "generated": null,
       "identity": null,
+      "name": "status_hash",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "automation_watch_items"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
       "name": "held_title",
       "entityType": "columns",
       "schema": "app",
@@ -122611,14 +122624,14 @@
       "table": "workspace_mcp_sources"
     },
     {
-      "value": "key_hash ~ '^[0-9a-f]{64}$'",
+      "value": "key_hash ~ '^[0-9a-f]{64}$' and (status_hash is null or status_hash ~ '^[0-9a-f]{64}$')",
       "name": "automation_watch_items_hash_ck",
       "entityType": "checks",
       "schema": "app",
       "table": "automation_watch_items"
     },
     {
-      "value": "kind in ('item','service') and (told_at is null)=(told_run_id is null) and\n ((told_at is null and kind='item' and num_nonnulls(held_title,held_reason)=2 and char_length(held_title) between 1 and 160 and char_length(held_reason) between 1 and 300)\n or (told_at is not null and held_title is null and held_reason is null))",
+      "value": "kind in ('item','service','alert','summary') and (told_at is null)=(told_run_id is null) and\n (kind='item' or status_hash is null) and\n ((told_at is null and kind in ('item','service') and num_nonnulls(held_title,held_reason)=2 and char_length(held_title) between 1 and 160 and char_length(held_reason) between 1 and 300)\n or (told_at is not null and held_title is null and held_reason is null))",
       "name": "automation_watch_items_state_ck",
       "entityType": "checks",
       "schema": "app",
