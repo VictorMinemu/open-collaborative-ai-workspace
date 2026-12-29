@@ -23,6 +23,7 @@ export * from "./appearance-color";
 export * from "./approval-consent";
 export * from "./approvals";
 export * from "./approvals-inbox";
+export * from "./apps";
 export * from "./assistant-import";
 export * from "./attachments";
 export * from "./automation-fan-out";

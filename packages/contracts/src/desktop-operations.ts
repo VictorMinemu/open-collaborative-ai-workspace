@@ -1017,6 +1017,11 @@ export const WORKSPACE_GENERIC_DENYLIST: readonly {
     path: "files/preview",
     reason: "Cookie-less preview frame fetch with a capability token.",
   },
+  {
+    match: "exact",
+    path: "apps/frame",
+    reason: "Cookie-less mini app page with a capability token (ADR-0169).",
+  },
   { match: "prefix", path: "hooks", reason: "Public signed webhooks from other apps." },
   { match: "exact", path: "native-notices/retire", reason: "Public one-use notice retirement after logout." },
   { match: "exact", path: "me", reason: "The installation identity check is a fixed auth request." },
