@@ -22,6 +22,7 @@ import { registerUsageRoutes } from "./usage-routes";
 /** Phase 07.23 (D-04): agent chat titles and emoji after the first exchange (the module registers the titler). */
 export {
   type AgentChatTitleOutcome,
+  applyCellChatTitle,
   parseAgentChatTitle,
   titleAgentChat,
 } from "./agent-chat-titles";

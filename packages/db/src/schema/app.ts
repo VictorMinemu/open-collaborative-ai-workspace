@@ -1028,12 +1028,21 @@ export const agentTurns = appSchema.table(
      */
     stoppedAt: ts("stopped_at"),
     stoppedByUserId: uuid("stopped_by_user_id"),
+    /**
+     * ADR-0156: a private chat's turn whose cell went silent (no typing for minutes, no done). It no longer counts as
+     * running and the person may try again; cleared if the cell speaks for it again before that.
+     */
+    lostAt: ts("lost_at"),
   },
   (t) => [
     unique("agent_turns_org_event_uq").on(t.organizationId, t.eventId),
     index("agent_turns_running_idx")
       .on(t.conversationId, t.agentId)
       .where(sql`done_at is null and stopped_at is null`),
+    /** ADR-0156: the minute sweep's candidates, whatever the organization. */
+    index("agent_turns_open_idx")
+      .on(t.createdAt)
+      .where(sql`done_at is null and stopped_at is null and lost_at is null`),
     check("agent_turns_context_reads_check", sql`${t.contextReads} between 0 and 10`),
     check("agent_turns_effort_check", sql`${t.effort} in ('low','medium','high')`),
     check("agent_turns_model_choice_check", sql`${t.modelChoice} in ('auto','fixed','fallback')`),
@@ -2575,6 +2584,10 @@ export const workSessions = appSchema.table(
      */
     skillBundleId: uuid("skill_bundle_id"),
     skillBundleAppliedId: uuid("skill_bundle_applied_id"),
+    /** ADR-0158: the agent (runtime and settings) a person chose for the next turn; null = none waiting. */
+    pendingRuntime: jsonb("pending_runtime").$type<Record<string, unknown>>(),
+    /** ADR-0158: the session whose agent started this one for the author of its turn; null = nobody's child. */
+    parentSessionId: uuid("parent_session_id"),
   },
   (t) => [
     unique("session_folder_uq").on(t.organizationId, t.id, t.deviceId, t.createdBy, t.folderPreparationId),
@@ -2634,6 +2647,20 @@ export const workSessions = appSchema.table(
     index("work_sessions_pool_account_idx")
       .on(t.organizationId, t.poolAccountId)
       .where(sql`pool_account_id is not null`),
+    check(
+      "work_sessions_pending_runtime_ck",
+      sql`pending_runtime is null or (pending_runtime->>'runtime' in ('claude-code','codex')) is true`,
+    ),
+    check("work_sessions_parent_ck", sql`parent_session_id is distinct from id`),
+    // ADR-0158: narrowed to `SET NULL ("parent_session_id")` in the migration, as the bot key above.
+    foreignKey({
+      name: "work_sessions_parent_fk",
+      columns: [t.organizationId, t.parentSessionId],
+      foreignColumns: [t.organizationId, t.id],
+    }).onDelete("set null"),
+    index("work_sessions_parent_idx")
+      .on(t.organizationId, t.parentSessionId)
+      .where(sql`parent_session_id is not null`),
   ],
 );
 
@@ -3230,6 +3257,8 @@ export const workPrompts = appSchema.table(
      * as its own turn or goes back to the queue. Written only by the API; no FK (removed with the session's prompts).
      */
     steeredInto: uuid("steered_into"),
+    /** ADR-0158: the session whose agent wrote this text (a parent's task, a child's result); null = not relayed. */
+    sourceSessionId: uuid("source_session_id"),
     /** The dispatch decision, replaced only when the arbiter genuinely dispatches another attempt. */
     executionGrant: jsonb("execution_grant").$type<{
       id: string;
@@ -4063,6 +4092,13 @@ export const agentChats = appSchema.table(
     openKey: text("open_key"),
     /** D-14: the opening turn had read outside content, so the chat starts tainted. */
     tainted: boolean("tainted").notNull().default(false),
+    /**
+     * ADR-0156: the chat still carries the rule-based title because no model could be asked. When to ask again; null =
+     * nothing to do. `title_attempts` counts the calls a model did answer (or failed), so a bad answer is never bought
+     * again and again.
+     */
+    titleRetryAt: ts("title_retry_at"),
+    titleAttempts: smallint("title_attempts").notNull().default(0),
     /** D-05: the owner's archive. Never `conversations.archived_at`, which is the system's lock on posting. */
     archivedAt: ts("archived_at"),
     /** The newest message time, for the date groups and the order of the list. */
@@ -4086,6 +4122,8 @@ export const agentChats = appSchema.table(
       .where(sql`open_key is not null`),
     /** The owner's list of one agent's chats, newest first. */
     index("agent_chats_owner_activity_idx").on(t.organizationId, t.ownerUserId, t.agentId, t.lastActivityAt),
+    /** ADR-0156: the titles still owed. */
+    index("agent_chats_title_retry_idx").on(t.titleRetryAt).where(sql`title_retry_at is not null`),
     /** D-03: the daily count of chats an agent opened (`AGENT_CHAT_OPEN_DAILY_CAP`). */
     index("agent_chats_chat_open_day_idx")
       .on(t.organizationId, t.agentId, t.createdAt)
@@ -4151,6 +4189,8 @@ const NOTICE_KINDS = [
   "meeting.due",
   "usage.budget",
   "work_session.follow",
+  // ADR-0154: someone asks the owner of a device to allow a session on it. Never muted: the person waits for it.
+  "work_session.host_request",
 ] as const;
 const NOTICE_KINDS_SQL = sql.raw(`(${NOTICE_KINDS.map((k) => `'${k}'`).join(",")})`);
 /**
@@ -4253,6 +4293,7 @@ export const notices = appSchema.table(
         "follow_up",
         "messaging_queue",
         "messaging_thread",
+        "device_requests",
       ],
     }),
     linkConversationId: uuid("link_conversation_id"),
@@ -4309,7 +4350,7 @@ export const notices = appSchema.table(
         or (${t.linkKind} is not null
           and ((${t.linkKind} = 'conversation' and ${t.linkConversationId} is not null and ${t.linkRefId} is null)
             or (${t.linkKind} = 'message' and ${t.linkConversationId} is not null and ${t.linkRefId} is not null)
-            or (${t.linkKind} in ('automation','scheduled','connector_proposal','connector','skill','skill_review','follow_up','approval','work_approval','work_session','messaging_thread','meeting')
+            or (${t.linkKind} in ('automation','scheduled','connector_proposal','connector','skill','skill_review','follow_up','approval','work_approval','work_session','messaging_thread','meeting','device_requests')
               and ${t.linkConversationId} is null and ${t.linkRefId} is not null)
             or (${t.linkKind} in ('account_pool','messaging_queue','usage','advanced_connections') and ${t.linkConversationId} is null and ${t.linkRefId} is null)))`,
     ),
@@ -5778,8 +5819,23 @@ export const approvalRequests = appSchema.table(
     resultCode: text("result_code"),
     expiresAt: ts("expires_at").notNull(),
     createdAt: createdAt(),
+    /**
+     * ADR-0150: the requester's own message that approved this request in the chat, and what it covered. `answer` is a
+     * reply to the waiting card. A plain ledger id (no foreign key): the record outlives a deleted message.
+     */
+    consentMessageId: uuid("consent_message_id"),
+    consentScope: text("consent_scope", { enum: ["once", "ongoing", "answer"] }),
+    /** The action without its row ids, so one message never approves the same action twice. */
+    consentDigest: text("consent_digest"),
   },
   (t) => [
+    check(
+      "approval_requests_consent_ck",
+      sql`(${t.consentMessageId} is null) = (${t.consentScope} is null) and (${t.consentMessageId} is null) = (${t.consentDigest} is null) and (${t.consentScope} is null or ${t.consentScope} in ('once','ongoing','answer'))`,
+    ),
+    uniqueIndex("approval_requests_consent_uq")
+      .on(t.organizationId, t.consentMessageId, t.kind, t.consentDigest)
+      .where(sql`consent_message_id is not null`),
     unique("approval_requests_org_id_uq").on(t.organizationId, t.id),
     index("approval_requests_decisions_idx")
       .on(t.organizationId, t.requestedForUserId, t.decidedAt)
@@ -6366,6 +6422,8 @@ export const workZoneProposals = appSchema.table(
     createdAt: createdAt(),
     /** Phase 07.16 (D-18): the proposing turn had read outside content (its card says so). Set once, at insert. */
     tainted: boolean("tainted").notNull().default(false),
+    /** ADR-0154: the private request to the device's owner this start waits for. Set once, by the person's Start. */
+    admissionId: uuid("admission_id"),
   },
   (t) => [
     // Composite with the organization (FKs bypass RLS). The migration narrows the session action to
@@ -6390,6 +6448,14 @@ export const workZoneProposals = appSchema.table(
       columns: [t.organizationId, t.workSessionId],
       foreignColumns: [workSessions.organizationId, workSessions.id],
     }).onDelete("set null"),
+    foreignKey({
+      name: "work_zone_proposals_admission_fk",
+      columns: [t.organizationId, t.admissionId],
+      foreignColumns: [workSessionAdmissions.organizationId, workSessionAdmissions.id],
+    }),
+    uniqueIndex("work_zone_proposals_admission_uq")
+      .on(t.organizationId, t.admissionId)
+      .where(sql`admission_id is not null`),
     uniqueIndex("work_zone_proposals_request_uq").on(
       t.organizationId,
       t.eventId,
@@ -6775,6 +6841,12 @@ export const browserContexts = appSchema.table(
      * sweep ends it. Reset when a lease starts or ends.
      */
     leaseInput: boolean("lease_input").notNull().default(false),
+    /**
+     * ADR-0153: names the CURRENT lease. Its holder comes back to it with this id after a dropped connection, and every
+     * write of a live view is for this lease only. Means nothing while `controller_user_id` is null; never shown to
+     * anyone but the holder. Null for a lease taken by code older than this column.
+     */
+    leaseId: uuid("lease_id"),
     pausedFor: text("paused_for", { enum: ["approval", "signin"] }),
     heldUntil: ts("held_until"),
     openedAt: ts("opened_at").notNull().defaultNow(),

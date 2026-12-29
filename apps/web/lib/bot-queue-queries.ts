@@ -121,6 +121,21 @@ export function useBotQueue(id: string, userId: string, enabled: boolean, typing
     },
     [id, qc],
   );
+  const [retrying, setRetrying] = useState(false);
+  const lostEventId = view?.lostTurn?.eventId;
+  const retryLost = useCallback(async () => {
+    if (!lostEventId) return;
+    setRetrying(true);
+    try {
+      const next = await api.post(`/api/v1/agent-turns/${lostEventId}/retry`, { schema: BotQueueView });
+      qc.setQueryData(botQueueKey(id), next);
+    } catch (error) {
+      toast.error(errorMessage(error));
+      refreshQueue(qc, id);
+    } finally {
+      setRetrying(false);
+    }
+  }, [id, lostEventId, qc]);
   const afterPost = useCallback(
     (messageId: string, action: typeof shortcut, hasContext: boolean) => {
       if (!enabled) return;
@@ -155,6 +170,8 @@ export function useBotQueue(id: string, userId: string, enabled: boolean, typing
     note,
     act,
     afterPost,
+    retrying,
+    retryLost,
   } as const;
 }
 export type BotQueueController = ReturnType<typeof useBotQueue>;

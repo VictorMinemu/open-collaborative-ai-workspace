@@ -160,9 +160,10 @@ describe("GET /agents/:id/capabilities", () => {
     expect(v).toMatchObject({
       agentId: samBotId,
       scope: "personal",
-      capabilities: { internet: false, memory: true, dateTime: true, replyMode: "mentions", dailyLimit: 30 },
+      // ADR-0155: a new personal agent comes with Internet on.
+      capabilities: { internet: true, memory: true, dateTime: true, replyMode: "mentions", dailyLimit: 30 },
       effective: {
-        internet: { enabled: false, effective: false, reason: null },
+        internet: { enabled: true, effective: true, reason: null },
         memory: { enabled: true, effective: true, reason: null },
         dateTime: { enabled: true, effective: true, reason: null },
         // Off, and refused while off: a personal bot only lives in its owner's DM.
@@ -226,6 +227,11 @@ describe("GET /agents/:id/capabilities", () => {
 
 describe("PATCH /agents/:id/capabilities", () => {
   it("the owner turns internet on: stored, audited with the changed keys only, the cell is told", async () => {
+    // ADR-0155: it comes on, so the owner turned it off first.
+    const off = await ok(
+      sam.request("PATCH", `/api/v1/agents/${samBotId}/capabilities`, { internet: false }),
+    );
+    expect(off.effective.internet).toEqual({ enabled: false, effective: false, reason: null });
     const before = (await configChanges("agent.capabilities_updated")).length;
     const v = await ok(sam.request("PATCH", `/api/v1/agents/${samBotId}/capabilities`, { internet: true }));
     expect(v.capabilities.internet).toBe(true);
@@ -234,10 +240,12 @@ describe("PATCH /agents/:id/capabilities", () => {
     expect(row.capabilities).toMatchObject({ internet: true });
 
     const rows = (await audits("agent.capabilities_updated")).filter((r) => r.resource_id === samBotId);
-    expect(rows).toHaveLength(1);
-    expect(rows[0]!.user_id).toBe(samId);
-    expect(rows[0]!.metadata.changed).toEqual(["internet"]);
-    expect(JSON.stringify(rows[0]!.metadata)).not.toContain("dailyLimit");
+    expect(rows).toHaveLength(2);
+    for (const r of rows) {
+      expect(r.user_id).toBe(samId);
+      expect(r.metadata.changed).toEqual(["internet"]);
+      expect(JSON.stringify(r.metadata)).not.toContain("dailyLimit");
+    }
 
     const changes = await configChanges("agent.capabilities_updated");
     expect(changes).toHaveLength(before + 1);
@@ -576,6 +584,7 @@ describe("per-turn policy (D-07, SC4)", () => {
     "ocw_work_status",
     "ocw_work_zone_read",
     "ocw_work_zone_control",
+    "ocw_approval_answer",
   ];
   const REMINDERS = ["ocw_reminder_create", "ocw_reminder_list", "ocw_reminder_cancel"];
   /**
@@ -654,6 +663,7 @@ describe("per-turn policy (D-07, SC4)", () => {
         ocw_work_status: { untrustedOutput: false, sideEffecting: false },
         ocw_work_zone_read: { untrustedOutput: false, sideEffecting: false },
         ocw_work_zone_control: { untrustedOutput: false, sideEffecting: true },
+        ocw_approval_answer: { untrustedOutput: false, sideEffecting: true },
       },
       memory: [],
       maxToolCalls: MAX_TOOL_CALLS_PER_TURN,

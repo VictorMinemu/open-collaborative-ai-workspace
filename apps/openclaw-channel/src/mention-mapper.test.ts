@@ -1090,6 +1090,22 @@ describe("the approved re-run (07.5-04, D-02, P-06, Pitfall 1): the card-action 
     expect(instructionOf(bad)).toBe(`Marta Gil denied “${TITLE}”. Don't run it; tell Ana Pérez.`);
   });
 
+  it("ADR-0154: a start that waits for the device's owner is neither a failure nor a running session", () => {
+    const told = (resultCode: string) =>
+      JSON.stringify(
+        mapCardAction(grantAction({ outcome: "approved", decidedBy: MARTA, resultCode }, "x"), undefined),
+      );
+    const waiting = told("waiting_for_owner");
+    expect(waiting).toContain("waiting for the owner of that device to allow it");
+    expect(waiting).toContain("Don't propose it again and don't say it is running");
+    expect(waiting).not.toContain("it failed");
+    const started = told("started");
+    expect(started).toContain("the session is running now");
+    expect(started).not.toContain("it failed");
+    expect(told("host_request_rejected")).toContain("it failed: the device's owner said no");
+    expect(told("host_unavailable")).toContain("until its owner updates or pairs it again");
+  });
+
   it("07.5-11: approved but failed to apply (resultCode): the reason in words and to tell the person", () => {
     const m = mapCardAction(
       grantAction(

@@ -42,6 +42,7 @@ import { useBotChatSettings, useUpdateBotChatSettings } from "@/lib/bot-settings
 import { CONTEXT_WAITS } from "@/lib/bot-steer";
 import { capabilityKeys } from "@/lib/capability-queries";
 import { showChatControls } from "@/lib/chat-model";
+import { holdUnanswered, useChatPending, waitsBehind } from "@/lib/chat-outbox";
 import {
   applyMessage,
   applyMessageDeleted,
@@ -83,6 +84,7 @@ import { useComposerViewport } from "./composer-viewport";
 import { type AskFile, ContextTray, ContextUnreadable } from "./context-tray";
 import { EffortChip } from "./effort-chip";
 import { JumpToLatest } from "./jump-to-latest";
+import { LostTurnNotice } from "./lost-turn-notice";
 import { MentionContext } from "./markdown";
 import { MessageList, type PendingMessage } from "./message-list";
 import { MessageUnavailable } from "./message-unavailable";
@@ -365,7 +367,7 @@ export function DirectChatBody({
       />
     </>
   ) : null;
-  const [pending, setPending] = useState<PendingMessage[]>([]);
+  const [pending, setPending] = useChatPending(conversationId);
 
   // 07.27 (D-31, D-32): the `/` menu's skills (asked once, the first time a slash word is typed) and `/compact`.
   const botChat = commands?.botChat === true;
@@ -516,6 +518,7 @@ export function DirectChatBody({
   const quote = useQuoteDraft(me.id, conversationId, null, composerApi, linkFor, !readOnly && !lost);
   const deliver = useCallback(
     async (p: PendingMessage, shortcut: typeof queue.shortcut = null) => {
+      if (waitsBehind(conversationId, p)) return;
       try {
         const msg = await postMessage(conversationId, {
           body: p.body,
@@ -533,6 +536,7 @@ export function DirectChatBody({
         setReadHold(conversationId, null);
         markReadNow(msg.seq);
       } catch (err) {
+        if (holdUnanswered(conversationId, p, err)) return;
         if (
           p.restoreQuote &&
           isApiError(err) &&
@@ -572,7 +576,7 @@ export function DirectChatBody({
         toast.error(errorMessage(err));
       }
     },
-    [conversationId, qc, markReadNow, afterPost, setFull, composerApi, setAttached],
+    [conversationId, qc, markReadNow, afterPost, setFull, composerApi, setAttached, setPending],
   );
 
   const send = useCallback(
@@ -618,6 +622,7 @@ export function DirectChatBody({
       detached,
       jumpToLatest,
       quote.take,
+      setPending,
     ],
   );
 
@@ -629,7 +634,7 @@ export function DirectChatBody({
       );
       void deliver({ ...p, failed: false });
     },
-    [deliver],
+    [deliver, setPending],
   );
 
   // ---------------------------------------------------------------- older / newer pages
@@ -798,6 +803,13 @@ export function DirectChatBody({
                   {composerNote}
                   {panel}
                   {compacting.pending ? <CompactPendingNote /> : null}
+                  {queue.view?.lostTurn ? (
+                    <LostTurnNotice
+                      waiting={queue.running}
+                      pending={queue.retrying}
+                      retry={() => void queue.retryLost()}
+                    />
+                  ) : null}
                   {queueEnabled ? (
                     <BotQueueLine
                       count={queue.count}

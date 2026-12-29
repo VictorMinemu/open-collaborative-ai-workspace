@@ -561,7 +561,15 @@ export const SandboxSettingsView = z.object({
 });
 export type SandboxSettingsView = z.infer<typeof SandboxSettingsView>;
 
-/** `GET /api/v1/agents/:id/sandbox`: the bot page's Sandbox tab header (R4). */
+/** Which switch keeps a bot's sandbox from starting: the organization's, its kill switch, or the bot's own. */
+export const SandboxBlocked = z.enum(["org_off", "killed", "bot_off"]);
+export type SandboxBlocked = z.infer<typeof SandboxBlocked>;
+
+/**
+ * `GET /api/v1/agents/:id/sandbox`: the bot page's Sandbox tab header (R4). `blocked` and `viewerCan.settings`
+ * (ADR-0155) are optional so an installed desktop still reads an older server: without them the page explains nothing
+ * and offers nothing. A blocked sandbox keeps its files, which still list.
+ */
 export const SandboxStatusView = z.object({
   agentId: Id,
   state: SandboxState,
@@ -581,7 +589,13 @@ export const SandboxStatusView = z.object({
   packages: z.number().int().nonnegative(),
   teamBot: z.boolean(),
   stopReason: SandboxStopReason.nullable(),
-  viewerCan: z.object({ files: z.boolean(), control: z.boolean() }),
+  blocked: SandboxBlocked.nullable().optional(),
+  viewerCan: z.object({
+    files: z.boolean(),
+    control: z.boolean(),
+    /** Whether the viewer may open the organization's Sandbox & Browser settings. */
+    settings: z.boolean().optional(),
+  }),
 });
 export type SandboxStatusView = z.infer<typeof SandboxStatusView>;
 
@@ -871,6 +885,7 @@ export const TOOL_ACTIVITY: Readonly<Record<string, readonly [ActivityVerb, stri
   ocw_work_status: ["used_tool", "work status"],
   ocw_work_zone_read: ["used_tool", "Work Zone sessions"],
   ocw_work_zone_control: ["used_tool", "a Work Zone session"],
+  ocw_approval_answer: ["used_tool", "a waiting approval"],
   ocw_work_session_start: ["started_session", "a Work Zone session"],
   ocw_start_work_zone: ["posted_card", "a session proposal"],
   ocw_work_project_targets: ["used_tool", "project locations"],

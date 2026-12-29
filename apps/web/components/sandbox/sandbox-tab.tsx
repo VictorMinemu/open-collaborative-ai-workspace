@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { useIsDesktop, useMediaQuery } from "@/hooks/use-media-query";
 import { errorMessage } from "@/lib/api";
 import { fileKeys } from "@/lib/file-query-keys";
+import { keptQuery } from "@/lib/kept-query";
 import {
   downloadSandboxFile,
   fetchSandboxFolder,
@@ -17,6 +18,7 @@ import {
   useDeleteSandboxPath,
   useSandboxLifecycle,
 } from "@/lib/sandbox-queries";
+import { sandboxIs } from "@/lib/sandbox-words";
 import { DeleteDialog, type DeleteTarget, LifecycleDialog } from "./sandbox-dialogs";
 import {
   PickAFile,
@@ -44,7 +46,7 @@ const SPLIT_QUERY = "(min-width: 1024px)";
  * Whether the bot page shows the Sandbox tab (the module is checked by the page). Shown once the API answered the
  * status, unless the organization has Sandbox & Browser off and this bot never had a sandbox (nothing to manage). A
  * deep link (`?tab=sandbox`) keeps the tab while the answers load or after a failure other than the refusal (a
- * skeleton, then Try again); a 404 (not a configurer, module off) always removes it.
+ * skeleton, then Try again); a 404 (not a configurer, module off) always removes it. A failed refresh keeps the tab.
  */
 export function sandboxTabVisible(p: {
   asked: boolean;
@@ -54,7 +56,7 @@ export function sandboxTabVisible(p: {
   capsSettled: boolean;
 }): boolean {
   if (p.refused) return false;
-  if (p.status.isSuccess && p.capsSettled) return !(p.orgOff && p.status.data?.state === "absent");
+  if (p.status.data && p.capsSettled) return !(p.orgOff && p.status.data.state === "absent");
   return p.asked;
 }
 
@@ -92,7 +94,9 @@ export function SandboxTab({
   status: UseQueryResult<SandboxStatusView, unknown>;
 }) {
   const bot = agent.name;
-  if (status.isPending) {
+  const kept = keptQuery(status);
+  if (kept.data) return <LoadedSandboxTab agent={agent} status={kept.data} />;
+  if (!kept.failed) {
     return (
       <TabFrame>
         <SandboxStatusSkeleton />
@@ -102,23 +106,29 @@ export function SandboxTab({
       </TabFrame>
     );
   }
-  if (status.isError) {
-    return (
-      <TabFrame>
-        <div
-          role="alert"
-          data-testid="sandbox-error"
-          className="grid justify-items-start gap-2 rounded-xl border bg-card p-4 text-sm"
+  return (
+    <TabFrame>
+      <div
+        role="alert"
+        data-testid="sandbox-error"
+        className="grid justify-items-start gap-2 rounded-xl border bg-card p-4 text-sm"
+      >
+        <p className="font-medium">Couldn't load {bot}'s sandbox.</p>
+        <p className="text-muted-foreground">
+          {sandboxIs(bot)} It isn't answering right now. This page keeps trying.
+        </p>
+        <Button
+          variant="outline"
+          size="sm"
+          className="max-md:h-11"
+          disabled={status.isFetching}
+          onClick={() => void status.refetch()}
         >
-          <p className="text-muted-foreground">Couldn't load {bot}'s sandbox.</p>
-          <Button variant="outline" size="sm" className="max-md:h-11" onClick={() => void status.refetch()}>
-            <RotateCcw /> Try again
-          </Button>
-        </div>
-      </TabFrame>
-    );
-  }
-  return <LoadedSandboxTab agent={agent} status={status.data} />;
+          <RotateCcw /> Try again
+        </Button>
+      </div>
+    </TabFrame>
+  );
 }
 
 function TabFrame({ children }: { children: React.ReactNode }) {

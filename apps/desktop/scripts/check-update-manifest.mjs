@@ -2,7 +2,7 @@
 // every device at exactly the files this runner built, under their release names, and that the packaged app asks the
 // canonical repository for updates. The release workflow runs it on all three runners, for pull requests and tags.
 //   node scripts/check-update-manifest.mjs [--release <dir>] [--version <x.y.z>] [--platform darwin|win32|linux] [--no-seal]
-//                                          [--release-build | --unsigned-release-build]
+//                                          [--release-build | --unsigned-release-build] [--policy <file>]
 //
 // Checks, for this platform's manifest (`latest-mac.yml`, `latest.yml`, `latest-linux.yml`; for a `x.y.z-staging.N`
 // version, ADR-0109, the staging channel's `staging-mac.yml`, `staging.yml`, `staging-linux.yml`):
@@ -18,6 +18,8 @@
 //   - with `--release-build`: verify the independent proof and all final files before running a native check.
 //     The packaged `app.asar` holds
 //     `dist/main/build-flags.json` with `releaseBuild: true`, so the build that ships really turned its updater on.
+//   - `ocwRequiredBelow` (ADR-0162) is exactly what apps/desktop/update-policy.json (or `--policy`) says for this
+//     version, and absent when it says nothing;
 //   - with `--unsigned-release-build` (ADR-0105, release-unsigned.yml): the packaged `app.asar` holds
 //     `unsignedReleaseBuild: true` and `releaseBuild: false`, so an unsigned GitHub release updates from later ones.
 // Inspect the native runtime on the matching runner. The metadata-only
@@ -37,6 +39,7 @@ import { measureReleaseAsset, PRODUCTION_RELEASE_TRUST } from "../src/main/relea
 import { channelFile, channelOfVersion } from "../src/main/update-channel.ts";
 import { inspectPackagedRuntime } from "./check-package.mjs";
 import { checkTargetInventory, inspectRelease } from "./release-proof.mjs";
+import { MARK, readRequiredBelow, requiredMark } from "./required-update.mjs";
 import { checkWindowsPublisher, inspectWindowsPackage } from "./windows-release.mjs";
 
 const OWNER = "VictorMinemu";
@@ -56,6 +59,7 @@ const { values } = parseArgs({
     "no-seal": { type: "boolean", default: false },
     "release-build": { type: "boolean", default: false },
     "unsigned-release-build": { type: "boolean", default: false },
+    policy: { type: "string" },
   },
   strict: true,
 });
@@ -133,6 +137,7 @@ async function checkManifest(layout) {
     files.some((file) => file && typeof file === "object" && "publisherName" in file)
   )
     fail(`${layout.manifest}: publisherName is not a feed field`);
+  checkRequired(doc, layout.manifest);
   const payloads = [layout.installs, ...(layout.manual ? [layout.manual] : [])];
   const expected = [layout.manifest, ...payloads];
   if (layout.blockmap) {
@@ -169,6 +174,20 @@ async function checkManifest(layout) {
     if (!listed || (doc.sha512 !== undefined && doc.sha512 !== listed.sha512))
       fail(`${layout.manifest}: invalid legacy path or sha512`);
   }
+}
+
+/** ADR-0162: the manifest requires an update exactly when the policy in Git says so. */
+function checkRequired(doc, manifest) {
+  let mark;
+  try {
+    const floor = readRequiredBelow(values.policy ?? join(here, "..", "update-policy.json"));
+    mark = requiredMark(floor, version, { published: values["unsigned-release-build"] });
+  } catch (err) {
+    fail(err.message);
+    return;
+  }
+  if (MARK in doc ? doc[MARK] !== mark : mark !== null)
+    fail(`${manifest}: ${MARK} must be ${mark ?? "absent"}, as update-policy.json says`);
 }
 
 /** The packaged `app-update.yml`: the canonical GitHub source, a plain cache folder name and target policy. */

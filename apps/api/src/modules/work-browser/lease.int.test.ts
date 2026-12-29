@@ -28,6 +28,8 @@ import {
 
 const ADMIN = { name: "Ada Admin", email: "ada@example.test", password: "correct-horse-battery" };
 const ORIGIN = "http://localhost:3000";
+/** How long this stack waits for a holder whose connection dropped (ADR-0153). */
+const GRACE_MS = 5_000;
 const CANARY = `canary-typed-${randomUUID()}`;
 
 let stack: TestStack;
@@ -155,7 +157,7 @@ async function take(s: WorkLiveSocket, sid: string): Promise<string> {
 }
 
 beforeAll(async () => {
-  stack = await startTestStack();
+  stack = await startTestStack({ liveGraceMs: GRACE_MS });
   su = new pg.Client({ connectionString: stack.db.superuserUrl });
   await su.connect();
   ada = new TestClient(stack.baseUrl);
@@ -242,7 +244,8 @@ describe("07.13-18 Task 1: the asker takes control, types into the device's page
     expect(Math.abs(expires - (Date.now() + 10 * 60_000))).toBeLessThan(30_000);
     const lease = miaLive.json.find((f) => f.type === "lease")!;
     expect(LiveServerFrame.safeParse(lease).success).toBe(true);
-    expect(Math.abs(Date.parse(String(lease.expiresAt)) - expires)).toBeLessThan(1_000);
+    // The row is written 10 minutes ahead; the holder's screen shows when control really ends (ADR-0153).
+    expect(Math.abs(Date.parse(String(lease.expiresAt)) - (Date.now() + 60 * 60_000))).toBeLessThan(30_000);
     expect(lastState(miaLive)).toMatchObject({
       state: "controlling",
       controller: "self",
@@ -391,17 +394,18 @@ describe("07.13-18 Task 2: lease rules, expiry, abandonment and dead instances",
     m2.close();
   });
 
-  it("no input for 10 minutes: warned at 9 (the `lease` frame again), then released (nothing typed: not abandoned)", async () => {
+  it("no input for an hour: warned at 55 minutes (the `lease` frame again), then released (nothing typed: not abandoned)", async () => {
     const sid = await askedSessionWithPage(mia);
     const miaLive = await open(mia, sid);
     await waitState(miaLive, "live");
     const leaseId = await take(miaLive, sid);
     const before = leaseFrames(miaLive).length;
-    await hub().sweep(Date.now() + 8 * 60_000);
+    await hub().sweep(Date.now() + 54 * 60_000);
     expect(leaseFrames(miaLive)).toHaveLength(before);
-    await hub().sweep(Date.now() + 9 * 60_000 + 30_000);
+    expect(lastState(miaLive)).toMatchObject({ state: "controlling" });
+    await hub().sweep(Date.now() + 55 * 60_000 + 30_000);
     await waitFor(() => leaseFrames(miaLive).length === before + 1);
-    await hub().sweep(Date.now() + 10 * 60_000 + 30_000);
+    await hub().sweep(Date.now() + 60 * 60_000 + 30_000);
     expect(await deviceFrame("browser.lease", sid, (f) => f.state === "released")).toMatchObject({ leaseId });
     expect(await browserRow(sid)).toMatchObject({ lease_id: null, state: "open" });
     expect((await audits("work_browser.takeover_ended", sid)).map((a) => a.metadata)).toEqual([
@@ -411,7 +415,7 @@ describe("07.13-18 Task 2: lease rules, expiry, abandonment and dead instances",
     miaLive.close();
   });
 
-  it("the lease's expiry moves with input; idle after input abandons the page: closed on the row and the device, `ended takeover_abandoned` for everyone", async () => {
+  it("the lease's expiry moves when the holder is active; idle after input abandons the page: closed on the row and the device, `ended takeover_abandoned` for everyone", async () => {
     const sid = await askedSessionWithPage(mia);
     const owenLive = await open(owen, sid);
     const miaLive = await open(mia, sid);
@@ -422,10 +426,11 @@ describe("07.13-18 Task 2: lease rules, expiry, abandonment and dead instances",
     await sleep(50);
     send(miaLive, { type: "mouse", event: "down", x: 10, y: 10, button: "left" });
     await deviceFrame("browser.input", sid);
+    send(miaLive, { type: "keep" });
     await waitFor(() => leaseFrames(miaLive).length >= 2);
     expect(Date.parse(String(leaseFrames(miaLive).at(-1)!.expiresAt))).toBeGreaterThan(first);
 
-    await hub().sweep(Date.now() + 10 * 60_000 + 30_000);
+    await hub().sweep(Date.now() + 60 * 60_000 + 30_000);
     expect(await deviceFrame("browser.lease", sid, (f) => f.state === "abandoned")).toMatchObject({
       leaseId,
     });
@@ -466,6 +471,88 @@ describe("07.13-18 Task 2: lease rules, expiry, abandonment and dead instances",
       { origin: ORIGIN, reason: "closed", saved: false, abandoned: false },
       { origin: ORIGIN, reason: "closed", saved: false, abandoned: true },
     ]);
+  });
+
+  it("a dropped connection keeps the lease for its holder: private meanwhile, theirs again with the key, on the same lease (ADR-0153)", async () => {
+    const sid = await askedSessionWithPage(mia);
+    const owenLive = await open(owen, sid);
+    const miaLive = await open(mia, sid);
+    await waitState(owenLive, "live");
+    await waitState(miaLive, "live");
+    send(miaLive, { type: "take", resume: null });
+    const held = await deviceFrame("browser.lease", sid, (f) => f.state === "held");
+    await waitFor(() => leaseFrames(miaLive).length > 0);
+    const key = leaseFrames(miaLive)[0]!.resume as string;
+    expect(key).toBe(held.leaseId);
+    send(miaLive, { type: "text", text: "half" });
+    await deviceFrame("browser.input", sid);
+    const owenAt = owenLive.binary.length;
+    miaLive.socket.terminate();
+    await sleep(1_200);
+    expect(lastState(owenLive)).toMatchObject({ state: "private", privateReason: "takeover" });
+    expect(owenLive.binary.length).toBe(owenAt);
+    expect(await browserRow(sid)).toMatchObject({ lease_id: key, controller_user_id: miaId, state: "open" });
+
+    // The key is Mia's: Owen, who reads the session and owns the device, gets nothing with it.
+    send(owenLive, { type: "take", resume: key });
+    await waitFor(() => owenLive.json.some((f) => f.type === "refused"));
+    expect(leaseFrames(owenLive)).toEqual([]);
+
+    // The wait is told to its holder only, and a page of theirs without the key (reloaded, a phone) continues it.
+    expect(lastState(owenLive)).not.toHaveProperty("resumable");
+    const phone = await open(mia, sid);
+    expect(await waitState(phone, "private")).toMatchObject({ controller: "other_device", resumable: true });
+    send(phone, { type: "take", resume: null });
+    await waitState(phone, "controlling", 4000);
+    await waitFor(() => leaseFrames(phone).length > 0);
+    expect(leaseFrames(phone)[0]?.resume).toBe(key);
+    phone.socket.terminate();
+    await sleep(300);
+
+    const back = await open(mia, sid);
+    send(back, { type: "take", resume: key });
+    await waitState(back, "controlling", 4000);
+    // The device hears the same lease again (it changes nothing there).
+    expect(await deviceFrame("browser.lease", sid, (f) => f.state === "held")).toMatchObject({
+      leaseId: key,
+    });
+    send(back, { type: "text", text: "-rest" });
+    await deviceFrame("browser.input", sid);
+    await pump(sid, 9, () => tags(back).includes(9));
+    expect(tags(owenLive)).not.toContain(9);
+    await sleep(GRACE_MS);
+    expect(lastState(back)).toMatchObject({ state: "controlling" });
+    expect(await audits("work_browser.takeover_started", sid)).toHaveLength(1);
+    expect(await audits("work_browser.takeover_ended", sid)).toEqual([]);
+    send(back, { type: "release", save: false });
+    await waitState(owenLive, "live", 4000);
+    owenLive.close();
+    back.close();
+  });
+
+  it("nobody comes back after a dropped connection: the page closes as abandoned, also when nobody else watches", async () => {
+    const sid = await askedSessionWithPage(mia);
+    const miaLive = await open(mia, sid);
+    await waitState(miaLive, "live");
+    send(miaLive, { type: "take", resume: null });
+    await waitFor(() => leaseFrames(miaLive).length > 0);
+    const key = leaseFrames(miaLive)[0]!.resume as string;
+    send(miaLive, { type: "text", text: "x" });
+    await deviceFrame("browser.input", sid);
+    miaLive.socket.terminate();
+    await sleep(1_000);
+    expect(await browserRow(sid)).toMatchObject({ lease_id: key, state: "open" });
+    await eventually(async () => (await browserRow(sid)).state === "closed" || undefined, 15_000);
+    await deviceFrame("browser.lease", sid, (f) => f.state === "abandoned");
+    // Nobody watches and no lease waits: this instance forgets the session.
+    await waitFor(
+      () =>
+        !hub()
+          .stats()
+          .sessions.some((s) => s.sessionId === sid),
+    );
+    const late = await open(mia, sid);
+    expect((await late.closed).code).toBe(1000);
   });
 
   it("the holder losing access to the session abandons the page (after input) and gets `no_permission`", async () => {

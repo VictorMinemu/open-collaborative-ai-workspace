@@ -209,6 +209,7 @@ export async function proposeWorkZoneFromDm(
     deviceId: string;
     prompt: string;
     says?: string;
+    another?: boolean;
   },
 ): Promise<string> {
   if (input.dmId && input.agentId) {
@@ -221,7 +222,13 @@ export async function proposeWorkZoneFromDm(
     .locator('[data-testid="message"][data-author-kind="agent"]')
     .filter({ hasText: "Tool ocw_start_work_zone:" });
   const before = await reply.count();
-  const args = { projectId: input.projectId, deviceId: input.deviceId, prompt: input.prompt };
+  // A card of its own, whatever an earlier spec left waiting in this chat (ADR-0154).
+  const args = {
+    projectId: input.projectId,
+    deviceId: input.deviceId,
+    prompt: input.prompt,
+    another: input.another ?? true,
+  };
   const box = page.getByTestId("composer");
   await box.click();
   await box.fill(

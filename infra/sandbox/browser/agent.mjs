@@ -39,6 +39,7 @@ import { createWorld, replaceWorldScript } from "./world.mjs";
 
 const LIMITS = {
   fps: 8,
+  controlFps: 20,
   waysMax: 500,
   wayHopsMax: 50,
   small: { width: 960, height: 600 },
@@ -671,7 +672,12 @@ async function startFrames(ctx) {
   let lastSize = "";
   ctx.frames = await startScreencast(
     ctx.cdp,
-    { maxWidth: size.width, maxHeight: size.height, quality: LIMITS.jpegQuality, fps: LIMITS.fps },
+    {
+      maxWidth: size.width,
+      maxHeight: size.height,
+      quality: LIMITS.jpegQuality,
+      fps: () => (ctx.takeover ? LIMITS.controlFps : LIMITS.fps),
+    },
     (jpeg, dims) => {
       if (!allowPublicOutput(ctx, epoch) || Date.now() < ctx.framesMutedUntil) return;
       const key = `${dims.width}x${dims.height}`;
@@ -1081,6 +1087,8 @@ async function dispatchInput(ctx, ev) {
   } else bad();
 }
 
+const mayMoveFocus = (ev) => !(ev.type === "wheel" || (ev.type === "mouse" && ev.event === "move"));
+
 /** `focus { sensitive }` when the focused field changes between password-like and not (never its value). */
 async function reportFocus(ctx) {
   const contextId = await worldContextId(ctx);
@@ -1129,7 +1137,8 @@ async function contextInput(input) {
       ctx.visited.add(hostOf(at));
     }
     for (const ev of events) await dispatchInput(ctx, ev);
-    await reportFocus(ctx).catch(() => {});
+    // A pointer that only moved or scrolled changed no focus: no page evaluation for it (ADR-0153).
+    if (events.some(mayMoveFocus)) await reportFocus(ctx).catch(() => {});
     return { applied: events.length };
   });
 }

@@ -328,12 +328,15 @@ export async function stageSkillDraft(
       ...(input.inReplyToMessageId ? { inReplyToMessageId: input.inReplyToMessageId } : {}),
       threadRootMessageId: asked?.threadId ?? null,
     },
+    async linked(current, r) {
+      if (!r.cardMessageId) throw new Error("skill draft posted no card");
+      await current
+        .update(skillDrafts)
+        .set({ messageId: r.cardMessageId, approvalRequestId: r.id })
+        .where(eq(skillDrafts.id, draft.id));
+    },
   });
   if (!requested.cardMessageId) throw new Error("skill draft posted no card");
-  await tx
-    .update(skillDrafts)
-    .set({ messageId: requested.cardMessageId, approvalRequestId: requested.id })
-    .where(eq(skillDrafts.id, draft.id));
 
   // D-35: ids and counts only (never the name, the description or any text).
   await ctx.core.audit.record(tx, {

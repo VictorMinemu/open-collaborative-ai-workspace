@@ -286,6 +286,12 @@ export function createMemoryWriteKind(deps: MemoryWriteKindDeps): ApprovalKind {
     resourceType: MEMORY_PROPOSAL_RESOURCE,
     ttlMs: TTL_MS,
 
+    async sameAction(tx, row) {
+      const p = await loadProposal(tx, row);
+      return p && !p.growthSuggestionId && !p.workspaceReview
+        ? [p.scopeId, p.path, p.op, p.baseVersion, p.content, p.spill]
+        : [row.id];
+    },
     async hashInput(tx, row) {
       const p = await loadProposal(tx, row);
       if (!p) throw conflict(GONE_COPY, "scope_gone");
@@ -427,6 +433,20 @@ export function createMemoryWriteKind(deps: MemoryWriteKindDeps): ApprovalKind {
         },
       };
       return { type: "memory_proposal", proposal };
+    },
+
+    // ADR-0150: something sensitive was found, or the text was not checked whole, so the person sees it first.
+    async needsCard(tx, row) {
+      const p = await loadProposal(tx, row);
+      return (
+        !p ||
+        storedFindings(p).some(
+          (f) =>
+            f.severity !== "info" ||
+            f.kind === "extended_scan_unavailable" ||
+            f.kind === "extended_scan_partial",
+        )
+      );
     },
 
     async headline(tx, row, viewer): Promise<ApprovalHeadline> {

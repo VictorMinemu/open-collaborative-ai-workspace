@@ -127,7 +127,10 @@ import {
   TurnToolFlags,
   WORK_ZONE_PROPOSAL_LIMITS,
   WORK_ZONE_PROPOSAL_REFUSALS,
+  WORK_ZONE_PROPOSAL_STATES,
   WORK_ZONE_RUNTIMES,
+  WORK_ZONE_STARTED_CODE,
+  WORK_ZONE_WAITING_CODE,
 } from "./agent-channel-protocol.js";
 import { AgentChannelHttpError, createAgentChannelClient } from "./api-client.js";
 import { AUTOMATION_PROPOSE_TOOL, automationProposalOf } from "./automation-tool.js";
@@ -1493,6 +1496,9 @@ describe("Work Zone proposal mirror parity (07.5-10: plugin ↔ packages/contrac
   it("the refusals, runtimes, limits and tool names are the contracts'; what the contract accepts reads the same", async () => {
     const wz = (await import(contracts("work-zone-proposals.ts"))) as {
       WorkZoneProposalRefusal: { options: string[] };
+      WorkZoneProposalState: { options: string[] };
+      WORK_ZONE_WAITING_CODE: string;
+      WORK_ZONE_STARTED_CODE: string;
       WORK_ZONE_PROPOSAL_LIMITS: Record<string, number>;
       AgentChannelWorkZonePropose: Schema;
       AgentChannelWorkZoneProjectsResponse: Schema;
@@ -1503,6 +1509,20 @@ describe("Work Zone proposal mirror parity (07.5-10: plugin ↔ packages/contrac
       BUILTIN_TOOLS: Record<string, string>;
     };
     expect([...WORK_ZONE_PROPOSAL_REFUSALS]).toEqual([...wz.WorkZoneProposalRefusal.options]);
+    expect([...WORK_ZONE_PROPOSAL_STATES]).toEqual([...wz.WorkZoneProposalState.options]);
+    expect([WORK_ZONE_WAITING_CODE, WORK_ZONE_STARTED_CODE]).toEqual([
+      wz.WORK_ZONE_WAITING_CODE,
+      wz.WORK_ZONE_STARTED_CODE,
+    ]);
+    const another = {
+      eventId: "0199a6f0-0000-7000-8000-0000000000e1",
+      agentId: "0199a6f0-0000-7000-8000-0000000000a1",
+      projectId: "0199a6f0-0000-7000-8000-00000000b111",
+      deviceId: "0199a6f0-0000-7000-8000-00000000d111",
+      prompt: "One more",
+      another: true,
+    };
+    expect(wz.AgentChannelWorkZonePropose.safeParse(another).success).toBe(true);
     expect([...WORK_ZONE_RUNTIMES]).toEqual([...events.RuntimeId.options]);
     expect(WORK_ZONE_PROPOSAL_LIMITS.promptChars).toBe(wz.WORK_ZONE_PROPOSAL_LIMITS.promptChars);
     expect(WORK_ZONE_PROPOSAL_LIMITS.pendingPerRequester).toBe(
@@ -1525,7 +1545,8 @@ describe("Work Zone proposal mirror parity (07.5-10: plugin ↔ packages/contrac
     expect(wz.AgentChannelWorkZoneProjectsResponse.safeParse(projects).success).toBe(true);
     expect(AgentChannelWorkZoneProjectsResponse.parse(projects)).toEqual(projects);
     for (const answer of [
-      { approvalId: "0199a6f0-0000-7000-8000-0000000000a9", created: true },
+      { approvalId: "0199a6f0-0000-7000-8000-0000000000a9", created: true, state: "pending" },
+      { approvalId: "0199a6f0-0000-7000-8000-0000000000a9", created: false, state: "waiting_for_owner" },
       { refused: "device_offline" },
     ]) {
       expect(wz.AgentChannelWorkZoneProposeResponse.safeParse(answer).success).toBe(true);
@@ -2457,6 +2478,7 @@ const PLUGIN_TOOLS = [
   "ocw_work_status",
   "ocw_work_zone_read",
   "ocw_work_zone_control",
+  "ocw_approval_answer",
   "ocw_task_start",
   "ocw_task_continue",
   "ocw_task_finish",
@@ -2623,6 +2645,7 @@ describe("board tool (07.1-13, BOARD-02): a board turn → ocw_board_card → PO
         "ocw_work_status",
         "ocw_work_zone_read",
         "ocw_work_zone_control",
+        "ocw_approval_answer",
         "ocw_task_start",
         "ocw_task_continue",
         "ocw_task_finish",
@@ -7141,8 +7164,8 @@ describe("07.27 mirror (07.27-03): skills ↔ packages/contracts skills.ts, bot-
     const m = await import("./agent-channel-protocol.js");
     // The plugin has no catalog max of its own: it reads the contracts' (07.27 D-11: ocw_skill_draft took one slot).
     expect(caps.TURN_CATALOG_TOOLS_MAX).toBe(caps.TURN_TOOLS_MAX - caps.TURN_PLATFORM_RESERVE);
-    // Reserve two more slots for personal schedules and open work. 59 since 07.45 (D-36): ocw_skill_find takes one.
-    expect(caps.TURN_CATALOG_TOOLS_MAX).toBe(59);
+    // Reserve two more slots for personal schedules and open work. 58 since ADR-0150: ocw_approval_answer takes one.
+    expect(caps.TURN_CATALOG_TOOLS_MAX).toBe(58);
     expect(caps.BUILTIN_TOOLS.skillDraft).toBe("ocw_skill_draft");
     expect(SKILL_DRAFT_TOOL_NAME).toBe(caps.BUILTIN_TOOLS.skillDraft);
     expect({ ...SKILL_DRAFT_FLAGS }).toEqual(caps.SKILL_DRAFT_FLAGS);
@@ -7365,6 +7388,54 @@ describe("07.27 mirror (07.27-03): skills ↔ packages/contracts skills.ts, bot-
     for (const [key, value] of Object.entries(STORE_SKILL_LIMITS)) {
       expect(value, key).toBe(skills.STORE_SKILL_LIMITS[key]);
     }
+  });
+
+  it("ADR-0156: the chat title request, its answer and the titles capability are the contracts'", async () => {
+    const channel = (await import(contracts("agent-channel.ts"))) as {
+      AgentChannelEventTypes: Record<string, string>;
+      AgentChannelChatTitle: Schema;
+      AgentChannelChatTitleResult: Schema;
+      CellCaps: Schema;
+    };
+    const m = await import("./agent-channel-protocol.js");
+    expect(m.AgentChannelEventTypes.chatTitle).toBe(channel.AgentChannelEventTypes.chatTitle);
+    const ids = {
+      conversationId: "0199a6f0-0000-7000-8000-00000000c156",
+      agentId: "0199a6f0-0000-7000-8000-00000000a156",
+    };
+    const requestId = "0199a6f0-0000-7000-8000-00000000d156";
+    const event = { ...ids, requestId, instructions: "i", prompt: "p" };
+    const usage = {
+      provider: "anthropic",
+      modelId: "m",
+      inputTokens: 9,
+      outputTokens: 1,
+      cachedInputTokens: 0,
+      reasoningTokens: 0,
+    };
+    for (const [mirror, schema, cases] of [
+      [
+        m.AgentChatTitleEvent,
+        channel.AgentChannelChatTitle,
+        [event, { ...event, prompt: "" }, { ...event, prompt: "x".repeat(10_001) }],
+      ],
+      [
+        m.AgentChannelChatTitleResult,
+        channel.AgentChannelChatTitleResult,
+        [
+          { ...ids, text: "rocket Plan", usage },
+          { ...ids, text: null },
+          { ...ids, text: "x".repeat(501) },
+          { ...ids, text: null, error: "no" },
+        ],
+      ],
+      [m.CellCaps, channel.CellCaps, [{}, { steer: 1, titles: 1 }, { titles: 2 }]],
+    ] as const)
+      for (const value of cases)
+        expect(mirror.safeParse(value).success, JSON.stringify(value).slice(0, 80)).toBe(
+          schema.safeParse(value).success,
+        );
+    expect(m.AgentChannelChatTitleResult.parse({ ...ids, text: "a b", usage })).toMatchObject({ usage });
   });
 
   it("the skill_draft card kind, the compaction event type and its payload and result are the contracts'", async () => {
@@ -8192,9 +8263,9 @@ describe("07.45 skill find mirror (07.45-06 ↔ skills.ts, bot-capabilities.ts; 
     expect(t.BOOTSTRAP_TOOL_NAMES.at(-1)).toBe("ocw_skill_find");
     expect(withTurnScopedTools(["ocw_agent_card"])).toContain("ocw_skill_find");
     expect(withTurnScopedTools(["web_search"])).toEqual(["web_search"]);
-    // D-36: the reserve is 69 (with the four personal work tools) and the catalog maximum 59 of the provider's 128.
-    expect(caps.TURN_PLATFORM_RESERVE).toBe(69);
-    expect(caps.TURN_CATALOG_TOOLS_MAX).toBe(59);
+    // D-36: the reserve is 70 (with the five personal work tools) and the catalog maximum 58 of the provider's 128.
+    expect(caps.TURN_PLATFORM_RESERVE).toBe(70);
+    expect(caps.TURN_CATALOG_TOOLS_MAX).toBe(58);
     expect(caps.TURN_CATALOG_TOOLS_MAX + caps.TURN_PLATFORM_RESERVE).toBe(caps.TURN_TOOLS_MAX);
     expect({ ...m.SKILL_FIND_FLAGS }).toEqual(caps.SKILL_FIND_FLAGS);
     expect({ ...m.SKILL_FIND_LIMITS }).toEqual({ ...skills.SKILL_FIND_LIMITS });

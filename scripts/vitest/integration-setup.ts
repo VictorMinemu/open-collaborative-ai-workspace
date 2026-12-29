@@ -7,6 +7,7 @@ import {
   startSharedTestServers,
 } from "../../packages/db/src/testing.ts";
 import { integrationWorkers } from "./integration-workers.ts";
+import { prepareServer, RECORDING_SETTINGS } from "./used-database-recorder.mjs";
 
 /** Parses `--maxWorkers` / `--max-workers` and exact `.int.test.ts` file args from CLI argv. */
 function requestedContainerCap(argv: readonly string[], configuredMax: number): number {
@@ -72,7 +73,17 @@ export default async function setup(project: TestProject): Promise<(() => Promis
   if (process.env[DEDICATED_ENV] === "1") return undefined;
   const base = integrationWorkers();
   const count = requestedContainerCap(process.argv.slice(2), base);
-  const [servers, redis] = await startAllOrNone([startSharedTestServers(count), startSharedTestRedis(count)]);
+  const usedDir = process.env.OCW_VERIFY_USED_DIR;
+  const recording = usedDir
+    ? {
+        settings: RECORDING_SETTINGS,
+        ready: (url: string, index: number) => prepareServer(url, index === 0 ? usedDir : undefined),
+      }
+    : {};
+  const [servers, redis] = await startAllOrNone([
+    startSharedTestServers(count, recording),
+    startSharedTestRedis(count),
+  ]);
   const provide = project.provide as (key: string, value: string) => void;
   provide(SHARED_SERVERS_KEY, servers.env);
   provide(SHARED_REDIS_KEY, redis.env);

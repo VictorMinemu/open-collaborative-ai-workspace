@@ -53,7 +53,7 @@ export {
   type RoutedDownload,
   routeDownload,
 } from "./downloads";
-export { FrameSlot, LIVE_CLOSE, type LiveViewHub, type LiveViewStats } from "./live-view";
+export { coalesceInput, FrameSlot, LIVE_CLOSE, type LiveViewHub, type LiveViewStats } from "./live-view";
 export {
   browserSessionAad,
   type KeptState,
@@ -71,7 +71,15 @@ export { onHandBack, SIGNIN_HOLD_MS, signInCard } from "./signin";
 export { cardStatusOf } from "./signin-card";
 export { type Begun as SignInBegun, beginSignIn, type SignInTurn } from "./signin-steps";
 export { BROWSER_SWEEP_MS, type BrowserSweeper } from "./sweep";
-export { LEASE_CHANNEL, TAKEOVER_MS, TAKEOVER_WARN_MS } from "./takeover";
+export {
+  connectionLost,
+  LEASE_CHANNEL,
+  LEASE_RENEW_MS,
+  RESUME_GRACE_MS,
+  TAKEOVER_MS,
+  VIEW_IDLE_MS,
+  VIEW_WARN_MS,
+} from "./takeover";
 
 /**
  * The Browser module (07.8-14, 07.8-16; D-05…D-07, D-09, D-11, D-12, BRW-01…03): the bots' browser contexts as Control
@@ -105,6 +113,10 @@ export function createBrowserModule(
     client?: SandboxdClient | null;
     /** The browser origins every WebSocket accepts (the realtime gateway's list). */
     allowedOrigins?: Set<string>;
+    /** ADR-0153: true once this API is shutting down (its closed live views are dropped connections). */
+    stopping?(): boolean;
+    /** Test hook: how long a holder whose connection dropped may come back. */
+    graceMs?: number;
     /** The Agent Channel's live phrase of a step, for the live view's activity line. */
     activityPhrase?(step: ActivityStep): string;
   } = {},
@@ -139,6 +151,8 @@ export function createBrowserModule(
           access,
           client,
           allowedOrigins: deps.allowedOrigins ?? new Set(),
+          ...(deps.stopping ? { stopping: deps.stopping } : {}),
+          ...(deps.graceMs ? { graceMs: deps.graceMs } : {}),
           ...(deps.activityPhrase ? { activityPhrase: deps.activityPhrase } : {}),
         });
         // 07.8-21: the member's own sessions (Keychain) and the bot page's Browser tab.

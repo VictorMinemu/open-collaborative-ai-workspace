@@ -516,6 +516,45 @@ describe("files through sandboxd's containers (D-01, D-04, D-09, T-07.8-09-02)",
     expect(docker.containerCreates).toHaveLength(0);
   });
 
+  it("a sandbox that goes away between finding it and the exec is read through the files helper, never as empty", async () => {
+    const { docker, seen } = helperDocker();
+    const sandboxes = createSandboxes({ docker, ns: NS, runtime: "auto", image: "sbx:test" });
+    sandboxes.setPolicy(testPolicy(ORG));
+    await sandboxes.ensure(target);
+    const sbx = docker.container(nameFor("sbx", NS, AGENT));
+    docker.beforeRequest = (method, path) => {
+      if (method !== "POST" || path !== `/containers/${sbx?.Id}/exec`) return;
+      docker.containers.delete(nameFor("sbx", NS, AGENT));
+    };
+    const files = createFiles({
+      sandboxes,
+      quota: { assertRoom: async () => 0, afterWrite: () => {}, afterChange: async () => {} },
+    });
+    await files.list({ target, path: "", hidden: true });
+    expect(seen.map((c) => c.containerId)).toEqual([docker.container(nameFor("files", NS, AGENT))?.Id]);
+  });
+
+  it("a container that is gone twice is the service failing, not a missing file", async () => {
+    const { docker, seen } = helperDocker();
+    const sandboxes = createSandboxes({ docker, ns: NS, runtime: "auto", image: "sbx:test" });
+    sandboxes.setPolicy(testPolicy(ORG));
+    await sandboxes.ensure(target);
+    docker.beforeRequest = (method, path) => {
+      const id = /^\/containers\/([^/]+)\/exec$/.exec(path)?.[1];
+      const c = method === "POST" && id ? docker.container(id) : null;
+      if (c) docker.containers.delete(c.Name);
+    };
+    const files = createFiles({
+      sandboxes,
+      quota: { assertRoom: async () => 0, afterWrite: () => {}, afterChange: async () => {} },
+    });
+    expect(await refusal(files.list({ target, path: "", hidden: true }))).toMatchObject({
+      code: "docker_unavailable",
+      status: 503,
+    });
+    expect(seen).toHaveLength(0);
+  });
+
   it("refuses a files helper whose labels name another bot (409 label_mismatch, no exec)", async () => {
     const { docker, seen } = helperDocker();
     const sandboxes = createSandboxes({ docker, ns: NS, runtime: "auto", image: "sbx:test" });

@@ -68,4 +68,20 @@ describe("RedisBus", () => {
     expect(got).toContain("hello");
     await stopSecond();
   });
+
+  it("says when the subscriber came back, and the channels still work afterwards", async () => {
+    let gaps = 0;
+    const stopGaps = bus.onGap(() => gaps++);
+    const got: string[] = [];
+    const stop = await bus.subscribe("t:gap", (m) => got.push(m));
+    expect(gaps).toBe(0);
+    await bus.pub.sendCommand(["CLIENT", "KILL", "TYPE", "pubsub"]);
+    const until = Date.now() + 5_000;
+    while (!gaps && Date.now() < until) await new Promise((r) => setTimeout(r, 20));
+    expect(gaps).toBe(1);
+    await deliver("t:gap", got);
+    expect(got).toContain("hello");
+    stopGaps();
+    await stop();
+  });
 });

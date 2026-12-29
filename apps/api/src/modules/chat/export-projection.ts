@@ -37,7 +37,7 @@ async function boundary(tx: Tx, id: string) {
      (count(*) filter(where m.deleted_at is null and m.status in ('sent','completed')))::integer as n,
      (coalesce(bool_or(m.deleted_at is null and m.status='streaming'),false)
        or exists(select from app.ai_generations where conversation_id=${id} and status='running')
-       or exists(select from app.agent_turns where conversation_id=${id} and done_at is null and stopped_at is null
+       or exists(select from app.agent_turns where conversation_id=${id} and done_at is null and stopped_at is null and lost_at is null
           and created_at>now()-make_interval(mins=>${TURN_RUNNING_MINUTES}))
        or exists(select from app.bot_chat_queue where conversation_id=${id}
           and state in (${sql.join(

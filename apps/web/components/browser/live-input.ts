@@ -21,7 +21,29 @@ export interface KeyLike extends ModifierState {
   code: string;
   isComposing?: boolean;
   keyCode?: number;
+  /** The DOM event's own (React's too): tells AltGr from Ctrl+Alt. */
+  getModifierState?: (key: "AltGraph") => boolean;
 }
+
+/** On a Mac, Option writes characters ("@" is Option+2 on a Spanish keyboard); elsewhere Alt is a shortcut. */
+const optionWrites = () => typeof navigator !== "undefined" && /mac/i.test(navigator.platform);
+
+/**
+ * A character written with AltGr (`@`, `#`, `€` on many keyboards) or a Mac's Option. Windows may report AltGr as
+ * Ctrl+Alt, which the page would take as a shortcut and type nothing.
+ */
+export function isAltText(e: KeyLike, mac = optionWrites()): boolean {
+  if ([...e.key].length !== 1 || e.metaKey) return false;
+  if (e.getModifierState?.("AltGraph")) return true;
+  return mac && e.altKey && !e.ctrlKey;
+}
+
+const plain = (e: ModifierState): ModifierState => ({
+  altKey: e.altKey,
+  ctrlKey: e.ctrlKey,
+  metaKey: e.metaKey,
+  shiftKey: e.shiftKey,
+});
 
 export function modifiersOf(e: ModifierState): number {
   return (
@@ -39,7 +61,7 @@ export function isReleaseChord(e: Pick<KeyLike, "key" | "shiftKey">): boolean {
 
 /** The paste chord (Cmd+V / Ctrl+V): left to the browser so its `paste` event carries the clipboard text. */
 export function isPasteChord(e: KeyLike): boolean {
-  return (e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "v";
+  return (e.metaKey || e.ctrlKey) && !e.altKey && !isAltText(e) && e.key.toLowerCase() === "v";
 }
 
 /** Shift, Control, Alt, Meta (and AltGraph): the keys a lost focus could leave held down on the page. */
@@ -63,7 +85,11 @@ export function keyFrame(e: KeyLike, event: "down" | "up"): LiveInputFrame | nul
   const key = e.key;
   if (!key || key.length > KEY_MAX) return null;
   const code = e.code && e.code.length <= KEY_MAX ? e.code : "Unidentified";
-  return { type: "key", event, key, code, modifiers: modifiersOf(e) };
+  // AltGr and Option made this character: it is text, so the page must not see the keys that made it.
+  const modifiers = isAltText(e)
+    ? modifiersOf({ ...plain(e), altKey: false, ctrlKey: false })
+    : modifiersOf(e);
+  return { type: "key", event, key, code, modifiers };
 }
 
 /** Pasted text as one `text` frame, cut to 1,000 characters (UI-SPEC: "Paste … ≤ 1,000 characters"); null when empty. */

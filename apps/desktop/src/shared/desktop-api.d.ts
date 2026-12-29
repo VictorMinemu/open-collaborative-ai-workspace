@@ -33,6 +33,8 @@ import type {
   OpenFileWindowResult,
   PublicProject,
   SessionEditorInput,
+  TitleBarUpdate,
+  TitleBarUpdateAction,
 } from "./ipc";
 
 export interface OcwDesktopApi {
@@ -73,6 +75,11 @@ export interface OcwDesktopApi {
    * main process checks them and builds the URL. Absent in desktop builds before 07.25.
    */
   openFileWindow?(args: OpenFileWindowArgs): Promise<OpenFileWindowResult>;
+  /** Main window only (ADR-0162): what its title bar shows about the app update, or null while there is nothing. */
+  appUpdate?(): Promise<TitleBarUpdate | null>;
+  onAppUpdate?(callback: (update: TitleBarUpdate | null) => void): () => void;
+  /** Runs one of the actions the title bar offers now; anything else is ignored. */
+  appUpdateAction?(action: TitleBarUpdateAction): Promise<void>;
   /** Windows and Linux main window only: opens the application menu below the drawn title bar's button. */
   showAppMenu?(at: { x: number; y: number }): Promise<void>;
   /** Windows and Linux main window only: matches the native window buttons to the page's theme. */

@@ -20,6 +20,7 @@ import {
   AgentChannelBoardReadResponse,
   type AgentChannelChatOpen,
   AgentChannelChatOpenResponse,
+  AgentChannelChatTitleResult,
   AgentChannelCompactionResult,
   type AgentChannelConnect,
   type AgentChannelConnections,
@@ -184,7 +185,10 @@ import {
   WorkProjectToolAnswer,
 } from "./agent-channel-protocol.js";
 import { backoffDelayMs, sleep } from "./backoff.js";
+import { consentHeader, noteConsent } from "./consent-header.js";
 import {
+  type AgentChannelApprovalAnswer,
+  AgentChannelApprovalAnswerResponse,
   type AgentChannelAutomationManage,
   AgentChannelAutomationManageResponse,
   type AgentChannelWorkStatus,
@@ -321,6 +325,21 @@ export function conflictCardOf(body: string): AgentChannelBoardCard | undefined 
 /** 408/425/429 and 5xx are retried; every other 4xx is a permanent failure. */
 export function isRetryableStatus(status: number): boolean {
   return status === 408 || status === 425 || status === 429 || status >= 500;
+}
+
+/**
+ * How long the end of a turn (its reply, its done) waits for an API that is away, i.e. restarting for an update. Past it
+ * the platform's own lost-turn rule tells the person (ADR-0156).
+ */
+export const API_OUTAGE_MS = 5 * 60_000;
+/** The longest wait between two tries during an outage: an update takes seconds, so the answer lands right after it. */
+const OUTAGE_RETRY_MS = 5_000;
+
+/** The API could not be asked (no connection, a timeout, or the proxy in front of it), as opposed to its own answer. */
+export function isApiAway(error: unknown): boolean {
+  return error instanceof AgentChannelHttpError
+    ? error.status === 502 || error.status === 503 || error.status === 504
+    : !(error instanceof SyntaxError);
 }
 
 export type AgentChannelClientOptions = {
@@ -561,10 +580,13 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
     signal?: AbortSignal,
     attempts = maxAttempts,
     attemptTimeoutMs = timeoutMs,
+    /** While the API is away, keep trying for this long whatever `attempts` says (idempotent requests only). */
+    outageMs = 0,
   ): Promise<unknown> {
+    const startedAt = Date.now();
     const privateHeaders = privateRequestHeaders(path, body);
     let lastError: unknown;
-    for (let attempt = 0; attempt < attempts; attempt++) {
+    for (let attempt = 0; ; attempt++) {
       if (signal?.aborted) throw signal.reason ?? new Error("aborted");
       const timeout = AbortSignal.timeout(attemptTimeoutMs);
       const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
@@ -574,12 +596,13 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
           headers: {
             authorization: `Bearer ${opts.token()}`,
             accept: "application/json",
-            ...privateHeaders,
+            ...(privateHeaders ?? consentHeader()),
             ...(body === undefined ? {} : { "content-type": "application/json" }),
           },
           body: body === undefined ? undefined : JSON.stringify(body),
           signal: combined,
         });
+        noteConsent(res);
         if (res.ok) {
           if (res.status === 204) return undefined;
           const text = await res.text();
@@ -641,7 +664,10 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
         if (signal?.aborted) throw signal.reason ?? error;
         lastError = error;
       }
-      if (attempt < attempts - 1) await sleep(backoffDelayMs(attempt, opts.backoff), signal);
+      const waiting = isApiAway(lastError) && Date.now() - startedAt < outageMs;
+      if (attempt >= attempts - 1 && !waiting) break;
+      const backoff = waiting ? { maxMs: OUTAGE_RETRY_MS, ...opts.backoff } : opts.backoff;
+      await sleep(backoffDelayMs(attempt, backoff), signal);
     }
     throw lastError instanceof Error ? lastError : new Error(String(lastError));
   }
@@ -829,11 +855,22 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
       return CellSnapshot.parse(await request("GET", "/cell", undefined, signal));
     },
     /** Idempotent on (agentId, idempotencyKey): safe to retry after timeouts / 5xx. */
+    /** Idempotent by its key, so an answer written while the API restarts waits for it instead of being lost. */
     async postMessage(
       msg: AgentChannelPostMessage,
       signal?: AbortSignal,
     ): Promise<AgentChannelPostMessageResponse> {
-      return AgentChannelPostMessageResponse.parse(await request("POST", "/messages", msg, signal));
+      return AgentChannelPostMessageResponse.parse(
+        await request(
+          "POST",
+          "/messages",
+          msg,
+          signal,
+          undefined,
+          undefined,
+          isPrivateTurn() ? 0 : API_OUTAGE_MS,
+        ),
+      );
     },
     /** Best effort, single attempt: a lost typing ping must never delay the reply. */
     async postTyping(msg: AgentChannelTyping, signal?: AbortSignal): Promise<void> {
@@ -1197,7 +1234,13 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
         TURN_DONE_TIMEOUT_MS,
       );
     },
-    async turnDone(eventId: string, body: AgentChannelTurnDone, signal?: AbortSignal): Promise<void> {
+    /** `outageMs` keeps reporting while the API is away: without it the chat would show a turn that never ends. */
+    async turnDone(
+      eventId: string,
+      body: AgentChannelTurnDone,
+      signal?: AbortSignal,
+      outageMs = 0,
+    ): Promise<void> {
       await request(
         "POST",
         `/turns/${encodeURIComponent(eventId)}/done`,
@@ -1205,6 +1248,7 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
         signal,
         isPrivateTurn() ? 1 : 2,
         TURN_DONE_TIMEOUT_MS,
+        outageMs,
       );
     },
     /**
@@ -1638,6 +1682,11 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
       const raw = await request("POST", "/work-zone/control", body, signal, 1, REMINDER_REQUEST_TIMEOUT_MS);
       return AgentChannelWorkZoneControlResponse.parse(raw);
     },
+    // The card may be decided even when the response was lost. Never retry blindly.
+    async approvalAnswer(body: AgentChannelApprovalAnswer, signal?: AbortSignal) {
+      const raw = await request("POST", "/approvals/answer", body, signal, 1, REMINDER_REQUEST_TIMEOUT_MS);
+      return AgentChannelApprovalAnswerResponse.parse(raw);
+    },
     async reminderList(
       body: AgentChannelReminderList,
       signal?: AbortSignal,
@@ -1700,6 +1749,15 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
     ): Promise<void> {
       const checked = AgentChannelCompactionResult.parse(body);
       await request("POST", `/compactions/${encodeURIComponent(compactionId)}/result`, checked, signal, 3);
+    },
+    /** ADR-0156: what the bot's model answered for a chat's name. The API takes one answer per request. */
+    async chatTitleResult(
+      requestId: string,
+      body: AgentChannelChatTitleResult,
+      signal?: AbortSignal,
+    ): Promise<void> {
+      const checked = AgentChannelChatTitleResult.parse(body);
+      await request("POST", `/chat-titles/${encodeURIComponent(requestId)}/result`, checked, signal, 3);
     },
     /**
      * A marketplace install / uninstall outcome (D-14). Three attempts at most: the API applies a report only to the

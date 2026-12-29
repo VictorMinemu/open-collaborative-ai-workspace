@@ -1,4 +1,10 @@
-import type { ActivityStep, LiveStateFrame } from "@ocw/contracts";
+import type {
+  ActivityStep,
+  LiveServerFrame,
+  LiveStateFrame,
+  WorkspaceBridge,
+  WorkspaceSocketEvent,
+} from "@ocw/contracts";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { ActivityStepRow, watchable } from "./activity-step";
@@ -7,6 +13,7 @@ import { LiveFrame, placeholderOf } from "./live-frame";
 import { LargeHeader, SmallHeader } from "./live-header";
 import {
   compositionFrame,
+  isAltText,
   isComposingKey,
   isModifierKey,
   type KeyLike,
@@ -18,7 +25,7 @@ import {
   toPage,
   wheelFrame,
 } from "./live-input";
-import { connectLive } from "./live-socket";
+import { connectLive, installedLiveSocket } from "./live-socket";
 import {
   CHIP,
   cornerAfterKey,
@@ -30,6 +37,7 @@ import {
   nearestCorner,
   nextLeaseDeadline,
   refusalSentence,
+  timeLeft,
   uiStateOf,
 } from "./live-store";
 import { TakeoverBar } from "./takeover-bar";
@@ -151,6 +159,24 @@ describe("live-input: DOM input → LiveInputFrame (never kept)", () => {
     // Only modifiers are remembered to release them when the keyboard leaves the page; never a character.
     expect(["Shift", "Control", "Alt", "Meta"].every(isModifierKey)).toBe(true);
     expect(isModifierKey("a")).toBe(false);
+  });
+
+  it("a character written with AltGr or a Mac's Option is text, never a shortcut the page would swallow", () => {
+    // Windows with a Spanish keyboard: AltGr+2 may arrive as Ctrl+Alt with key "@".
+    const altGr = { ctrlKey: true, altKey: true, getModifierState: () => true };
+    for (const char of ["@", "#", "€"]) {
+      expect(keyFrame(key({ key: char, code: "Digit2", ...altGr }), "down")).toMatchObject({
+        key: char,
+        modifiers: 0,
+      });
+    }
+    expect(keyFrame(key({ key: "Ñ", shiftKey: true, ...altGr }), "down")).toMatchObject({ modifiers: 8 });
+    // Ctrl+Alt without AltGr stays a shortcut, and so does Alt off a Mac.
+    const chord = { ctrlKey: true, altKey: true, getModifierState: () => false };
+    expect(keyFrame(key({ key: "a", ...chord }), "down")).toMatchObject({ modifiers: 3 });
+    expect(isAltText(key({ key: "@", altKey: true }), true)).toBe(true);
+    expect(isAltText(key({ key: "@", altKey: true }), false)).toBe(false);
+    expect(isAltText(key({ key: "ArrowLeft", altKey: true }), true)).toBe(false);
   });
 
   it("a mouse at (160, 100) on a 320×200 frame of a 960×600 page maps to (480, 300); letterbox bars map to nothing", () => {
@@ -492,10 +518,12 @@ describe("the idle lease (UI-SPEC §1.3)", () => {
     ).toBe(60_000 + LEASE_MS);
   });
 
-  it("the warning shows in the last minute with Keep control", () => {
+  it("the warning shows in the last five minutes with Keep control", () => {
     expect(leaseWarning(null, 0)).toBeNull();
     expect(leaseWarning(LEASE_MS, 0)).toBeNull();
-    expect(leaseWarning(LEASE_MS, 9 * 60_000 + 1_000)).toBe(59);
+    expect(leaseWarning(LEASE_MS, 54 * 60_000)).toBeNull();
+    expect(leaseWarning(LEASE_MS, 55 * 60_000 + 1_000)).toBe(299);
+    expect([299, 60, 59].map(timeLeft)).toEqual(["4:59 min", "1:00 min", "59 s"]);
     const v = view({
       server: state({ state: "controlling", controller: "self" }),
       leaseDeadline: Date.now() + 30_000,
@@ -621,7 +649,9 @@ describe("the live-view socket (P-08)", () => {
     send(data: string) {
       this.sent.push(data);
     }
-    close() {
+    closedWith: number | undefined;
+    close(code?: number) {
+      this.closedWith = code;
       this.readyState = 3;
     }
     open() {
@@ -708,7 +738,226 @@ describe("the live-view socket (P-08)", () => {
     await flush();
     (FakeSocket.all[0] as FakeSocket).open();
     expect(conn.send({ type: "take" })).toBe(true);
-    expect((FakeSocket.all[0] as FakeSocket).sent).toEqual(['{"type":"take"}']);
+    expect((FakeSocket.all[0] as FakeSocket).sent).toEqual(['{"type":"take","resume":null}']);
     conn.close();
+  });
+
+  // ---- ADR-0153: control survives a dropped connection
+  const LEASE_ID = "7b3a1f8e-2c55-4c1a-9a0e-6a6f0c0f7d11";
+  const LEASE = { type: "lease", expiresAt: "2026-10-21T10:10:00.000Z" };
+  const mine = () => state({ state: "controlling", controller: "self" });
+  const parsed = (s: FakeSocket) => s.sent.map((d) => JSON.parse(d) as Record<string, unknown>);
+  async function controlled() {
+    FakeSocket.all = [];
+    const servers: LiveServerFrame[] = [];
+    const statuses: string[] = [];
+    const frames: Blob[] = [];
+    let lost = 0;
+    const conn = connectLive(
+      ID,
+      {
+        onServer: (f) => servers.push(f),
+        onFrame: (b) => frames.push(b),
+        onStatus: (s) => statuses.push(s),
+        onControlLost: () => lost++,
+      },
+      {
+        url: "ws://api.test/x",
+        getToken: async () => "jwt",
+        WebSocketCtor: FakeSocket as never,
+        random: () => 0,
+      },
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    const first = FakeSocket.all[0] as FakeSocket;
+    const say = (s: FakeSocket, f: unknown) => s.onmessage?.({ data: JSON.stringify(f) });
+    first.open();
+    say(first, state());
+    conn.send({ type: "take" });
+    say(first, { ...LEASE, resume: LEASE_ID });
+    say(first, mine());
+    const drop = async (s: FakeSocket) => {
+      s.readyState = 3;
+      s.onclose?.({ code: 1006 });
+      await vi.advanceTimersByTimeAsync(5);
+      const next = FakeSocket.all.at(-1) as FakeSocket;
+      expect(next).not.toBe(s);
+      next.open();
+      return next;
+    };
+    return { conn, servers, statuses, frames, first, say, drop, lost: () => lost };
+  }
+  const timed = (name: string, run: () => Promise<void>) =>
+    it(name, async () => {
+      vi.useFakeTimers();
+      try {
+        await run();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+  timed("a drop in control comes back with the key first; nothing shows someone else meanwhile", async () => {
+    const t = await controlled();
+    const next = await t.drop(t.first);
+    expect(parsed(next)).toEqual([{ type: "take", resume: LEASE_ID }]);
+    expect(t.statuses.at(-1)).toBe("reconnecting");
+    const before = t.servers.length;
+    t.say(
+      next,
+      state({ state: "private", privateReason: "takeover", controller: "other_device", host: null }),
+    );
+    expect(t.servers).toHaveLength(before);
+    // Input typed before the answer goes nowhere: it would be out of order, or on a page that is not theirs.
+    expect(t.conn.send({ type: "text", text: "x" })).toBe(false);
+    t.say(next, { ...LEASE, resume: LEASE_ID });
+    t.say(next, mine());
+    expect(t.statuses.at(-1)).toBe("open");
+    expect(t.servers.at(-1)).toMatchObject({ state: "controlling" });
+    expect(t.conn.send({ type: "text", text: "x" })).toBe(true);
+    // And a second drop works the same.
+    const third = await t.drop(next);
+    expect(parsed(third)).toEqual([{ type: "take", resume: LEASE_ID }]);
+    expect(t.lost()).toBe(0);
+    t.conn.close();
+  });
+
+  timed("a state that came before the answer is shown with it", async () => {
+    const t = await controlled();
+    const next = await t.drop(t.first);
+    const before = t.servers.length;
+    t.say(next, mine());
+    expect(t.servers).toHaveLength(before);
+    t.say(next, { ...LEASE, resume: LEASE_ID });
+    expect(t.servers.slice(before).map((f) => f.type)).toEqual(["state", "lease"]);
+    t.conn.close();
+  });
+
+  timed(
+    "control that ended meanwhile leaves the person watching and says so once; the key is forgotten",
+    async () => {
+      const t = await controlled();
+      const next = await t.drop(t.first);
+      t.say(next, state());
+      t.say(next, { type: "refused", op: "take", reason: "expired" });
+      expect(t.lost()).toBe(1);
+      expect(t.statuses.at(-1)).toBe("open");
+      expect(t.servers.at(-1)).toMatchObject({ type: "state", state: "live" });
+      const third = await t.drop(next);
+      expect(parsed(third)).toEqual([]);
+      t.conn.close();
+    },
+  );
+
+  timed("a hand back cut by the drop is said again; after a confirmed one the key is gone", async () => {
+    const t = await controlled();
+    t.conn.send({ type: "release" });
+    const next = await t.drop(t.first);
+    t.say(next, { ...LEASE, resume: LEASE_ID });
+    expect(parsed(next)).toEqual([{ type: "take", resume: LEASE_ID }, { type: "release" }]);
+    t.say(next, mine());
+    t.say(next, state());
+    const third = await t.drop(next);
+    expect(parsed(third)).toEqual([]);
+    t.conn.close();
+  });
+
+  timed("every frame is confirmed, so the server never queues old ones", async () => {
+    const t = await controlled();
+    t.first.sent.length = 0;
+    t.first.onmessage?.({ data: new Blob([new Uint8Array([0xff])]) });
+    expect(parsed(t.first)).toEqual([{ type: "ack" }]);
+    expect(t.frames).toHaveLength(1);
+    t.conn.close();
+  });
+
+  timed("a socket given up for silence says it was lost; closing the view does not", async () => {
+    const t = await controlled();
+    await vi.advanceTimersByTimeAsync(25_010);
+    expect(t.first.closedWith).toBe(4000);
+    const next = FakeSocket.all.at(-1) as FakeSocket;
+    next.open();
+    t.conn.close();
+    expect(next.closedWith).toBe(1000);
+  });
+});
+
+describe("the live view in the installed app (ADR-0153)", () => {
+  const TARGET = { kind: "work_browser" as const, id: ID };
+  function bridge(ok = true) {
+    let emit: (event: WorkspaceSocketEvent) => void = noop;
+    const commands: Record<string, unknown>[] = [];
+    const released = vi.fn();
+    return {
+      commands,
+      released,
+      say: (event: Record<string, unknown>) => emit({ id: commands[0]?.id, ...event } as never),
+      emit: (event: WorkspaceSocketEvent) => emit(event),
+      it: {
+        viewer: "viewer-proof",
+        socket: vi.fn(async (command: Record<string, unknown>) => {
+          commands.push(command);
+          return ok;
+        }),
+        subscribe: (listener: typeof emit) => {
+          emit = listener;
+          return released;
+        },
+      } as unknown as WorkspaceBridge,
+    };
+  }
+  const socketOf = (b: ReturnType<typeof bridge>) => {
+    const Ctor = installedLiveSocket(b.it, TARGET);
+    const seen = { open: 0, data: [] as unknown[], closed: [] as number[] };
+    const s = new Ctor("ignored", ["ignored"]);
+    s.onopen = () => seen.open++;
+    s.onmessage = (ev) => seen.data.push(ev.data);
+    s.onclose = (ev) => seen.closed.push(ev.code);
+    return { s, seen };
+  };
+
+  it("asks the main process for the view by id; no address, no token", async () => {
+    const b = bridge();
+    const { s, seen } = socketOf(b);
+    expect(b.commands).toEqual([
+      { id: expect.any(String), op: "open", viewer: "viewer-proof", live: TARGET },
+    ]);
+    s.send("early");
+    b.say({ op: "open" });
+    b.say({ op: "message", data: "{}" });
+    b.say({ op: "frame", data: new Uint8Array([0xff, 0xd8]) });
+    b.emit({ id: "7b3a1f8e-2c55-4c1a-9a0e-6a6f0c0f7d11", op: "message", data: "another socket" });
+    expect(seen.open).toBe(1);
+    expect(seen.data[0]).toBe("{}");
+    expect(seen.data).toHaveLength(2);
+    expect((seen.data[1] as Blob).type).toBe("image/jpeg");
+    expect((seen.data[1] as Blob).size).toBe(2);
+    s.send("later");
+    expect(b.commands.slice(1)).toEqual([{ id: b.commands[0]?.id, op: "send", data: "later" }]);
+  });
+
+  it("keeps the server's final codes, a drop, and says when the page gave a silent socket up", async () => {
+    for (const [event, code] of [
+      [{ op: "ended", code: 4403 }, 4403],
+      [{ op: "close", code: 1006 }, 1006],
+    ] as const) {
+      const b = bridge();
+      const { seen } = socketOf(b);
+      b.say(event);
+      b.say(event);
+      expect(seen.closed).toEqual([code]);
+      expect(b.released).toHaveBeenCalledTimes(1);
+    }
+    const lost = bridge();
+    socketOf(lost).s.close(4000);
+    expect(lost.commands.at(-1)).toMatchObject({ op: "close", lost: true });
+    const left = bridge();
+    socketOf(left).s.close(1000);
+    expect(left.commands.at(-1)).not.toHaveProperty("lost");
+    const refused = bridge(false);
+    const { seen } = socketOf(refused);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(seen.closed).toEqual([4401]);
   });
 });

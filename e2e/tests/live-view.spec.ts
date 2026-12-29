@@ -298,8 +298,8 @@ test("the large view: Sam takes control, types, gets the idle warning, keeps con
   expect(chord.filter((f) => f.key === "Escape")).toEqual([]);
   expect(chord.filter((f) => f.key === "Shift").map((f) => f.event)).toEqual(["down", "up"]);
 
-  // Nine minutes without input: "Still there?" with Keep control; keeping renews the lease.
-  await page.clock.fastForward("09:01");
+  // 55 minutes without input (ADR-0153): "Still there?" with Keep control; keeping renews the lease.
+  await page.clock.fastForward("55:01");
   const bar = expanded.getByTestId("takeover-bar");
   await expect(bar).toContainText(`Still there? Control goes back to ${BOT} in`);
   await expect(bar.getByTestId("live-keep-control")).toBeVisible();
@@ -562,7 +562,7 @@ test("axe in light and dark, named controls, and the reviewed desktop screenshot
   await expect(stateOf(sam)).toHaveAttribute("data-state", "controlling", { timeout: 15_000 });
   await checks(sam, '[data-testid="live-expanded"]', "large view, in control");
   await captureReview(sam, "live-control-1440");
-  await sam.clock.fastForward("09:01");
+  await sam.clock.fastForward("55:01");
   await expect(sam.getByTestId("live-keep-control")).toBeVisible();
   await checks(sam, '[data-testid="live-expanded"]', "large view, idle warning");
   await captureReview(sam, "live-control-idle-1440");

@@ -286,6 +286,7 @@ export async function closeContext(
       controllerUserId: null,
       leaseExpiresAt: null,
       leaseInput: false,
+      leaseId: null,
     })
     .where(and(eq(browserContexts.id, id), isNull(browserContexts.closedAt)))
     .returning();
@@ -308,6 +309,7 @@ export async function closeOrganizationContexts(
       controllerUserId: null,
       leaseExpiresAt: null,
       leaseInput: false,
+      leaseId: null,
     })
     .where(isNull(browserContexts.closedAt))
     .returning();

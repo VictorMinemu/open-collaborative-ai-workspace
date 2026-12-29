@@ -345,6 +345,8 @@ function decidedToast(
       if (outcome === "denied") toast("Proposal dismissed");
       else if (status === "failed")
         toast.error(wz ? failedStartText(resultCode, wz) : "Couldn't start the session.");
+      else if (status === "approved")
+        toast(`Asked the owner of ${wz?.device.name ?? "the device"} to allow it`);
       else toast.success(`Session started on ${wz?.device.name ?? "the device"}`);
     }
   }

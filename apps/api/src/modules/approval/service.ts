@@ -3,6 +3,10 @@ import {
   AgentCardApprovalLink,
   AgentCardInput,
   AgentCardKind,
+  type AgentChannelApprovalAnswer,
+  type AgentChannelApprovalAnswerResponse,
+  APPROVAL_ANSWER_SENTENCES,
+  type ApprovalAnswerRefusal,
   type ApprovalDetail,
   ApprovalHeadline,
   type ApprovalList,
@@ -11,13 +15,14 @@ import {
   type ApprovalRequestUpdatedEvent,
   type ApprovalScope,
   type ApprovalSummary,
+  canonicalJson,
   DELEGATE_KIND,
   EventTypes,
   type ShadowReason,
-  WORK_ZONE_START_KIND,
+  TOOL_CALL_KIND,
 } from "@ocw/contracts";
-import { approvalRequests, messages, type Tx, tenantOf, withSavepoint } from "@ocw/db";
-import { and, asc, desc, eq, inArray, isNull, lt, type SQL, sql } from "drizzle-orm";
+import { approvalRequests, messageCards, messages, type Tx, tenantOf, withSavepoint } from "@ocw/db";
+import { and, asc, desc, eq, inArray, isNull, lt, ne, type SQL, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import type { CardAction, LinkedCardInfo, LinkedCards } from "../../lib/chat-agent-bridge";
 import { conflict, forbidden, HttpError, notFound } from "../../lib/errors";
@@ -30,8 +35,22 @@ import {
   loadDirectory,
   mirrorCardClosed,
   mirrorCardDecision,
+  mirrorCardSettled,
   mirrorCardUsed,
 } from "../chat";
+import {
+  answersOnly,
+  type ConsentProof,
+  consentScope,
+  consentUsed,
+  destinationsAllowed,
+  proveConsent,
+  readOnlySession,
+  reportConsent,
+  scopeDigest,
+  textShown,
+} from "./chat-consent";
+import { withoutPaths } from "./consent-targets";
 import { actionHash } from "./hash";
 import { approvalParent, parentCard } from "./lineage";
 import {
@@ -77,9 +96,32 @@ export interface RequestApprovalInput {
     inReplyToMessageId?: string;
     threadRootMessageId: string | null;
   };
+  /**
+   * ADR-0150: the caller's own rows that point at the request. Runs once the card is posted and before the person's
+   * message may decide it, because applying some kinds reads those rows.
+   */
+  linked?: (tx: Tx, request: { id: string; cardMessageId: string | null }) => Promise<void>;
+  /** ADR-0150: the Work Zone session a change is about. */
+  consentSession?: ConsentSession;
+  /** ADR-0150: permission the caller already proved for this exact action (`tool.call`). */
+  consent?: ProvedConsent;
+}
+
+/** The one session its turn may have read, and whether text sent to it now runs without anyone's approval. */
+export interface ConsentSession {
+  id: string;
+  unattended: boolean;
+}
+
+/** ADR-0150: a proved message and the digest of the action it approves. */
+export interface ProvedConsent {
+  proof: ConsentProof;
+  digest: string;
 }
 
 export interface DecideInput {
+  /** ADR-0150: the person's message that decides it, instead of their tap. */
+  consent?: { messageId: string; scope: "once" | "ongoing" | "answer"; digest: string };
   id: string;
   deciderUserId: string;
   outcome: "approved" | "denied";
@@ -122,7 +164,19 @@ export interface ApprovalService {
   request(
     tx: Tx,
     input: RequestApprovalInput,
-  ): Promise<{ id: string; actionHash: string; cardMessageId: string | null }>;
+  ): Promise<{ id: string; actionHash: string; cardMessageId: string | null; consented: boolean }>;
+  /**
+   * ADR-0150: an identical request already waits and the person's message now allows it, so that one is decided. True
+   * when it was. Does nothing without a claim.
+   */
+  consentPending(tx: Tx, id: string, session?: ConsentSession): Promise<boolean>;
+  /** ADR-0150: the same for permission the caller already proved. */
+  decideConsented(tx: Tx, id: string, consent: ProvedConsent): Promise<boolean>;
+  /**
+   * ADR-0150 (`ocw_approval_answer`): the person's current message answers a card that was already waiting in this
+   * chat. In a transaction opened as that person, after the call was claimed.
+   */
+  answerWaiting(tx: Tx, input: AgentChannelApprovalAnswer): Promise<AgentChannelApprovalAnswerResponse>;
   decide(tx: Tx, input: DecideInput): Promise<ApprovalSummary>;
   consumeGrant(tx: Tx, input: { id: string; kind: string; actionHash: string }): Promise<ConsumeGrantResult>;
   /**
@@ -140,6 +194,17 @@ export interface ApprovalService {
     input: { id: string; kind: string; userId: string; edited?: boolean },
     act: (row: ApprovalRow) => Promise<T>,
   ): Promise<T>;
+  /**
+   * ADR-0154: ends an approved request whose `apply` answered `waiting`, in its requester's tenant: `applied`, or `failed`
+   * with a code. Audited, mirrored on its card, announced, and told to the bot (`toldAs`: the code it hears on success).
+   * Once: false when the request is not waiting any more.
+   */
+  settleWaiting(
+    tx: Tx,
+    input: { id: string; result: { ok: true; toldAs: string } | { ok: false; code: string } },
+  ): Promise<boolean>;
+  /** Locks a waiting request and the streams its end appends to, before the caller's own writes (the decision's order). */
+  lockWaiting(tx: Tx, id: string): Promise<boolean>;
   get(tx: Tx, id: string, viewerUserId: string): Promise<ApprovalDetail>;
   isWaitingFor(tx: Tx, id: string, userId: string): Promise<boolean>;
   /** An owner-only link to a live request. Full review and decision recheck their own projections. */
@@ -177,6 +242,13 @@ const BATCH = 100;
 const SCAN_LIMIT = 500;
 /** A placeholder that satisfies the column check until the real hash is computed from the inserted row. */
 const PENDING_HASH = "0".repeat(64);
+
+/** The database's own guard against one message approving the same action twice. */
+function isConsentReplay(err: unknown): boolean {
+  const cause = (err as { cause?: unknown }).cause ?? err;
+  const pg = cause as { code?: string; constraint?: string };
+  return pg.code === "23505" && pg.constraint === "approval_requests_consent_uq";
+}
 
 const notFoundError = () => notFound(NOT_FOUND, "approval_not_found");
 
@@ -265,6 +337,32 @@ const INLINE_KINDS: ReadonlySet<string> = new Set([
   "automation.create",
   // 07.42-13 (ADR-0117 §4): only while its fields show the whole call.
   "work_connector.call",
+]);
+
+/**
+ * ADR-0150: the server-applied kinds a person's message may approve. `tool.call` proves its own claim
+ * (`tool-approval/chat-permission.ts`). Every other kind keeps its card: HR, publishing, connector proposals,
+ * delegated changes and Work Zone calls have other reviewers or their own limits.
+ */
+const CONSENT_KINDS: ReadonlySet<string> = new Set([
+  "work_zone.start",
+  "work_zone.change",
+  "work_project.create",
+  "work_project.update",
+  "automation.create",
+  "automation.change",
+  "skill.save",
+  "memory.write",
+  "memory.profile",
+]);
+
+/** Their text is read again in later turns, or runs on its own. */
+const STORED_TEXT_KINDS: ReadonlySet<string> = new Set([
+  "automation.create",
+  "automation.change",
+  "skill.save",
+  "memory.write",
+  "memory.profile",
 ]);
 
 export function createApprovalService(
@@ -400,6 +498,9 @@ export function createApprovalService(
       requestedForUserId: row.requestedForUserId,
       warnings: row.cardWarnings,
       resultCode: row.resultCode,
+      ...(row.consentMessageId && row.consentScope && row.status !== "denied"
+        ? { consent: { messageId: row.consentMessageId, scope: row.consentScope } }
+        : {}),
     };
     const kind = registry.get(row.kind);
     if (!kind?.link) return base;
@@ -456,11 +557,17 @@ export function createApprovalService(
    * runs: the card's conversation, then the `user:` streams of the kind's `applyTopics` and of `announce`, ascending.
    * Other topics `apply` names (e.g. `org:`) are left to the append itself.
    */
-  async function lockDecisionStreams(tx: Tx, kind: ApprovalKind, row: ApprovalRow, deciderUserId: string) {
+  async function lockDecisionStreams(
+    tx: Tx,
+    kind: ApprovalKind,
+    row: ApprovalRow,
+    deciderUserId: string,
+    cardConversationId?: string,
+  ) {
     const users = new Set((await announcedTo(tx, kind, row, [deciderUserId])).map((id) => `user:${id}`));
     // 07.19-14: a kind whose `apply` updates a card of its own (the HR step cards, which mirror no request) names that
     // card's conversation too; conversations are locked before every `user:` stream, ascending.
-    const convs = new Set<string>();
+    const convs = new Set<string>(cardConversationId ? [convTopic(cardConversationId)] : []);
     for (const topic of (await kind.applyTopics?.(tx, row)) ?? []) {
       if (topic.startsWith("user:")) users.add(topic);
       else if (topic.startsWith("conv:")) convs.add(topic);
@@ -567,6 +674,7 @@ export function createApprovalService(
     kind: ApprovalKind,
     row: ApprovalRow,
     target: NonNullable<RequestApprovalInput["card"]>,
+    receipt = false,
   ): Promise<string> {
     if (!kind.card) throw new Error(`approval kind "${kind.kind}" has no card`);
     const composed = await kind.card(tx, row);
@@ -602,6 +710,8 @@ export function createApprovalService(
       ...(row.requestedForUserId ? { onBehalfOfUserId: row.requestedForUserId } : {}),
       card,
       cardPlatformOwned: true,
+      // ADR-0150: the person asked for it, so a receipt notifies nobody.
+      ...(receipt ? { silent: true } : {}),
     });
     await tx
       .update(approvalRequests)
@@ -610,6 +720,165 @@ export function createApprovalService(
     // The card was announced before this link existed: announce it again so live readers get the approval link.
     if (posted.created) await announceCardMessage(tx, core, posted.messageId);
     return posted.messageId;
+  }
+
+  /**
+   * ADR-0150: the claim of the call being served, proved for this server-applied request. Null leaves the card waiting
+   * and says why.
+   */
+  async function consentFor(
+    tx: Tx,
+    row: ApprovalRow,
+    session?: ConsentSession,
+  ): Promise<ProvedConsent | null> {
+    const scope = consentScope();
+    if (!scope) return null;
+    const refuse = (reason: Parameters<typeof reportConsent>[0]) => {
+      reportConsent(reason);
+      return null;
+    };
+    if (
+      !CONSENT_KINDS.has(row.kind) ||
+      row.eventId === null ||
+      (await registry.get(row.kind)?.needsCard?.(tx, row))
+    )
+      return refuse({ card: "action" });
+    const proved = await proveConsent(tx, scope.claim);
+    if (!proved.ok) return refuse({ card: proved.reason });
+    const { proof } = proved;
+    if (proof.turn.agentId !== row.requestedByAgentId || proof.turn.userId !== row.requestedForUserId)
+      return refuse({ card: "turn" });
+    if (
+      proof.outside === "turn" &&
+      !(row.kind === "work_zone.change" && (await readOnlySession(tx, proof.turn, session?.id)))
+    )
+      return refuse({ card: "outside_content" });
+    const stored = STORED_TEXT_KINDS.has(row.kind);
+    const sent = stored ? withoutPaths(scope.args) : scope.args;
+    if (!(await destinationsAllowed(tx, proof, sent, "addresses"))) return refuse({ card: "recipient" });
+    // Text that acts again later, or in a session nobody watches, must not come from what the agent read elsewhere.
+    if (
+      (stored || (session?.unattended && !(await readOnlySession(tx, proof.turn, session.id, "chat")))) &&
+      !(await textShown(tx, proof, scope.args))
+    )
+      return refuse({ card: "outside_content" });
+    const digest = scopeDigest(scope, row.kind);
+    if (await consentUsed(tx, proof.messageId, row.kind, digest)) return refuse({ card: "used" });
+    return { proof, digest };
+  }
+
+  /**
+   * Decides a waiting request with the person's message, exactly as their tap would, in a savepoint: a refusal or a
+   * failed apply is undone and the card keeps waiting.
+   */
+  async function decideWith(tx: Tx, id: string, c: ProvedConsent): Promise<boolean> {
+    const before = await readRow(tx, id);
+    const twins = before ? await lockTwins(tx, before) : [];
+    try {
+      const hash = before?.actionHash ?? "";
+      const done = await withSavepoint(
+        tx,
+        (sp) =>
+          service.decide(sp, {
+            id,
+            deciderUserId: c.proof.turn.userId,
+            outcome: "approved",
+            actionHash: hash,
+            consent: { messageId: c.proof.messageId, scope: c.proof.scope, digest: c.digest },
+          }),
+        (out) => out.status === "applied" || out.status === "approved",
+      );
+      if (done.status !== "applied" && done.status !== "approved") {
+        reportConsent({ card: "failed" });
+        return false;
+      }
+    } catch (err) {
+      if (!(err instanceof HttpError) && !isConsentReplay(err)) throw err;
+      reportConsent({ card: err instanceof HttpError ? "failed" : "used" });
+      return false;
+    }
+    const row = await readRow(tx, id);
+    const kind = row ? registry.get(row.kind) : undefined;
+    const link = row && kind?.mode === "server_apply" ? await kind.link?.(tx, row) : undefined;
+    // ADR-0154: their message counted as Start, and the device's owner still has to allow it.
+    if (kind?.mode === "server_apply" && row?.status === "approved") reportConsent({ card: "owner" });
+    else reportConsent({ applied: link?.resultRoute ?? null });
+    for (const twin of twins) {
+      const waiting = await readRow(tx, twin);
+      if (kind && waiting?.status === "pending") await close(tx, kind, waiting, "answered_in_chat");
+    }
+    return true;
+  }
+
+  /** `sameAction` as text; null when the kind has none or the proposal is gone, which equals nothing. */
+  async function actionOf(tx: Tx, kind: ApprovalKind, row: ApprovalRow): Promise<string | null> {
+    try {
+      return kind.sameAction ? canonicalJson(await kind.sameAction(tx, row)) : null;
+    } catch (err) {
+      if (err instanceof HttpError) return null;
+      throw err;
+    }
+  }
+
+  /**
+   * ADR-0150: the agent asked again instead of answering its waiting card, so the same action waits twice. Once the
+   * person's message approved one, the others must not run it again.
+   */
+  async function twinsOf(tx: Tx, row: ApprovalRow): Promise<string[]> {
+    const kind = registry.get(row.kind);
+    const viewer = row.requestedForUserId;
+    if (kind?.mode !== "server_apply" || !viewer || !row.requestedByAgentId) return [];
+    const waiting = await tx
+      .select()
+      .from(approvalRequests)
+      .where(
+        and(
+          eq(approvalRequests.kind, row.kind),
+          eq(approvalRequests.requestedByAgentId, row.requestedByAgentId),
+          eq(approvalRequests.requestedForUserId, viewer),
+          eq(approvalRequests.status, "pending"),
+          ne(approvalRequests.id, row.id),
+          sql`${approvalRequests.expiresAt} > now()`,
+        ),
+      )
+      .orderBy(asc(approvalRequests.id))
+      .limit(20);
+    if (!waiting.length) return [];
+    const mine = await actionOf(tx, kind, row);
+    if (mine === null) return [];
+    const same: string[] = [];
+    for (const other of waiting) if ((await actionOf(tx, kind, other)) === mine) same.push(other.id);
+    return same;
+  }
+
+  /** The same, with every row locked before any stream: a tap on one of them takes its locks in that order too. */
+  async function lockTwins(tx: Tx, row: ApprovalRow): Promise<string[]> {
+    const twins = await twinsOf(tx, row);
+    if (twins.length) for (const id of [row.id, ...twins].sort()) await lockRow(tx, id);
+    return twins;
+  }
+
+  /** Closes a pending request nobody decided: `failed` with a code, audited, on its card and announced. */
+  async function close(tx: Tx, kind: ApprovalKind, row: ApprovalRow, code: string): Promise<boolean> {
+    const [final] = await tx
+      .update(approvalRequests)
+      .set({ status: "failed", resultCode: code.slice(0, 64) })
+      .where(and(eq(approvalRequests.id, row.id), eq(approvalRequests.status, "pending")))
+      .returning();
+    if (!final) return false;
+    await core.audit.record(tx, {
+      action: "approval.closed",
+      resourceType: "approval_request",
+      resourceId: final.id,
+      result: "error",
+      metadata: { ...auditIds(final), resultCode: final.resultCode },
+    });
+    if (final.cardMessageId) {
+      const status = code === "answered_in_chat" ? "cancelled" : "failed";
+      await mirrorCardClosed(tx, core, { messageId: final.cardMessageId, status });
+    }
+    await announce(tx, kind, final, []);
+    return true;
   }
 
   const service: ApprovalService = {
@@ -658,15 +927,133 @@ export function createApprovalService(
       });
       // Stream lock order (`announce`): the card's conversation, then the `user:` streams, taken up front because the
       // card's own post notifies people (their `user:` streams) before this request is announced.
-      if (input.card) {
+      const consent = input.consent ?? (input.card ? await consentFor(tx, row, input.consentSession) : null);
+      if (input.card && consent) {
+        await lockTwins(tx, row);
+        // Everything the decision will append to as well, in the same order.
+        await lockDecisionStreams(tx, kind, row, consent.proof.turn.userId, input.card.conversationId);
+      } else if (input.card) {
         await core.realtime.lockStreams(tx, [
           convTopic(input.card.conversationId),
           ...(await announcedTo(tx, kind, row, [])).map((id) => `user:${id}`),
         ]);
       }
-      const cardMessageId = input.card ? await postMirror(tx, kind, row, input.card) : null;
-      await announce(tx, kind, row, []);
-      return { id: row.id, actionHash: hash, cardMessageId };
+      const cardMessageId = input.card ? await postMirror(tx, kind, row, input.card, !!consent) : null;
+      await input.linked?.(tx, { id: row.id, cardMessageId });
+      const consented = !!consent && (await decideWith(tx, row.id, consent));
+      if (!consented) await announce(tx, kind, row, []);
+      return { id: row.id, actionHash: hash, cardMessageId, consented };
+    },
+
+    async consentPending(tx, id, session) {
+      const row = await readRow(tx, id);
+      if (row?.status !== "pending" || row.expired) return false;
+      const consent = await consentFor(tx, row, session);
+      return consent ? decideWith(tx, id, consent) : false;
+    },
+
+    decideConsented: decideWith,
+
+    async answerWaiting(tx, input) {
+      const refuse = (
+        code: ApprovalAnswerRefusal,
+        waiting?: { approvalId: string; title: string }[],
+      ): AgentChannelApprovalAnswerResponse => ({
+        ok: false,
+        code,
+        sentence: APPROVAL_ANSWER_SENTENCES[code],
+        ...(waiting ? { waiting } : {}),
+      });
+      const proved = await proveConsent(tx, { eventId: input.eventId, message: "current", scope: "once" });
+      if (!proved.ok) return refuse(proved.reason === "turn" ? "not_in_turn" : "message");
+      const { proof } = proved;
+      const { userId, agentId, conversationId } = proof.turn;
+      if (agentId !== input.agentId) return refuse("not_in_turn");
+      if (proof.outside === "turn") return refuse("tainted");
+      const cards = await tx
+        .select({ approvalId: approvalRequests.id, title: messageCards.title })
+        .from(approvalRequests)
+        .innerJoin(messages, eq(messages.id, approvalRequests.cardMessageId))
+        .innerJoin(messageCards, eq(messageCards.messageId, messages.id))
+        .where(
+          and(
+            inArray(approvalRequests.kind, [TOOL_CALL_KIND, ...CONSENT_KINDS]),
+            eq(approvalRequests.status, "pending"),
+            sql`${approvalRequests.expiresAt} > clock_timestamp()`,
+            eq(approvalRequests.requestedForUserId, userId),
+            eq(approvalRequests.requestedByAgentId, agentId),
+            eq(messages.conversationId, conversationId),
+            isNull(messages.deletedAt),
+            // They can only answer what was already there when they wrote.
+            lt(messages.seq, proof.seq),
+            input.approvalId ? eq(approvalRequests.id, input.approvalId) : undefined,
+          ),
+        )
+        .orderBy(desc(messages.seq))
+        .limit(10);
+      const [card] = cards;
+      if (!card) return refuse("none_waiting");
+      if (cards.length > 1)
+        return refuse(
+          "choose",
+          cards.map(({ approvalId, title }) => ({ approvalId, title })),
+        );
+      const row = await lockRow(tx, card.approvalId);
+      const kind = row ? registry.get(row.kind) : undefined;
+      if (!row || !kind || row.status !== "pending" || row.expired) return refuse("already_decided");
+      const link = await kind.link?.(tx, row, userId);
+      // The card is what the person answered. Once outside content reached the chat, the agent's word for which card
+      // they meant and what it said is not enough: it must be the only one they were just shown, and complete.
+      const outside = proof.outside !== "never";
+      const approvable = async () =>
+        !link?.privateReview &&
+        !link?.blocked &&
+        (!outside || (await answersOnly(tx, proof, row.id))) &&
+        (await (kind.answerable?.(tx, row, { outside }) ?? (!outside || link?.display === "exact")));
+      if (
+        (await kind.reviewAccess?.(tx, row, userId)) ||
+        !(await kind.canDecide(tx, userId, row)) ||
+        (input.outcome === "approved" && !(await approvable()))
+      )
+        return refuse("review_needed");
+      try {
+        const out = await withSavepoint(
+          tx,
+          (sp) =>
+            service.decide(sp, {
+              id: row.id,
+              deciderUserId: userId,
+              outcome: input.outcome,
+              actionHash: row.actionHash,
+              shownOnCard: true,
+              consent: { messageId: proof.messageId, scope: "answer", digest: row.actionHash },
+            }),
+          (r) => r.status !== "failed",
+        );
+        if (out.status === "failed") return refuse("failed");
+      } catch (err) {
+        if (!(err instanceof HttpError) && !isConsentReplay(err)) throw err;
+        const code = err instanceof HttpError ? err.code : "approval_already_decided";
+        return refuse(
+          code === "approval_already_decided" || code === "approval_expired" ? "already_decided" : "failed",
+        );
+      }
+      const applied = input.outcome === "approved" && kind.mode === "server_apply";
+      const final = applied ? await readRow(tx, row.id) : null;
+      return {
+        ok: true,
+        approvalId: row.id,
+        title: card.title.slice(0, 200),
+        status:
+          input.outcome === "denied"
+            ? "denied"
+            : !applied
+              ? "running"
+              : final?.status === "approved"
+                ? "waiting_for_owner"
+                : "applied",
+        resultRoute: (final && (await kind.link?.(tx, final, userId))?.resultRoute) ?? null,
+      };
     },
 
     async decide(tx, input) {
@@ -737,6 +1124,13 @@ export function createApprovalService(
           decidedBy: input.deciderUserId,
           decidedAt: sql`now()`,
           decisionNote: note,
+          ...(input.consent
+            ? {
+                consentMessageId: input.consent.messageId,
+                consentScope: input.consent.scope,
+                consentDigest: input.consent.digest,
+              }
+            : {}),
         })
         .where(and(eq(approvalRequests.id, row.id), eq(approvalRequests.status, "pending")))
         .returning();
@@ -754,15 +1148,20 @@ export function createApprovalService(
           ...(note === null ? {} : isPrivate ? { noteChars: note.length } : { note }),
           // The decider is the human the request was made for (allowed by the kind's canDecide): a flag, no names.
           ...(decided.requestedForUserId === input.deciderUserId ? { selfApproved: true } : {}),
+          ...(input.consent
+            ? { consentMessageId: input.consent.messageId, consentScope: input.consent.scope }
+            : {}),
         },
       });
 
       let final: ApprovalRow = decided;
+      // ADR-0154: the approved action waits for someone else; the card stays in progress and the bot hears the code.
+      let waiting: string | undefined;
       if (input.outcome === "approved" && kind.mode === "server_apply") {
         // Stream lock order (#224): the card's conversation, then every `user:` stream this decision appends to
         // (what `apply` announces and who `announce` tells), ascending, before `apply` writes its own events.
         await lockDecisionStreams(tx, kind, decided, input.deciderUserId);
-        final = await applyApproved(tx, kind, decided, recomputed, input.deciderUserId);
+        ({ final, waiting } = await applyApproved(tx, kind, decided, recomputed, input.deciderUserId));
       }
       if (kind.settled && (final.status === "denied" || final.status === "failed")) {
         await kind.settled(tx, final, { deciderUserId: input.deciderUserId });
@@ -779,7 +1178,7 @@ export function createApprovalService(
           deciderUserId: input.deciderUserId,
           // WINDOWS 135: an approved grant is not done until the bot uses it (`consumeGrant` → succeeded).
           status:
-            kind.mode === "grant" && final.status === "approved"
+            final.status === "approved" && (kind.mode === "grant" || waiting)
               ? "running"
               : (CARD_STATUS[status] ?? "succeeded"),
           note,
@@ -787,7 +1186,14 @@ export function createApprovalService(
           ...(part ? { decidedBy: undefined } : {}),
           // 07.5-11: an approved request that failed to apply tells the bot why (the card already shows it).
           ...(final.status === "failed" && final.resultCode ? { resultCode: final.resultCode } : {}),
+          ...(waiting ? { resultCode: waiting } : {}),
           beforeCardAction: announced,
+          // ADR-0150: the agent is in the very turn that decided it. Only an approved call it must still run, after
+          // an answer to its card, needs a new one.
+          ...(input.consent &&
+          !(input.consent.scope === "answer" && kind.mode === "grant" && final.status === "approved")
+            ? { followUp: false }
+            : {}),
         });
       }
       const summary = summaryOf({ ...final, expired: false }, dir, false);
@@ -895,6 +1301,41 @@ export function createApprovalService(
       return out;
     },
 
+    async lockWaiting(tx, id) {
+      const row = await lockRow(tx, id);
+      const kind = row ? registry.get(row.kind) : undefined;
+      if (!row || !kind || !isWaiting(row)) return false;
+      await lockDecisionStreams(tx, kind, row, row.decidedBy);
+      return true;
+    },
+
+    async settleWaiting(tx, input) {
+      const row = await lockRow(tx, input.id);
+      const kind = row ? registry.get(row.kind) : undefined;
+      if (!row || !kind || !isWaiting(row)) return false;
+      await lockDecisionStreams(tx, kind, row, row.decidedBy);
+      const { result } = input;
+      const final = await recordResult(tx, row, result);
+      if (kind.settled && !result.ok) await kind.settled(tx, final, { deciderUserId: row.decidedBy });
+      const announced = () => announce(tx, kind, final, [row.decidedBy]);
+      if (!final.cardMessageId) await announced();
+      else {
+        const dir = await loadDirectory(tx);
+        await mirrorCardSettled(tx, core, {
+          messageId: final.cardMessageId,
+          status: result.ok ? "succeeded" : "failed",
+          deciderUserId: row.decidedBy,
+          decidedBy: {
+            id: row.decidedBy,
+            displayName: authorOf(dir, "user", row.decidedBy).displayName,
+          },
+          resultCode: result.ok ? result.toldAs : result.code,
+          beforeCardAction: announced,
+        });
+      }
+      return true;
+    },
+
     async closeGone(tx, which) {
       const ids =
         "ids" in which
@@ -917,24 +1358,7 @@ export function createApprovalService(
         if (!row || !kind?.gone || row.status !== "pending") continue;
         const code = await kind.gone(tx, row);
         if (!code) continue;
-        const [final] = await tx
-          .update(approvalRequests)
-          .set({ status: "failed", resultCode: code.slice(0, 64) })
-          .where(and(eq(approvalRequests.id, row.id), eq(approvalRequests.status, "pending")))
-          .returning();
-        if (!final) continue;
-        await core.audit.record(tx, {
-          action: "approval.closed",
-          resourceType: "approval_request",
-          resourceId: final.id,
-          result: "error",
-          metadata: { ...auditIds(final), resultCode: final.resultCode },
-        });
-        if (final.cardMessageId) {
-          await mirrorCardClosed(tx, core, { messageId: final.cardMessageId, status: "failed" });
-        }
-        await announce(tx, kind, final, []);
-        closed.push(final.id);
+        if (await close(tx, kind, row, code)) closed.push(row.id);
       }
       return closed;
     },
@@ -1180,7 +1604,7 @@ export function createApprovalService(
     row: ApprovalRow,
     recomputed: string,
     deciderUserId: string,
-  ): Promise<ApprovalRow> {
+  ): Promise<{ final: ApprovalRow; waiting?: string | undefined }> {
     const [consumed] = await tx
       .update(approvalRequests)
       .set({ consumedAt: sql`now()` })
@@ -1202,10 +1626,30 @@ export function createApprovalService(
       (sp) => apply(sp, consumed, { deciderUserId }),
       (r) => r.ok,
     );
-    // Consumption and any review vote predate the apply savepoint. Losing this race
-    // must undo the outer decision too, so the same person can retry the same hash.
-    if (row.kind === WORK_ZONE_START_KIND && !result.ok && result.code === "host_consent_required")
-      throw conflict("Host consent is required.", "host_consent_required");
+    if (result.ok && result.waiting) {
+      await core.audit.record(tx, {
+        action: "approval.waiting",
+        resourceType: "approval_request",
+        resourceId: consumed.id,
+        metadata: { ...auditIds(consumed), reason: result.waiting },
+      });
+      return { final: consumed, waiting: result.waiting };
+    }
+    return { final: await recordResult(tx, row, result) };
+  }
+
+  /** An approved `server_apply` request that was used and whose outcome is still open (ADR-0154). */
+  function isWaiting(row: ApprovalRow): row is ApprovalRow & { decidedBy: string } {
+    return (
+      row.mode === "server_apply" &&
+      row.status === "approved" &&
+      row.consumedAt !== null &&
+      row.decidedBy !== null
+    );
+  }
+
+  /** The end of an approved action: `applied`, or `failed` with its code; audited either way. */
+  async function recordResult(tx: Tx, row: ApprovalRow, result: ApplyResult): Promise<ApprovalRow> {
     const [final] = await tx
       .update(approvalRequests)
       .set(

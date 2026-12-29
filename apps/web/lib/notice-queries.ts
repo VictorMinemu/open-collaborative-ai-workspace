@@ -231,6 +231,9 @@ export function noticeHref(
       return Id.safeParse(link.sessionId).success ? `/work-zone/${encodeURIComponent(link.sessionId)}` : null;
     case "skill_review":
       return `/agent/approvals?review=${encodeURIComponent(link.reviewId)}`;
+    // ADR-0154: Settings › Devices lists the requests of the person's own devices, with Approve once and Decline.
+    case "device_requests":
+      return "/settings/devices";
     default:
       return null;
   }

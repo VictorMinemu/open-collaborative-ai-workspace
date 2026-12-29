@@ -1241,7 +1241,9 @@ export function createFakeSandboxd(opts = {}) {
       }
       case "restart": {
         const target = targetOf(body);
-        const box = boxOf(target, { create: true });
+        // Like sandboxd: a restart needs a container; only `ensure` creates one.
+        const box = boxOf(target);
+        if (!box) throw new OpError(404, "not_found", "this bot has no sandbox");
         box.state = "running";
         box.startedAt = now();
         return statusOf(box);

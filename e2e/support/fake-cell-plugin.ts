@@ -8,6 +8,7 @@ import {
 import { createAgentChannelClient } from "../../apps/openclaw-channel/src/api-client.js";
 import type { AgentTurnUsage } from "../../packages/contracts/src/agent-chains";
 import {
+  AgentChannelChatTitle,
   AgentChannelCompactionResult,
   AgentChannelEventTypes,
   AgentChannelMemoryListResponse,
@@ -68,6 +69,10 @@ import {
   type TurnResearch,
 } from "../../packages/contracts/src/bot-tasks";
 import { BrowserRefusal } from "../../packages/contracts/src/browser";
+import {
+  AgentChannelApprovalAnswer,
+  AgentChannelApprovalAnswerResponse,
+} from "../../packages/contracts/src/chat-consent";
 import {
   AgentChannelConnect,
   AgentChannelConnections,
@@ -686,6 +691,11 @@ export interface FakeAuthProfileReport extends FakeAuthAccount {
 export interface FakeCellOptions {
   /** Only opt-in fixtures advertise steering. A held result can be reported after the UI has observed it. */
   steerCaps?: boolean;
+  /**
+   * ADR-0156: the subscription says this cell can name chats, and every `agent.chat_title.v1` is answered with this
+   * line (`<emoji key> <title>`, as the model writes it), or with null.
+   */
+  titleFor?: (e: AgentChannelChatTitle) => string | null;
   steerOutcome?: SteerOutcome | "hold";
   turnUsage?: AgentTurnUsage;
   /** Test scripts opt into the private protocol. An old cell advertises nothing. */
@@ -989,6 +999,16 @@ const TURN_TOOLS: Readonly<Record<string, TurnTool>> = {
     log: "workspaceRequests",
     done: (a) =>
       `${a.cases.length} cases, ${a.processes === null ? "processes unavailable" : `${a.processes.length} processes`}`,
+    sentences: "api",
+  },
+  [BUILTIN_TOOLS.approvalAnswer]: {
+    path: "/approvals/answer",
+    keys: new Set(["outcome", "approvalId"]),
+    turnIds: BOTH_TURN_IDS,
+    body: AgentChannelApprovalAnswer,
+    answer: AgentChannelApprovalAnswerResponse,
+    log: "workspaceRequests",
+    done: (a) => `${a.status} ${a.approvalId}`,
     sentences: "api",
   },
   [BUILTIN_TOOLS.workZoneSessions]: {
@@ -1417,7 +1437,7 @@ const WORK_ZONE_TOOLS = {
 type WorkZoneTool = keyof typeof WORK_ZONE_TOOLS;
 const isWorkZoneTool = (name: string): name is WorkZoneTool => Object.hasOwn(WORK_ZONE_TOOLS, name);
 /** The only fields a proposal carries besides the turn (07.5-10): never a user, a mode, a model or full access. */
-const PROPOSAL_FIELDS = ["projectId", "deviceId", "prompt", "runtime"] as const;
+const PROPOSAL_FIELDS = ["projectId", "deviceId", "prompt", "runtime", "another"] as const;
 
 /**
  * The confined tools (07.8-06): each is a thin caller of its own Agent Channel route, `/sandbox/<verb>` for
@@ -1869,7 +1889,14 @@ export class FakeCellPlugin {
             op: "sub",
             topic,
             ...(this.opts.external ? { external: { version: 1, connectionId } } : {}),
-            ...(this.opts.steerCaps ? { caps: { steer: 1 } } : {}),
+            ...(this.opts.steerCaps || this.opts.titleFor
+              ? {
+                  caps: {
+                    ...(this.opts.steerCaps ? { steer: 1 } : {}),
+                    ...(this.opts.titleFor ? { titles: 1 } : {}),
+                  },
+                }
+              : {}),
             ...(afterSeq !== undefined ? { afterSeq } : {}),
             ...(privateTurns ? { privateTurns } : {}),
           }),
@@ -2037,6 +2064,19 @@ export class FakeCellPlugin {
   private suffixes(m: MentionPayload, attachments = false): string {
     if (this.opts.bareReplies) return "";
     return turnToolsSuffix(m) + turnContextSuffix(m) + (attachments ? turnAttachmentsSuffix(m) : "");
+  }
+
+  /** Every `agent.chat_title.v1` this cell answered, with the status it got (ADR-0156). */
+  readonly titleReports: Array<{ conversationId: string; prompt: string; status: number }> = [];
+  private async nameChat(data: FakeCellEvent["data"]): Promise<void> {
+    const { seq: _seq, type: _type, ...payload } = data;
+    const e = AgentChannelChatTitle.parse(payload);
+    const { status } = await this.request("POST", `/chat-titles/${e.requestId}/result`, {
+      conversationId: e.conversationId,
+      agentId: e.agentId,
+      text: this.opts.titleFor?.(e) ?? null,
+    });
+    this.titleReports.push({ conversationId: e.conversationId, prompt: e.prompt, status });
   }
 
   /** The mention turns of held bots, by event id, until a stop ends them (07.23-31). */
@@ -2418,6 +2458,7 @@ export class FakeCellPlugin {
         await this.stopTurn(data);
       }
       if (type === AgentChannelEventTypes.turnSteer && this.opts.steerCaps) await this.steerTurn(data);
+      if (type === AgentChannelEventTypes.chatTitle && this.opts.titleFor) await this.nameChat(data);
       if (type === AgentChannelEventTypes.conversationCompact && this.opts.autoReply)
         await this.compact(data);
       if (type === CONSULT_REPLY_EVENT && this.opts.autoReply) {

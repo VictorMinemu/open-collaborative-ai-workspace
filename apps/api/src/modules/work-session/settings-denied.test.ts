@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { settingsDenied } from "./start";
+import { settingsDenied } from "./settings-denied";
 
 /** 07.16 (D-04, PD-07): a refusal caused by a bot's Work Zone profile names that profile, on the agent layer. */
 describe("settingsDenied", () => {

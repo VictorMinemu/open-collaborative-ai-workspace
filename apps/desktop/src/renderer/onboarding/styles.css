@@ -5,8 +5,8 @@
   --foreground: oklch(0.96 0.002 286);
   --card: oklch(0.185 0.005 285.8);
   --muted-foreground: oklch(0.68 0.012 286);
-  --primary: oklch(0.64 0.19 278);
-  --primary-hover: oklch(0.69 0.18 278);
+  --primary: oklch(0.565 0.19 278);
+  --primary-hover: oklch(0.53 0.19 278);
   --primary-foreground: oklch(0.99 0 0);
   --brand-soft: oklch(0.29 0.07 278);
   --brand-soft-foreground: oklch(0.82 0.1 278);
@@ -25,9 +25,9 @@
   box-sizing: border-box;
 }
 
-[hidden],
-.step[hidden] {
-  display: none;
+/* Above every component's own display (.btn, .field), or a hidden button would still show. */
+[hidden] {
+  display: none !important;
 }
 
 html,
@@ -218,8 +218,21 @@ h1 {
   font-size: 13px;
 }
 
+.pair-code-row {
+  display: flex;
+  gap: 8px;
+}
+
+.pair-code-row .btn {
+  flex: none;
+  height: auto;
+  min-width: 84px;
+}
+
 .pair-code {
   display: block;
+  flex: 1;
+  min-width: 0;
   padding: 8px 12px;
   font-family: var(--mono);
   font-size: 22px;
@@ -384,6 +397,29 @@ h1 {
   border: 1px solid oklch(0.66 0.2 22 / 35%);
   border-radius: var(--radius);
   user-select: text;
+}
+
+.runtime-problem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.runtime-problem p {
+  margin: 0;
+}
+
+.runtime-problem .btn {
+  flex: none;
+}
+
+/* Kept in the page while empty, so the reason is announced when it appears. */
+.runtime-problem[data-shown="false"] {
+  padding: 0;
+  margin: 0;
+  border: 0;
 }
 
 .success-mark {

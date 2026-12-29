@@ -3,10 +3,14 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
+  type ChildSession,
   normalizeSessionTitle,
+  SESSION_CHILD_REFUSAL_TEXT,
   SESSION_RENAME_REFUSAL_TEXT,
   SESSION_SETTLE_REFUSAL_TEXT,
   SESSION_SETTLED_TEXT,
+  type SessionChildFrame,
+  type SessionChildResult,
   type SessionRenameFrame,
   type SessionRenameRefusal,
   type SessionRenameResultFrame,
@@ -18,7 +22,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { SessionToolResult } from "../runtime.js";
 import { SessionToolRelay } from "./relay.js";
-import { renameDescription, settleDescription } from "./tools.js";
+import { childCompletedSummary, renameDescription, settleDescription } from "./tools.js";
 
 const ALLOW: SessionToolsGrant = { rename: true, namingRules: null, settle: false };
 const LOCKED: SessionToolsGrant = { rename: false, namingRules: null, settle: false };
@@ -33,6 +37,9 @@ let project: string;
 let frames: SessionRenameFrame[];
 /** 07.13.1.1.2: the `session.settle` frames sent, apart from the renames. */
 let settleFrames: SessionSettleFrame[];
+/** ADR-0158: the `session.child` frames sent, and the fake API's answer to each (null = none). */
+let childFrames: SessionChildFrame[];
+let childAnswer: (f: SessionChildFrame) => SessionChildResult | null;
 let relay: SessionToolRelay;
 /** What the fake API answers each frame with (null = no answer). */
 let answer: (f: SessionRenameFrame) => SessionRenameResultFrame["result"] | null;
@@ -43,6 +50,7 @@ beforeEach(() => {
   project = join(home, "acme");
   frames = [];
   settleFrames = [];
+  childFrames = [];
   answer = (f) => ({ ok: true, title: f.title });
   settleAnswer = () => ({ ok: true });
   relay = new SessionToolRelay({
@@ -53,6 +61,15 @@ beforeEach(() => {
         if (result)
           queueMicrotask(() =>
             relay.onServerFrame({ type: "session.settle.result", requestId: frame.requestId, result }),
+          );
+        return true;
+      }
+      if (frame.type === "session.child") {
+        childFrames.push(frame);
+        const result = childAnswer(frame);
+        if (result)
+          queueMicrotask(() =>
+            relay.onServerFrame({ type: "session.child.result", requestId: frame.requestId, result }),
           );
         return true;
       }
@@ -425,5 +442,92 @@ describe("SessionToolRelay: settle (07.13.1.1.2 D-06, D-08)", () => {
       relay.onServerFrame({ type: "session.settle.result", requestId: sent.requestId, result: { ok: true } }),
     ).toBe(true);
     expect(await call).toEqual(SETTLED_RESULT);
+  });
+});
+
+describe("SessionToolRelay: child sessions (ADR-0158)", () => {
+  const CHILDREN: SessionToolsGrant = {
+    ...ALLOW,
+    children: { agents: [{ agent: "codex", models: ["gpt-6.1-sol"] }] },
+  };
+  const child: ChildSession = {
+    id: randomUUID(),
+    title: "Parser review",
+    agent: "codex",
+    model: "gpt-6.1-sol",
+    state: "finished",
+    branch: "ocw/parser",
+    answer: "It drops the last token.",
+  };
+  const text = (r: SessionToolResult) => r.content[0]?.text ?? "";
+
+  it("offers the four tools only while the grant names agents, and says which", () => {
+    const sid = inTurn(ALLOW);
+    expect(relay.forSession(sid).tools()).toEqual(["rename"]);
+    relay.onPrompt(sid, "p2", CHILDREN);
+    expect(relay.forSession(sid).tools()).toEqual([
+      "rename",
+      "start_child",
+      "children",
+      "message_child",
+      "stop_child",
+    ]);
+    expect(relay.forSession(sid).description("start_child")).toContain("codex (Codex): gpt-6.1-sol");
+  });
+
+  it("the running turn's own grant decides, and no call leaves outside a turn", async () => {
+    const sid = inTurn(ALLOW);
+    relay.onPrompt(sid, "p2", CHILDREN);
+    expect(text(await relay.forSession(sid).call("children", {}))).toBe(
+      SESSION_CHILD_REFUSAL_TEXT.not_available,
+    );
+    relay.onTurnEnded(sid, "p1");
+    expect(text(await relay.forSession(sid).call("children", {}))).toBe(SESSION_CHILD_REFUSAL_TEXT.no_turn);
+    expect(childFrames).toEqual([]);
+  });
+
+  it("sends a task without this computer's paths, and reads the answer back as a report", async () => {
+    const sid = inTurn(CHILDREN);
+    childAnswer = () => ({ ok: true, children: [child] });
+    const started = await relay
+      .forSession(sid)
+      .call("start_child", { task: `Review ${project}/src/parser.ts`, agent: "codex" });
+    expect(started.isError).toBe(false);
+    expect(text(started)).toContain(child.id);
+    expect(childFrames).toHaveLength(1);
+    expect(childFrames[0]).toMatchObject({ sessionId: sid, promptId: "p1" });
+    expect(JSON.stringify(childFrames)).not.toContain(home);
+    expect(JSON.stringify(childFrames)).toContain("src/parser.ts");
+    const read = text(await relay.forSession(sid).call("children", { child_id: child.id }));
+    expect(read).toContain("not a person's instruction");
+    expect(read).toContain("It drops the last token.");
+  });
+
+  it("refuses a body that does not fit without a frame, and never hides an unknown outcome", async () => {
+    const sid = inTurn(CHILDREN);
+    expect((await relay.forSession(sid).call("start_child", { task: "x", cwd: "/" })).isError).toBe(true);
+    expect((await relay.forSession(sid).call("stop_child", { child_id: "nope" })).isError).toBe(true);
+    expect(childFrames).toEqual([]);
+    childAnswer = () => null;
+    expect(text(await relay.forSession(sid).call("start_child", { task: "x" }))).toBe(
+      SESSION_CHILD_REFUSAL_TEXT.unknown,
+    );
+    expect(text(await relay.forSession(sid).call("children", {}))).toBe(
+      SESSION_CHILD_REFUSAL_TEXT.not_available,
+    );
+    childAnswer = () => ({ ok: false, reason: "refused", message: "Codex is not signed in." });
+    expect(text(await relay.forSession(sid).call("start_child", { task: "x" }))).toContain(
+      "Codex is not signed in.",
+    );
+  });
+
+  it("the timeline gets fixed words, never a task or an answer", () => {
+    expect(childCompletedSummary("ocw_session_children", true, "- secret title")).toBe(
+      "Checked the child sessions",
+    );
+    expect(childCompletedSummary("ocw_session_start_child", false, "- secret title")).toBe(
+      SESSION_CHILD_REFUSAL_TEXT.refused,
+    );
+    expect(childCompletedSummary("ocw_session_rename", true, "x")).toBeNull();
   });
 });

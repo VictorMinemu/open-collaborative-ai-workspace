@@ -18,6 +18,12 @@ Order of preference, always: the pool's subscription accounts, then the device's
 one is already configured (for bots, the organization's Anthropic key stays last). AI chats are not part of the pool:
 each member still signs in with their own ChatGPT plan there (ADR-0017).
 
+**Chat names.** A chat with an agent gets its title and icon from the person's own model when they have one, else from a
+ChatGPT account signed in **For the Work Zone**, else from the agent itself on the account its bots answer with
+([ADR-0156](../adr/0156-chats-that-name-archive-and-recover-by-themselves.md)). Any account that serves the bots is
+enough; a ChatGPT account that lives **on a device** cannot name chats. When nothing can, this page says so, chats are
+called by their first message, and they get their name a few minutes after you add an account.
+
 ## Work Zone through the server (model proxy)
 
 A device updated to this release needs **no Claude Code or Codex sign-in at all**. Install the desktop app (or a
@@ -105,7 +111,7 @@ asks "Where will this account be used?".
 ### For the Work Zone
 
 The account serves Codex on **every** device updated to this release, through the server ("Codex on every device,
-through the server. No sign-in on devices."). It uses the same Sign in with ChatGPT that members use for AI chats:
+through the server. Also names chats. No sign-in on devices."). It uses the same Sign in with ChatGPT that members use for AI chats:
 
 1. Choose **For the Work Zone**, type a **Label** and press **Continue with ChatGPT**. ChatGPT's sign-in opens in a new
    tab (the desktop app opens your browser and may finish by itself).

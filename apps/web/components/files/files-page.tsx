@@ -28,6 +28,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useIsDesktop } from "@/hooks/use-media-query";
 import { api, isApiError } from "@/lib/api";
+import { useUpdateBotCapabilities } from "@/lib/capability-queries";
 import { useFileActionRunner } from "@/lib/file-action-runner";
 import { askTarget, type FileHostContext, type FileItem, fileActions } from "@/lib/file-actions";
 import { cardFromQuery, cardHref, isCardRoot, useCardRoots } from "@/lib/file-card-queries";
@@ -44,6 +45,7 @@ import {
   buildFilesTree,
   FILES_HOME_ID,
   FILES_TREE_DEFAULT_EXPANDED,
+  type FilesLevel,
   type FilesNode,
   type FilesSandboxState,
   type FilesSearchResult,
@@ -53,6 +55,7 @@ import {
   filesLevel,
   recentDocs,
 } from "@/lib/files-tree";
+import { keptQuery, keptStatus, refusedRead } from "@/lib/kept-query";
 import { memoryKeys, useMemoryFilesByScope } from "@/lib/memory-queries";
 import type { DockItem } from "@/lib/right-dock";
 import {
@@ -62,6 +65,7 @@ import {
   useSandboxLifecycle,
   useSandboxStatus,
 } from "@/lib/sandbox-queries";
+import { sandboxStartError } from "@/lib/sandbox-words";
 import { useOfferFile } from "@/lib/use-open-context";
 import { cn } from "@/lib/utils";
 import { AskAboutFile } from "./ask-about-file";
@@ -329,10 +333,8 @@ export function sandboxStateOf(view: Pick<SandboxStatusView, "state" | "stopReas
   }
 }
 
-const LISTABLE: ReadonlySet<FilesSandboxState> = new Set(["running", "stopped", "disk_full"]);
-
-/** The sandbox panel's words for the tree's state (UI-SPEC § 2.3). */
-const PANEL_OF: Readonly<Record<FilesSandboxState, RootPanelState>> = {
+/** The sandbox panel's words for the tree's state (UI-SPEC § 2.3); `off` says which switch (`status.blocked`). */
+const PANEL_OF: Readonly<Record<Exclude<FilesSandboxState, "off">, RootPanelState>> = {
   running: "running",
   stopped: "asleep",
   starting: "starting",
@@ -342,9 +344,32 @@ const PANEL_OF: Readonly<Record<FilesSandboxState, RootPanelState>> = {
   error: "error",
 };
 
+/** Panels that already say why the list is empty: on a phone, with the panel right above it, the row would repeat it. */
+const PANEL_EXPLAINS: ReadonlySet<RootPanelState> = new Set([
+  "starting",
+  "timeout",
+  "absent",
+  "error",
+  "bot_off",
+  "org_off",
+  "killed",
+]);
+/** Those with their own Try again; under any other panel a row's Try again stays. */
+const PANEL_RETRIES: ReadonlySet<RootPanelState> = new Set(["timeout", "error"]);
+
+/** A phone level under its panel, without the rows that only repeat the panel. */
+function underPanel(level: FilesLevel, panel: RootPanelState): FilesLevel {
+  if (!PANEL_EXPLAINS.has(panel)) return level;
+  const repeats = (n: FilesNode) =>
+    n.kind === "status" && n.tone !== "loading" && (!n.retry || PANEL_RETRIES.has(panel));
+  return { ...level, rows: level.rows.filter((n) => !repeats(n)) };
+}
+
 /** While the sandbox starts, its status is read every 3 s; after 60 s it "didn't wake up" (UI-SPEC § 2.3). */
 const WAKE_POLL_MS = 3_000;
 const WAKE_TIMEOUT_MS = 60_000;
+/** Try again shows it is trying for at least this long. */
+const RETRY_SHOWN_MS = 600;
 
 /**
  * After an Ask from the Files page (D-41): from 768 px the chat it went to is pinned in the right dock, so the answer
@@ -363,9 +388,6 @@ function noRetryOn4xx(failureCount: number, err: unknown): boolean {
   return failureCount < 1;
 }
 
-/** A 403 or 404: the module does not answer this viewer, so its root is absent (no hint it exists). */
-const refused = (err: unknown) => isApiError(err, 403) || isApiError(err, 404);
-
 const enc = encodeURIComponent;
 
 // ---------------------------------------------------------------- the roots' data
@@ -374,7 +396,7 @@ interface FilesData {
   input: Omit<FilesTreeInput, "expanded">;
   /** Facts the rows' menus need (sizes, types, write access), by node id. */
   facts: ReadonlyMap<string, { size: number; contentType: string; canChange: boolean }>;
-  sandbox: { status: SandboxStatusView | null; panel: RootPanelState | null };
+  sandbox: { status: SandboxStatusView | null; panel: RootPanelState | null; retrying: boolean };
   quota: SavedQuota | null;
   /** The sandbox status has not answered yet. */
   loadingSandbox: boolean;
@@ -408,25 +430,28 @@ function useFilesData(agent: PersonalAgent, expanded: readonly string[]): FilesD
   const scopeIds = useMemo(() => scopes.map((s) => s.id), [scopes]);
   const byScope = useMemoryFilesByScope(scopeIds);
   const memoryFiles = useMemo(() => Object.fromEntries(byScope.files), [byScope.files]);
+  const memoryRefused = useRefused(scopesQ);
   const memory: FilesTreeInput["memory"] =
-    memoryModule === "off" || (scopesQ.isError && refused(scopesQ.error))
+    memoryModule === "off" || memoryRefused
       ? null
-      : memoryModule === "loading" || scopesQ.isPending
+      : memoryModule === "loading"
         ? { status: "loading", scopes: [], files: {} }
-        : scopesQ.isError || byScope.isError
-          ? { status: "error", scopes: [], files: {} }
-          : { status: "ready", scopes, files: memoryFiles };
+        : { status: keptStatus(scopesQ), scopes, files: memoryFiles, failed: byScope.failed };
 
   // ---- Sandbox: present only when its status answers the viewer (the people who manage it, D-31).
   const statusQ = useSandboxStatus(agent.id, { enabled: true, poll: false });
-  const status = statusQ.data ?? null;
-  const baseState: FilesSandboxState | null = statusQ.isError
-    ? refused(statusQ.error)
-      ? null
-      : "error"
+  const sandboxRefused = useRefused(statusQ);
+  const keptState = keptQuery(statusQ);
+  const status = keptState.data ?? null;
+  const baseState: FilesSandboxState | null = sandboxRefused
+    ? null
     : status
-      ? sandboxStateOf(status)
-      : null;
+      ? status.blocked
+        ? "off"
+        : sandboxStateOf(status)
+      : keptState.failed
+        ? "error"
+        : null;
   const sandboxPaths = useMemo(
     () =>
       expanded.flatMap((id) =>
@@ -439,24 +464,39 @@ function useFilesData(agent: PersonalAgent, expanded: readonly string[]): FilesD
     [expanded],
   );
   const wake = useWakeWatch(agent.id, baseState === "starting");
-  const listable = baseState !== null && LISTABLE.has(baseState);
+  // Whatever the status says, the saved files are asked for: a sleeping, starting or switched-off sandbox still lists.
+  const listable = status !== null && baseState !== null && baseState !== "absent";
   const lists = useQueries({
     queries: sandboxPaths.map((path) => ({
       queryKey: sandboxKeys.list(agent.id, path),
       queryFn: ({ signal }: { signal: AbortSignal }) =>
-        api.get(`/api/v1/agents/${enc(agent.id)}/sandbox/files?path=${enc(path)}`, {
-          schema: SandboxFileList,
-          signal,
-        }),
+        api
+          .get(`/api/v1/agents/${enc(agent.id)}/sandbox/files?path=${enc(path)}`, {
+            schema: SandboxFileList,
+            signal,
+          })
+          .catch((err: unknown): SandboxFileList => {
+            // A folder that was deleted meanwhile is empty; the root's 404 is the viewer's access, never "no files".
+            if (path !== "" && isApiError(err, 404)) return { path, entries: [], more: 0 };
+            throw err;
+          }),
       enabled: listable,
       retry: noRetryOn4xx,
       refetchInterval: FILES_REFRESH_MS,
     })),
-    combine: (results) => ({
-      entries: results.map((r) => (r.isError && isApiError(r.error, 404) ? [] : r.data?.entries)),
-      failed: results.some((r) => r.isError && !isApiError(r.error, 404)),
-    }),
+    combine: (results) => {
+      const kept = results.map((r) => keptQuery(r));
+      return {
+        entries: kept.map((k) => k.data?.entries),
+        failures: kept.map((k) => k.failed),
+        stale: kept.some((k) => k.stale),
+      };
+    },
   });
+  const failedPaths = useMemo(
+    () => sandboxPaths.filter((_, i) => lists.failures[i]),
+    [lists.failures, sandboxPaths],
+  );
   const folders = useMemo(() => {
     const out: Record<string, readonly SandboxFileEntry[]> = {};
     lists.entries.forEach((list, i) => {
@@ -465,13 +505,32 @@ function useFilesData(agent: PersonalAgent, expanded: readonly string[]): FilesD
     });
     return out;
   }, [lists.entries, sandboxPaths]);
+  const [retrying, setRetrying] = useState(false);
+  const stale = keptState.stale || lists.stale;
+  const rootListed = folders[""] !== undefined;
   const sandboxState: FilesSandboxState | null =
     baseState === "starting" && wake.timedOut
       ? "timeout"
-      : baseState !== null && listable && lists.failed
-        ? "error"
-        : baseState;
-  const sandbox: FilesTreeInput["sandbox"] = sandboxState === null ? null : { state: sandboxState, folders };
+      : baseState === "error" &&
+          rootListed &&
+          !stale &&
+          status !== null &&
+          status.stopReason !== "service_down"
+        ? "stopped"
+        : baseState !== null && baseState !== "off" && failedPaths.includes("")
+          ? "error"
+          : baseState;
+  const sandbox: FilesTreeInput["sandbox"] =
+    sandboxState === null ? null : { state: sandboxState, folders, failed: failedPaths, stale, retrying };
+  const showsFiles = (folders[""]?.length ?? 0) > 0;
+  const panel: RootPanelState | null =
+    sandboxState === null
+      ? null
+      : sandboxState === "off"
+        ? (status?.blocked ?? null)
+        : showsFiles && (stale || sandboxState === "error")
+          ? "stale"
+          : PANEL_OF[sandboxState];
 
   // ---- Uploads: In chats (the viewer's chats with this agent) and Saved (the viewer's own files).
   const uploadsQ = useUploads(agent.id, "");
@@ -516,30 +575,37 @@ function useFilesData(agent: PersonalAgent, expanded: readonly string[]): FilesD
       memory,
       sandbox,
       uploads: {
-        status: uploadsQ.isPending ? "loading" : uploadsQ.isError ? "error" : "ready",
+        status: keptStatus(uploadsQ),
         items: uploadItems,
         hasMore: uploadsQ.hasNextPage,
       },
       saved: {
-        status: savedQ.isPending ? "loading" : savedQ.isError ? "error" : "ready",
+        status: keptStatus(savedQ),
         files: savedFiles,
       },
     },
     facts,
-    sandbox: { status, panel: sandboxState === null ? null : PANEL_OF[sandboxState] },
+    sandbox: { status, panel, retrying },
     quota: quotaQ.data ?? null,
-    loadingSandbox: statusQ.isPending,
+    loadingSandbox: statusQ.isPending && !keptState.failed && !sandboxRefused,
     settled: (file) => {
       if (file.root === "saved") return !savedQ.isPending;
       if (file.root !== "sandbox") return true;
-      if (statusQ.isPending) return false;
-      return sandboxState === null || !listable || lists.failed || listedPaths.has(parentPath(file.ref));
+      if (statusQ.isPending && !keptState.failed && !sandboxRefused) return false;
+      const parent = parentPath(file.ref);
+      return sandboxState === null || !listable || failedPaths.includes(parent) || listedPaths.has(parent);
     },
     savedFolderOf: (id) => savedFiles.find((f) => sameId(f.id, id))?.folder,
     memoryOn: memoryModule !== "off",
     retry: (root) => {
       if (root === "sandbox" && sandboxState === "timeout") wake.again();
-      retryRoot(qc, root, agent.id, { scopesQ, byScope, statusQ, uploadsQ, savedQ, quotaQ });
+      const done = retryRoot(qc, root, agent.id, { scopesQ, byScope, statusQ, uploadsQ, savedQ, quotaQ });
+      if (root !== "sandbox") return;
+      // The answer can come back at once and be the same: the person still sees that it was tried.
+      setRetrying(true);
+      void Promise.allSettled([done, new Promise((r) => setTimeout(r, RETRY_SHOWN_MS))]).then(() =>
+        setRetrying(false),
+      );
     },
     loadMore: () => {
       if (uploadsQ.hasNextPage && !uploadsQ.isFetchingNextPage) void uploadsQ.fetchNextPage();
@@ -547,7 +613,18 @@ function useFilesData(agent: PersonalAgent, expanded: readonly string[]): FilesD
   };
 }
 
-/** Try again on one root: only that root's queries run again. */
+/**
+ * Whether the last answer of a query was a refusal: the module does not answer this viewer, so its root is absent (no
+ * hint it exists). Kept while a refused query is read again, when TanStack Query has already dropped the error.
+ */
+function useRefused(q: { data: unknown; isError: boolean; error: unknown }): boolean {
+  const last = useRef(false);
+  if (q.isError) last.current = refusedRead(q.error);
+  else if (q.data !== undefined) last.current = false;
+  return last.current;
+}
+
+/** Try again on one root: only that root's queries run again, at once (a request still waiting is replaced). */
 function retryRoot(
   qc: QueryClient,
   root: FilesNode["root"],
@@ -560,16 +637,17 @@ function retryRoot(
     savedQ: { refetch: () => unknown };
     quotaQ: { refetch: () => unknown };
   },
-): void {
+): Promise<unknown> | undefined {
   switch (root) {
     case "memory":
       void q.scopesQ.refetch();
       void q.byScope.refetch();
       return;
     case "sandbox":
-      void q.statusQ.refetch();
-      void qc.invalidateQueries({ queryKey: [...sandboxKeys.all(agentId), "list"] });
-      return;
+      return Promise.allSettled([
+        q.statusQ.refetch(),
+        qc.refetchQueries({ queryKey: [...sandboxKeys.all(agentId), "list"], type: "active" }),
+      ]);
     case "attachment":
       void q.uploadsQ.refetch();
       return;
@@ -657,8 +735,10 @@ export function FilesPage({ agent, route }: { agent: PersonalAgent; route: Files
   const cardLevel = cardFolder ? "skill-folder:" + cardFolder : cardRoot ? "root:" + cardRoot : null;
   const cardId = card ? card.root + ":" + card.id + (skillPath ? "/" + skillPath : "") : null;
 
+  const qc = useQueryClient();
   const dock = useRightDock();
   const lifecycle = useSandboxLifecycle(agent.id);
+  const capabilities = useUpdateBotCapabilities(agent.id);
 
   // What the URL names before the tree is known, to open the rows it needs.
   const early = filesView(agent.id, route);
@@ -791,12 +871,23 @@ export function FilesPage({ agent, route }: { agent: PersonalAgent; route: Files
     }
     if (node.kind === "file" && node.locator) openFile(node.locator, via);
     else if (node.kind === "more") data.loadMore();
-    else if (node.kind === "status" && node.retry) data.retry(node.root);
+    else if (node.kind === "status" && node.retry) retry(node.root);
   };
   const onSearchOpen = (result: FilesSearchResult) => {
     setOpenVia("keyboard");
     router.push(filesPath(agent.id, result.locator.root, result.locator.ref));
   };
+  const canControl = data.sandbox.status?.viewerCan.control === true;
+  /** Try again: a sandbox that didn't wake up is started again; everything else is read again. */
+  const retry = (root: FilesNode["root"]) => {
+    if (root === "sandbox" && data.sandbox.panel === "timeout" && canControl) lifecycle.mutate("restart");
+    data.retry(root);
+  };
+  const turnOn = () =>
+    capabilities.mutate(
+      { sandbox: true },
+      { onSuccess: () => void qc.invalidateQueries({ queryKey: sandboxKeys.all(agent.id) }) },
+    );
   const backToTree = () => {
     if (selectedId) pendingFocus.current = selectedId;
     router.push(filesPath(agent.id));
@@ -844,10 +935,21 @@ export function FilesPage({ agent, route }: { agent: PersonalAgent; route: Files
         root="sandbox"
         state={sandboxPanel}
         agentName={agent.name}
-        canControl={data.sandbox.status?.viewerCan.control === true}
+        canControl={canControl}
+        canOpenSettings={data.sandbox.status?.viewerCan.settings === true}
         waking={lifecycle.isPending}
+        retrying={data.sandbox.retrying}
+        turningOn={capabilities.isPending}
+        error={
+          lifecycle.isError
+            ? sandboxStartError(lifecycle.error)
+            : capabilities.isError
+              ? "Couldn't turn it on. Try again."
+              : null
+        }
         onWake={() => lifecycle.mutate("restart")}
-        onRetry={() => data.retry("sandbox")}
+        onRetry={() => retry("sandbox")}
+        onTurnOn={canControl ? turnOn : undefined}
         variant={variant}
       />
     );
@@ -1089,13 +1191,15 @@ export function FilesPage({ agent, route }: { agent: PersonalAgent; route: Files
                 ? null
                 : (emptyCardRoot ?? (
                     <FilesLevelList
-                      level={level}
+                      level={
+                        levelId === "root:sandbox" && sandboxPanel ? underPanel(level, sandboxPanel) : level
+                      }
                       band={false}
                       onBack={() => {}}
                       onOpen={(node) => {
                         if (node.kind === "file") onTreeOpen(node, "keyboard");
                         else if (node.kind === "more") data.loadMore();
-                        else if (node.kind === "status") data.retry(node.root);
+                        else if (node.kind === "status") retry(node.root);
                         else router.push(levelHref(agent.id, model, node.id));
                       }}
                       renderMenu={renderRowMenu}
@@ -1321,7 +1425,7 @@ function ViewerLoading() {
         <Skeleton className="h-3 w-40" />
       </div>
       <div className="grid gap-3 px-6 py-6">
-        {["w-3/4", "w-full", "w-5/6", "w-2/3", "w-full", "w-1/2"].map((w) => (
+        {["w-3/4", "w-full", "w-5/6", "w-2/3", "w-11/12", "w-1/2"].map((w) => (
           <Skeleton key={w} className={cn("h-3 motion-reduce:animate-none", w)} />
         ))}
       </div>

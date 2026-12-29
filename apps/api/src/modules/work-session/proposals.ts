@@ -12,7 +12,9 @@ import {
   RuntimeInfo,
   WORK_ZONE_PROPOSAL_LIMITS,
   WORK_ZONE_START_KIND,
+  WORK_ZONE_WAITING_CODE,
   type WorkZoneProposalRefusal,
+  type WorkZoneProposalState,
   type WorkZoneProposalView,
   type WorkZoneStartBlock,
 } from "@ocw/contracts";
@@ -31,19 +33,25 @@ import {
   workProjectRepos,
   workZoneProposals,
 } from "@ocw/db";
-import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, isNull, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Core } from "../../core";
 import { sha256Hex } from "../../lib/crypto";
-import { conflict } from "../../lib/errors";
+import { conflict, HttpError, notFound } from "../../lib/errors";
 import { previewAccountSources } from "../account-pool";
-import type { ApplyResult, ApprovalKind, ApprovalService } from "../approval";
+import {
+  type ApplyResult,
+  type ApprovalKind,
+  type ApprovalRow,
+  type ApprovalService,
+  reportConsent,
+} from "../approval";
 import { deviceFacts, loadDeviceAccess } from "../device";
 import { orgResource, type PermissionService } from "../organization";
-import { projectFacts } from "./projects";
+import { isProjectArchived, projectFacts } from "./projects";
 import {
+  type HttpStartResult,
   isSessionCommand,
-  startIfAdmitted,
   type WorkSessionActor,
   type WorkSessionStartInput,
   type WorkSessionStartOptions,
@@ -75,12 +83,21 @@ export type WorkSessionStartFn = (
   opts?: WorkSessionStartOptions,
 ) => Promise<WorkSessionStartResult>;
 
+/** The same for a person's Start on a proposal: on someone else's device it may answer with a private request to its owner. */
+export type ProposalStartFn = (...args: Parameters<WorkSessionStartFn>) => Promise<HttpStartResult>;
+
 export interface WorkZoneProposalDeps {
   core: Pick<Core, "audit">;
   perms: PermissionService;
-  start: WorkSessionStartFn;
-  approvals: Pick<ApprovalService, "request">;
+  approvals: Pick<ApprovalService, "request" | "consentPending">;
 }
+
+/** Where a person's Start left the proposal (ADR-0154). */
+export type ProposalStartOutcome =
+  | { state: "started"; workSessionId: string }
+  /** The session starts by itself once the owner of the device allows it. */
+  | { state: "waiting_for_owner"; ownerName: string; until: string }
+  | { state: "failed"; code: string };
 
 /** What the Agent Channel routes call (the work-session module's `proposals`). */
 export interface WorkZoneProposalService {
@@ -93,12 +110,21 @@ export interface WorkZoneProposalService {
     p: { turn: AgentTurnRow; input: AgentChannelWorkZonePropose; tainted?: boolean },
   ): Promise<AgentChannelWorkZoneProposeResponse>;
   listProjects(tx: Tx, p: { turn: AgentTurnRow }): Promise<AgentChannelWorkZoneProjectsResponse>;
+  /**
+   * The one way to start a proposal without its card (ADR-0154): `userId` pressed Start, or said so in words the caller
+   * already accepted as their consent. Runs in that person's tenant transaction and goes through the approval decision,
+   * so the hash, the audit, the card and the agent's turn are those of a click. 404 for anyone the proposal is not for;
+   * 409 `approval_already_decided` / `approval_expired` when it is not live any more.
+   */
+  start(tx: Tx, p: { approvalId: string; userId: string }): Promise<ProposalStartOutcome>;
 }
 
 const RUNTIME_LABEL: Record<RuntimeId, string> = { "claude-code": "Claude Code", codex: "Codex" };
 /** The proposal input has no runtime: the default runtime of a session start (`createWorkSession`). */
 const DEFAULT_RUNTIME: RuntimeId = "claude-code";
 const GONE_TITLE = "This proposal no longer exists.";
+/** How long the owner of a device has to answer a request (`work_session_admissions.expires_at`). */
+const OWNER_ANSWER_MS = 24 * 60 * 60 * 1000;
 /** 07.16 D-18 (PD-15): the notice of a proposal made after the bot read outside content. */
 export const TAINTED_PROPOSAL_NOTICE =
   "Proposed after reading outside content. Read the prompt before you start it.";
@@ -240,7 +266,8 @@ async function liveState(tx: Tx, perms: PermissionService, p: ProposalRow): Prom
   const removed = !proj || proj.removedAt !== null || proj.deviceId !== p.deviceId;
   const online = dev?.status === "online";
   // D-13 (P-12), in `createWorkSession`'s order: a repository of a team project also needs project access.
-  const inProject = removed ? true : await mayStartIn(tx, perms, p.requestedForUserId, p.projectId);
+  const unit = removed ? null : ((await audienceTarget(tx, p.projectId))?.unit ?? null);
+  const inProject = !unit || (await projectAccessDenial(tx, perms, p.requestedForUserId, unit)) === null;
   const blocked: WorkZoneStartBlock | null = !allowed
     ? "not_allowed"
     : removed
@@ -249,16 +276,40 @@ async function liveState(tx: Tx, perms: PermissionService, p: ProposalRow): Prom
         ? "device_not_shared"
         : !inProject
           ? "not_in_project"
-          : !online
-            ? "device_offline"
-            : !available
-              ? "runtime_unavailable"
-              : null;
+          : unit && (await isProjectArchived(tx, unit.id))
+            ? "project_archived"
+            : !online
+              ? "device_offline"
+              : !available
+                ? "runtime_unavailable"
+                : // ADR-0104: nobody else's device takes a new session without a current signed identity.
+                  dev && dev.ownerUserId !== p.requestedForUserId && dev.identityState !== "bound"
+                  ? "host_unavailable"
+                  : null;
   return {
     project: { id: p.projectId, name: (proj?.name ?? "Removed project").slice(0, 200), removed },
     device: { id: p.deviceId, name: (dev?.name ?? "Removed device").slice(0, 120), online, usable },
     runtime: { id: p.runtime, label: RUNTIME_LABEL[p.runtime], available },
     blocked,
+  };
+}
+
+/** ADR-0154: who has to allow a start that was pressed, until when; null when it does not wait. */
+async function ownerWait(
+  tx: Tx,
+  row: Pick<ApprovalRow, "status" | "decidedAt">,
+  p: ProposalRow,
+): Promise<{ ownerName: string; until: string } | null> {
+  if (row.status !== "approved" || !p.admissionId || !row.decidedAt) return null;
+  const [owner] = await tx
+    .select({ name: orgMembers.displayName })
+    .from(devices)
+    .innerJoin(orgMembers, eq(orgMembers.userId, devices.ownerUserId))
+    .where(eq(devices.id, p.deviceId))
+    .limit(1);
+  return {
+    ownerName: (owner?.name ?? "the device's owner").slice(0, 200),
+    until: new Date(Date.parse(row.decidedAt) + OWNER_ANSWER_MS).toISOString(),
   };
 }
 
@@ -268,9 +319,10 @@ async function liveState(tx: Tx, perms: PermissionService, p: ProposalRow): Prom
  * `work_zone.start` (`server_apply`, 24 h): Start creates the session as the person who pressed it, who must be the
  * human the bot proposed it for and still hold `work_session.create`. `device.use`, the device's state and the runtime
  * are checked by `createWorkSession` inside `apply`, so a share revoked or a device gone offline since the proposal is
- * a failed request with that code (the card says why), never a session.
+ * a failed request with that code (the card says why), never a session. On someone else's device without their standing
+ * permission (ADR-0085), Start asks them and the request waits for the answer (ADR-0154).
  */
-export function workZoneStartKind(deps: Pick<WorkZoneProposalDeps, "perms" | "start">): ApprovalKind {
+export function workZoneStartKind(deps: { perms: PermissionService; start: ProposalStartFn }): ApprovalKind {
   const { perms } = deps;
   return {
     kind: WORK_ZONE_START_KIND,
@@ -278,6 +330,10 @@ export function workZoneStartKind(deps: Pick<WorkZoneProposalDeps, "perms" | "st
     resourceType: WORK_ZONE_PROPOSAL_RESOURCE,
     ttlMs: WORK_ZONE_PROPOSAL_LIMITS.pendingTtlMs,
 
+    async sameAction(tx, row) {
+      const p = await loadProposal(tx, row.resourceId);
+      return p ? [p.projectId, p.deviceId, p.runtime, p.prompt] : [row.id];
+    },
     async hashInput(tx, row) {
       const p = await loadProposal(tx, row.resourceId);
       if (!p) throw conflict(GONE_TITLE, "proposal_gone");
@@ -325,6 +381,7 @@ export function workZoneStartKind(deps: Pick<WorkZoneProposalDeps, "perms" | "st
         origin: await originOf(tx, p.conversationId),
         workSessionId: p.workSessionId,
         startBlocked: row.status === "pending" ? live.blocked : null,
+        waiting: await ownerWait(tx, row, p),
       };
       return view;
     },
@@ -355,12 +412,21 @@ export function workZoneStartKind(deps: Pick<WorkZoneProposalDeps, "perms" | "st
       const p = await loadProposal(tx, row.resourceId);
       if (!p) return { display: "exact", deviceId: null, resultRoute: null, blocked: null };
       const pending = row.status === "pending";
+      const wait = await ownerWait(tx, row, p);
       return {
         display: "exact",
         deviceId: p.deviceId,
         resultRoute: row.status === "applied" && p.workSessionId ? `/work-zone/${p.workSessionId}` : null,
         blocked: pending ? (await liveState(tx, perms, p)).blocked : null,
+        waitingFor: wait?.ownerName ?? null,
+        ...(wait ? { useBy: wait.until } : {}),
       };
+    },
+
+    // ADR-0150: the card cuts a long prompt.
+    async answerable(tx, row, { outside }) {
+      const p = await loadProposal(tx, row.resourceId);
+      return !!p && (!outside || p.prompt.length <= WORK_ZONE_PROPOSAL_LIMITS.excerptChars);
     },
 
     async card(tx, row) {
@@ -403,8 +469,9 @@ export function workZoneStartKind(deps: Pick<WorkZoneProposalDeps, "perms" | "st
       const { organizationId } = tenantOf(tx);
       // Only these four fields: no mode, model or setting, so the session starts at `default` (or lower). A proposal
       // made after outside content marks the first prompt tainted (D-18); the session is the person's, never tainted.
-      const res = await startIfAdmitted(() =>
-        deps.start(
+      let res: HttpStartResult;
+      try {
+        res = await deps.start(
           tx,
           { userId: ctx.deciderUserId, organizationId, clientKind: null },
           { projectId: p.projectId, deviceId: p.deviceId, runtime: p.runtime, prompt: p.prompt },
@@ -413,9 +480,20 @@ export function workZoneStartKind(deps: Pick<WorkZoneProposalDeps, "perms" | "st
             approvalId: row.id,
             ...(p.tainted ? { firstPromptTainted: true } : {}),
           },
-        ),
-      );
+        );
+      } catch (err) {
+        // A refusal is an answer the card can show. Thrown further it would undo the click and say nothing.
+        if (err instanceof HttpError && err.statusCode < 500) return { ok: false, code: err.code };
+        throw err;
+      }
       if (!res.ok) return { ok: false, code: res.code };
+      if ("draft" in res) {
+        await tx
+          .update(workZoneProposals)
+          .set({ admissionId: res.draft.requestId })
+          .where(eq(workZoneProposals.id, p.id));
+        return { ok: true, waiting: WORK_ZONE_WAITING_CODE };
+      }
       await tx
         .update(workZoneProposals)
         .set({ workSessionId: res.session.id })
@@ -425,7 +503,48 @@ export function workZoneStartKind(deps: Pick<WorkZoneProposalDeps, "perms" | "st
   };
 }
 
+/** `WorkZoneProposalService.start`. */
+export async function startProposal(
+  tx: Tx,
+  approvals: Pick<ApprovalService, "get" | "decide">,
+  { approvalId, userId }: { approvalId: string; userId: string },
+): Promise<ProposalStartOutcome> {
+  const shown = await approvals.get(tx, approvalId, userId);
+  if (shown.kind !== WORK_ZONE_START_KIND) throw notFound("Approval not found", "approval_not_found");
+  const done = await approvals.decide(tx, {
+    id: approvalId,
+    deciderUserId: userId,
+    outcome: "approved",
+    actionHash: shown.actionHash,
+  });
+  if (done.status === "failed") return { state: "failed", code: done.resultCode ?? "start_failed" };
+  const { view } = await approvals.get(tx, approvalId, userId);
+  if (view.type === "work_zone_proposal") {
+    if (view.workSessionId) return { state: "started", workSessionId: view.workSessionId };
+    if (view.waiting) return { state: "waiting_for_owner", ...view.waiting };
+  }
+  throw new Error("a started proposal has neither a session nor a wait");
+}
+
 // ---------------------------------------------------------------- proposing
+
+/** Where a proposal is, for the agent that made it. */
+function stateOf(row: Pick<ApprovalRow, "status"> & { expired: boolean }): WorkZoneProposalState {
+  switch (row.status) {
+    case "pending":
+      return row.expired ? "expired" : "pending";
+    case "approved":
+      return "waiting_for_owner";
+    case "applied":
+      return "started";
+    case "denied":
+      return "dismissed";
+    case "expired":
+      return "expired";
+    default:
+      return "failed";
+  }
+}
 
 /**
  * Proposes a session for the turn's human. The route has already found the live turn, required the tool in it and
@@ -504,8 +623,19 @@ export async function proposeWorkZone(
     sql`select pg_advisory_xact_lock(hashtextextended(${`work_zone:proposals:${turn.agentId}:${human}`}, 0))`,
   );
   const promptSha256 = sha256Hex(prompt);
+  // ADR-0154: one live card per project for this person in this chat. A retry of the same call gets its own proposal back
+  // whatever became of it; a later turn gets the one still waiting (or, for the very same prompt, the one that started
+  // today), unless the bot says the person asked for another.
+  const live = sql`((${approvalRequests.status} = 'pending' and ${approvalRequests.expiresAt} > now())
+    or ${approvalRequests.status} = 'approved')`;
+  const samePrompt = eq(workZoneProposals.promptSha256, promptSha256);
   const [same] = await tx
-    .select({ approvalId: approvalRequests.id })
+    .select({
+      approvalId: approvalRequests.id,
+      status: approvalRequests.status,
+      expired: sql<boolean>`${approvalRequests.expiresAt} <= now()`,
+      samePrompt: sql<boolean>`${samePrompt}`,
+    })
     .from(workZoneProposals)
     .innerJoin(
       approvalRequests,
@@ -516,14 +646,56 @@ export async function proposeWorkZone(
     )
     .where(
       and(
-        eq(workZoneProposals.eventId, turn.eventId),
+        eq(workZoneProposals.agentId, turn.agentId),
+        eq(workZoneProposals.requestedForUserId, human),
         eq(workZoneProposals.projectId, input.projectId),
         eq(workZoneProposals.deviceId, input.deviceId),
-        eq(workZoneProposals.promptSha256, promptSha256),
+        or(
+          and(eq(workZoneProposals.eventId, turn.eventId), samePrompt),
+          ...(input.another
+            ? []
+            : [
+                and(
+                  ne(workZoneProposals.eventId, turn.eventId),
+                  eq(workZoneProposals.conversationId, turn.conversationId),
+                  eq(workZoneProposals.runtime, runtime),
+                  or(
+                    live,
+                    and(
+                      samePrompt,
+                      eq(approvalRequests.status, "applied"),
+                      sql`${approvalRequests.appliedAt} > now() - interval '24 hours'`,
+                    ),
+                  ),
+                ),
+              ]),
+        ),
       ),
     )
+    // The same call first, then the same prompt, then the newest.
+    .orderBy(
+      sql`(${workZoneProposals.eventId} = ${turn.eventId}) desc, (${samePrompt}) desc`,
+      desc(workZoneProposals.createdAt),
+    )
     .limit(1);
-  if (same) return { approvalId: same.approvalId, created: false };
+  const stateNow = async (approvalId: string): Promise<WorkZoneProposalState> => {
+    const [row] = await tx
+      .select({
+        status: approvalRequests.status,
+        expired: sql<boolean>`${approvalRequests.expiresAt} <= now()`,
+      })
+      .from(approvalRequests)
+      .where(eq(approvalRequests.id, approvalId));
+    return row ? stateOf(row) : "failed";
+  };
+  if (same) {
+    // ADR-0150: the person's message may start the card that waits. With other instructions it is not surely about it.
+    if (same.status === "pending" && !same.expired) {
+      if (same.samePrompt) await deps.approvals.consentPending(tx, same.approvalId);
+      else reportConsent({ card: "waiting" });
+    }
+    return { approvalId: same.approvalId, created: false, state: await stateNow(same.approvalId) };
+  }
 
   const [pending] = await tx
     .select({ n: sql<number>`count(*)::int` })
@@ -588,7 +760,7 @@ export async function proposeWorkZone(
     deviceId: input.deviceId,
     metadata: { proposalId: proposal.id, approvalId, ...ids, promptChars: prompt.length },
   });
-  return { approvalId, created: true };
+  return { approvalId, created: true, state: await stateNow(approvalId) };
 }
 
 /** D-13: whether `userId` has access to the team project repository `projectId` is linked to (true when personal). */
