@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
+import { LongText } from "./long-text";
 import { UntrustedText } from "./untrusted-text";
 
 /**
@@ -312,38 +313,11 @@ function FactCell({
 
 const SECTION_TITLE = "font-semibold text-muted-foreground text-xs uppercase tracking-wider";
 
-/** A focusable named region: a long text scrolls inside it, by keyboard too. */
-function TextPanel({
-  labelledBy,
-  testId,
-  className,
-  children,
-}: {
-  labelledBy: string;
-  testId: string;
-  className: string;
-  children: ReactNode;
-}) {
-  return (
-    <div
-      role="region"
-      aria-labelledby={labelledBy}
-      // biome-ignore lint/a11y/noNoninteractiveTabindex: a scrollable region must be reachable by keyboard (axe scrollable-region-focusable)
-      tabIndex={0}
-      data-testid={testId}
-      className={cn(
-        "overflow-auto whitespace-pre-wrap break-words rounded-lg border bg-muted/50 px-4 py-3 text-sm leading-5 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40 dark:bg-white/[0.03]",
-        className,
-      )}
-    >
-      {children}
-    </div>
-  );
-}
+const PANEL = "whitespace-pre-wrap border px-4 py-3 leading-5";
 
 /**
- * The fact strip, what the person wrote apart from what the bot wrote (ADR-0181), and the notes. `device` is the live state (see `deviceStateOf`). The prompt is the bot's
- * text (untrusted model output): `UntrustedText`, so text nodes with its whitespace kept, revealed invisible characters
+ * The fact strip, what the person wrote apart from what the bot wrote (ADR-0181), and the notes. `device` is the live
+ * state (see `deviceStateOf`). The prompt is the bot's text (untrusted model output): `UntrustedText`, so text nodes with its whitespace kept, revealed invisible characters
  * as chips, never Markdown, HTML or links (T-07.5-12-01, T-07.5-13-01).
  */
 export function WorkZoneProposalView({
@@ -434,14 +408,20 @@ export function WorkZoneProposalView({
           <h2 id="work-zone-written-title" className={SECTION_TITLE}>
             What you wrote
           </h2>
-          <TextPanel labelledBy="work-zone-written-title" testId="work-zone-written" className="max-h-60">
+          <LongText
+            labelledBy="work-zone-written-title"
+            testId="work-zone-written"
+            className={PANEL}
+            maxHeight="max-h-60"
+            more="Show all you wrote"
+          >
             {view.written.map((text, i) => (
               // biome-ignore lint/suspicious/noArrayIndexKey: a fixed copy of past messages, never reordered
               <p key={i} className="not-first:mt-3 not-first:border-t not-first:pt-3">
                 <UntrustedText text={text} />
               </p>
             ))}
-          </TextPanel>
+          </LongText>
         </div>
       ) : null}
 
@@ -449,9 +429,15 @@ export function WorkZoneProposalView({
         <h2 id="work-zone-prompt-title" className={SECTION_TITLE}>
           What {bot} wrote
         </h2>
-        <TextPanel labelledBy="work-zone-prompt-title" testId="work-zone-prompt" className="max-h-[480px]">
+        <LongText
+          labelledBy="work-zone-prompt-title"
+          testId="work-zone-prompt"
+          className={PANEL}
+          maxHeight="max-h-[480px]"
+          more="Show the whole order"
+        >
           <UntrustedText text={view.prompt} />
-        </TextPanel>
+        </LongText>
         <p data-testid="work-zone-written-by" className="text-muted-foreground text-xs">
           This is the whole order. Read it before starting: it runs on your device, as you.
         </p>

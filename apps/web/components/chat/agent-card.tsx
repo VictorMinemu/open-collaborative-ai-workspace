@@ -90,6 +90,7 @@ import {
   pillOf,
   decisionError as reviewDecisionError,
 } from "@/components/approvals/approval-review";
+import { LongText } from "@/components/approvals/long-text";
 import { matchesPrivateReview, QuorumProgress } from "@/components/approvals/quorum-progress";
 import { sessionChangeFailed, sessionTextLabel } from "@/components/approvals/session-change";
 import { UntrustedText } from "@/components/approvals/untrusted-text";
@@ -2092,19 +2093,27 @@ function WorkZoneProposalCard({
             <p id={promptId} className="text-[11.5px] text-muted-foreground">
               Prompt
             </p>
-            <div
-              data-testid="agent-card-wz-prompt"
-              data-whole={startable}
-              {...(whole ? { role: "region", "aria-labelledby": promptId, tabIndex: 0 } : {})}
-              className={cn(
-                "min-w-0 rounded-lg bg-muted/50 px-3 py-2 text-sm dark:bg-white/[0.03]",
-                whole &&
-                  "max-h-[min(28rem,60vh)] overflow-auto outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40",
-              )}
-            >
-              {/* Open while someone has to read it to decide (ADR-0154); a decided card folds a long prompt. */}
-              <UntrustedText text={prompt} {...(pending ? {} : { clampLines: 4 })} />
-            </div>
+            {/* Open while someone has to read it to decide (ADR-0154); a decided card folds a long prompt. */}
+            {whole ? (
+              <LongText
+                labelledBy={promptId}
+                testId="agent-card-wz-prompt"
+                data-whole
+                className="px-3 py-2"
+                maxHeight="max-h-[min(28rem,60vh)]"
+                more="Show the whole order"
+              >
+                <UntrustedText text={prompt} />
+              </LongText>
+            ) : (
+              <div
+                data-testid="agent-card-wz-prompt"
+                data-whole={startable}
+                className="min-w-0 rounded-lg bg-muted/50 px-3 py-2 text-sm dark:bg-white/[0.03]"
+              >
+                <UntrustedText text={prompt} {...(pending ? {} : { clampLines: 4 })} />
+              </div>
+            )}
             {partial && !whole ? (
               <p role="status" className="flex items-center gap-2 text-muted-foreground text-xs leading-4">
                 {review.isLoading ? (
