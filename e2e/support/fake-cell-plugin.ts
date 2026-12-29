@@ -69,6 +69,10 @@ import {
 } from "../../packages/contracts/src/bot-tasks";
 import { BrowserRefusal } from "../../packages/contracts/src/browser";
 import {
+  AgentChannelApprovalAnswer,
+  AgentChannelApprovalAnswerResponse,
+} from "../../packages/contracts/src/chat-consent";
+import {
   AgentChannelConnect,
   AgentChannelConnections,
   AgentChannelConnectionsResponse,
@@ -989,6 +993,16 @@ const TURN_TOOLS: Readonly<Record<string, TurnTool>> = {
     log: "workspaceRequests",
     done: (a) =>
       `${a.cases.length} cases, ${a.processes === null ? "processes unavailable" : `${a.processes.length} processes`}`,
+    sentences: "api",
+  },
+  [BUILTIN_TOOLS.approvalAnswer]: {
+    path: "/approvals/answer",
+    keys: new Set(["outcome", "approvalId"]),
+    turnIds: BOTH_TURN_IDS,
+    body: AgentChannelApprovalAnswer,
+    answer: AgentChannelApprovalAnswerResponse,
+    log: "workspaceRequests",
+    done: (a) => `${a.status} ${a.approvalId}`,
     sentences: "api",
   },
   [BUILTIN_TOOLS.workZoneSessions]: {

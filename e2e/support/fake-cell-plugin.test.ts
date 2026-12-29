@@ -2767,6 +2767,28 @@ describe("FakeCellPlugin ocw_ask, ocw_notice and the reminder tools (07.24-12, D
     });
   });
 
+  it("answers a waiting card on its own route", async () => {
+    const path = "/agent-channel/v1/approvals/answer";
+    const answer = {
+      ok: true,
+      approvalId: APPROVAL_ID,
+      title: "Rename",
+      status: "applied",
+      resultRoute: null,
+    };
+    const route: Route = (method, url) => (method === "POST" && url === path ? [200, answer] : undefined);
+    await withRoutes([route], async () => {
+      const m = turn({ turn: { tools: ["ocw_approval_answer"] } });
+      const from = seen.length;
+      expect(
+        await plugin.simulateToolCalls(m, [{ tool: "ocw_approval_answer", args: { outcome: "approved" } }]),
+      ).toEqual([`Tool ocw_approval_answer: applied ${APPROVAL_ID}`]);
+      expect(seen.slice(from)).toEqual([
+        { path, body: { outcome: "approved", eventId: m.eventId, agentId: NOVA.id } },
+      ]);
+    });
+  });
+
   it("ocw_reminder_list posts only the turn to /reminders/list (`<n> reminders`); ocw_reminder_cancel posts the automationId to /reminders/cancel (`Cancelled.`)", async () => {
     let cancel: readonly [number, unknown] = [200, { ok: true }];
     const list: Route = (method, url) =>
