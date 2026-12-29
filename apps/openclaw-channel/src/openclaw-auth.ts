@@ -137,7 +137,7 @@ export function createOpenClawAuthDriver(opts: {
       let verificationUrl: string | null = null;
       const quiet = async () => {};
       const unsupported = async (): Promise<never> => {
-        throw new Error("interactive prompts are not available in the OCW cell");
+        throw new Error("interactive prompts are not available in the Tandem cell");
       };
       const result = await flow.runModelsAuthLoginFlow({
         provider: target.provider,

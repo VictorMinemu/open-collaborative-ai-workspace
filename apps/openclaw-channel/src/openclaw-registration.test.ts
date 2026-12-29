@@ -339,7 +339,7 @@ describe("a tool call inside a prepared turn (non-activated registry, read exclu
     expect(runner().hasHooks("after_tool_call")).toBe(true);
   });
 
-  it("blocks web_search when no OCW turn is active, without asking the API", async () => {
+  it("blocks web_search when no Tandem turn is active, without asking the API", async () => {
     const r = await runner().runBeforeToolCall(
       { toolName: "web_search", params: { query: "ocw smoke" }, toolCallId: "tc-0" },
       ctx,

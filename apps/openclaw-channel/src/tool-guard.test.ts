@@ -118,7 +118,7 @@ describe("tool guard: before_tool_call", () => {
     expect(fake.requests).toEqual([]);
   });
 
-  it("blocks any call when no OCW turn is active for the session (fail closed)", async () => {
+  it("blocks any call when no Tandem turn is active for the session (fail closed)", async () => {
     const fake = fakeClient();
     const g = createToolGuard({ client: () => fake.client });
     expect(await g.beforeToolCall(call("web_search", { query: "x" }), ctx())).toMatchObject({ block: true });

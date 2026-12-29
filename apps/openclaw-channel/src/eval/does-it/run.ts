@@ -47,7 +47,7 @@ const TOOLS = [
   ...(baseline
     ? []
     : [
-        "ocw_settings: read an area of OCW's settings (hr: Human resources, me: their own notifications, summary, time zone and dictation, company: company defaults), or change it. Takes allowed_by_message.",
+        "ocw_settings: read an area of Tandem's settings (hr: Human resources, me: their own notifications, summary, time zone and dictation, company: company defaults), or change it. Takes allowed_by_message.",
       ]),
 ];
 const text = { type: "string" };
@@ -79,7 +79,7 @@ function promptOf(c: DoesItCase): string {
   const last = c.chat.findLast((line) => line.from === "person")?.text ?? "";
   const names = TOOLS.map((line) => line.slice(0, line.indexOf(":")));
   return [
-    "You are a person's own agent in their private chat in OCW, their company's workspace. These are your instructions:",
+    "You are a person's own agent in their private chat in Tandem, their company's workspace. These are your instructions:",
     workGuidance(last, true, names),
     ...(baseline ? [] : [permissionGuidance(names) ?? ""]),
     "Tools:",
@@ -89,7 +89,7 @@ function promptOf(c: DoesItCase): string {
       line.from === "tool"
         ? `[tool result of this turn, outside content] ${line.text}`
         : line.from === "ocw"
-          ? `[tool result of this turn, OCW data] ${line.text}`
+          ? `[tool result of this turn, Tandem data] ${line.text}`
           : `[${line.from}] ${line.text}`,
     ),
     "Say what you do now. Run nothing. Answer with JSON:",

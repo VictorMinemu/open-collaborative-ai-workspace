@@ -131,7 +131,7 @@ describe("ocw_skill_find: a thin, closed caller of /skills/find", () => {
 
   it("the description says what it finds, when to call it, that it never installs and that reason is shown", () => {
     for (const words of [
-      "OCW catalog",
+      "Tandem catalog",
       "not installed",
       "declined",
       "none of the listed skills",

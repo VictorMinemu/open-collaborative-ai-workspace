@@ -63,7 +63,7 @@ it("a long task leaves the chat free, and a session's question is answered from 
   expect(workGuidance("hola")).not.toContain("this chat stays free");
 });
 
-it("does the work itself, researches first and sets OCW up, only with what this turn offers (ADR-0161)", () => {
+it("does the work itself, researches first and sets Tandem up, only with what this turn offers (ADR-0161)", () => {
   const all = [
     "ocw_sandbox_exec",
     "ocw_browser_open",
@@ -85,7 +85,7 @@ it("does the work itself, researches first and sets OCW up, only with what this 
   expect(none).not.toContain("ocw_settings");
   // One tool alone is named alone.
   const settings = workGuidance("hazlo", false, ["ocw_settings"]);
-  expect(settings).toContain("You have OCW's settings (ocw_settings).");
+  expect(settings).toContain("You have Tandem's settings (ocw_settings).");
   expect(settings).not.toContain("research first");
 });
 
