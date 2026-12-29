@@ -3,18 +3,28 @@
 import {
   type AppCard,
   AppCard as AppCardReply,
+  AppChangedEvent,
   AppDetail,
   AppList,
   AppOpened,
+  AppPeople,
+  type AppShareInput,
+  AppShares,
+  type AppUnshare,
   AppVersions,
   connectLanguage,
+  EphemeralTypes,
+  topic,
 } from "@ocw/contracts";
+import type { TopicListener } from "@ocw/realtime-client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
+import { useEffect, useRef } from "react";
 import { openAgentWithText } from "@/components/messaging/personal/follow-ups";
 import { usePersonalAgents } from "./agent-queries";
 import { api, isApiError } from "./api";
 import { useMe } from "./queries";
+import { useRealtime } from "./realtime";
 
 /** Mini apps made by talking (ADR-0173). The API decides everything; `role` only chooses which actions to show. */
 export const appKeys = {
@@ -22,6 +32,8 @@ export const appKeys = {
   list: (deleted = false) => ["apps", "list", deleted] as const,
   one: (id: string) => ["apps", id] as const,
   versions: (id: string) => ["apps", id, "versions"] as const,
+  shares: (id: string) => ["apps", id, "shares"] as const,
+  people: (id: string) => ["apps", id, "people"] as const,
 };
 export const appPath = (id: string) => `/mini-apps/${encodeURIComponent(id)}`;
 const at = (id: string, rest = "") => `/api/v1/apps/${encodeURIComponent(id)}${rest}`;
@@ -39,14 +51,14 @@ export function useApps({ deleted = false, enabled = true } = {}) {
   });
 }
 
-/** Asked again now and then, so an open app learns that somebody changed it. */
+/** `useAppLive` says when it changed; asked again now and then for whoever missed it. */
 export function useApp(id: string) {
   return useQuery({
     queryKey: appKeys.one(id),
     queryFn: ({ signal }) => api.get(at(id), { signal, schema: AppDetail }),
     retry,
     refetchOnMount: "always",
-    refetchInterval: 20_000,
+    refetchInterval: 60_000,
   });
 }
 
@@ -78,6 +90,64 @@ export const useDeleteApp = () => useChange((id: string) => api.post(at(id, "/de
 export const useUndeleteApp = () => useChange((id: string) => api.post(at(id, "/undelete"), { body: {} }));
 export const useRestoreVersion = (id: string) =>
   useChange((versionId: string) => api.post(at(id, `/versions/${versionId}/restore`), { body: {} }));
+
+export function useAppShares(id: string) {
+  return useQuery({
+    queryKey: appKeys.shares(id),
+    queryFn: ({ signal }) => api.get(at(id, "/shares"), { signal, schema: AppShares }),
+    retry,
+    refetchOnMount: "always",
+  });
+}
+export function useAppPeople(id: string, enabled: boolean) {
+  return useQuery({
+    enabled,
+    queryKey: appKeys.people(id),
+    queryFn: ({ signal }) => api.get(at(id, "/people"), { signal, schema: AppPeople }),
+    retry,
+  });
+}
+export const useShareApp = (id: string) =>
+  useChange((share: AppShareInput) =>
+    api.post(at(id, "/shares"), { body: { shares: [share] }, schema: AppShares }),
+  );
+export const useUnshareApp = (id: string) =>
+  useChange((from: AppUnshare) => api.post(at(id, "/shares/remove"), { body: from, schema: AppShares }));
+export const useTransferApp = (id: string) =>
+  useChange((userId: string) => api.post(at(id, "/transfer"), { body: { userId } }));
+
+/**
+ * Keeps an app and its rows as they are for everybody (ADR-0173). An event names collections, never what is in them;
+ * the page asks again with the person's own rights. `null` listens only for apps that come and go.
+ */
+export function useAppLive(id: string | null, rowsChanged?: (collections: string[]) => void) {
+  const qc = useQueryClient();
+  const client = useRealtime();
+  const viewer = useMe({ enabled: false }).data?.user.id ?? null;
+  const rows = useRef(rowsChanged);
+  rows.current = rowsChanged;
+  useEffect(() => {
+    if (!client || !viewer) return;
+    const again = () => void qc.invalidateQueries({ queryKey: appKeys.all });
+    const heard: TopicListener = (frame) => {
+      if (frame.op !== "eph" || frame.type !== EphemeralTypes.appChanged) return;
+      const event = AppChangedEvent.safeParse(frame.data).data;
+      if (!event || (id && event.appId !== id)) return;
+      if (event.app) again();
+      if (event.collections.length) rows.current?.(event.collections);
+    };
+    // Also after a gap, when nobody knows what was missed.
+    const onSubscribed = () => {
+      again();
+      rows.current?.(["*"]);
+    };
+    const stops = [client.subscribe(topic("user", viewer), heard)];
+    if (id) stops.push(client.subscribe(topic("app", id), heard, { onSubscribed, onRevoked: again }));
+    return () => {
+      for (const stop of stops) stop();
+    };
+  }, [client, viewer, id, qc]);
+}
 
 const COPY = {
   en: {

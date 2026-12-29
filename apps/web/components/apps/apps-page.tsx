@@ -10,10 +10,11 @@ import { PageHeader } from "@/components/shell/page-header";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { errorMessage, isApiError } from "@/lib/api";
-import { appPath, useApps, useAskAgent, useUndeleteApp } from "@/lib/app-queries";
+import { appPath, useAppLive, useApps, useAskAgent, useUndeleteApp } from "@/lib/app-queries";
 import { useMe } from "@/lib/queries";
 import { relativeTime } from "@/lib/utils";
 import { reachLabel } from "./app-page";
+import { ShareAppDialog } from "./app-share-dialog";
 
 /** Starting points, not templates: each opens the agent with a request the person finishes in their own words. */
 const IDEAS = [
@@ -24,53 +25,65 @@ const IDEAS = [
 ] as const;
 
 export function AppCards({ apps, viewer }: { apps: AppCard[]; viewer: string | null }) {
+  const [sharing, setSharing] = useState<AppCard | null>(null);
   return (
-    <ul aria-label="Mini apps" className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-      {apps.map((app) => {
-        const mine = !!viewer && app.owner?.id === viewer;
-        // An administrator sees that a private app exists, and cannot open it.
-        const closed = app.role === null;
-        const body = (
-          <>
-            <span
-              aria-hidden
-              className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-secondary text-2xl leading-none"
-            >
-              {app.icon}
-            </span>
-            <span className="grid min-w-0 flex-1 gap-0.5">
-              <span className="truncate font-medium text-sm">{app.name}</span>
-              {app.description ? (
-                <span className="line-clamp-2 text-muted-foreground text-[13px] leading-snug">
-                  {app.description}
-                </span>
-              ) : null}
-              <span className="truncate text-muted-foreground text-xs">
-                {closed
-                  ? `Made by ${app.owner?.name ?? "someone"} · not shared with you`
-                  : `${reachLabel(app.reach, app.owner?.name, mine)} · ${relativeTime(app.updatedAt)}`}
-              </span>
-            </span>
-          </>
-        );
-        const box = "flex h-full min-h-20 items-center gap-3 rounded-xl border bg-card p-3.5";
-        return (
-          <li key={app.id}>
-            {closed ? (
-              <div className={`${box} opacity-70`}>{body}</div>
-            ) : (
-              <Link
-                href={appPath(app.id)}
-                prefetch={false}
-                className={`${box} outline-none transition-colors hover:bg-accent/50 focus-visible:ring-[3px] focus-visible:ring-ring/40`}
+    <>
+      {sharing ? <ShareAppDialog app={sharing} close={() => setSharing(null)} /> : null}
+      <ul aria-label="Mini apps" className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+        {apps.map((app) => {
+          const mine = !!viewer && app.owner?.id === viewer;
+          // An administrator sees that a private app exists, and cannot open it.
+          const closed = app.role === null;
+          const body = (
+            <>
+              <span
+                aria-hidden
+                className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-secondary text-2xl leading-none"
               >
-                {body}
-              </Link>
-            )}
-          </li>
-        );
-      })}
-    </ul>
+                {app.icon}
+              </span>
+              <span className="grid min-w-0 flex-1 gap-0.5">
+                <span className="truncate font-medium text-sm">{app.name}</span>
+                {app.description ? (
+                  <span className="line-clamp-2 text-muted-foreground text-[13px] leading-snug">
+                    {app.description}
+                  </span>
+                ) : null}
+                <span className="truncate text-muted-foreground text-xs">
+                  {closed
+                    ? app.ownerLeft
+                      ? `${app.owner?.name ?? "Its owner"} left · choose who keeps it`
+                      : `Made by ${app.owner?.name ?? "someone"} · not shared with you`
+                    : `${reachLabel(app.reach, app.owner?.name, mine)} · ${relativeTime(app.updatedAt)}`}
+                </span>
+              </span>
+            </>
+          );
+          const box = "flex h-full min-h-20 items-center gap-3 rounded-xl border bg-card p-3.5";
+          return (
+            <li key={app.id}>
+              {closed ? (
+                <button
+                  type="button"
+                  onClick={() => setSharing(app)}
+                  className={`${box} w-full text-left opacity-70 outline-none transition-colors hover:bg-accent/50 focus-visible:ring-[3px] focus-visible:ring-ring/40`}
+                >
+                  {body}
+                </button>
+              ) : (
+                <Link
+                  href={appPath(app.id)}
+                  prefetch={false}
+                  className={`${box} outline-none transition-colors hover:bg-accent/50 focus-visible:ring-[3px] focus-visible:ring-ring/40`}
+                >
+                  {body}
+                </Link>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </>
   );
 }
 
@@ -105,6 +118,7 @@ function Deleted({ apps }: { apps: AppCard[] }) {
 /** Mini apps (ADR-0173). `older` holds the apps made before it, and shows itself only when there are any. */
 export function AppsPage({ older }: { older: ReactNode }) {
   const apps = useApps();
+  useAppLive(null);
   const viewer = useMe({ enabled: false }).data?.user.id ?? null;
   const agent = useAskAgent();
   const [filter, setFilter] = useState("");

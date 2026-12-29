@@ -1,6 +1,6 @@
 "use client";
 
-import type { AppOpened, AppPerson } from "@ocw/contracts";
+import type { AppOpened } from "@ocw/contracts";
 import { ExternalLink, FileDown, RotateCcw } from "lucide-react";
 import { useTheme } from "next-themes";
 import { useEffect, useRef, useState } from "react";
@@ -17,8 +17,8 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { api } from "@/lib/api";
 import { type AppBridge, type AppLook, createAppBridge } from "@/lib/app-bridge";
-import { reportAppProblem } from "@/lib/app-queries";
-import { saveBlob } from "@/lib/skills-queries";
+import { reportAppProblem, useAppLive } from "@/lib/app-queries";
+import { downloadFrom, saveBlob } from "@/lib/skills-queries";
 import { installedTransfer } from "@/lib/workspace-transfer";
 
 /** An app that has not started by then says so and offers another try. */
@@ -26,7 +26,8 @@ const START_WITHIN_MS = 15_000;
 
 type Wish =
   | { kind: "open"; url: string }
-  | { kind: "file"; file: { name: string; text: string; type: string } };
+  | { kind: "file"; file: { name: string; text: string; type: string } }
+  | { kind: "original"; file: { name: string; path: string } };
 type Asked = Wish & { done: () => void };
 
 function look(theme: AppLook["theme"]): AppLook {
@@ -58,14 +59,12 @@ export function AppFrame({
   appId,
   title,
   opened,
-  people,
   onProblem,
   onReload,
 }: {
   appId: string;
   title: string;
   opened: AppOpened;
-  people: () => Promise<AppPerson[]>;
   onProblem: (problem: { message: string; line?: number }) => void;
   onReload: () => void;
 }) {
@@ -87,6 +86,7 @@ export function AppFrame({
     const frame = requestAnimationFrame(() => bridge.current?.theme(look(theme)));
     return () => cancelAnimationFrame(frame);
   }, [theme]);
+  useAppLive(appId, (collections) => bridge.current?.changed(collections));
   // What somebody else changed while this window was in the background.
   useEffect(() => {
     const refresh = () => bridge.current?.changed(["*"]);
@@ -124,9 +124,10 @@ export function AppFrame({
           : method === "PATCH"
             ? api.patch<unknown>(path, { body })
             : api.post<unknown>(path, { body }),
-      people,
+      upload: (path, body) => api.postRaw<unknown>(path, { body, contentType: "application/octet-stream" }),
       open: (url) => ask({ kind: "open", url }),
       download: (file) => ask({ kind: "file", file }),
+      save: (file) => ask({ kind: "original", file }),
       ready: () => setState("ready"),
       problem: (problem) => {
         onProblem(problem);
@@ -134,7 +135,14 @@ export function AppFrame({
       },
     });
     frame.current?.contentWindow?.postMessage(
-      { ocw: "start", me: opened.me, role: opened.role, ...look(theme), lang: navigator.language },
+      {
+        ocw: "start",
+        me: opened.me,
+        role: opened.role,
+        collections: opened.collections,
+        ...look(theme),
+        lang: navigator.language,
+      },
       "*",
       [channel.port2],
     );
@@ -190,7 +198,12 @@ function AskedDialog({ asked }: { asked: Asked | null }) {
   const link = asked.kind === "open";
   const act = () => {
     if (asked.kind === "open") openOutside(asked.url);
-    else void keepFile(asked.file).catch(() => toast.error("The file could not be saved."));
+    else
+      void (
+        asked.kind === "file"
+          ? keepFile(asked.file)
+          : downloadFrom(asked.file.path, { method: "GET" }, asked.file.name)
+      ).catch(() => toast.error("The file could not be saved."));
     asked.done();
   };
   return (
@@ -201,7 +214,11 @@ function AskedDialog({ asked }: { asked: Asked | null }) {
             {link ? `Open ${new URL(asked.url).host}?` : `Save “${asked.file.name}”?`}
           </DialogTitle>
           <DialogDescription className="[overflow-wrap:anywhere]">
-            {link ? asked.url : "The app made this file."}
+            {asked.kind === "open"
+              ? asked.url
+              : asked.kind === "file"
+                ? "The app made this file."
+                : "Somebody added this file to the app."}
           </DialogDescription>
         </DialogHeader>
         <DialogFooter>
@@ -210,7 +227,7 @@ function AskedDialog({ asked }: { asked: Asked | null }) {
           </Button>
           <Button className="min-h-11" onClick={act}>
             {link ? <ExternalLink /> : <FileDown />}
-            {link ? "Open" : installedTransfer() ? "Copy its contents" : "Save"}
+            {link ? "Open" : asked.kind === "file" && installedTransfer() ? "Copy its contents" : "Save"}
           </Button>
         </DialogFooter>
       </DialogContent>

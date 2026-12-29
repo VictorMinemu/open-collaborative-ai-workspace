@@ -1,5 +1,7 @@
 import {
   type AgentCard,
+  APP_COMPANY_KIND,
+  APP_SHARE_KIND,
   type ApprovalDetail,
   type ApprovalRequestStatus,
   ApprovalRequestUpdatedEvent,
@@ -65,6 +67,8 @@ export function isProtectedReview(detail?: ApprovalDetail) {
     detail?.kind === "automation.change" ||
     detail?.kind === "work_zone.change" ||
     detail?.kind === SETTINGS_CHANGE_KIND ||
+    detail?.kind === APP_SHARE_KIND ||
+    detail?.kind === APP_COMPANY_KIND ||
     detail?.view?.type === "delegation" ||
     detail?.view?.type === "adaptive"
   );

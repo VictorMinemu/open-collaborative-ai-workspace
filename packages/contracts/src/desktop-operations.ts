@@ -40,6 +40,7 @@ import {
   ApprovalSummary,
 } from "./approvals";
 import { InboxList } from "./approvals-inbox";
+import { APP_LIMITS, AppFileUpload } from "./apps";
 import {
   CreateImportRequest,
   CreateImportResponse,
@@ -751,6 +752,7 @@ const operations = new Map<string, Operation>([
       AgentChannelSandboxWriteResponse,
     ),
   ],
+  ["GET apps/:id/files/:id/download", transfer("file")],
   ["GET files/shared/:id/download", transfer("file", undefined, SharedFileVersion)],
   // Main redeems a member attachment link here. The API rechecks the reader and audits the download.
   ["GET attachments/:id/download", transfer("file", undefined, z.strictObject({ content: z.literal("1") }))],
@@ -1082,6 +1084,20 @@ const rawUploads = [
     confirmation: true,
     headers: importHeaders,
   }),
+  // A photo or a file for a mini app's row (ADR-0173).
+  rawUpload(
+    (p, q) => {
+      const [apps, id, files, ...rest] = p.split("/");
+      return (
+        apps === "apps" &&
+        files === "files" &&
+        !rest.length &&
+        Id.safeParse(id).success &&
+        AppFileUpload.safeParse(q).success
+      );
+    },
+    upload(["application/octet-stream"], APP_LIMITS.fileBytes),
+  ),
 ];
 
 const UUID_SEGMENT = (part: string) => Id.safeParse(part).success;

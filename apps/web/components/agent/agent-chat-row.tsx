@@ -2,6 +2,8 @@
 
 import {
   type AgentChatSummary,
+  APP_COMPANY_KIND,
+  APP_SHARE_KIND,
   type InboxItem,
   type PersonalAgent,
   SETTINGS_CHANGE_KIND,
@@ -201,6 +203,9 @@ export function pendingAction(item: InboxItem | undefined, count: number) {
     case "work_zone.start":
     case "work_zone.change":
       return "Review session";
+    case APP_SHARE_KIND:
+    case APP_COMPANY_KIND:
+      return "Review sharing";
     case SETTINGS_CHANGE_KIND:
       return "Review settings";
     case "work_project.create":

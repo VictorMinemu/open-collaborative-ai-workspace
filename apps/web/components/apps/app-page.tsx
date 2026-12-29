@@ -2,7 +2,17 @@
 
 import { type AppOpened, canEditApp } from "@ocw/contracts";
 import { useQuery } from "@tanstack/react-query";
-import { ChevronLeft, Ellipsis, History, Pencil, Sparkles, Trash2, Wrench, X } from "lucide-react";
+import {
+  ChevronLeft,
+  Ellipsis,
+  History,
+  Pencil,
+  Sparkles,
+  Trash2,
+  UserRoundPlus,
+  Wrench,
+  X,
+} from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { type ReactNode, useState } from "react";
@@ -22,6 +32,7 @@ import { openApp, useApp, useAskAgent, useDeleteApp, useUndeleteApp } from "@/li
 import { cn } from "@/lib/utils";
 import { AppVersionsSheet, RenameAppDialog } from "./app-dialogs";
 import { AppFrame, AppStarting } from "./app-frame";
+import { ShareAppDialog } from "./app-share-dialog";
 
 export const reachLabel = (reach: string, owner: string | null | undefined, mine: boolean) =>
   reach === "company"
@@ -108,7 +119,7 @@ function OpenApp({ detail }: { detail: NonNullable<ReturnType<typeof useApp>["da
   const agent = useAskAgent();
   const [attempt, setAttempt] = useState(0);
   const [problem, setProblem] = useState<string | null>(null);
-  const [showing, setShowing] = useState<"versions" | "rename" | "delete" | null>(null);
+  const [showing, setShowing] = useState<"share" | "versions" | "rename" | "delete" | null>(null);
   // The version on screen stays until the person takes the new one: they may be writing in it. So the key is outside
   // `appKeys`, which every change refreshes.
   const opened = useQuery({
@@ -125,6 +136,7 @@ function OpenApp({ detail }: { detail: NonNullable<ReturnType<typeof useApp>["da
     setAttempt((n) => n + 1);
   };
   const newer = opened.data && opened.data.versionId !== version.id;
+  const allowed = opened.data && opened.data.role !== app.role;
 
   return (
     <>
@@ -135,6 +147,17 @@ function OpenApp({ detail }: { detail: NonNullable<ReturnType<typeof useApp>["da
         actions={
           editor ? (
             <>
+              {mine ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="max-md:h-11"
+                  onClick={() => setShowing("share")}
+                >
+                  <UserRoundPlus />
+                  <span className="max-sm:sr-only">Share</span>
+                </Button>
+              ) : null}
               <Button
                 variant="outline"
                 size="sm"
@@ -178,9 +201,11 @@ function OpenApp({ detail }: { detail: NonNullable<ReturnType<typeof useApp>["da
           ) : null
         }
       >
-        {newer ? (
+        {newer || allowed ? (
           <Notice>
-            <span className="min-w-0 flex-1">There is a newer version of this app.</span>
+            <span className="min-w-0 flex-1">
+              {newer ? "There is a newer version of this app." : "What you can do in this app has changed."}
+            </span>
             <Button size="sm" variant="outline" className="max-md:h-11" onClick={reopen}>
               Update
             </Button>
@@ -221,6 +246,7 @@ function OpenApp({ detail }: { detail: NonNullable<ReturnType<typeof useApp>["da
           onReload={reopen}
         />
       </AppShell>
+      {showing === "share" ? <ShareAppDialog app={app} close={() => setShowing(null)} /> : null}
       {showing === "rename" ? <RenameAppDialog app={app} close={() => setShowing(null)} /> : null}
       {showing === "versions" ? (
         <AppVersionsSheet app={app} close={() => setShowing(null)} onRestored={reopen} />
@@ -279,7 +305,6 @@ function Stage({
       appId={appId}
       title={title}
       opened={opened}
-      people={async () => [opened.me]}
       onProblem={onProblem}
       onReload={onReload}
     />

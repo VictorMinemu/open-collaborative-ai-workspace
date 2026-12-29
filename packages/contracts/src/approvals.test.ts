@@ -247,7 +247,7 @@ describe("approval contract (MEM-06, D-05, D-08)", () => {
     expect(ApprovalListQuery.safeParse({ role: "admin" }).success).toBe(false);
   });
 
-  it("list queries may filter by up to four kinds (07.5, UI-SPEC R1)", () => {
+  it("list queries may filter by up to six kinds (07.5, UI-SPEC R1)", () => {
     expect(ApprovalListQuery.parse({ role: "decider", kinds: "tool.call,work_zone.start" }).kinds).toEqual([
       "tool.call",
       "work_zone.start",
@@ -256,9 +256,9 @@ describe("approval contract (MEM-06, D-05, D-08)", () => {
       "memory.write",
     ]);
     expect(ApprovalListQuery.parse({ role: "decider" })).not.toHaveProperty("kinds");
-    expect(ApprovalListQuery.safeParse({ role: "decider", kinds: "a.a,b.b,c.c,d.d,e.e" }).success).toBe(
-      false,
-    );
+    expect(
+      ApprovalListQuery.safeParse({ role: "decider", kinds: "a.a,b.b,c.c,d.d,e.e,f.f,g.g" }).success,
+    ).toBe(false);
     expect(ApprovalListQuery.safeParse({ role: "decider", kinds: "tool.call,,memory.write" }).success).toBe(
       false,
     );

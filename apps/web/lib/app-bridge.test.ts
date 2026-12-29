@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { ApiRequestError } from "./api";
-import { type AppBridgeHost, createAppBridge, MAX_WAITING } from "./app-bridge";
+import { type AppBridgeHost, CHANGES_EVERY_MS, createAppBridge, MAX_WAITING } from "./app-bridge";
 
 const APP = "11111111-1111-4111-8111-111111111111";
 const ROW = "22222222-2222-4222-8222-222222222222";
@@ -18,7 +18,13 @@ function setup(host: Partial<AppBridgeHost> = {}) {
     appId: APP,
     versionId: VERSION,
     request,
-    people: vi.fn(async () => [{ id: "u", name: "Ana", avatarUrl: null }]),
+    upload: vi.fn(
+      async (_path: string, _bytes: Blob): Promise<unknown> => ({
+        ...{ id: ROW, name: "a.png", type: "image/png", size: 3 },
+        ...{ image: true, width: 1, height: 1 },
+      }),
+    ),
+    save: vi.fn(async () => {}),
     open: vi.fn(async () => {}),
     download: vi.fn(async () => {}),
     ready: vi.fn(),
@@ -122,6 +128,48 @@ describe("the bridge between an app and Tandem", () => {
     await say({ id: 3, op: "download", args: { name: "../a/b\\c:d.csv", text: "x", type: "text/html" } });
     expect(host.download).toHaveBeenCalledWith({ name: "a b c d.csv", text: "x", type: "text/plain" });
     expect(sent.at(-1)).toEqual({ id: 3, value: null });
+  });
+
+  it("sends a file, shows a picture and saves the original under the name the API gave it", async () => {
+    const { say, host, sent, request } = setup();
+    const base = `/api/v1/apps/${APP}/files`;
+    await say({ id: 1, op: "upload", args: { name: "../a b.png", data: new Uint8Array(3).buffer } });
+    expect(host.upload).toHaveBeenCalledWith(`${base}?name=a+b.png`, expect.any(Blob));
+    await say({ id: 2, op: "picture", args: { id: ROW, size: "large" } });
+    await say({ id: 3, op: "picture", args: { id: ROW, size: "../x" } });
+    expect(request.mock.calls).toEqual([
+      ["GET", `${base}/${ROW}/picture?size=large`],
+      ["GET", `${base}/${ROW}/picture?size=thumb`],
+    ]);
+    await say({ id: 4, op: "save", args: { id: ROW, name: "evil.exe" } });
+    expect(host.save).toHaveBeenCalledWith({ path: `${base}/${ROW}/download`, name: "a.png" });
+    for (const [op, args] of [
+      ["upload", { name: "x", data: "text" }],
+      ["upload", { name: "x", data: new ArrayBuffer(0) }],
+      ["picture", { id: "../../me" }],
+      ["save", { id: null }],
+    ] as const) {
+      await say({ id: 5, op, args });
+      expect(sent.at(-1)).toMatchObject({ id: 5, error: { code: "invalid_call" } });
+    }
+    expect(host.upload).toHaveBeenCalledOnce();
+  });
+
+  it("tells of other people's changes at once, then at most once a second", () => {
+    vi.useFakeTimers();
+    try {
+      const { bridge, sent } = setup();
+      bridge.changed(["a"]);
+      expect(sent).toEqual([{ changed: ["a"] }]);
+      for (let i = 0; i < 50; i++) bridge.changed(["a", "b"]);
+      expect(sent).toHaveLength(1);
+      vi.advanceTimersByTime(CHANGES_EVERY_MS);
+      expect(sent.slice(1)).toEqual([{ changed: ["a", "b"] }]);
+      vi.advanceTimersByTime(CHANGES_EVERY_MS * 3);
+      expect(sent).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("reports readiness and problems without answering, and only so many problems", async () => {

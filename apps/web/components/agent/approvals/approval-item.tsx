@@ -1,6 +1,8 @@
 "use client";
 
 import {
+  APP_COMPANY_KIND,
+  APP_SHARE_KIND,
   type ApprovalSummary,
   ASK_LIMITS,
   advancedInboxMeta,
@@ -19,6 +21,7 @@ import {
   Globe,
   Hand,
   IdCard,
+  LayoutGrid,
   type LucideIcon,
   Mail,
   MailOpen,
@@ -80,6 +83,7 @@ export function kindMeta(kind: string): { label: string; icon: LucideIcon } {
   if (kind === "work_project.update") return { label: "Project", icon: FolderSync };
   if (kind === "work_zone.start" || kind === "work_zone.change")
     return { label: "Work Zone", icon: SquareTerminal };
+  if (kind === APP_SHARE_KIND || kind === APP_COMPANY_KIND) return { label: "Mini app", icon: LayoutGrid };
   if (kind === SETTINGS_CHANGE_KIND) return { label: "Settings", icon: Settings2 };
   if (kind === "question") return { label: "Question", icon: MessageCircleQuestionMark };
   // 07.26 (D-61, UI-SPEC § 2.5, § 7.5).

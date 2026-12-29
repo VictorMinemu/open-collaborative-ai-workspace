@@ -720,7 +720,8 @@ export function saveBlob(blob: Blob, name: string): void {
   }
 }
 
-async function downloadFrom(path: string, init: RequestInit, fallback: string): Promise<void> {
+/** Saves what a route answers as an attachment, under the name the API gives it. */
+export async function downloadFrom(path: string, init: RequestInit, fallback: string): Promise<void> {
   const { apiUrl } = getRuntimeConfig();
   let res: Response;
   try {

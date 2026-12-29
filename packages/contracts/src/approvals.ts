@@ -312,7 +312,7 @@ export const ApprovalKindsParam = z
   .transform((v) => v.split(","))
   .pipe(z.array(ApprovalKindId).min(1).max(ACTION_APPROVAL_KINDS.length))
   // The list only grows at its end, and an installed app keeps asking with the list it was built with.
-  .refine((kinds) => kinds.length <= 4 || kinds.every((kind, i) => kind === ACTION_APPROVAL_KINDS[i]));
+  .refine((kinds) => kinds.length <= 6 || kinds.every((kind, i) => kind === ACTION_APPROVAL_KINDS[i]));
 export type ApprovalKindsParam = z.infer<typeof ApprovalKindsParam>;
 
 /** `GET /api/v1/approvals`: what the caller may decide, or what the caller's agents asked for. */
