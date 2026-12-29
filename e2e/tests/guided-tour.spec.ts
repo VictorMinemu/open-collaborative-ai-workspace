@@ -1,4 +1,4 @@
-import { type APIRequestContext, expect, type Page, test } from "@playwright/test";
+import { type APIRequestContext, type Browser, expect, type Page, test } from "@playwright/test";
 import { expectNoSeriousA11y } from "../support/a11y";
 import { BASE_URL, openAs, SAM } from "../support/actors";
 import { freshPersonalAgent, samApi } from "../support/agent-section";
@@ -19,7 +19,11 @@ test.describe.configure({ mode: "serial" });
 const COACHMARK = '[data-testid="tour-coachmark"]';
 const IN_DRAWER = `[data-mobile-nav] [data-tour-slot] ${COACHMARK}`;
 
-/** Sam with a personal agent whose interview is skipped, and a known stored tour state to move away from. */
+/**
+ * Sam with a personal agent whose interview has ended, and a known stored tour state to move away from. The tour only
+ * matters after the interview (35-CONTEXT D-16..D-18): the interview's end is reached here through the owner's skip
+ * route until the shared seed helper exists; once the server refuses an owner skip, swap `skipInterview` for it.
+ */
 async function samWithAgent(): Promise<{ api: APIRequestContext }> {
   const { sam: api, samId } = await samApi();
   const agent = await freshPersonalAgent(SAM, samId);
@@ -38,13 +42,10 @@ async function storedTour(api: APIRequestContext): Promise<string | null> {
 const focusInCoachmark = (page: Page) =>
   page.evaluate((sel) => !!document.activeElement?.closest(sel), COACHMARK);
 
-test("phone: the tour starts from the user menu with its first step inside the drawer, holds focus, and Esc stores skipped", async ({
-  browser,
-}, info) => {
-  test.skip(info.project.name !== "mobile", "the drawer is the phone navigation");
-  test.setTimeout(120_000);
+/** Phone, the spike: step 1 inside the modal drawer holds focus, passes axe and swallows taps; Esc stores skipped. */
+async function phoneFirstStep(browser: Browser, project: string): Promise<void> {
   const { api } = await samWithAgent();
-  const sam = await openAs(browser, SAM, info.project.name);
+  const sam = await openAs(browser, SAM, project);
   try {
     const { page } = sam;
     await page.goto(`${BASE_URL}/agent`);
@@ -96,4 +97,161 @@ test("phone: the tour starts from the user menu with its first step inside the d
     await sam.context.close();
     await api.dispose();
   }
+}
+
+/** Opens the user menu (the top bar's on a phone, the rail's from 768 px) and taps "Take the tour". */
+async function takeTheTour(page: Page): Promise<void> {
+  await page.getByTestId("user-menu").filter({ visible: true }).first().click();
+  await page.getByTestId("user-menu-tour").click();
+}
+
+/** Phone: Search (a page step) closes the drawer, Back reopens it, Done on the last step stores done. */
+async function phoneWalk(browser: Browser, project: string): Promise<void> {
+  const { api } = await samWithAgent();
+  expect((await api.put("/api/v1/me/tour", { data: { state: "skipped" } })).ok()).toBe(true);
+  const sam = await openAs(browser, SAM, project);
+  try {
+    const { page } = sam;
+    await page.goto(`${BASE_URL}/agent`);
+    await expect(page.getByTestId("mobile-nav-trigger")).toBeVisible();
+    await takeTheTour(page);
+
+    const drawer = page.getByRole("dialog", { name: "Navigation" });
+    const card = page.locator(COACHMARK);
+    await expect(page.locator(IN_DRAWER)).toHaveAttribute("data-step", "alter");
+
+    // ---- Next through the drawer steps until Search, the first step in the page
+    let previous = "alter";
+    for (let i = 0; i < 9; i += 1) {
+      const id = (await card.getAttribute("data-step")) ?? "";
+      if (id === "search") break;
+      previous = id;
+      await expect(page.locator(IN_DRAWER)).toBeVisible();
+      await card.getByTestId("tour-next").click();
+      await expect(card).not.toHaveAttribute("data-step", id);
+    }
+    await expect(card).toHaveAttribute("data-step", "search");
+    await expect(drawer).toBeHidden();
+    await expect(page.locator(`[data-mobile-nav] ${COACHMARK}`)).toHaveCount(0);
+    await expect(card).toHaveAttribute("data-form", "card");
+    await expect(card.getByTestId("tour-next")).toBeFocused();
+    await expectNoSeriousA11y(page, COACHMARK, { failOn: ["aria-hidden-focus"] });
+    await captureReview(page, "0035-tour-sheet-390");
+
+    // ---- Back from Search reopens the drawer on the step before it
+    await card.getByTestId("tour-back").click();
+    await expect(drawer).toBeVisible();
+    await expect(page.locator(IN_DRAWER)).toHaveAttribute("data-step", previous);
+    await expect(page.locator(IN_DRAWER).getByTestId("tour-next")).toBeFocused();
+    await expect(page.locator(IN_DRAWER).getByTestId("tour-back")).toHaveAccessibleName("Back");
+
+    // ---- Next to the end: Settings is the last step, Done stores done
+    await page.locator(IN_DRAWER).getByTestId("tour-next").click();
+    await expect(card).toHaveAttribute("data-step", "search");
+    await card.getByTestId("tour-next").click();
+    await expect(card).toHaveAttribute("data-step", "settings");
+    await expect(card.getByTestId("tour-skip")).toHaveCount(0);
+    await expect(card.getByTestId("tour-done")).toBeFocused();
+    await card.getByTestId("tour-done").click();
+    await expect(card).toHaveCount(0);
+    await expect.poll(() => storedTour(api)).toBe("done");
+  } finally {
+    await sam.context.close();
+    await api.dispose();
+  }
+}
+
+/** Desktop: the popover beside the rail entry, focus kept inside, → moves, Esc stores skipped. */
+async function desktopFirstStep(browser: Browser, project: string): Promise<void> {
+  const { api } = await samWithAgent();
+  const sam = await openAs(browser, SAM, project);
+  try {
+    const { page } = sam;
+    await page.goto(`${BASE_URL}/agent`);
+    await expect(page.getByTestId("nav-agent")).toBeVisible();
+    await takeTheTour(page);
+
+    const card = page.locator(COACHMARK);
+    await expect(card).toHaveAttribute("data-step", "alter");
+    await expect(card).toHaveAttribute("data-form", "popover");
+    await expect(card).toHaveAccessibleName("Your Alter");
+    await expect(card.getByTestId("tour-next")).toBeFocused();
+    const anchor = await page.getByTestId("nav-agent").boundingBox();
+    const box = await card.boundingBox();
+    expect(box?.x ?? 0, "the popover sits to the right of the rail entry").toBeGreaterThanOrEqual(
+      (anchor?.x ?? 0) + (anchor?.width ?? Number.POSITIVE_INFINITY),
+    );
+    await captureReview(page, "0035-tour-popover-1440");
+    for (const key of ["Tab", "Tab", "Shift+Tab"]) {
+      await page.keyboard.press(key);
+      expect(await focusInCoachmark(page), `${key} keeps focus in the coachmark`).toBe(true);
+    }
+    await expectNoSeriousA11y(page, COACHMARK);
+
+    // ---- A click on the dimmed area does nothing
+    const url = page.url();
+    await page.getByTestId("tour-scrim").click({ position: { x: 900, y: 400 } });
+    await expect(page).toHaveURL(url);
+    await expect(card).toHaveAttribute("data-step", "alter");
+
+    // ---- → is Next; Esc ends as skipped
+    await card.getByTestId("tour-next").focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(card).not.toHaveAttribute("data-step", "alter");
+    await expect(card).toContainText(/^2 of \d/);
+    await expect(card.getByTestId("tour-next")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(card).toHaveCount(0);
+    await expect.poll(() => storedTour(api)).toBe("skipped");
+  } finally {
+    await sam.context.close();
+    await api.dispose();
+  }
+}
+
+/** Desktop: Next through every step (each a popover by its real element) and Done on the last one stores done. */
+async function desktopWalk(browser: Browser, project: string): Promise<void> {
+  const { api } = await samWithAgent();
+  expect((await api.put("/api/v1/me/tour", { data: { state: "skipped" } })).ok()).toBe(true);
+  const sam = await openAs(browser, SAM, project);
+  try {
+    const { page } = sam;
+    await page.goto(`${BASE_URL}/agent`);
+    await expect(page.getByTestId("nav-agent")).toBeVisible();
+    await takeTheTour(page);
+    const card = page.locator(COACHMARK);
+    await expect(card).toHaveAttribute("data-step", "alter");
+    for (let i = 0; i < 9; i += 1) {
+      if ((await card.getByTestId("tour-done").count()) > 0) break;
+      const id = (await card.getAttribute("data-step")) ?? "";
+      await expect(card).toHaveAttribute("data-form", "popover");
+      await card.getByTestId("tour-next").click();
+      await expect(card).not.toHaveAttribute("data-step", id);
+    }
+    await expect(card).toHaveAttribute("data-step", "settings");
+    await expect(card.getByTestId("tour-skip")).toHaveCount(0);
+    await expect(card.getByTestId("tour-done")).toBeFocused();
+    await card.getByTestId("tour-done").click();
+    await expect(card).toHaveCount(0);
+    await expect.poll(() => storedTour(api)).toBe("done");
+  } finally {
+    await sam.context.close();
+    await api.dispose();
+  }
+}
+
+test("the tour starts from the user menu: step 1 holds focus, the dimmed area does nothing, Esc stores skipped", async ({
+  browser,
+}, info) => {
+  test.setTimeout(120_000);
+  if (info.project.name === "mobile") await phoneFirstStep(browser, info.project.name);
+  else await desktopFirstStep(browser, info.project.name);
+});
+
+test("the tour walks to its last step across the drawer and the page; Done stores done", async ({
+  browser,
+}, info) => {
+  test.setTimeout(120_000);
+  if (info.project.name === "mobile") await phoneWalk(browser, info.project.name);
+  else await desktopWalk(browser, info.project.name);
 });
