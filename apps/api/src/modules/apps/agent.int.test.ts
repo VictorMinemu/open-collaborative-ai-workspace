@@ -531,6 +531,19 @@ describe("mini apps from the person's own chat", () => {
       expect(await shares(appId)).toEqual([]);
       const asked = await card(appId, ada);
       expect(asked.detail).toMatchObject({ kind: "app.company" });
+      // What the administrator is deciding on is not changed meanwhile by what somebody else wrote.
+      const theirs = await make(ada, "Hers");
+      await share(theirs, sam.userId, "use");
+      const later = await turn(sam, "Mira Hers y mejora Ideas");
+      expect((await data(sam, { action: "query", appId: theirs, collection: "issues" }, later)).outside).toBe(
+        true,
+      );
+      const row = { title: "Mine", kind: "Bug", priority: "Low" };
+      for (const res of [
+        await data(sam, { action: "add", appId, collection: "issues", rows: [row] }, later),
+        await apps(sam, { action: "change", appId, note: "x", name: "Ideas for all" }, later),
+      ])
+        expect(res).toMatchObject({ ok: false, code: "outside_content" });
       expect((await asked.decide(ada)).status).toBe(200);
       expect(await shares(appId)).toEqual([{ target_kind: "organization", target_id: orgId, role: "use" }]);
       // Only its owner shares it.

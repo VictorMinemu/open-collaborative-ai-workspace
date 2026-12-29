@@ -276,6 +276,17 @@ export function registerAppFileRoutes(app: App, ctx: Apps) {
           if (bytes !== size) throw new ObjectTooLargeError(size);
         } catch (error) {
           req.log.info({ fileId: file.id, err: { name: (error as Error).name } }, "app file not stored");
+          // Its bytes first, so nothing is forgotten in storage. If this fails too, the sweeper does it in a day.
+          await storage
+            .remove([key])
+            .then(() =>
+              core.db.withTenant(tenant(req), (tx) =>
+                tx.execute(sql`select app.drop_app_upload(${file.id}::uuid)`),
+              ),
+            )
+            .catch((err: Error) =>
+              req.log.warn({ fileId: file.id, err: { name: err.name } }, "app file place not given back"),
+            );
           reply.header("connection", "close");
           throw new HttpError(502, "upload_failed", "The file did not arrive. Try again.");
         }
