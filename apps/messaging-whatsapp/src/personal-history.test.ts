@@ -54,7 +54,20 @@ async function linked(chats: number, setup: Setup = {}) {
   const inline = deflateSync(
     proto.HistorySync.encode({
       syncType: 0,
-      conversations: [{ id: "34610000001@s.whatsapp.net", name: "Inline", conversationTimestamp: at }],
+      conversations: [
+        {
+          id: "34610000001@s.whatsapp.net",
+          name: "Inline",
+          conversationTimestamp: at,
+          messages: [1, 2, 3].map((n) => ({
+            message: {
+              key: { remoteJid: "34610000001@s.whatsapp.net", fromMe: n === 2, id: `3EB0HIST${n}` },
+              messageTimestamp: at - n * 60,
+              message: { conversation: `Earlier ${n}` },
+            },
+          })),
+        },
+      ],
     }).finish(),
   );
   const history = proto.HistorySync.encode({
@@ -190,7 +203,7 @@ async function linked(chats: number, setup: Setup = {}) {
     namesAfterMs: setup.namesAfterMs ?? 60_000,
     live: () => true,
     personal: {
-      scope: { mode: "chosen", chats: [], since: 0 },
+      scope: { mode: "chosen", chats: [], since: Date.now() - 14 * 86_400_000 },
       ...(pairing ? {} : { names: true as const }),
     },
     store: {
@@ -383,6 +396,41 @@ it("lists the chats of a first history sent inside the notice", async () => {
       fileLength: undefined,
     });
     await expect.poll(() => names(s.frames).length, { timeout: 8000 }).toBe(1);
+  } finally {
+    await s.end();
+  }
+});
+
+it("keeps the first history of a chat the member allows after linking, and says where each chat stands (ADR-0190)", async () => {
+  const s = await linked(3);
+  const texts = () => s.frames.flatMap((f) => (f.kind === "personal" ? f.items.map((m) => m.text) : []));
+  try {
+    void s.notify(undefined, {
+      syncType: 0,
+      initialHistBootstrapInlinePayload: s.inline,
+      mediaKey: undefined,
+      fileLength: undefined,
+    });
+    await expect.poll(() => names(s.frames).length, { timeout: 8000 }).toBe(1);
+    // Nothing chosen yet: no text leaves the worker, only the chat's newest message without its text.
+    await expect
+      .poll(() => s.frames.find((f) => f.kind === "anchors"), { timeout: 8000 })
+      .toEqual({
+        kind: "anchors",
+        items: [
+          { chat: "34610000001@s.whatsapp.net", id: "3EB0HIST1", fromMe: false, at: expect.any(Number) },
+        ],
+      });
+    expect(texts()).toEqual([]);
+    expect(
+      s.worker.setScope({
+        mode: "chosen",
+        chats: ["34610000001@s.whatsapp.net"],
+        since: Date.now() - 86_400_000,
+      }),
+    ).toBe(true);
+    await expect.poll(texts, { timeout: 8000 }).toEqual(["Earlier 1", "Earlier 2", "Earlier 3"]);
+    await expect.poll(() => words(s.frames), { timeout: 4000 }).toMatchObject({ held: 3, released: 3 });
   } finally {
     await s.end();
   }

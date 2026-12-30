@@ -3,12 +3,14 @@ import {
   type MessagingFrame,
   MessagingJid,
   type MessagingLease,
+  PersonalAnchor,
   PersonalChat,
   PersonalJid,
   type PersonalNameSource,
   PersonalPermit,
   PersonalScope,
   PersonalText,
+  type PersonalTrace,
 } from "@ocw/contracts";
 import { fields } from "./incoming";
 import { self } from "./outgoing";
@@ -26,7 +28,10 @@ const FRAME = 100,
   PER_CHAT = 500,
   PER_SET = 10_000,
   CHATS = 5_000,
-  ANCHORS = 10_000;
+  ANCHORS = 10_000,
+  // ADR-0190: the history of chats not allowed yet waits in memory for the member's choice, never past the session.
+  HELD = 20_000,
+  HELD_CHARS = 8 * 1024 * 1024;
 export type Anchor = { remoteJid: string; id: string; fromMe: boolean; at: number };
 type Source = PersonalText["source"];
 type Item = PersonalText;
@@ -62,6 +67,9 @@ function clip(value: unknown, max: number) {
   return out;
 }
 type Content = { kind: Item["kind"]; text: string };
+/** Why a decrypted message was not kept, as a fixed word (ADR-0190). */
+type Note = (word: PersonalTrace) => void;
+const quiet: Note = () => {};
 function unwrap(message: unknown) {
   let body = fields(message);
   for (let i = 0; i < 4; i++) {
@@ -87,6 +95,21 @@ function content(message: unknown): Content | undefined {
   if (body.imageMessage) return { kind: "photo", text: text(fields(body.imageMessage).caption) };
   if (body.videoMessage) return { kind: "video", text: text(fields(body.videoMessage).caption) };
   if (body.documentMessage) return { kind: "file", text: text(fields(body.documentMessage).caption) };
+  if (body.ptvMessage) return { kind: "video", text: "" };
+  // ADR-0190: kept by kind without any content, so the agent can say a voice note or a sticker came.
+  if (body.audioMessage) return { kind: "audio", text: "" };
+  if (body.stickerMessage) return { kind: "sticker", text: "" };
+  if (
+    body.contactMessage ||
+    body.contactsArrayMessage ||
+    body.locationMessage ||
+    body.liveLocationMessage ||
+    body.pollCreationMessage ||
+    body.pollCreationMessageV2 ||
+    body.pollCreationMessageV3 ||
+    body.eventMessage
+  )
+    return { kind: "other", text: "" };
 }
 
 export class PersonalFilter {
@@ -94,7 +117,12 @@ export class PersonalFilter {
   #chats: ReadonlySet<string>;
   /** In memory only: the newest key and timestamp per chat, the anchor for an on-demand history request. */
   readonly anchors = new Map<string, Anchor>();
+  /** Chats whose anchor moved since the API last heard of it (ADR-0190). */
+  #moved = new Set<string>();
   #fresh = new Map<string, PersonalChat>();
+  /** History of chats outside the scope, in memory only, until the member allows them or the session ends. */
+  #held: Item[] = [];
+  #heldChars = 0;
   constructor(scope: PersonalScope) {
     this.#scope = PersonalScope.parse(scope);
     this.#chats = new Set(this.#scope.chats);
@@ -122,14 +150,62 @@ export class PersonalFilter {
       if (known && known.at >= a.at) continue;
       if (!known && this.anchors.size >= ANCHORS) continue;
       this.anchors.set(chat, a);
+      if (chat === remoteJid) this.#moved.add(chat);
     }
+  }
+  /** The anchors that moved, without any text (ADR-0190). */
+  takeAnchors(): PersonalAnchor[] {
+    const out: PersonalAnchor[] = [];
+    for (const chat of this.#moved) {
+      const a = this.anchors.get(chat);
+      const parsed = a && PersonalAnchor.safeParse({ chat, id: a.id, fromMe: a.fromMe, at: a.at });
+      if (parsed?.success) out.push(parsed.data);
+    }
+    this.#moved.clear();
+    return out;
+  }
+  /**
+   * A new scope: the held history of the chats it now allows, inside the window (ADR-0190). The rest stays held, and
+   * a chat the scope no longer allows is not held again.
+   */
+  release(): Item[] {
+    const out: Item[] = [];
+    const kept: Item[] = [];
+    let chars = 0;
+    for (const m of this.#held) {
+      if (this.accept(m)) out.push(m);
+      else if (m.at >= this.#scope.since) {
+        kept.push(m);
+        chars += m.text.length;
+      }
+    }
+    this.#held = kept;
+    this.#heldChars = chars;
+    out.sort((a, b) => b.at - a.at);
+    const per = new Map<string, number>();
+    return out.filter((m) => {
+      const n = (per.get(m.chat) ?? 0) + 1;
+      per.set(m.chat, n);
+      return n <= PER_CHAT;
+    });
+  }
+  #hold(m: Item) {
+    if (this.#held.length >= HELD || this.#heldChars + m.text.length > HELD_CHARS) return false;
+    this.#held.push(m);
+    this.#heldChars += m.text.length;
+    return true;
   }
   /**
    * One decoded message as a personal item, before the scope check. Edits and deletes take `fromMe` and the author
    * from the event's own envelope, never from the embedded target key. A group sender is reported by its lid when the
    * pn/lid mapping is known, with the phone id as its alias.
    */
-  toItem(row: unknown, source: Source, aliases: ReadonlyMap<string, string>): Item | undefined {
+  toItem(
+    row: unknown,
+    source: Source,
+    aliases: ReadonlyMap<string, string>,
+    note: Note = quiet,
+  ): Item | undefined {
     const m = fields(row),
       key = fields(m.key);
     const remote = personalJid(key.remoteJid);
@@ -195,7 +271,7 @@ export class PersonalFilter {
       }
       this.#anchor(remote, chatAlias, { remoteJid: remote, id: key.id, fromMe, at });
       const added = content(m.message);
-      if (!added || (added.kind === "text" && !added.text.trim())) return;
+      if (!added || (added.kind === "text" && !added.text.trim())) return void note("no_text");
       item = { ...base, ...sender, op: "add", id: key.id, ...added };
     }
     return PersonalText.safeParse(item).data;
@@ -207,17 +283,28 @@ export class PersonalFilter {
     return out;
   }
   /** A `messages.upsert` batch: the items of allowed chats inside the window. */
-  observe(value: unknown, drained: boolean, aliases: ReadonlyMap<string, string>) {
+  observe(value: unknown, drained: boolean, aliases: ReadonlyMap<string, string>, note: Note = quiet) {
     const batch = fields(value);
     if (!Array.isArray(batch.messages) || !(batch.type === "notify" || batch.type === "append")) return [];
     const source: Source =
       batch.type === "append" || !drained || batch.requestId != null ? "offline" : "live";
     const out: Item[] = [];
     for (const row of batch.messages) {
-      const item = this.toItem(row, source, aliases);
-      if (item && this.accept(item)) out.push(item);
+      const item = this.toItem(row, source, aliases, note);
+      if (!item) continue;
+      if (item.fromMe) note("own");
+      const why = this.#why(item);
+      if (why) note(why);
+      else {
+        note("kept");
+        out.push(item);
+      }
     }
     return out;
+  }
+  #why(item: Item): PersonalTrace | undefined {
+    if (this.allowed(item.chat) !== item.chat) return "out_of_scope";
+    if (item.at < this.#scope.since) return "before_window";
   }
   /**
    * Names, group flag and last activity of every chat in a history set: never message text. Each name says where it
@@ -266,7 +353,11 @@ export class PersonalFilter {
    * A `messaging-history.set`: the chat names, and only the messages of allowed chats inside the window (newest
    * first, at most 500 per chat and 10,000 per set). Every message still moves its chat's anchor.
    */
-  history(value: unknown, aliases: ReadonlyMap<string, string>): HistoryResult | undefined {
+  history(
+    value: unknown,
+    aliases: ReadonlyMap<string, string>,
+    note: Note = quiet,
+  ): HistoryResult | undefined {
     const set = fields(value);
     const syncType = set.syncType === undefined ? 0 : Number(set.syncType);
     if (!PERSONAL_SYNC_TYPES.includes(syncType)) return;
@@ -274,7 +365,12 @@ export class PersonalFilter {
     const items: Item[] = [];
     for (const row of Array.isArray(set.messages) ? set.messages : []) {
       const item = this.toItem(row, "history", aliases);
-      if (item && item.op === "add" && this.accept(item)) items.push(item);
+      if (!item || item.op !== "add") continue;
+      const why = this.#why(item);
+      if (!why) items.push(item);
+      // ADR-0190: a chat the member has not chosen yet keeps its history here, in memory, for when they choose it.
+      else if (why === "out_of_scope" && item.at >= this.#scope.since && this.#hold(item)) note("held");
+      else note(why);
     }
     items.sort((a, b) => b.at - a.at);
     const per = new Map<string, number>();

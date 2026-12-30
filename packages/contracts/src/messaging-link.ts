@@ -49,6 +49,24 @@ const PersonalBody = z
   .string()
   .max(4096)
   .refine((s) => !s.includes("\0") && s.isWellFormed());
+/** What one personal message is. The last three carry no text (at most a caption). */
+export const PersonalMessageKind = z.enum(["text", "photo", "video", "file", "audio", "sticker", "other"]);
+export type PersonalMessageKind = z.infer<typeof PersonalMessageKind>;
+/**
+ * ADR-0190: the newest message of a chat, without its text. The phone sends older messages of a chat only when asked
+ * from one of its messages, so the API keeps this (sealed) for chats the member allows later.
+ */
+export const PersonalAnchor = z.strictObject({
+  chat: PersonalJid,
+  id: z
+    .string()
+    .min(1)
+    .max(128)
+    .regex(/^[\x21-\x7e]+$/),
+  fromMe: z.boolean(),
+  at: z.int().min(1).max(8640000000000000),
+});
+export type PersonalAnchor = z.infer<typeof PersonalAnchor>;
 /** One personal message. `edit` replaces the stored text, `revoke` deletes it (a sender's delete for everyone). */
 export const PersonalText = z
   .strictObject({
@@ -66,7 +84,8 @@ export const PersonalText = z
       .max(80)
       .refine((s) => !s.includes("\0") && s.isWellFormed())
       .optional(),
-    kind: z.enum(["text", "photo", "video", "file"]),
+    /** ADR-0190: a voice note, sticker or other item without text is kept by its kind, so nobody reads "no messages". */
+    kind: PersonalMessageKind,
     text: PersonalBody,
     at: z.int().min(1).max(8640000000000000),
     source: z.enum(["live", "offline", "history"]),
@@ -156,6 +175,19 @@ export const PersonalTrace = z.enum([
   "groups",
   "contacts_failed",
   "groups_failed",
+  // ADR-0190: why a decrypted message was not kept, and which messages could not be decrypted, by kind only.
+  "out_of_scope",
+  "before_window",
+  "own",
+  "no_text",
+  "kept",
+  "undecrypted_phone",
+  "undecrypted_group",
+  "undecrypted_direct",
+  "undecrypted_session",
+  "anchors",
+  "held",
+  "released",
 ]);
 export type PersonalTrace = z.infer<typeof PersonalTrace>;
 export const MessagingCloseReason = z.enum([
@@ -217,6 +249,10 @@ export const MessagingFrameSchema = z.discriminatedUnion("kind", [
     kind: z.literal("personal"),
     items: z.array(PersonalText).min(1).max(100),
     more: z.literal(true).optional(),
+  }),
+  z.strictObject({
+    kind: z.literal("anchors"),
+    items: z.array(PersonalAnchor).min(1).max(100),
   }),
   z.strictObject({
     kind: z.literal("history_done"),

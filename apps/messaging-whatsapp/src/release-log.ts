@@ -58,7 +58,19 @@ export function releaseLog(watch: PersonalWatch): ReleaseLog {
       else if (typeof line === "string" && line.startsWith(RELEASE_LINES.waited)) watch.trace("no_notice");
     },
     error(context, message) {
-      if (message === RELEASE_LINES.decrypting) watch.trace("undecrypted");
+      if (message === RELEASE_LINES.decrypting) {
+        watch.trace("undecrypted");
+        // ADR-0190: by kind only. The member's own phone sends the history and the keys of the synced collections.
+        const { messageType, author, isSessionRecordError } = fields(context);
+        watch.trace(
+          watch.own(author)
+            ? "undecrypted_phone"
+            : messageType === "skmsg"
+              ? "undecrypted_group"
+              : "undecrypted_direct",
+        );
+        if (isSessionRecordError === true) watch.trace("undecrypted_session");
+      }
       if (message !== RELEASE_LINES.handling) return;
       const { error, node } = fields(context);
       // The line prints the message unescaped, with a name its sender chose, so its text proves nothing by itself.
