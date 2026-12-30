@@ -630,7 +630,8 @@ describe("one checkout decision per original requester", () => {
           } else {
             expect(outcome).toBe("failed");
             expect(await state(id)).toMatchObject({
-              error: "command_unavailable",
+              // ADR-0200: people read a sentence, never the code.
+              error: "This session could not start on the computer. Try again.",
               conflict: null,
               refused: 0,
             });

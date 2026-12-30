@@ -7536,6 +7536,14 @@ export class WorkSessionService implements DeviceSessionHandler {
       .where(and(eq(workPrompts.workSessionId, s.id), eq(workPrompts.status, "running")))
       .limit(1);
     if (other) return false;
+    // A folder that cannot be proven parks the start (`startHeld`), and with the computer online nothing would wake it:
+    // the session ends as failed, which a person can try again.
+    if (
+      s.runtimeSessionId &&
+      !(await this.canResumeThread(tx, s)) &&
+      !(await this.forgetUnprovableThread(tx, s))
+    )
+      return false;
     if ((await cutTurn(tx, this.deps, this, s, dead, await this.stopping(tx, s, dead.id))) !== null)
       return false;
     // The queue may already have sent the next prompt to the dead process. The device reports a turn's start before the

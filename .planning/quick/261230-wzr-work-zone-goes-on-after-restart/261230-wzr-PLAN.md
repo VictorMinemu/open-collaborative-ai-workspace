@@ -1,5 +1,5 @@
 ---
-status: planned
+status: complete
 ---
 
 # 261230-wzr: Work Zone sessions go on by themselves after a restart

@@ -174,6 +174,7 @@ describe("Bot sessions at once (Task 3)", () => {
       sessionNamingRule: null,
       // 07.22-19 D-06: never the allowed Git sites; their card saves them on its own, so Save never sends a stale list.
       scratchRetentionDays: 14,
+      continueAfterRestart: true,
       botSessionsMax: 0,
     });
     expect(body).not.toHaveProperty("allowedCloneHosts");
@@ -195,6 +196,7 @@ describe("Bot sessions at once (Task 3)", () => {
       "Maximum effort",
       "Fast mode",
       "Runtime updates",
+      "After a restart",
       "Completed sessions",
       "Cloud Artifact Storage",
       "Temporary folders",
@@ -261,6 +263,7 @@ describe("Largest file a bot moves (07.17.1.1-09 Task 1)", () => {
       allowBrowser: false,
       sessionNamingRule: null,
       scratchRetentionDays: 14,
+      continueAfterRestart: true,
       botSessionsMax: 10,
       botFileMaxBytes: 41943040,
     });

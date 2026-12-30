@@ -395,8 +395,8 @@ describe("replay boundaries", () => {
       ).toEqual(last);
       expect(await status(sessionId)).toBe("host_offline");
       peer.event(sessionId, { type: "session.state", status: "idle" }, last + 1);
-      await barrier(peer);
-      expect(peer.pending("session.start")).toHaveLength(1);
+      // ADR-0200: the device's distributor starts it, after the report is stored.
+      await eventually(async () => peer.pending("session.start").length === 1);
       await receipt(peer, sessionId, last + 1);
       expect(await status(sessionId)).toBe("provisioning");
       peer.event(sessionId, { type: "session.state", status: "idle" }, last + 1);

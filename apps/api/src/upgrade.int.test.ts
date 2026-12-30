@@ -744,6 +744,8 @@ async function checkoutFacts(prior: pg.Pool, org: string) {
       "read_only",
       // ADR-0178: null on every upgraded row.
       "relaunch",
+      // ADR-0200: null on every upgraded row.
+      "start_wait",
     ],
     work_zone_policies: [
       "completed_archive_days",
@@ -751,6 +753,8 @@ async function checkoutFacts(prior: pg.Pool, org: string) {
       "artifact_retention_days",
       "artifact_policy_revision",
       "artifact_disabled_revision",
+      // ADR-0200: true on every upgraded row.
+      "continue_after_restart",
     ],
     work_prompts: [
       "host_file_refs",

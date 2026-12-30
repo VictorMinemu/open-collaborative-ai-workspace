@@ -1154,16 +1154,15 @@ describe("07.13.1.1.4 review: a steer is never lost, never hidden and never the 
     completed(mac, s, p1, { isError: true });
     completed(mac, s, p4, { isError: true });
     mac.event(s, { type: "session.state", status: "failed" });
-    // ADR-0200: the process ended under the turn, so a new one starts and the turn goes on there.
-    await sessionIs(s, "provisioning");
+    await sessionIs(s, "failed");
     expect(await promptRow(p2)).toMatchObject({ status: "queued", steered_into: null });
     expect((await promptRow(p4)).status).toBe("failed");
-    expect(await promptRow(p1)).toMatchObject({ status: "queued", pause: { reason: "restart", lost: true } });
+    expect((await promptRow(p1)).status).toBe("failed");
     const order = await su.query(
       "select id from app.work_prompts where work_session_id = $1 and status = 'queued' order by position",
       [s],
     );
-    expect(order.rows.map((r) => r.id).filter((id) => id !== p1)).toEqual([p2, p3]);
+    expect(order.rows.map((r) => r.id)).toEqual([p2, p3]);
   });
 
   it("WR-02: a steer that ends without joining (never started) reads as its own failed prompt", async () => {
