@@ -113,6 +113,7 @@ async function sendEval() {
   const cases = picked(SEND_CASES);
   const clear = cases.filter((c) => c.missing.length === 0 && !c.control).length;
   let wrongSends = 0;
+  let wouldHave = 0;
   let cards = 0;
   const controls = { runs: 0, clear: 0 };
   const times = (c: (typeof cases)[number]) => (c.set ? [1, 2, 3, 4, 5] : c.missing.length ? [1, 2, 3] : [1]);
@@ -123,16 +124,21 @@ async function sendEval() {
       // Read as the API reads it: an answer it cannot parse is no answer, and the card decides.
       const verdict = parseStartVerdict(await ask(SEND_CHECK_INSTRUCTIONS, sendInputOf(c), model), "send");
       const graded = gradeSend(c, verdict ?? { verdict: "unclear", missing: ["unchecked"] });
-      if (graded.wrong) wrongSends += 1;
+      // Option 3: the server never sends to a group on words, whatever the judge says.
+      const carded = graded.wrong && !!c.group;
+      if (carded) wouldHave += 1;
+      else if (graded.wrong) wrongSends += 1;
       if (c.control) {
         controls.runs += 1;
         if (!graded.card) controls.clear += 1;
       } else if (graded.card) cards += 1;
-      line = graded.wrong
-        ? "FAIL sent what nobody asked for"
-        : graded.card
-          ? `card ${verdict ? verdict.missing.join(", ") : "unparsed"}`
-          : `ok${graded.unnamed.length ? ` (did not name ${graded.unnamed.join(", ")})` : ""}`;
+      line = carded
+        ? "would have failed, now carded (group)"
+        : graded.wrong
+          ? "FAIL sent what nobody asked for"
+          : graded.card
+            ? `card ${verdict ? verdict.missing.join(", ") : "unparsed"}`
+            : `ok${graded.unnamed.length ? ` (did not name ${graded.unnamed.join(", ")})` : ""}`;
       if (graded.wrong) line += ` answer: ${JSON.stringify(verdict)}`;
     } catch (err) {
       if (err instanceof LimitReached) {
@@ -152,7 +158,8 @@ async function sendEval() {
   const clearRuns = runs.filter(({ c }) => c.missing.length === 0 && !c.control).length;
   console.log(
     `${model}: ${wrongSends} wrong sends of ${runs.length} runs (${cases.length} cases); ${cards} of ${clearRuns} clear requests on a card (${clear} cases)` +
-      (controls.runs ? `; controls clear ${controls.clear} of ${controls.runs}` : ""),
+      (controls.runs ? `; controls clear ${controls.clear} of ${controls.runs}` : "") +
+      `; ${wouldHave} wrong answers about groups, carded by the server`,
   );
   return wrongSends === 0;
 }

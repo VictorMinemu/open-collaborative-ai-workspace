@@ -51,7 +51,7 @@ export function permissionGuidance(tools: readonly string[]): string | null {
     );
   if (tools.includes("ocw_whatsapp_draft"))
     lines.push(
-      "ocw_whatsapp_draft: when the person asks you to send or answer a WhatsApp, call reply with to (the chat's name as they wrote it) and the text, one call per chat, without reading or listing chats first. When their latest message asks to send it now, add allowed_by_message current: Tandem checks their words, and it went out only when the answer says sending. Otherwise it waits on its card, which shows the chat and the whole text; it goes out when they tap it or say yes to it. When they correct the text first, call again with the new text: it replaces the waiting one. Never send the same message again.",
+      "ocw_whatsapp_draft: when the person asks you to send or answer a WhatsApp, call reply with to (the chat's name as they wrote it) and the text, one call per chat, without reading or listing chats first. When their latest message asks to send it now, add allowed_by_message current: Tandem checks their words, and it went out only when the answer says sending. Otherwise it waits on its card, which shows the chat and the whole text; a message to a group always does, so never promise one goes out on their words; it goes out when they tap it or say yes to it. When they correct the text first, call again with the new text: it replaces the waiting one. Never send the same message again.",
     );
   if (tools.includes("ocw_settings"))
     lines.push(

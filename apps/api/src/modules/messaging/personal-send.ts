@@ -413,6 +413,19 @@ async function judgedSend(tx: Tx, d: SendAction): Promise<JudgedSend | null> {
   };
 }
 
+/**
+ * ADR-0202 (option 3): a group is never sent on words, whatever either question says: it waits on its card. A run of
+ * the first question sent to a group named like a person on words that asked for that person. People keep sending on
+ * words. A yes under a group's card is ADR-0189's, unchanged.
+ */
+async function onlyByCard(tx: Tx, chatId: string) {
+  const [chat] = await tx
+    .select({ group: messagingPersonalChats.isGroup })
+    .from(messagingPersonalChats)
+    .where(eq(messagingPersonalChats.id, chatId));
+  return chat?.group !== false;
+}
+
 /** ADR-0202: at most this many WhatsApps go out on one message's words; the next ones wait on their cards. */
 const WORDS_PER_MESSAGE = 3;
 
@@ -630,7 +643,7 @@ function sendKind(d: Deps): ApprovalKind {
     async needsCard(tx, row) {
       const draft = await load(tx, row);
       if (!draft?.body || draft.state !== "pending" || draft.enableSend) return true;
-      if (!(await byWordsOn(tx, draft.linkId))) return true;
+      if (!(await byWordsOn(tx, draft.linkId)) || (await onlyByCard(tx, draft.chatId))) return true;
       const { warnings } = await recipient(tx, draft.chatId);
       if (
         warnings.some((w) => DOUBT.has(w) || w === "similar_name") ||
@@ -1018,7 +1031,8 @@ export async function prepareSendCheck(
   p: { agentId: string; userId: string; linkId: string; chatId: string; text: string },
 ): Promise<PreparedStartCheck | null> {
   const approvals = services.get(core);
-  if (!approvals || hasHiddenCharacters(p.text)) return null;
+  // A group waits on its card (`onlyByCard`): nothing to ask either question.
+  if (!approvals || hasHiddenCharacters(p.text) || (await onlyByCard(tx, p.chatId))) return null;
   const draft: SendAction = {
     ownerUserId: p.userId,
     chatId: p.chatId,

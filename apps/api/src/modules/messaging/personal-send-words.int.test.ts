@@ -1,5 +1,4 @@
 import {
-  AgentChannelApprovalAnswerResponse,
   type AgentMentionEvent,
   CHAT_CONSENT_HEADER,
   type StartCheckReason,
@@ -390,29 +389,26 @@ describe("on the person's words (ADR-0202)", () => {
     await s.done(event);
   });
 
-  it("F6: a group goes on words only when chosen, or sent to before; under all and never sent to, the card", async () => {
+  it("option 3: a group never goes on words, chosen or sent to before, whatever both questions say", async () => {
+    judge.answer = async () => [];
+    pick.answer = async (p) => p.input.untrusted.chats.find((c) => c.group)?.n ?? null;
     const chosen = await s.open("Dile al grupo Equipo producto que llego a las ocho");
-    expect(
-      (await draft(chosen.event, { to: "Equipo producto", text: "canary-f6-chosen Llego a las ocho." }))
-        .answer,
-    ).toMatchObject({ status: "sending" });
-    await s.done(chosen.event);
-
-    await scopeIs("all");
-    const fresh = await s.open("Dile al Club de lectura que el jueves no puedo");
-    isCard(await draft(fresh.event, { to: "Club de lectura", text: "canary-f6-all El jueves no puedo." }));
-    const [row] = (await sent(fresh.event.eventId)).rows;
+    isCard(await draft(chosen.event, { to: "Equipo producto", text: "canary-g-chosen Llego a las ocho." }));
+    const [row] = (await sent(chosen.event.eventId)).rows;
     expect((await tap(row as Json)).status).toBe(200);
     await s.su.query(
       "update app.messaging_personal_drafts set state = 'submitted', body = null where id = $1",
       [row?.id],
     );
-    await s.done(fresh.event);
-    const again = await s.open("Dile al Club de lectura que el viernes sí");
-    expect(
-      (await draft(again.event, { to: "Club de lectura", text: "canary-f6-again El viernes sí." })).answer,
-    ).toMatchObject({ status: "sending" });
+    await s.done(chosen.event);
+    // Sent to once from its card: still the card.
+    const again = await s.open("Dile al grupo Equipo producto que el viernes sí");
+    isCard(await draft(again.event, { to: "Equipo producto", text: "canary-g-again El viernes sí." }));
+    expect((await sent(again.event.eventId)).jobs).toHaveLength(0);
     await s.done(again.event);
+    // Neither question is asked about a group: nothing for them to settle.
+    expect(judge.calls).toHaveLength(0);
+    expect(pick.calls).toHaveLength(0);
   });
 
   it("never sends on words a text that may already have gone out", async () => {
@@ -505,7 +501,7 @@ describe("on the person's words (ADR-0202)", () => {
   });
 });
 
-describe("a yes typed under a waiting card (ADR-0202 decision 5)", () => {
+describe("a yes typed under a waiting card: ADR-0189 as shipped, never the judge's (ADR-0202 decision 5)", () => {
   async function waiting(text: string, to = "Bea Ruiz") {
     const { id, event } = await s.open(`Prepara un mensaje para ${to}`);
     await draft(event, { to, text }, null);
@@ -513,74 +509,63 @@ describe("a yes typed under a waiting card (ADR-0202 decision 5)", () => {
     return { yes, event };
   }
 
-  it("the judge clear and the card answerable: it goes out", async () => {
+  it("the card answerable: it goes out, and neither question is asked", async () => {
+    judge.answer = async () => ["request"];
+    pick.answer = async () => "unclear";
     const { yes, event } = await waiting("canary-yes-clear Nos vemos el lunes.");
     expect(await ok(answerCard(yes))).toMatchObject({ ok: true, status: "applied" });
     expect((await sent(event.eventId)).jobs).toHaveLength(1);
+    expect(judge.calls).toHaveLength(0);
+    expect(pick.calls).toHaveLength(0);
     await s.done(yes);
   });
 
-  it("the judge says no or doubts: only the button counts", async () => {
+  it("the judge's no on the words path is why the card waits: the yes under it still sends", async () => {
     judge.answer = async () => ["request"];
-    const { yes, event } = await waiting("canary-yes-no Nos vemos el martes.");
-    expect(await ok(answerCard(yes))).toMatchObject({ ok: false, code: "review_needed" });
-    expect((await sent(event.eventId)).jobs).toHaveLength(0);
+    const { id, event } = await s.open("¿Qué le dirías a Dani Sanz?");
+    isCard(await draft(event, { to: "Dani Sanz", text: "canary-yes-after-no Nos vemos el viernes." }));
+    expect(judge.calls).toHaveLength(1);
+    const yes = await writes(id, event, "Sí, mándalo");
+    expect(await ok(answerCard(yes))).toMatchObject({ ok: true, status: "applied" });
+    expect((await sent(event.eventId)).jobs).toHaveLength(1);
+    expect(judge.calls).toHaveLength(1);
     await s.done(yes);
   });
 
-  it("no judge answer: ADR-0189 as shipped, answerable and nothing more", async () => {
-    judge.answer = async () => ["unchecked"];
-    const short = await waiting("canary-yes-none Nos vemos el miércoles.");
-    expect(await ok(answerCard(short.yes))).toMatchObject({ ok: true, status: "applied" });
-    await s.done(short.yes);
+  it("with sending on words off it is the same", async () => {
+    await byWords(false);
+    const { yes, event } = await waiting("canary-yes-off Nos vemos el martes.");
+    expect(await ok(answerCard(yes))).toMatchObject({ ok: true, status: "applied" });
+    expect((await sent(event.eventId)).jobs).toHaveLength(1);
+    expect(judge.calls).toHaveLength(0);
+    await s.done(yes);
+  });
+
+  it("a group's card is as ADR-0189: chosen, the yes counts; under all and never sent to, only the tap", async () => {
+    const chosen = await waiting("canary-yes-group Llego a las ocho.", "Equipo producto");
+    expect(await ok(answerCard(chosen.yes))).toMatchObject({ ok: true, status: "applied" });
+    await s.done(chosen.yes);
+    await scopeIs("all");
+    const open = await waiting("canary-yes-group-all Llevo la tarta.", "Cumple de Marta");
+    expect(await ok(answerCard(open.yes))).toMatchObject({ ok: false, code: "review_needed" });
+    expect((await sent(open.event.eventId)).jobs).toHaveLength(0);
+    await s.done(open.yes);
+    expect(judge.calls).toHaveLength(0);
+  });
+
+  it("a text the card cannot show whole: only the tap", async () => {
     const long = Array.from({ length: 20 }, (_, i) => `canary-yes-long línea ${i + 1}`).join("\n");
     const cut = await waiting(long, "Carlos Gil");
     expect(await ok(answerCard(cut.yes))).toMatchObject({ ok: false, code: "review_needed" });
     await s.done(cut.yes);
   });
 
-  it("#6: no judge answer once outside content reached the chat in an earlier turn: only the button", async () => {
-    judge.answer = async () => ["unchecked"];
-    const { yes, event } = await waiting("canary-yes-earlier Nos vemos el jueves.");
-    // An earlier turn of this chat read outside content; this one did not and inherited no mark.
-    await s.su.query("update app.agent_turns set tainted = true where event_id = $1", [event.eventId]);
-    expect(await ok(answerCard(yes))).toMatchObject({ ok: false, code: "review_needed" });
+  it("a turn that inherited outside content: only the tap", async () => {
+    const { yes, event } = await waiting("canary-yes-inherited Nos vemos el jueves.");
+    await s.su.query("update app.agent_turns set tainted = true where event_id = $1", [yes.eventId]);
+    expect(await ok(answerCard(yes))).toMatchObject({ ok: false });
     expect((await sent(event.eventId)).jobs).toHaveLength(0);
-    await s.done(yes);
-  });
-
-  it("#2: a no read under one card stays a no for the same send asked again on the same message", async () => {
-    let n = 0;
-    judge.answer = async () => (n++ === 0 ? ["request"] : []);
-    const text = "canary-twin Nos vemos el viernes.";
-    const { yes, event } = await waiting(text, "Dani Sanz");
-    expect(await ok(answerCard(yes))).toMatchObject({ ok: false, code: "review_needed" });
-    // The agent asks for the same send again instead: the same action, so the same answer, and nobody is asked.
-    const again = await draft(yes, { to: "Dani Sanz", text });
-    expect(again.consent ?? "").not.toMatch(/^applied/);
-    expect(judge.calls).toHaveLength(1);
-    const rows = [...(await draftsOf(event.eventId)), ...(await draftsOf(yes.eventId))];
-    expect(await jobsOf(rows.map((r) => r.id))).toHaveLength(0);
-    await s.done(yes);
-  });
-
-  it("B: the kept no holds when the judge never read this answer (several cards when it was asked)", async () => {
-    judge.answer = async () => ["request"];
-    const { yes, event } = await waiting("canary-b Nos vemos el sábado.", "Eva Mora");
-    expect(await ok(answerCard(yes))).toMatchObject({ ok: false, code: "review_needed" });
-    // The same yes again with no answer of the judge for it, as when two cards waited and one closed meanwhile.
-    const out = await s.stack.built.core.db.withTenant({ organizationId: s.orgA, userId: s.samId }, (tx) =>
-      s.stack.built.approvals.answerWaiting(
-        tx,
-        { eventId: yes.eventId, agentId: yes.agent.id, outcome: "approved" },
-        null,
-      ),
-    );
-    // E: an older plugin parses it as before; the sentence is the API's own.
-    const parsed = AgentChannelApprovalAnswerResponse.parse(out);
-    expect(parsed).toMatchObject({ ok: false, code: "review_needed" });
-    expect(!parsed.ok && parsed.sentence.length).toBeLessThanOrEqual(300);
-    expect((await sent(event.eventId)).jobs).toHaveLength(0);
+    expect(judge.calls).toHaveLength(0);
     await s.done(yes);
   });
 });
@@ -751,24 +736,13 @@ describe("review fixes (ADR-0202)", () => {
     await s.done(yes);
   });
 
-  it("B: a person and a group the words both reach are on one list, and the group goes out only when B names it", async () => {
-    const { event } = await s.open("Dile a Ana que llego tarde");
-    isCard(await draft(event, { to: "Ana y familia", text: "canary-kind Llego tarde." }));
-    const list = pick.calls[0]?.input.untrusted.chats ?? [];
-    expect(
-      list
-        .filter((c) => c.name === "Ana" || c.name === "Ana y familia")
-        .map((c) => c.group)
-        .sort(),
-    ).toEqual([false, true]);
+  it("option 3: a group the words name, with the first question clear and the second naming it, waits on its card", async () => {
+    judge.answer = async () => [];
+    pick.answer = async (p) => numberOf(p, "Ana y familia") ?? null;
+    const { event } = await s.open("Dile al grupo Ana y familia que llego tarde");
+    isCard(await draft(event, { to: "Ana y familia", text: "canary-kind-named Llego tarde." }));
     expect((await sent(event.eventId)).jobs).toHaveLength(0);
     await s.done(event);
-    pick.answer = async (p) => numberOf(p, "Ana y familia") ?? null;
-    const named = await s.open("Dile al grupo Ana y familia que llego tarde");
-    expect(
-      (await draft(named.event, { to: "Ana y familia", text: "canary-kind-named Llego tarde." })).answer,
-    ).toMatchObject({ status: "sending" });
-    await s.done(named.event);
   });
 
   it("B: a nickname that shares no word with the chat's name is the card's, unasked", async () => {
