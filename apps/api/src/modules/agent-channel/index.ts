@@ -631,7 +631,8 @@ export function createAgentChannelModule(
                     };
                   });
                   // MCP servers (D-13): header values are revealed only here, for this authenticated cell.
-                  const mcpServers = await cellMcpServers(core, tx);
+                  const offered = new Set([...capabilities.values()].flatMap((c) => c.tools));
+                  const mcpServers = await cellMcpServers(core, tx, offered);
                   // Marketplace plugins (D-14): the approved tuples the cell's executor may act on.
                   const plugins = await cellApprovedPlugins(tx);
                   await core.audit.record(tx, {

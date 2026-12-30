@@ -156,7 +156,7 @@ import {
   grantKey as toolKey,
 } from "./capabilities";
 import { loadAllGrants, loadCatalog, loadGrants } from "./catalog";
-import { connectedTools, type TaskContinuation } from "./connected-tools";
+import { companyCellTools, connectedTools, type TaskContinuation } from "./connected-tools";
 import { delegationOffer } from "./delegation-offer";
 import { HR_AGENT_TOOLS, isOrganizationHrAgent } from "./hr-lock";
 import { stickyMemberData } from "./member-data";
@@ -486,6 +486,8 @@ function assemble(
   automations = false,
   /** The turn's message is in the thread of a card this bot watches with an update tool (07.6-14). */
   recordUpdate = false,
+  /** ADR-0182: private defaults (`toolKey`s), offered after every tool somebody chose, so they never take its slot. */
+  defaults: ReadonlySet<string> = new Set(),
 ): AssembledTools {
   const tools: string[] = [];
   const toolFlags: Record<string, TurnToolFlags> = {};
@@ -569,11 +571,13 @@ function assemble(
   // organization tool never takes a platform capability's place. A proxied source's logical tools are not OpenClaw
   // tools (the plugin reaches every one through `ocw_connector_call`): they take no slot.
   // Catalog results are paginated separately.
-  for (const source of catalog) {
+  const chosenFirst = defaults.size > 0 ? [false, true] : [false];
+  for (const [source, byDefault] of chosenFirst.flatMap((d) => catalog.map((c) => [c, d] as const))) {
     const proxied = proxiedSource(source);
     if (cellWide && proxied) continue;
     for (const t of source.tools) {
-      if (!effectiveToolNames.has(`${source.sourceKind}:${source.sourceId}:${t.name}`)) continue;
+      const key = `${source.sourceKind}:${source.sourceId}:${t.name}`;
+      if (!effectiveToolNames.has(key) || defaults.has(key) !== byDefault) continue;
       const flags = catalogFlags(source, t.sideEffecting);
       if (proxied && isConnectorLogicalTool(t.name)) addConnector(t.name, flags);
       else if (slots < TURN_CATALOG_TOOLS_MAX) add(t.name, flags);
@@ -738,6 +742,8 @@ export async function computeTurn(
     ownerRun?: boolean;
     /** Phase 07.6 (D-02): the turn starts tainted, so it is never offered `ocw_automation_propose`. */
     tainted?: boolean;
+    /** ADR-0182: this delivery itself brings content from outside (never a mark that came with the chat). */
+    broughtOutside?: boolean;
     /** Phase 07.6-14: the turn is in the thread of a card this bot watches with an update tool. */
     recordUpdate?: boolean;
   },
@@ -773,6 +779,7 @@ export async function computeTurn(
   const catalog = await loadCatalog(tx, { descriptions: false });
   const connectorWriteRules = new Map<string, "always" | "when_tainted">();
   let connectorAccounts: ReadonlyMap<string, ReadonlySet<string>> = new Map();
+  let privateDefaults: ReadonlySet<string> = new Set();
   const longTasks = taskPolicyFor({ scope: row.scope, caps, policy }).enabled;
   const grants = await loadGrants(tx, row.id);
   let offers: Awaited<ReturnType<typeof turnAccountOffers>> | undefined;
@@ -788,9 +795,12 @@ export async function computeTurn(
     (await perms.decide(tx, { kind: "user", userId: p.humanUserId }, "bot.configure", resource)).allowed
   ) {
     const wake = p.taskContinuation && { ...p.taskContinuation, conversationId: p.conversationId };
-    const defaults = await connectedTools(tx, row, p.humanUserId, catalog, grants, loadOffers, wake);
+    // ADR-0182: the company's services only where a person is asking and brought nothing from outside with it.
+    const company = !p.unattended && !p.broughtOutside;
+    const defaults = await connectedTools(tx, row, p.humanUserId, catalog, grants, loadOffers, wake, company);
     for (const name of defaults.writes) connectorWriteRules.set(name, "always");
     connectorAccounts = defaults.accounts;
+    privateDefaults = new Set(defaults.enabled.map(toolKey));
     grants.push(...defaults.enabled);
   }
   // Decide the human side only for tools that pass every other check (the tool layer, one per tool).
@@ -1027,7 +1037,13 @@ export async function computeTurn(
     workZone,
     automations,
     p.recordUpdate === true,
+    privateDefaults,
   );
+  // ADR-0182: a change through a tool the cell runs itself asks like one through the proxy (the loop below).
+  for (const name of connectorWriteRules.keys()) {
+    if (assembled.toolFlags[name] && !assembled.connectorTools.has(name))
+      assembled.toolFlags[name] = { untrustedOutput: true, sideEffecting: true, approval: "always" };
+  }
   // Structural discovery in an interactive owner chat must not turn a direct
   // request into a read-then-write. Real provider results still taint the turn.
   const directOwner =
@@ -1216,9 +1232,9 @@ export async function currentTurnTools(
   env: SearchEnv,
   /** The AI chat's current audience (06-10): the gate re-decides scoped tools with today's readers. */
   audience?: TurnAudience | null,
-): Promise<TurnTools> {
+): Promise<TurnTools & Pick<CurrentTurnTools, "connectorWriteRules">> {
   const turn = await currentTurn(tx, perms, p, env, audience);
-  return { tools: turn.tools, toolFlags: turn.toolFlags };
+  return { tools: turn.tools, toolFlags: turn.toolFlags, connectorWriteRules: turn.connectorWriteRules };
 }
 
 /**
@@ -1752,6 +1768,7 @@ export async function turnPolicy(
         ? { taskContinuation: { taskId: p.task.taskId, eventId: p.eventId } }
         : {}),
       tainted: taintedAtStart,
+      broughtOutside: !broughtNothing,
       recordUpdate,
     },
     core.env,
@@ -2692,12 +2709,14 @@ export async function cellAgentCapabilities(
       configured: { internet: configured },
       human: null,
     });
+    const explicit = grantsByAgent.get(row.id) ?? [];
+    const company = companyCellTools(row, catalog, explicit);
     const tools = effectiveTools({
       scope: row.scope,
       caps,
       policy,
       catalog,
-      grants: grantsByAgent.get(row.id) ?? [],
+      grants: [...explicit, ...company],
       humanToolAllowed: () => null,
     });
     const names = new Set(tools.filter((t) => t.effective).map(toolKey));
@@ -2706,7 +2725,18 @@ export async function cellAgentCapabilities(
         row.status === "disabled"
           ? []
           : [
-              ...assemble(effective, null, catalog, names, false, keyHolders.has(row.id)).tools,
+              ...assemble(
+                effective,
+                null,
+                catalog,
+                names,
+                false,
+                keyHolders.has(row.id),
+                false,
+                false,
+                false,
+                new Set(company.map(toolKey)),
+              ).tools,
               ...confinedCellTools(caps, env.OCW_SANDBOX_URL !== null),
             ],
     });

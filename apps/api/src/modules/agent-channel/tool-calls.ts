@@ -301,6 +301,8 @@ export function registerToolCallRoutes(
         let reason: ToolCallDenial | null = null;
         let flags = readFlags(turn.toolFlags, body.tool) ?? UNKNOWN_FLAGS;
         let currentApproval: TurnToolFlags["approval"];
+        // ADR-0182: a change through a company service nobody granted to this assistant always asks its owner.
+        let ownerDecides = false;
 
         if (turn.stoppedAt) {
           // 07.23 (D-09): a person stopped this turn. Decided first, so no approval is asked or grant consumed for it;
@@ -341,6 +343,7 @@ export function registerToolCallRoutes(
               sideEffecting: flags.sideEffecting || current.sideEffecting,
             };
             currentApproval = current.approval;
+            ownerDecides = now.connectorWriteRules.get(body.tool) === "always";
           }
         }
 
@@ -365,6 +368,7 @@ export function registerToolCallRoutes(
               turn: { eventId: turn.eventId, agentId: turn.agentId },
               tool: body.tool,
               args: body.arguments ?? null,
+              ...(ownerDecides ? { floor: "always" as const } : {}),
               toolCallId: body.toolCallId ?? null,
               source: { kind: source.sourceKind, id: source.sourceId, target },
             });

@@ -187,6 +187,8 @@ describe("turn flags for tools with an approval rule (07.5-11, D-01)", () => {
       toolFlags: Object.fromEntries(
         Object.entries(ev.turn.toolFlags as Record<string, unknown>).filter(([t]) => !taskTools.has(t)),
       ),
+      // ADR-0182: nothing here is a private default.
+      connectorWriteRules: new Map(),
     });
   });
 
