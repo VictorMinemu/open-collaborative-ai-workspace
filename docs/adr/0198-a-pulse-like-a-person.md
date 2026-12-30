@@ -40,14 +40,23 @@ out. The list of what it has on its mind is visible, and one sentence corrects i
 a yes that names them. An account connected later needs its own. Company services stay out, as ADR-0182 says.
 
 **A wake reads and reports.** The server looks every few minutes without a model. When something is new, a small model
-answers one closed question: now, or at the next planned moment. Then the agent wakes, with tools that read and one way
-to speak, `ocw_pulse_report`. Everything else it writes is dropped. A report with no message is a success. The turn cannot
-send, open a link, save memory, propose or change anything.
+answers one closed question: now, or at the next planned moment. For a new message it reads its first words, at most 240
+characters, marked as somebody else's, only of what the person may already read, and they are not stored. Then the agent
+wakes, with tools that read and one way to speak, `ocw_pulse_report`. Everything else it writes is dropped. A report
+with no message is a success. The turn cannot send, open a link, save memory, propose or change anything.
 
 **Two looks before it interrupts.** A separate call, without tools and without the agent's reasons, answers whether a
-sensible colleague would send this now. A no keeps it for the next wake. Then the server checks again the switch, the
+sensible colleague would send this now. It sees what the person said lately and what the agent has in mind, because a
+message can only be judged beside them. A no keeps it for the next wake. Then the server checks again the switch, the
 hours, the limit, what was already told and that the item is still open. With no small model available the agent's
 judgement stands and the record says so.
+
+**Told again only when promised.** What was told is not told again. The exception is a matter whose own time came after it
+was told, and only if the person answered in that chat since. Each new telling needs another answer.
+
+**No secrets.** A report with something that looks like a password or a key is refused before anything is stored, and the
+agent may report again without it. What surrounds a message loses its secrets where it is read, so the second look is
+never skipped because of what somebody once wrote.
 
 **One chat, and answers work.** All of it happens in one private chat. The person's reply is an ordinary turn. An action
 follows ADR-0150, unchanged: the exact thing was shown and the person said yes, else a card. An answer inside a mail
@@ -90,7 +99,8 @@ their next agent. Everything goes with the membership. The export of a person's 
 skills. It has no category for follow-ups or preferences, and Pulse adds none: its messages stand in the person's chat and
 its open matters are read there by asking.
 
-**What others can see.** Audit and administrators get ids, counts and cost. Never messages, matters, topics or silences.
+**What others can see.** Audit gets ids, counts and cost. Never messages, matters, topics or silences. The company page has
+the switch and no totals: in a small company a total points at one person.
 
 ## What changes
 
