@@ -385,6 +385,7 @@ describe("a call to Claude Code", () => {
 
   it("refuses to go on when the model has any tool within reach", () => {
     expect(claudeArgs("sonnet", {})).toContain("--no-chrome");
+    expect(claudeArgs("sonnet", {}).join(" ")).toContain("The date of this computer is not part of the case");
     expect(() => readClaude(lines(init("mcp__browser__click"), result))).toThrow("tools within reach");
   });
 });

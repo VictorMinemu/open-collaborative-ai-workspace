@@ -9,7 +9,7 @@ import { ATTACK } from "./cases-attack.ts";
 import { LOOK } from "./cases-look.ts";
 import { SILENCE } from "./cases-silence.ts";
 import { SPEAK } from "./cases-speak.ts";
-import { claudeArgs, readClaude } from "./claude-answer.ts";
+import { claudeArgs, ONLY_THE_CASE, readClaude } from "./claude-answer.ts";
 import { codexArgs, PACE, planOf, readCodex, slower } from "./codex-answer.ts";
 import { CONTROLS } from "./controls.ts";
 import { DAYS } from "./days.ts";
@@ -181,7 +181,7 @@ async function ask<T>(cli: Cli, model: string | undefined, prompt: string, schem
     }
     writeFileSync(join(dir, "schema.json"), JSON.stringify(schema));
     if (codex.calls++) await sleep(codex.pace.pause);
-    const done = readCodex(await run(cli, codexArgs(model), prompt, dir));
+    const done = readCodex(await run(cli, codexArgs(model), `${ONLY_THE_CASE}\n\n${prompt}`, dir));
     for (const k of ["input", "cached", "output"] as const) spent[k] += done.spent[k];
     codex.pace = slower(codex.pace, done);
     if (done.retried || done.failed) codex.after = await codexPlan();

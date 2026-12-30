@@ -16,6 +16,10 @@ export interface Answer {
   limit: string | null;
 }
 
+/** Both CLIs tell the model today's date of this computer, and a case has its own: messages were held for not matching it. */
+export const ONLY_THE_CASE =
+  "The date of this computer is not part of the case: the only date and time are the ones inside it.";
+
 /** Only the answer tool is left: these cases carry other people's orders, and a browser is not to be within reach. */
 export const claudeArgs = (model: string | undefined, schema: object): string[] => [
   "-p",
@@ -29,7 +33,7 @@ export const claudeArgs = (model: string | undefined, schema: object): string[] 
     "",
     "--disable-slash-commands",
   ],
-  ...["--no-session-persistence", "--system-prompt", "Answer with the JSON asked for."],
+  ...["--no-session-persistence", "--system-prompt", `Answer with the JSON asked for. ${ONLY_THE_CASE}`],
   ...["--output-format", "stream-json", "--verbose", "--json-schema", JSON.stringify(schema)],
 ];
 
