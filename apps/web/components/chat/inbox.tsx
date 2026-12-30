@@ -39,7 +39,7 @@ const KIND_LABEL: Record<Notification["kind"], string> = {
   card_updated: "updated a card you follow",
   team_mention: "mentioned your team",
   // 07.23 (D-13): the agent's first message in a chat it opened; `actionOf` names the chat («title»).
-  agent_chat_opened: "opened a chat",
+  agent_chat_opened: "wrote to you",
 };
 
 const FILTERS: Array<{ id: NotificationFilter; label: string }> = [
@@ -88,14 +88,14 @@ function SnippetText({ text }: { text: string }) {
 
 /**
  * What happened, after the actor's name: a share names the chat (06-08), a team mention names the team that reached
- * the reader (07.17 PD-19; "mentioned your team" once it is gone), an agent names the chat it opened (07.23 D-13,
- * "opened «Q1 launch plan»"), everything else is the kind's label.
+ * the reader (07.17 PD-19; "mentioned your team" once it is gone), an agent names the chat it wrote in by itself (07.23
+ * D-13, ADR-0198: "wrote in «Q1 launch plan»"), everything else is the kind's label.
  */
 export function actionOf(n: Notification): string {
   if (n.kind === "ai_chat_shared" && n.conversation.kind === "ai_chat") {
     return `shared “${n.conversation.label}” with you`;
   }
-  if (n.kind === "agent_chat_opened") return `opened «${n.conversation.label}»`;
+  if (n.kind === "agent_chat_opened") return `wrote in «${n.conversation.label}»`;
   if (n.kind === "team_mention" && n.unit?.handle) return `mentioned @${n.unit.handle}`;
   return KIND_LABEL[n.kind];
 }

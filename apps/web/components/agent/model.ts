@@ -24,6 +24,7 @@ export type AgentRoute =
   | { kind: "usage" }
   | { kind: "scheduled"; botId: string }
   | { kind: "whatsapp"; botId: string }
+  | { kind: "pulse"; botId: string }
   | { kind: "welcome"; botId: string }
   | { kind: "follow-ups" | "missions"; botId: string; id: string | null }
   | { kind: "import"; botId: string }
@@ -80,6 +81,7 @@ export function resolveAgentRoute(
   if (parts.length === 1) return { kind: "agent", botId };
   if (parts.length === 2 && parts[1] === "new") return { kind: "new", botId };
   if (parts.length === 2 && parts[1] === "scheduled") return { kind: "scheduled", botId };
+  if (parts.length === 2 && parts[1] === "pulse") return { kind: "pulse", botId };
   if (parts.length === 2 && parts[1] === "whatsapp") return { kind: "whatsapp", botId };
   if (parts.length === 2 && parts[1] === "welcome") return { kind: "welcome", botId };
   if (parts[1] === "follow-ups" || parts[1] === "missions") {
@@ -128,6 +130,8 @@ export const followUpsPath = (botId: string, id?: string | null) =>
 export const missionsPath = (botId: string, id?: string | null) =>
   `${agentPath(botId)}/missions${detailSuffix(id)}`;
 export const scheduledPath = (botId: string) => `${agentPath(botId)}/scheduled`;
+/** ADR-0198: the person's own page of Pulse, beside this agent's list. */
+export const pulsePath = (botId: string) => `${agentPath(botId)}/pulse`;
 /** Phase 34 (D-02, UI-SPEC § 4): the member's own WhatsApp page beside this agent's list. */
 export const whatsappPath = (botId: string) => `${agentPath(botId)}/whatsapp`;
 /** Phase 35 (D-01, UI-SPEC § 1): the agent's onboarding stage, full width, over the fog. */

@@ -221,15 +221,15 @@ export function titleWithCount(title: string, n: number): string {
 
 /**
  * "Ada Lovelace in #design"; a DM is just the person (its label already names them). An agent chat (07.23) reads like
- * a DM, the agent alone, except the first message of a chat the agent opened: "Nova opened «Q1 launch plan»" (D-13,
- * U-6: the agent's name, so a person with two agents knows which one). `kind` is the notification's kind.
+ * a DM, the agent alone, except the first message of a chat the agent opened: "Nova · Q1 launch plan" (D-13,
+ * U-6: the agent's name, so a person with two agents knows which one; also each message of Pulse, ADR-0198). `kind` is the notification's kind.
  */
 export function osNotificationTitle(
   actor: Pick<MessageAuthor, "displayName">,
   conversation: { kind: string; label: string },
   kind?: string,
 ): string {
-  if (kind === "agent_chat_opened") return `${actor.displayName} opened «${conversation.label}»`;
+  if (kind === "agent_chat_opened") return `${actor.displayName} · ${conversation.label}`;
   if (conversation.kind === "dm" || conversation.kind === "agent_chat") return actor.displayName;
   return `${actor.displayName} in ${conversation.label}`;
 }

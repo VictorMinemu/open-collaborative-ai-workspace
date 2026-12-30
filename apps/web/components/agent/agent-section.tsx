@@ -33,6 +33,7 @@ import { AgentHome, AgentLoadError, AgentUnavailable, SectionSkeleton } from "./
 import { ApprovalsPage } from "./approvals/approvals-page";
 import { FollowUpsPage } from "./background/follow-ups-page";
 import { MissionsPage } from "./background/missions-page";
+import { PulsePage } from "./background/pulse-page";
 import { ImportPage } from "./import/import-page";
 import { agentLayout } from "./list-return";
 import { MeetingsPage } from "./meetings/meetings-page";
@@ -89,6 +90,7 @@ export function AgentSection({ slug }: { slug: string[] | undefined }) {
     route.kind === "new" ||
     route.kind === "scheduled" ||
     route.kind === "whatsapp" ||
+    route.kind === "pulse" ||
     route.kind === "welcome" ||
     route.kind === "follow-ups" ||
     route.kind === "missions" ||
@@ -213,6 +215,7 @@ export function agentOwnPage(route: AgentRoute, agent: PersonalAgent, isDesktop:
     return <MissionsPage agent={agent} agentId={agent.id} id={route.id} backHref={backHref} />;
   if (route.kind === "follow-ups") return <FollowUpsPage agent={agent} id={route.id} backHref={backHref} />;
   if (route.kind === "scheduled") return <ScheduledPage agent={agent} backHref={backHref} />;
+  if (route.kind === "pulse") return <PulsePage agent={agent} backHref={backHref} />;
   if (route.kind === "whatsapp") return <WhatsAppPage agent={agent} backHref={backHref} />;
   if (route.kind === "import") return <ImportPage agent={agent} backHref={backHref} />;
   if (route.kind === "files") return <FilesPage agent={agent} route={route} />;

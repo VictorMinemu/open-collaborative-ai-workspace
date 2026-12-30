@@ -198,7 +198,7 @@ describe("osNotificationTitle", () => {
   const nova = { kind: "agent" as const, id: other, displayName: "Nova" };
   const agentChat = { kind: "agent_chat", label: "Q1 launch plan" };
   it("says which agent opened which chat", () => {
-    expect(osNotificationTitle(nova, agentChat, "agent_chat_opened")).toBe("Nova opened «Q1 launch plan»");
+    expect(osNotificationTitle(nova, agentChat, "agent_chat_opened")).toBe("Nova · Q1 launch plan");
   });
 
   it("titles any other message of an agent chat like a DM: the agent alone", () => {

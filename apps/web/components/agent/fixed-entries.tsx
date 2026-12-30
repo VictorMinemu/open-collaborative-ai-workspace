@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  Activity,
   CalendarClock,
   CalendarDays,
   ChartNoAxesColumn,
@@ -20,6 +21,7 @@ import { ConversationBadge } from "@/components/chat/conversation-badge";
 import { usePersonalStatus } from "@/components/messaging/personal/api";
 import { filesPath } from "@/lib/file-refs";
 import { useInboxTotal } from "@/lib/inbox-queries";
+import { hasMyPulse, useMyPulse } from "@/lib/my-pulse-queries";
 import { agentRowClass } from "./agent-chat-row";
 import {
   approvalsPath,
@@ -27,6 +29,7 @@ import {
   meetingsPath,
   missionsPath,
   publicRepliesPath,
+  pulsePath,
   scheduledPath,
   usagePath,
   whatsappEntryVisible,
@@ -53,6 +56,8 @@ export function useAgentFixedEntries(agentId: string | null): readonly AgentFixe
   const approvals = useInboxTotal();
   // Phase 34 (UI-SPEC § 4.1): the member's own WhatsApp page, after Follow-ups, while it is on or a link is left.
   const whatsapp = whatsappEntryVisible(usePersonalStatus().data);
+  // ADR-0198: nothing of it is shown until the company is known to have it.
+  const pulse = hasMyPulse(useMyPulse(agentId).data);
   return [
     {
       id: "approvals",
@@ -82,6 +87,18 @@ export function useAgentFixedEntries(agentId: string | null): readonly AgentFixe
             active: pathname === scheduledPath(agentId),
             testId: "agent-entry-scheduled",
           },
+          ...(pulse
+            ? [
+                {
+                  id: "pulse",
+                  label: "Pulse",
+                  icon: Activity,
+                  href: pulsePath(agentId),
+                  active: pathname === pulsePath(agentId),
+                  testId: "agent-entry-pulse",
+                },
+              ]
+            : []),
         ]
       : []),
     {

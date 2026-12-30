@@ -22,7 +22,7 @@ import {
   useScheduledLive,
 } from "@/lib/scheduled-queries";
 import { AgentPagePane } from "../agent-page-pane";
-import { PulseSettings } from "../background/pulse-settings";
+import { PulsePanel } from "../background/pulse-panel";
 import { Routines } from "../background/routines";
 import { scheduledPath } from "../model";
 import { ScheduledRow, type ScheduledRowContext, scheduleKindOf } from "./scheduled-row";
@@ -307,7 +307,7 @@ export function ScheduledPage({
         </p>
       ) : null}
       {body}
-      <PulseSettings agentId={agent.id} agentName={agent.name} />
+      <PulsePanel agentId={agent.id} agentName={agent.name} />
       <Routines key={agent.id} agentId={agent.id} agentName={agent.name} />
       {list.isPending ? null : (
         <p className="mt-4 text-center text-[12px] text-muted-foreground">

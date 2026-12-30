@@ -279,6 +279,16 @@ it("does not send a stale Web search provider with a change to bot limits", () =
   expect(toPolicyBody(edited, saved, false)).toEqual({ maxPersonalBotsPerUser: 17 });
 });
 
+it("lets an admin turn Pulse on for the company, says what it means for people, and sends only that", () => {
+  const saved = toDraft(policy({ pulseEnabled: false }));
+  const html = render(policy({ pulseEnabled: false }));
+  expect(tagsOf(html, "policy-pulse")[0]).toContain('aria-checked="false"');
+  expect(text(html)).toContain("Each one can change it, pause it or turn it off for themselves.");
+  expect(text(html)).toContain("does nothing until they answer");
+  expect(tagsOf(render(policy({ pulseEnabled: true })), "policy-pulse")[0]).toContain('aria-checked="true"');
+  expect(toPolicyBody({ ...saved, pulseEnabled: true }, saved, false)).toEqual({ pulseEnabled: true });
+});
+
 it("describes mini app limits and live approval checks without granting a capability", () => {
   const enabled = text(render(policy({ miniAppsAvailable: true })));
   expect(enabled).toContain("Mini apps");

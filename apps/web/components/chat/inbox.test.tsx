@@ -4,8 +4,8 @@ import { describe, expect, it } from "vitest";
 import { actionOf, InboxItem } from "./inbox";
 
 /**
- * The inbox row of an agent chat (07.23 D-13, U-6, UI-SPEC § 5.7): "{Agent} opened «{title}»" for a chat the agent
- * opened, linking to the chat; any other agent chat notification links to its message in the Agent section.
+ * The inbox row of an agent chat (07.23 D-13, U-6, UI-SPEC § 5.7): "{Agent} wrote in «{title}»" for a chat the agent
+ * wrote in by itself, linking to the chat; any other agent chat notification links to its message in the Agent section.
  */
 
 const CHAT = "6f1c1a52-2b8e-4a36-9a43-0d2d4f1b7e01";
@@ -39,11 +39,11 @@ const render = (n: Notification) =>
   renderToStaticMarkup(<InboxItem n={n} now={NOW} onOpen={() => undefined} />);
 
 describe("inbox: agent chats", () => {
-  it("reads “opened «title»” next to the agent and opens the chat", () => {
-    expect(actionOf(item())).toBe("opened «Q1 launch plan»");
+  it("reads “wrote in «title»” next to the agent and opens the chat", () => {
+    expect(actionOf(item())).toBe("wrote in «Q1 launch plan»");
     const out = render(item());
     expect(out).toContain(">Nova<");
-    expect(out).toContain("opened «Q1 launch plan»");
+    expect(out).toContain("wrote in «Q1 launch plan»");
     expect(out).toContain(`href="/agent/c/${CHAT}"`);
   });
 

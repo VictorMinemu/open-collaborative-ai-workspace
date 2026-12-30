@@ -3,7 +3,7 @@ import { type QueryClient, type QueryFilters, useQuery, useQueryClient } from "@
 import { api, isApiError, type Schema } from "./api";
 import { currentBackgroundViewer, useBackgroundViewer } from "./background-viewer";
 
-type Resource = "follow-ups" | "missions" | "pulse" | "sources" | "tasks" | "routines";
+type Resource = "follow-ups" | "missions" | "pulse" | "my-pulse" | "sources" | "tasks" | "routines";
 export const backgroundKey = (
   viewer: string | undefined,
   agentId: string,

@@ -221,6 +221,7 @@ export function toPolicyBody(draft: Draft, saved: Draft, restrictModels: boolean
   }
   if (Object.keys(conversations).length > 0) body.conversations = conversations;
   if (draft.personMessages !== saved.personMessages) body.personMessages = draft.personMessages;
+  if (draft.pulseEnabled !== saved.pulseEnabled) body.pulseEnabled = draft.pulseEnabled;
   if (draft.memberRegistryInstalls !== saved.memberRegistryInstalls) {
     body.memberRegistryInstalls = draft.memberRegistryInstalls;
   }
@@ -555,6 +556,29 @@ export function PolicyForm({
               list={policy.registryList}
               onChange={(memberRegistryInstalls) => setDraft((d) => ({ ...d, memberRegistryInstalls }))}
             />
+          </ul>
+        </div>
+      </Section>
+
+      <Section
+        title="Pulse"
+        description="Each member’s own agent may write to them first, in their private chat, when something about their work is worth it."
+      >
+        <div className="overflow-hidden rounded-2xl border bg-card shadow-xs">
+          <ul className="divide-y">
+            <SwitchRow
+              label="Agents may write first"
+              hint="Starts for every member with a personal agent. Each one can change it, pause it or turn it off for themselves."
+              checked={draft.pulseEnabled}
+              onChange={(pulseEnabled) => setDraft((d) => ({ ...d, pulseEnabled }))}
+              testId="policy-pulse"
+            />
+          </ul>
+          <ul className="grid list-disc gap-1 border-t bg-muted/40 py-3 pr-4 pl-8 text-muted-foreground text-xs">
+            <li>Only in each member’s working hours, up to 5 messages a day unless they change it.</li>
+            <li>It looks at what the member already sees, and does nothing until they answer.</li>
+            <li>It uses each agent’s own model, within its daily limits.</li>
+            <li>Turning it off stops it for everyone. Nobody’s own choice is lost.</li>
           </ul>
         </div>
       </Section>
