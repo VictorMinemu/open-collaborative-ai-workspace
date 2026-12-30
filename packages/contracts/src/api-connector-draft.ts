@@ -212,6 +212,8 @@ const changedTitles = z.array(draftText(120)).max(API_CONNECTOR_LIMITS.tools);
 export const ConnectApiPreview = z.strictObject({
   service: draftText(80),
   host: draftHost,
+  /** Where else a credential goes: the hosts of an OAuth sign-in that are not `host`. The person confirms them too. */
+  signInHosts: z.array(draftHost).min(1).max(2).optional(),
   auth: z.enum(["header_key", "query_key", "bearer", "basic", "company_sign_in"]),
   actions: z
     .array(

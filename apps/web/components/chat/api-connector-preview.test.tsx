@@ -1,7 +1,7 @@
 import { ConnectApiPreview } from "@ocw/contracts";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { ApiConnectorPreview } from "./api-connector-preview";
+import { ApiConnectorConfirm, ApiConnectorPreview } from "./api-connector-preview";
 
 const action = { title: "List orders", changesData: false, method: "GET", path: "/items" };
 const render = (extras: object = {}, language: "en" | "es" = "en") => {
@@ -45,6 +45,28 @@ describe("declarative actions preview", () => {
     );
     expect(words(render({ total: 2 }))).not.toContain("It covers");
     expect(words(render({ total: 166 }, "es"))).toContain("Cubre 2 de las 166 acciones");
+  });
+  it("names and has confirmed every address a credential goes to", () => {
+    const api = { host: "items.example.org", signInHosts: ["login.example.net"] };
+    expect(words(render({ auth: "company_sign_in", ...api }))).toContain(
+      "The sign-in itself goes to login.example.net.",
+    );
+    const confirm = (hosts: { host: string; signInHosts?: string[] }) =>
+      words(
+        renderToStaticMarkup(
+          <ApiConnectorConfirm
+            api={hosts}
+            language="en"
+            checked={false}
+            disabled={false}
+            onChange={() => {}}
+          />,
+        ),
+      );
+    expect(confirm(api)).toBe(
+      "I checked: items.example.org, login.example.net are the right addresses, and this is who it is for.",
+    );
+    expect(confirm({ host: api.host })).toContain("items.example.org is the right address");
   });
   it("shows five actions initially and displays untrusted titles as literal text", () => {
     const titles = [

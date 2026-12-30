@@ -34,7 +34,7 @@ account, or by a member while the company does not let members add services) not
 
 **The mark stays, and the person confirms.** After outside content, a connection for a team or the company may go on only
 when it is the company's own. The team is resolved by its stable id and the right to share is decided as always. The card
-states the address and who it is for. The person ticks that both are right, and the API refuses the key or the sign-in
+states the address and who it is for, and with an OAuth sign-in every other host that receives a credential. The person ticks that both are right, and the API refuses the key or the sign-in
 without that (`confirm_first`). The confirmation belongs to the card's action hash: a new draft on the same card is
 confirmed again. This holds for every connection built this way, marked or not, because a model that read a page proposed
 the address the key goes to. The catalog, the public list, the provider and a bot's fixed account keep the old rule.
@@ -53,13 +53,13 @@ comparison with the forbidden names treats them as the same. Headers that change
 a request are forbidden, whatever their spelling.
 
 **The key is tried with a real read before it is saved,** with the draft's own check or up to three reads that need no
-input. When a definition has no such read, the key is saved untried.
+input and do not look like a change. When a definition has no such read, the key is saved untried.
 
 **A refused action is not a lost account.** A 403 is an answer about that action. A 401 on a key account is checked with
 up to three of the same reads: if the service accepts the key for one, or knows it and only lacks the right, the account
 stays connected and the agent explains. If all of them refuse the key, or there is nothing to try, the person is asked to
 connect again. If the service does not answer, nothing is decided. The reads go to the same address with the same key,
-their answers are dropped, and the audit counts them (`keyReads`). An empty answer to a change reads as done.
+their answers are dropped, and the audit names them (`keyReads`). An empty answer to a change reads as done.
 
 ## Consequences
 

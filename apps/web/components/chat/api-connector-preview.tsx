@@ -19,19 +19,22 @@ const LONG_LIST = "max-h-72 overflow-y-auto overscroll-contain";
  * the key or the sign-in goes there.
  */
 export function ApiConnectorConfirm({
-  host,
+  api,
   language,
   checked,
   disabled,
   onChange,
 }: {
-  host: string;
+  api: Pick<ConnectApiPreview, "host" | "signInHosts">;
   language: ConnectLanguage;
   checked: boolean;
   disabled: boolean;
   onChange: (checked: boolean) => void;
 }) {
-  const [before, after] = CONNECT_COPY[language].api_confirm.split("{host}");
+  // Every address a credential goes to, not only the service's.
+  const hosts = [api.host, ...(api.signInHosts ?? [])];
+  const [before, after] =
+    CONNECT_COPY[language][hosts.length > 1 ? "api_confirm_all" : "api_confirm"].split("{host}");
   return (
     <label className={cn(BODY, "flex min-h-11 min-w-0 cursor-pointer items-start gap-3 py-2 lg:min-h-8")}>
       <input
@@ -45,7 +48,7 @@ export function ApiConnectorConfirm({
       <span className="min-w-0">
         {before}
         <span dir="ltr" className="font-mono break-all">
-          {host}
+          {hosts.join(", ")}
         </span>
         {after}
       </span>
@@ -78,6 +81,11 @@ export function ApiConnectorPreview({
         </span>
         {suffix}
       </p>
+      {api.signInHosts ? (
+        <p data-testid="api-sign-in-hosts">
+          {copyNodes(language, "api_sign_in_at", { host: api.signInHosts.join(", ") })}
+        </p>
+      ) : null}
       <p data-testid="api-counts" className="flex flex-wrap gap-x-4 gap-y-1">
         <span>{copyNodes(language, "api_reads", { n: n - w })}</span>
         <span>{copyNodes(language, "api_writes", { n: w })}</span>

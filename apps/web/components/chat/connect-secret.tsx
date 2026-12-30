@@ -105,7 +105,7 @@ export function ConnectSecret({
           ) : null}
           {mustConfirm && view.api && canRetry ? (
             <ApiConnectorConfirm
-              host={view.api.host}
+              api={view.api}
               language={language}
               checked={confirmed}
               disabled={busy}

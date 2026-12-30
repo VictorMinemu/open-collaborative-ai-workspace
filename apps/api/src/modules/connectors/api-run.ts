@@ -3,6 +3,7 @@ import {
   ApiConnectorDefinition,
   type ApiRequest,
   type ApiTool,
+  apiReadLooksLikeWrite,
   buildApiRequest,
   CONNECTOR_TOOL_LIMITS,
   HTTP_TOOL_LIMITS,
@@ -34,10 +35,14 @@ export type PreparedApiConnectorCall = PreparedDefinition & {
 
 /** How many reads a key is tried with, at most (ADR-0194). */
 const PROBES_MAX = 3;
-/** The definition's reads without inputs, its own key check first, each ready to run. */
+/**
+ * The definition's reads without inputs, its own key check first, each ready to run. One that looks like a change is
+ * never among them: nobody asked for it.
+ */
 export function apiKeyProbes(definition: ApiConnectorDefinition, except?: string): PreparedDefinition[] {
   const reads = definition.tools.filter(
-    (t) => t.readOnly && t.name !== except && t.inputSchema.required.length === 0,
+    (t) =>
+      t.readOnly && t.name !== except && t.inputSchema.required.length === 0 && !apiReadLooksLikeWrite(t),
   );
   reads.sort((a, b) => Number(b.name === definition.keyCheck) - Number(a.name === definition.keyCheck));
   return reads.slice(0, PROBES_MAX).flatMap((t) => {
@@ -61,8 +66,9 @@ export async function keyStanding(
     additionalSecrets?: readonly string[];
     signal?: AbortSignal | undefined;
   },
-): Promise<{ standing: KeyStanding; reads: number }> {
+): Promise<{ standing: KeyStanding; reads: string[] }> {
   const seen: Array<number | null> = [];
+  const reads: string[] = [];
   for (const prepared of p.probes) {
     const { httpStatus } = await runApiConnectorCall(core, {
       prepared,
@@ -71,8 +77,8 @@ export async function keyStanding(
       signal: p.signal,
     });
     seen.push(httpStatus);
-    if (httpStatus !== null && httpStatus >= 200 && httpStatus < 300)
-      return { standing: "accepted", reads: seen.length };
+    reads.push(prepared.tool.name);
+    if (httpStatus !== null && httpStatus >= 200 && httpStatus < 300) return { standing: "accepted", reads };
     // A service that doesn't answer now is not asked again.
     if (httpStatus === null) break;
   }
@@ -83,7 +89,7 @@ export async function keyStanding(
       : seen.length > 0 && seen.every((s) => s === null || s >= 500)
         ? "down"
         : "unknown";
-  return { standing, reads: seen.length };
+  return { standing, reads };
 }
 
 /** Resolve the mapping before claiming a call. An API setup test uses the same mapper with no account yet. */

@@ -346,9 +346,11 @@ it("finishes for a team after the turn read the documentation, on the card alone
   expect(account.rows[0]).toEqual({ custody: "org", audience_kind: "units", status: "connected" });
 });
 it("undo removes a fixed API account from the bot without going through MCP setup", async () => {
-  const { server, key: accepted } = await seedApiConnector(s, {
+  const accepted = randomUUID();
+  const { server } = await seedApiConnector(s, {
     owner: s.victorId,
     definition: { ...fakeItemsDefinition(s.fakeRestBase + "/bot"), name: "Robot Orders" },
+    key: accepted,
   });
   const atlas = await ok(s.victor.request("POST", "/api/v1/agents/personal", { name: "Atlas" }));
   await s.su.query("update app.agents set status='ready' where id=$1", [atlas.agent.id]);

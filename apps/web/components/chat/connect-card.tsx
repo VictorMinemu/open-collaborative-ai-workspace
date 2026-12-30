@@ -306,7 +306,7 @@ function SignInBody({
         <>
           {audience}
           <ApiConnectorConfirm
-            host={view.api.host}
+            api={view.api}
             language={language}
             checked={confirmed}
             disabled={busy || !canRetry}

@@ -51,6 +51,16 @@ const labels = {
   oauth_company_app: "company_sign_in",
 } as const;
 
+/** Every host that receives a credential of this connection. A model proposed them all: each is checked and shown. */
+function apiCredentialHosts({ baseUrl, auth }: ApiConnectorDefinition): string[] {
+  const urls = [baseUrl];
+  if (auth.kind === "oauth_company_app") {
+    urls.push(auth.tokenUrl);
+    if (auth.authorizationUrl) urls.push(auth.authorizationUrl);
+  }
+  return [...new Set(urls.map((url) => new URL(url).hostname))];
+}
+
 export function apiPreviewOf(
   definition: ApiConnectorDefinition,
   {
@@ -68,11 +78,13 @@ export function apiPreviewOf(
   },
 ): ConnectApiPreview {
   const base = new URL(definition.baseUrl);
+  const signInHosts = apiCredentialHosts(definition).filter((host) => host !== base.hostname);
   // Match buildApiRequest while leaving placeholders intact and omitting request data.
   const prefix = base.pathname.replace(/\/$/u, "");
   const preview = ConnectApiPreview.safeParse({
     service,
     host: base.hostname,
+    ...(signInHosts.length > 0 ? { signInHosts } : {}),
     auth: labels[definition.auth.kind],
     actions: definition.tools.map((tool) => ({
       title: tool.title ?? tool.name,
@@ -124,13 +136,7 @@ export async function closeApiDraft(tx: Tx, id: string, state: "saved" | "supers
 /** The shared version gate runs the scan and static host checks first. DNS is never resolved while holding a lock. */
 export async function verifyApiDefinition(core: Core, value: unknown) {
   const checked = checkApiDefinition(core, value);
-  const { baseUrl, auth } = checked.definition;
-  const hosts = new Set([new URL(baseUrl).hostname]);
-  if (auth.kind === "oauth_company_app") {
-    hosts.add(new URL(auth.tokenUrl).hostname);
-    if (auth.authorizationUrl) hosts.add(new URL(auth.authorizationUrl).hostname);
-  }
-  for (const host of hosts) {
+  for (const host of apiCredentialHosts(checked.definition)) {
     const failure = await apiHostResolves(core, host);
     if (failure) refusedDefinition(failure);
   }

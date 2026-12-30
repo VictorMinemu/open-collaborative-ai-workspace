@@ -202,8 +202,8 @@ export type ConnectorCallOutcome = {
     method: string;
     httpStatus: number | null;
     bytes: number;
-    /** Reads made only to see whether the key still works after a 401; their answers are dropped. */
-    keyReads?: number;
+    /** The reads made only to see whether the key still works after a 401; their answers are dropped. */
+    keyReads?: string[];
     apiVersionId: string;
   };
   durationMs: number;
