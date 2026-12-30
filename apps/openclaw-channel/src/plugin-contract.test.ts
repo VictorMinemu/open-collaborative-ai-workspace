@@ -7274,8 +7274,9 @@ describe("07.27 mirror (07.27-03): skills ↔ packages/contracts skills.ts, bot-
     expect(caps.TURN_CATALOG_TOOLS_MAX).toBe(caps.TURN_TOOLS_MAX - caps.TURN_PLATFORM_RESERVE);
     // Reserve two more slots for personal schedules and open work. 56: ocw_approval_answer (ADR-0150), ocw_teammate
     // (ADR-0151) and ocw_settings (ADR-0161) take one each; 54 since Phase 34 (D-03): the two personal WhatsApp tools;
-    // 52 since ADR-0173: the two mini app tools; 51 since ADR-0185: ocw_computer.
-    expect(caps.TURN_CATALOG_TOOLS_MAX).toBe(51);
+    // 52 since ADR-0173: the two mini app tools; 51 since ADR-0185: ocw_computer; 50 since
+    // ADR-0198: ocw_pulse.
+    expect(caps.TURN_CATALOG_TOOLS_MAX).toBe(50);
     expect(caps.BUILTIN_TOOLS.skillDraft).toBe("ocw_skill_draft");
     expect(SKILL_DRAFT_TOOL_NAME).toBe(caps.BUILTIN_TOOLS.skillDraft);
     expect({ ...SKILL_DRAFT_FLAGS }).toEqual(caps.SKILL_DRAFT_FLAGS);
@@ -8416,7 +8417,7 @@ describe("07.45 skill find mirror (07.45-06 ↔ skills.ts, bot-capabilities.ts; 
     // D-36: the reserve is 72 (with the six personal work tools and ocw_teammate); Phase 34 (D-03) the two personal
     // WhatsApp tools make it 74 and the catalog maximum 54 of the provider's 128.
     expect(caps.TURN_PLATFORM_RESERVE).toBe(78);
-    expect(caps.TURN_CATALOG_TOOLS_MAX).toBe(51);
+    expect(caps.TURN_CATALOG_TOOLS_MAX).toBe(50);
     expect(caps.TURN_CATALOG_TOOLS_MAX + caps.TURN_PLATFORM_RESERVE).toBe(caps.TURN_TOOLS_MAX);
     expect({ ...m.SKILL_FIND_FLAGS }).toEqual(caps.SKILL_FIND_FLAGS);
     expect({ ...m.SKILL_FIND_LIMITS }).toEqual({ ...skills.SKILL_FIND_LIMITS });

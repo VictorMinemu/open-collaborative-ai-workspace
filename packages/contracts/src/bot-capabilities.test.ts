@@ -579,6 +579,7 @@ describe("agent channel additions are backward compatible", () => {
         1 + // ocw_context_read
         1 + // ocw_teammate
         1 + // ocw_computer
+        1 + // ocw_pulse
         2, // Phase 34 (D-03): ocw_whatsapp_read and ocw_whatsapp_draft
     );
     expect(TURN_PLATFORM_RESERVE).toBe(expectedReserve);

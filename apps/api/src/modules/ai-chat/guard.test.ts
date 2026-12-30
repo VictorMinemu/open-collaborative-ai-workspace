@@ -104,7 +104,10 @@ describe("prompts and models stay behind their one door (P-04, P-05)", () => {
   it("keeps growth calls bounded at the shared one-shot door", () => {
     const source = read(join(API, "modules/ai-chat/one-shot.ts"));
     expect(source).toContain("maxRetries: 0");
-    expect(source).toContain("review ? GROWTH_LIMITS : check ? START_CHECK_LIMITS : null");
+    expect(source).toContain("review ? GROWTH_LIMITS : check;");
+    // Each small answer has caps of its own (ADR-0181, ADR-0198): a new purpose is never left without them.
+    expect(source).toMatch(/"start_check"\s*\?\s*START_CHECK_LIMITS/u);
+    expect(source).toMatch(/"pulse_check"\s*\?\s*PULSE_JUDGE_LIMITS/u);
     expect(source).toContain("maxOutputTokens: caps.outputTokens");
     expect(source).toContain("bytes > caps.outputBytes");
     expect(source).not.toMatch(/\btools\s*:/u);
