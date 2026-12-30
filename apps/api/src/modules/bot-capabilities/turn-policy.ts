@@ -2,6 +2,7 @@ import {
   A2A_MAX_DEPTH,
   A2A_MAX_TARGETS,
   API_DRAFT_FLAGS,
+  APP_TOOL_FLAGS,
   APPROVAL_ANSWER_FLAGS,
   ASK_FLAGS,
   ASK_NOTICE_REMINDER_TOOL_NAMES,
@@ -2227,6 +2228,21 @@ export async function turnPolicy(
       );
       // ADR-0129: their existing sessions, for a person who may use the Work Zone (its start or session tools are offered).
       const usesWorkZone = !!workZone || !!computed.toolFlags[BUILTIN_TOOLS.workZoneProjects];
+      const usesApps =
+        allowed.includes(BUILTIN_TOOLS.apps) &&
+        (
+          await perms.decide(
+            tx,
+            { kind: "agent", agentId: p.agentId, onBehalfOfUserId: p.humanUserId },
+            "mini_app.use",
+            orgResource(),
+          )
+        ).allowed;
+      // Here the agent makes apps the new way, so it is not offered two.
+      if (usesApps && computed.toolFlags[BUILTIN_TOOLS.appDraft]) {
+        computed.tools = computed.tools.filter((t) => t !== BUILTIN_TOOLS.appDraft);
+        delete computed.toolFlags[BUILTIN_TOOLS.appDraft];
+      }
       for (const name of allowed) {
         if (name === BUILTIN_TOOLS.workStatus) reserve(name, WORK_STATUS_FLAGS);
         else if (name === BUILTIN_TOOLS.automationManage) {
@@ -2234,7 +2250,10 @@ export async function turnPolicy(
         } else if (name === BUILTIN_TOOLS.approvalAnswer) reserve(name, APPROVAL_ANSWER_FLAGS);
         // ADR-0161: what each person may change is decided per call, so the agent can also say whom to ask.
         else if (name === BUILTIN_TOOLS.settings) reserve(name, SETTINGS_FLAGS);
-        else if (usesWorkZone)
+        // ADR-0173: mini apps, unless they are turned off for this person or agent.
+        else if (name === BUILTIN_TOOLS.apps || name === BUILTIN_TOOLS.appData) {
+          if (usesApps) reserve(name, APP_TOOL_FLAGS);
+        } else if (usesWorkZone)
           reserve(
             name,
             name === BUILTIN_TOOLS.workZoneSessions ? WORK_ZONE_SESSIONS_FLAGS : WORK_ZONE_CONTROL_FLAGS,

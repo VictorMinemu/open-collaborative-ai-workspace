@@ -684,6 +684,9 @@ the active settings before restarting. [Rehearse with synthetic data](DEMO.md#ba
 
 ## Mini app hosts
 
+Mini apps that people make by asking their agent ([ADR-0173](adr/0173-mini-apps-made-by-talking.md)) need nothing here:
+no domain, certificate or setting. This section is only for the reviewed apps made before them and for public links.
+
 For a private installation, assign a dedicated DNS name and a valid TLS certificate to a site outside
 the workspace cookie scope. Set `OCW_APP_VIEWER_ORIGIN` to its exact HTTPS origin on the API and web
 services, with no path. Keep workspace cookies host-only. Set `OCW_APP_VIEWER_HOST` in the Caddy

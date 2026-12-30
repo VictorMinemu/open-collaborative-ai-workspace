@@ -460,6 +460,7 @@ describe("Markdown: app links in chat (07.26 D-24, D-48)", () => {
       "search",
       "skills",
       "hr",
+      "mini-apps",
     ]);
   });
 
@@ -470,6 +471,7 @@ describe("Markdown: app links in chat (07.26 D-24, D-48)", () => {
     ["approvals", "/approvals"],
     ["work-zone", "/work-zone/abc"],
     ["hr", "/hr"],
+    ["mini-apps", `/mini-apps/${BOT}`],
     ["chat", "/chat/c1?m=1"],
     ["teams", "/teams"],
     ["bots", "/bots/automations?edit=x"],

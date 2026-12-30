@@ -84,8 +84,9 @@ export {
 } from "./extract/text";
 export { type AttachmentRow, notLinkable, toAttachment } from "./model";
 export { AttachmentTooLargeError, readAttachmentBytes } from "./read-bytes";
-export { fitImageWithin } from "./renditions";
+export { fitImageWithin, type Renditions, renderRenditions } from "./renditions";
 export { shareableAttachment } from "./shareable";
+export { SNIFF_BYTES, sniff } from "./sniff";
 export {
   type AttachmentPart,
   attachmentKey,

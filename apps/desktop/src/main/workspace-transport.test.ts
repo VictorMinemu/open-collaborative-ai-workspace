@@ -2527,6 +2527,56 @@ it("reserves only a member mint and withdraws the permission at the next navigat
   transport.close();
 });
 
+it("admits a made app's page only from the member's own opening of that app", async () => {
+  const { setup, send, event } = fixture();
+  const approved: Array<{ url: string; live: () => boolean }> = [];
+  let accept = true;
+  const transport = createWorkspaceTransport({
+    ...setup,
+    approveApp: (url, live) => {
+      if (accept) approved.push({ url, live });
+      return accept;
+    },
+  });
+  const call = (request: unknown) => transport.request(event as unknown as IpcMainInvokeEvent, request);
+  const viewer = {
+    userId: profile.user.id,
+    organizationId: profile.organization.id,
+    sessionId: profile.sessionId,
+  };
+  const open = {
+    method: "POST",
+    path: `/api/v1/apps/${randomUUID()}/open`,
+    body: {},
+    contentType: "application/json",
+    viewer,
+  };
+  const opened = {
+    url: `${base}/api/v1/apps/frame?t=mapp1.e30.${"a".repeat(43)}`,
+    versionId: randomUUID(),
+    me: { id: profile.user.id, name: "Member", avatarUrl: null },
+    role: "owner",
+    collections: [],
+  };
+  send.mockResolvedValueOnce(Response.json(profile));
+  expect((await call(me)).status).toBe(200);
+  send.mockResolvedValueOnce(Response.json(opened));
+  expect((await call(open)).data).toEqual(opened);
+  expect(approved.map(({ url }) => url)).toEqual([opened.url]);
+  expect(approved[0]?.live()).toBe(true);
+  // A refused address, or an answer that is not an opening, never reaches the document.
+  accept = false;
+  send.mockResolvedValueOnce(Response.json(opened));
+  expect((await call(open)).status).toBe(403);
+  accept = true;
+  send.mockResolvedValueOnce(Response.json({ url: opened.url }));
+  expect((await call(open)).status).toBe(403);
+  expect(approved).toHaveLength(1);
+  transport.navigate();
+  expect(approved[0]?.live()).toBe(false);
+  transport.close();
+});
+
 it("requests only a local viewer discovery and exact correlation for the current owner", async () => {
   const { setup, event, send } = fixture();
   const leases: Array<() => boolean> = [];

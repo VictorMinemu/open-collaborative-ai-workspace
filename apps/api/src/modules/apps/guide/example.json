@@ -1,0 +1,50 @@
+{
+  "name": "Issues",
+  "icon": "🐞",
+  "description": "Bugs and ideas from the team, with priority and status.",
+  "collections": [
+    {
+      "key": "issues",
+      "label": "Issues",
+      "changes": "author_and_editors",
+      "fields": [
+        {
+          "key": "title",
+          "label": "Title",
+          "type": "text",
+          "required": true
+        },
+        {
+          "key": "kind",
+          "label": "Type",
+          "type": "choice",
+          "choices": ["Bug", "Idea"],
+          "required": true
+        },
+        {
+          "key": "priority",
+          "label": "Priority",
+          "type": "choice",
+          "choices": ["High", "Medium", "Low"],
+          "required": true
+        },
+        {
+          "key": "details",
+          "label": "Details",
+          "type": "long_text"
+        },
+        {
+          "key": "shots",
+          "label": "Screenshots",
+          "type": "files"
+        },
+        {
+          "key": "status",
+          "label": "Status",
+          "type": "choice",
+          "choices": ["Open", "In progress", "Done"]
+        }
+      ]
+    }
+  ]
+}

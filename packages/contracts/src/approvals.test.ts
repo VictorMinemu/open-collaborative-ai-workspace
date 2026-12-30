@@ -149,9 +149,23 @@ describe("approval contract (MEM-06, D-05, D-08)", () => {
       "whatsapp.send",
       // ADR-0161.
       "settings.change",
+      // ADR-0173.
+      "app.share",
+      "app.company",
     ]);
-    expect(ACTION_APPROVAL_KINDS.at(-2)).toBe("whatsapp.send");
-    expect(ACTION_APPROVAL_KINDS.at(-1)).toBe("settings.change");
+    expect(ACTION_APPROVAL_KINDS.slice(-4)).toEqual([
+      "whatsapp.send",
+      "settings.change",
+      "app.share",
+      "app.company",
+    ]);
+    // An installed app asks with the list it was built with, which only ever grows at its end.
+    const older = ACTION_APPROVAL_KINDS.slice(0, -2).join(",");
+    expect(ApprovalListQuery.parse({ role: "decider", kinds: older }).kinds).toHaveLength(
+      ACTION_APPROVAL_KINDS.length - 2,
+    );
+    const mixed = [...ACTION_APPROVAL_KINDS].reverse().join(",");
+    expect(ApprovalListQuery.safeParse({ role: "decider", kinds: mixed }).success).toBe(false);
     // The approvals inbox's "all" filter is the whole action list, so it parses with the new kind in it.
     expect(
       ApprovalListQuery.parse({ role: "decider", kinds: ACTION_APPROVAL_KINDS.join(",") }).kinds,
@@ -233,7 +247,7 @@ describe("approval contract (MEM-06, D-05, D-08)", () => {
     expect(ApprovalListQuery.safeParse({ role: "admin" }).success).toBe(false);
   });
 
-  it("list queries may filter by up to four kinds (07.5, UI-SPEC R1)", () => {
+  it("list queries may filter by up to six kinds (07.5, UI-SPEC R1)", () => {
     expect(ApprovalListQuery.parse({ role: "decider", kinds: "tool.call,work_zone.start" }).kinds).toEqual([
       "tool.call",
       "work_zone.start",
@@ -242,9 +256,9 @@ describe("approval contract (MEM-06, D-05, D-08)", () => {
       "memory.write",
     ]);
     expect(ApprovalListQuery.parse({ role: "decider" })).not.toHaveProperty("kinds");
-    expect(ApprovalListQuery.safeParse({ role: "decider", kinds: "a.a,b.b,c.c,d.d,e.e" }).success).toBe(
-      false,
-    );
+    expect(
+      ApprovalListQuery.safeParse({ role: "decider", kinds: "a.a,b.b,c.c,d.d,e.e,f.f,g.g" }).success,
+    ).toBe(false);
     expect(ApprovalListQuery.safeParse({ role: "decider", kinds: "tool.call,,memory.write" }).success).toBe(
       false,
     );

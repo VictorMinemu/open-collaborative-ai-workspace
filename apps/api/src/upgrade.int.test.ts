@@ -262,7 +262,11 @@ const PERSONAL_WHATSAPP_NAME_SOURCE = "20270122090000_personal_whatsapp_name_sou
 const PERSONAL_WHATSAPP_PREVIOUS_NAME = "20270122091000_personal_whatsapp_previous_name";
 /** ADR-0168: whether a device's standing permission came from its owner or from sharing the server. */
 const SHARED_HOST_GRANTS = "20270123090000_shared_host_grants";
+/** ADR-0173: new tables only. */
+const MADE_APPS = "20270124090000_mini_apps_made_by_talking";
 const SIDEBAR_ORDERS = "20270125090000_sidebar_orders";
+/** ADR-0173: who an app is shared with, its files and the requests to share it (new tables, columns with a default). */
+const SHARED_APPS = "20270126090000_mini_apps_sharing";
 const WORK_ZONE_CONTINUE = "20270127090000_work_zone_continue";
 const START_CHECK = "20270130090000_start_check";
 const POST_MIGRATE = join(
@@ -422,7 +426,9 @@ const HEAD_ONLY = [
   PERSONAL_WHATSAPP_NAME_SOURCE,
   PERSONAL_WHATSAPP_PREVIOUS_NAME,
   SHARED_HOST_GRANTS,
+  MADE_APPS,
   SIDEBAR_ORDERS,
+  SHARED_APPS,
   WORK_ZONE_CONTINUE,
   START_CHECK,
 ];
@@ -2708,7 +2714,9 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         PERSONAL_WHATSAPP_NAME_SOURCE,
         PERSONAL_WHATSAPP_PREVIOUS_NAME,
         SHARED_HOST_GRANTS,
+        MADE_APPS,
         SIDEBAR_ORDERS,
+        SHARED_APPS,
         WORK_ZONE_CONTINUE,
         START_CHECK,
       ]);

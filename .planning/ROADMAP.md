@@ -3777,6 +3777,21 @@ Plans:
 *Restructured: 2026-10-02 (Phase 1 → MVP 0 Multiplayer AI Chat Slice); 2026-10-04 (Phase 1 → MVP 0 Collaborative Workspace Demo Slice, requirements re-mapped after the code audit)*
 *Source: .planning/REQUIREMENTS.md (140 v1 requirement IDs, 135 active), .planning/research/SUMMARY.md (12-phase suggestion), PRD v1.0 MVP 1 + MVP 2*
 
+### Phase 36: Mini apps made by talking
+
+**Goal:** Anyone asks their agent or a Work Zone session for an app, uses it at once with live shared data, shares it, keeps changing it by talking, and has their agent investigate and prepare work from what others write in it every night ([ADR-0173](../docs/adr/0173-mini-apps-made-by-talking.md)).
+**Requirements**: APP-01, APP-02, APP-03, APP-04, APP-05, APP-06, APP-07, APP-08, APP-09, APP-10, APP-11
+**Depends on:** ADR-0026, ADR-0117, ADR-0154
+**Plans:** 5 plans
+
+Plans:
+
+- [x] 36-01-PLAN.md — The screen works; the agent creates, changes and opens private apps
+- [x] 36-02-PLAN.md — Sharing, live data, photos and files
+- [ ] 36-03-PLAN.md — The same from Work Zone
+- [ ] 36-04-PLAN.md — The night loop and the morning list
+- [ ] 36-05-PLAN.md — Connectors inside apps
+
 ## Agent-first operations
 
 The personal agent is the first signed-in page. The ordinary composer handles corrections and explicit confirmations. No department launchers are required. [Combined local checks](research/AGENT-FIRST-VERIFICATION.md) distinguish implementation evidence from pilot acceptance.

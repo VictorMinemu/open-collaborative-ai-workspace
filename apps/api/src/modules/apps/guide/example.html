@@ -1,0 +1,137 @@
+<style>
+  body { max-width: 860px; margin: 0 auto; }
+  header { margin-bottom: 14px; }
+  header h1 { margin: 0; }
+  .filters { margin-bottom: 14px; }
+  .filters button { min-height: 36px; border-radius: 99px; }
+  .filters [aria-pressed="true"] { background: var(--text); color: var(--bg); border-color: var(--text); }
+  .issue { display: grid; gap: 6px; width: 100%; justify-content: stretch; text-align: left; font-weight: 400; }
+  .issue strong { font-weight: 600; }
+  form { display: grid; gap: 14px; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+</style>
+
+<header class="row between">
+  <h1>Issues</h1>
+  <button type="button" class="primary" id="new">New issue</button>
+</header>
+<div class="row filters" id="filters" role="group" aria-label="Status"></div>
+<div class="stack" id="list"></div>
+
+<dialog id="editor" aria-labelledby="editor-title">
+  <form>
+    <h2 id="editor-title">New issue</h2>
+    <div><label for="title">Title</label><input id="title" name="title" required maxlength="200" /></div>
+    <div class="two">
+      <div><label for="kind">Type</label><select id="kind" name="kind"><option>Bug</option><option>Idea</option></select></div>
+      <div><label for="priority">Priority</label><select id="priority" name="priority"><option>High</option><option selected>Medium</option><option>Low</option></select></div>
+    </div>
+    <div id="status-field"><label for="status">Status</label><select id="status" name="status"><option>Open</option><option>In progress</option><option>Done</option></select></div>
+    <div><label for="details">What happens</label><textarea id="details" name="details" rows="5"></textarea></div>
+    <div><label for="shots">Screenshots</label><div class="thumbs" id="thumbs"></div><input id="shots" type="file" accept="image/*" multiple /></div>
+    <div class="row between">
+      <button type="button" id="delete">Delete</button>
+      <span class="row"><button type="button" id="cancel">Cancel</button><button type="submit" class="primary" id="save">Save</button></span>
+    </div>
+  </form>
+</dialog>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+  const form = $("editor").querySelector("form");
+  const STATUSES = ["Open", "In progress", "Done"];
+  const TONE = { High: "bad", Medium: "warn", Low: "" };
+  let status = "Open";
+  let rows = [];
+  let current = null;
+  let stop = null;
+
+  function drawFilters() {
+    $("filters").innerHTML = ocw.html`${STATUSES.map(
+      (s) => ocw.html`<button data-status="${s}" aria-pressed="${s === status}">${s}</button>`,
+    )}`;
+  }
+
+  function drawList() {
+    $("list").innerHTML = rows.length
+      ? ocw.html`${rows.map(
+          (r) => ocw.html`<button class="card issue" data-id="${r.id}">
+            <strong>${r.title}</strong>
+            <span class="row small muted">
+              <span class="badge ${TONE[r.priority]}">${r.priority}</span>
+              ${r.kind} · ${r.shots.length ? ocw.html`📎 ${r.shots.length} · ` : ""}${ocw.name(r.author)} · ${new Date(r.created_at).toLocaleDateString()}
+            </span>
+          </button>`,
+        )}`
+      : ocw.html`<p class="empty">${status === "Open" ? "Nothing open. Write the first one." : "Nothing here yet."}</p>`;
+  }
+
+  // watch() calls back now and again after every change, whoever makes it.
+  function show(next) {
+    status = next;
+    drawFilters();
+    stop?.();
+    stop = ocw.db.watch("issues", { where: { status }, sort: ["priority", "-created_at"], limit: 200 }, (found) => {
+      rows = found;
+      drawList();
+    });
+  }
+
+  function drawShots() {
+    $("thumbs").innerHTML = ocw.html`${(current?.shots ?? []).map((f) => ocw.html`<img data-file="${f.id}" alt="${f.name}">`)}`;
+  }
+
+  function edit(row) {
+    current = row;
+    form.reset();
+    for (const key of ["title", "kind", "priority", "details", "status"]) if (row?.[key]) form.elements[key].value = row[key];
+    drawShots();
+    const locked = row && !row.can_change;
+    for (const field of form.elements) if (field.name) field.disabled = locked;
+    $("editor-title").textContent = row ? (locked ? "Issue" : "Edit issue") : "New issue";
+    $("status-field").hidden = !row;
+    $("shots").hidden = locked;
+    $("save").hidden = locked;
+    $("delete").hidden = !row || locked;
+    $("cancel").textContent = locked ? "Close" : "Cancel";
+    $("editor").showModal();
+  }
+
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const values = Object.fromEntries(new FormData(form));
+    values.shots = [...(current?.shots ?? []), ...$("shots").files];
+    $("save").disabled = true;
+    try {
+      if (current) await ocw.db.update("issues", current, values);
+      else await ocw.db.add("issues", { ...values, status: "Open" });
+      $("editor").close();
+      ocw.toast("Saved");
+    } catch (error) {
+      ocw.toast(error.message, "error");
+    } finally {
+      $("save").disabled = false;
+    }
+  });
+  $("thumbs").addEventListener("click", (event) => {
+    const id = event.target.dataset.file;
+    if (id) ocw.view(current.shots.find((f) => f.id === id));
+  });
+  $("delete").addEventListener("click", async () => {
+    if (!(await ocw.confirm("Delete this issue?", { yes: "Delete", danger: true }))) return;
+    await ocw.db.remove("issues", current);
+    $("editor").close();
+  });
+  $("cancel").addEventListener("click", () => $("editor").close());
+  $("new").addEventListener("click", () => edit(null));
+  $("filters").addEventListener("click", (event) => {
+    const next = event.target.closest("[data-status]")?.dataset.status;
+    if (next) show(next);
+  });
+  $("list").addEventListener("click", (event) => {
+    const id = event.target.closest("[data-id]")?.dataset.id;
+    if (id) edit(rows.find((r) => r.id === id));
+  });
+
+  show("Open");
+</script>

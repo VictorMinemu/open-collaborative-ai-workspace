@@ -582,6 +582,8 @@ describe("capabilities in the cell (D-08 layer 1, D-09)", () => {
         "ocw_work_zone_control",
         "ocw_approval_answer",
         "ocw_settings",
+        "ocw_apps",
+        "ocw_app_data",
         "ocw_teammate",
         "ocw_task_start",
         "ocw_task_continue",

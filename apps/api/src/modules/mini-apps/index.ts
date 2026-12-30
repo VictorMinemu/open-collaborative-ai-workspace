@@ -53,6 +53,7 @@ export function createMiniAppsModule(
 }
 
 export { type AppTurnActor, changeMiniAppForTurn, miniAppForReply, readMiniAppForTurn } from "./agent-data";
+export { appAuthority } from "./authority";
 export { postMiniAppCard } from "./cards";
 export type { MiniApps } from "./context";
 export { prepareDraft } from "./drafts";

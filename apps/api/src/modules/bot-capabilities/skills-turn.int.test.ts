@@ -383,10 +383,11 @@ describe("the catalog ceiling equals the pinned TURN_CATALOG_TOOLS_MAX (D-36, T-
   // 07.27-03 reserved one more slot for `ocw_skill_draft` (D-11), which 07.27-10 offers on every bot's turn; 07.41-07
   // reserved two more for `ocw_connect` and `ocw_connections` (D-01). 07.44 adds `ocw_api_draft`. The four personal
   // work tools keep their own slots (six with ADR-0150's and ADR-0161's). 07.45 (D-23, D-36) reserves `ocw_skill_find`;
-  // ADR-0151 `ocw_teammate`; Phase 34 (D-03) the two personal WhatsApp tools.
-  it("the reserve is 74 and the catalog ceiling 54 of the provider's 128", () => {
-    expect(TURN_PLATFORM_RESERVE).toBe(74);
-    expect(TURN_CATALOG_TOOLS_MAX).toBe(54);
+  // ADR-0151 `ocw_teammate`; Phase 34 (D-03) the two personal WhatsApp tools;
+  // ADR-0173 the two for made apps.
+  it("the reserve is 76 and the catalog ceiling 52 of the provider's 128", () => {
+    expect(TURN_PLATFORM_RESERVE).toBe(76);
+    expect(TURN_CATALOG_TOOLS_MAX).toBe(52);
     expect(TURN_TOOLS_MAX).toBe(128);
   });
 

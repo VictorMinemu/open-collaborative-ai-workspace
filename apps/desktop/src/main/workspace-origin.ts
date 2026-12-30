@@ -261,6 +261,7 @@ export function createInstalledWindow(input: WorkspaceWindow) {
         },
         approvePreview: viewers?.approvePreview,
         approveViewer: viewers?.approveViewer,
+        approveApp: viewers?.approveApp,
         async chooseSave(name) {
           const valid = secure.authorize({
             sender: contents,

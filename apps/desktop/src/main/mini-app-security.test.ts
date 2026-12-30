@@ -123,7 +123,11 @@ it("admits only the registered current viewer correlation in its own installed p
   );
   const policy = await createInstalledViewers(api, web, fetcher);
   const resource = viewer + MINI_APP_VIEWER_PATH;
-  expect(policy.sources()).toEqual(["https://files.example/api/v1/files/preview", resource]);
+  expect(policy.sources()).toEqual([
+    "https://files.example/api/v1/files/preview",
+    resource,
+    "https://api.example/api/v1/apps/frame",
+  ]);
   const id = crypto.randomUUID(),
     target = `${resource}#desktop.${id}`;
   expect(await policy.approveViewer(undefined, () => current)).toBe(viewer);

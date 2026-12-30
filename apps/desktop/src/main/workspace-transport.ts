@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   AccessTokenClaims,
   ApiError,
+  AppOpened,
   AssignPreview,
   AssignWorkSessionResult,
   AudiencePeople,
@@ -162,12 +163,14 @@ interface WorkspaceOptions {
   network(): Session;
   approveViewer?(correlation: string | undefined, valid: () => boolean): Promise<string | null>;
   approvePreview?(grant: PreviewTokenResponse, valid: () => boolean): Promise<boolean>;
+  approveApp?(url: string, valid: () => boolean): boolean;
   chooseSave?(name: string): Promise<string | undefined>;
   connect?(url: string, options: Electron.WebSocketOptions): NativeSocket;
   /** ADR-0138: the main window's sealed sign-in. Ignored whenever `attachment` is set. */
   persist?: WorkspaceSessionPersistence;
 }
 
+const APP_OPEN = /^\/api\/v1\/apps\/[0-9a-f-]{36}\/open$/i;
 const maxReply = 64 * 1024;
 const guestLimit = 8;
 const memberLimit = 32;
@@ -1323,7 +1326,8 @@ function allowedTopic(name: string, viewer: WorkspaceViewer, lease: Lease) {
     name === topic("org", viewer.organizationId) ||
     (parsed?.prefix === "map" && !!liveMount(lease, parsed.id)) ||
     parsed?.prefix === "ws" ||
-    parsed?.prefix === "conv"
+    parsed?.prefix === "conv" ||
+    parsed?.prefix === "app"
   );
 }
 
@@ -2060,6 +2064,12 @@ export function createWorkspaceTransport(options: WorkspaceOptions) {
       if (!viewer || !options.approvePreview || !(await options.approvePreview(grant, valid)) || !valid())
         return denied(403);
       return { status: 200, data: grant };
+    }
+    // ADR-0173: opening a made app also admits its page into one frame of this document.
+    if (call.method === "POST" && APP_OPEN.test(call.path) && res.status === 200) {
+      const opened = AppOpened.safeParse(res.data);
+      if (!viewer || !opened.success || !options.approveApp?.(opened.data.url, valid)) return denied(403);
+      return res;
     }
     // A generic reply is the API's own JSON. It never becomes a main-held link or upload grant.
     if (viewer && lease.transfers && !op?.generic) {
