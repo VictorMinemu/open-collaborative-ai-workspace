@@ -1218,12 +1218,18 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
   - Windows: a runtime that cannot start never blocks an update, and the pairing code can be copied or opened.
   Pending observation: a sign-in on a real site, real Windows and Linux, a real mailbox and Outlook accounts, real agents and the real CLIs.
 
-- **36 Mini apps made by talking** ([ADR-0173](adr/0173-mini-apps-made-by-talking.md)), parts 1 and 2 of 5. Mini apps opens on any
+- **36 Mini apps made by talking** ([ADR-0173](adr/0173-mini-apps-made-by-talking.md),
+  [ADR-0186](adr/0186-mini-apps-in-work-zone-at-night-and-with-services.md)). Mini apps opens on any
   installation without a second domain. A person asks their agent for an app, opens it from the chat, uses it, and has it
   changed the same way, with versions to go back to. The owner shares it with people and teams at once, and with the whole
   company after one administrator approves, from its page or from the chat. Everybody sees each other's changes live, and
-  rows hold photos and files. Work Zone (part 3), the nightly loop (part 4) and connectors (part 5) follow. Installed desktop apps
-  need an update to show the new page. The older reviewed apps and public links work as before.
+  rows hold photos and files. A Work Zone session, Claude Code or Codex, makes and changes the same apps with the rights of
+  whoever wrote the prompt. An app that collects work can be reviewed every night: what is new is grouped and looked into in
+  one project by sessions that can only read, and in the morning its owner starts or discards each finding with one press,
+  while the entries say how the work goes. A page can use the company's connected services: each person allows it once with
+  an account of their own, and sees every change before it is sent. Installed desktop apps need an update to show the new
+  page. Installed runtimes need one only on the computer that does the nightly review. The older reviewed apps and public
+  links work as before.
 - **From the chat, without Settings (v0.8.x):** company services work in personal agents and the connect card says where
   each one comes from (ADR-0182); the agent tries other ways before it reports a failure and works on whole connector
   answers with code (ADR-0183); Pulse and follow-ups are kept by talking (ADR-0184); a card connects a computer or

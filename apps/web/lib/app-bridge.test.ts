@@ -26,7 +26,10 @@ function setup(host: Partial<AppBridgeHost> = {}) {
     ),
     save: vi.fn(async () => {}),
     open: vi.fn(async () => {}),
+    openWork: vi.fn(),
     download: vi.fn(async () => {}),
+    allowService: vi.fn(async () => true),
+    confirmCall: vi.fn(async () => true),
     ready: vi.fn(),
     problem: vi.fn(),
     ...host,
@@ -70,6 +73,18 @@ describe("the bridge between an app and Tandem", () => {
     expect(sent).toEqual([{ id: 1, value: {} }]);
     await say({ id: 2, op: "remove", args: { id: ROW, version: 1 } });
     expect(sent.slice(1)).toEqual([{ id: 2, value: {} }, { changed: ["*"] }]);
+  });
+
+  it("opens the session of a row it was given, and no other", async () => {
+    const { say, request, sent, host } = setup();
+    const session = "44444444-4444-4444-8444-444444444444";
+    await say({ id: 1, op: "work", args: { id: session } });
+    expect(sent).toEqual([{ id: 1, error: expect.objectContaining({ code: "invalid_call" }) }]);
+    request.mockResolvedValueOnce({ rows: [{ work: null }, { work: { state: "in_progress", session } }] });
+    await say({ id: 2, op: "list", args: { collection: "issues" } });
+    await say({ id: 3, op: "work", args: { id: session } });
+    await say({ id: 4, op: "work", args: { id: ROW } });
+    expect(host.openWork).toHaveBeenCalledExactlyOnceWith(session);
   });
 
   it("never lets a value choose another address", async () => {
@@ -204,5 +219,81 @@ describe("the bridge between an app and Tandem", () => {
     expect(sent).toHaveLength(1);
     expect(request).toHaveBeenCalledOnce();
     expect(port.close).toHaveBeenCalledOnce();
+  });
+
+  describe("a connected service", () => {
+    const HASH = "a".repeat(64);
+    const confirm = {
+      hash: HASH,
+      service: "CRM",
+      action: "Create record",
+      account: "ben",
+      fields: [{ label: "title", value: "Truck 7" }],
+      cut: false,
+      notices: { hiddenCharacters: false, maskedSecret: false },
+      json: "{}",
+    };
+    const ask = {
+      id: 1,
+      op: "service",
+      args: { key: "crm", tool: "create_record", args: { title: "Truck 7" } },
+    };
+    const path = `/api/v1/apps/${APP}/services/crm/call`;
+    const body = { tool: "create_record", arguments: { title: "Truck 7" } };
+
+    it("asks the person first, and only then sends what they saw", async () => {
+      const { say, request, sent, host } = setup();
+      request
+        .mockResolvedValueOnce({ status: "allow" })
+        .mockResolvedValueOnce({ status: "confirm", confirm })
+        .mockResolvedValueOnce({ status: "ok", text: '{"id":7}' });
+      await say(ask);
+      expect(host.allowService).toHaveBeenCalledExactlyOnceWith("crm");
+      expect(host.confirmCall).toHaveBeenCalledExactlyOnceWith(confirm);
+      expect(request.mock.calls).toEqual([
+        ["POST", path, body],
+        ["POST", path, body],
+        ["POST", path, { ...body, confirm: HASH }],
+      ]);
+      expect(sent).toEqual([{ id: 1, value: { text: '{"id":7}', truncated: false } }]);
+      expect(JSON.stringify(sent)).not.toContain(HASH);
+    });
+
+    it("sends nothing without a yes, whatever the app says about it", async () => {
+      for (const [status, host, code] of [
+        ["allow", { allowService: async () => false }, "not_allowed"],
+        ["confirm", { confirmCall: async () => false }, "cancelled"],
+      ] as const) {
+        const { say, request, sent } = setup(host);
+        request.mockResolvedValue({ status, confirm });
+        await say({ ...ask, args: { ...ask.args, confirm: HASH, hash: HASH } });
+        expect(request.mock.calls).toEqual([["POST", path, body]]);
+        expect(sent).toEqual([{ id: 1, error: expect.objectContaining({ code }) }]);
+      }
+    });
+
+    it("gives up on a call that never stays the same", async () => {
+      const { say, request, sent } = setup();
+      request.mockResolvedValue({ status: "confirm", confirm });
+      await say(ask);
+      expect(request).toHaveBeenCalledTimes(4);
+      expect(sent).toEqual([{ id: 1, error: expect.objectContaining({ code: "refused" }) }]);
+    });
+
+    it("passes on a refusal and an error of the service as one the app can catch", async () => {
+      const { say, request, sent } = setup();
+      request
+        .mockResolvedValueOnce({ status: "refused", code: "not_available", message: "No." })
+        .mockResolvedValueOnce({ status: "ok", isError: true, text: "No such record" });
+      await say(ask);
+      await say(ask);
+      expect(sent).toEqual([
+        { id: 1, error: { code: "not_available", message: "No." } },
+        { id: 1, error: { code: "service_error", message: "No such record" } },
+      ]);
+      for (const args of [{ key: "../me", tool: "x" }, { key: "crm" }, {}])
+        await say({ id: 2, op: "service", args });
+      expect(request).toHaveBeenCalledTimes(2);
+    });
   });
 });

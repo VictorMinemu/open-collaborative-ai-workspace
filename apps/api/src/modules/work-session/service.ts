@@ -915,6 +915,7 @@ export class WorkSessionService implements DeviceSessionHandler {
           titleSource: s.titleSource,
           pendingRuntime: PendingRuntime.nullable().catch(null).parse(s.pendingRuntime),
           parentSessionId: s.parentSessionId,
+          readOnly: s.readOnly,
           // 07.13.1.1.2 (D-01, ADR-0049): one session-level state, viewer-neutral like the title (null = not settled).
           settledAt: iso(s.settledAt),
           createdBy: s.createdBy,
@@ -2052,7 +2053,7 @@ export class WorkSessionService implements DeviceSessionHandler {
         result: status === "failed" ? "error" : "success",
         metadata: sourceId ? { sourceId } : {},
       });
-      if (terminal && sourceId)
+      if (terminal && sourceId && !s.readOnly)
         await announceFollowUpdate(tx, this.deps, s.id, sourceId, {
           event: status === "completed" ? "task_completed" : "task_failed",
         });
@@ -2091,6 +2092,7 @@ export class WorkSessionService implements DeviceSessionHandler {
     if (
       !s.folderPreparationId &&
       !s.mcpBound &&
+      !s.readOnly &&
       entered &&
       // A completed session already scheduled this exact summary. Archiving
       // later must not enqueue it again, even after the first job is gone.
@@ -2204,7 +2206,8 @@ export class WorkSessionService implements DeviceSessionHandler {
     const account = await this.commandAccount(tx, s);
     if (folderGeneration && account?.kind !== "proxy")
       throw new Error("Folder workspace account unavailable");
-    const skills = await this.sessionSkills(tx, s);
+    // ADR-0186: a session that only looks gets no skill, and holds no checkout that a restart could prove.
+    const skills = s.readOnly ? null : await this.sessionSkills(tx, s);
     let resumeId = s.runtimeSessionId;
     // Codex allocates an id before the first turn creates its on-disk history.
     // Keep the OCW session and queue. Never discard a thread that may have run.
@@ -2228,7 +2231,8 @@ export class WorkSessionService implements DeviceSessionHandler {
     }
     return {
       // This server-only binding distinguishes a new admission from a pre-upgrade start or a restart.
-      ...(purpose === "admit" && !s.folderPreparationId && p?.kind === "folder"
+      ...(s.readOnly ? { readOnly: true } : {}),
+      ...(purpose === "admit" && !s.folderPreparationId && !s.readOnly && p?.kind === "folder"
         ? { checkoutProjectId: s.projectId }
         : {}),
       projectLocalId: p?.localId ?? "",
@@ -2346,7 +2350,7 @@ export class WorkSessionService implements DeviceSessionHandler {
 
   /** 07.27-31 (D-47): the LOCKED session's bundle re-decided (see `skills-refresh.ts` for the modes). */
   async refreshSkills(tx: Tx, s: SessionRow, mode: SkillsRefreshMode): Promise<{ changed: boolean }> {
-    if (s.folderPreparationId && !(await this.folderActive(tx, s))) return { changed: false };
+    if (s.readOnly || (s.folderPreparationId && !(await this.folderActive(tx, s)))) return { changed: false };
     return refreshSessionSkills(tx, { ...this.skillsDeps(), ...(await this.folderFields(tx, s)) }, s, mode);
   }
 
@@ -2403,6 +2407,7 @@ export class WorkSessionService implements DeviceSessionHandler {
           eq(workSessions.projectId, projectId),
           eq(workSessions.deviceId, deviceId),
           eq(workSessions.worktree, false),
+          eq(workSessions.readOnly, false),
           isNull(workSessions.folderPreparationId),
           isNull(workSessions.checkoutConflict),
           inArray(workSessions.status, ACTIVE_STATES),
@@ -4120,7 +4125,14 @@ export class WorkSessionService implements DeviceSessionHandler {
               this.deps.hub.confirmSessionFiles(device, s.id, s.projectId, generation),
             );
         }
-        if (alive?.has(s.id) && device.binding && hello.checkout && !s.worktree && !s.folderPreparationId) {
+        if (
+          alive?.has(s.id) &&
+          device.binding &&
+          hello.checkout &&
+          !s.worktree &&
+          !s.readOnly &&
+          !s.folderPreparationId
+        ) {
           const committed = CheckoutAdmission.safeParse(s.checkoutAdmission).data?.kind === "commit";
           tenantOf(tx).afterCommit(() => this.deps.hub.restoreCheckout(device, s.id, s.projectId, committed));
         }
@@ -4484,6 +4496,14 @@ export class WorkSessionService implements DeviceSessionHandler {
       return { refusal: "access_revoked", images: undefined, account: undefined } satisfies CommandPlan;
     const images = await preparePromptImages(tx, cmd);
     const account = await this.prepareAccount(tx, cmd);
+    if ((cmd.kind === "session.start" || cmd.kind === "prompt") && (await this.looksOnly(tx, cmd))) {
+      // ADR-0186: a daemon that does not hold it to reading would run an ordinary session, so it gets nothing.
+      return (
+        this.deps.hub.runsReadOnly(cmd.deviceId)
+          ? { images, account, ...(admission ? { admission } : {}) }
+          : { refusal: "access_revoked", images: undefined, account: undefined }
+      ) satisfies CommandPlan;
+    }
     const browser = await this.prepareBrowser(tx, cmd);
     const sessionTools = await this.prepareSessionTools(tx, cmd);
     const personalSetup = await this.preparePersonalSetup(tx, cmd);
@@ -4527,6 +4547,15 @@ export class WorkSessionService implements DeviceSessionHandler {
       ...(launch ? { launch } : {}),
       ...(recap ? { recap } : {}),
     } satisfies CommandPlan;
+  }
+
+  private async looksOnly(tx: Tx, cmd: DeviceCommandRow): Promise<boolean> {
+    if (!cmd.workSessionId) return false;
+    const [s] = await tx
+      .select({ readOnly: workSessions.readOnly })
+      .from(workSessions)
+      .where(eq(workSessions.id, cmd.workSessionId));
+    return s?.readOnly === true;
   }
 
   /**
@@ -7093,7 +7122,7 @@ export class WorkSessionService implements DeviceSessionHandler {
           await reconcileLegacyUsage(tx, s, p, ev.usage, this.deps.realtime);
           await recordCompletedFeedback(tx, this.deps.perms, s, p);
           await this.emitPrompt(tx, p);
-          if (status === "completed")
+          if (status === "completed" && !s.readOnly)
             await announceFollowUpdate(tx, this.deps, s.id, p.id, { event: "prompt_completed" });
         }
         if (p) await settleInterrupts(tx, this.deps.audit, s.id);

@@ -11,10 +11,12 @@ import { orgMembers, type Tx, workConnectorCalls } from "@ocw/db";
 import { eq } from "drizzle-orm";
 import { sha256Hex } from "../../lib/crypto";
 import type { ApprovalKind, ApprovalRow } from "../approval";
+import type { WorkApps } from "../apps";
 import type { WorkPromptPrincipal } from "../connectors";
 import { argumentsDisplay, cut, orderPreview, ruleDeciders } from "../tool-approval";
 import type { WorkSessionModule } from "../work-session";
 import { sharedRuleAsking } from "./approval-hold";
+import { MINI_APPS_SERVICE_ID } from "./grant";
 import { type CallRow, type HeldCall, heldCall, wordsOf } from "./ledger";
 
 /**
@@ -65,6 +67,30 @@ export async function somebodyDecides(
 /** Nobody can approve what no screen can show in full. */
 export const showable = (args: Record<string, unknown>) => !argumentsDisplay(args).cut;
 
+/** The arguments of a call as a person reads them before saying yes, and how much of them the fields show as it is. */
+export function whatIsSent(
+  args: Record<string, unknown>,
+  max = FIELDS,
+): Omit<ApprovalSent, "from"> & { fields: ApprovalField[] } {
+  const preview = orderPreview(args);
+  const shown = preview.fields.slice(0, max);
+  const all = argumentsDisplay(args);
+  return {
+    fields: shown.map((f) => ({ label: f.label, value: f.value.trim() || "(empty)" })),
+    cut:
+      preview.truncated ||
+      shown.length < preview.fields.length ||
+      // A label that long may have lost its end.
+      shown.some((f) => f.label.length >= LABEL),
+    // Of every argument, also those the fields leave out and those deep inside a value.
+    notices: {
+      hiddenCharacters: preview.notices.hiddenCharacters || all.hidden,
+      maskedSecret: preview.notices.maskedSecret || all.masked,
+    },
+    json: all.json,
+  };
+}
+
 async function nameOf(tx: Tx, userId: string): Promise<string> {
   const [member] = await tx
     .select({ name: orgMembers.displayName })
@@ -75,6 +101,7 @@ async function nameOf(tx: Tx, userId: string): Promise<string> {
 
 export function workConnectorCallKind(deps: {
   sessions: Pick<WorkSessionModule, "connectorTurnView">;
+  apps?: Pick<WorkApps, "nameOf"> | null | undefined;
 }): ApprovalKind {
   const callOf = async (tx: Tx, row: ApprovalRow): Promise<CallRow | null> => {
     const [call] = await tx
@@ -122,29 +149,15 @@ export function workConnectorCallKind(deps: {
     const fields: ApprovalField[] = [
       { label: "Service", value: service ?? call.title },
       { label: "Action", value: action ?? call.title },
-      { label: "Account", value: account },
+      // A mini app is the author's own, not an account of theirs.
+      ...(call.serverId === MINI_APPS_SERVICE_ID ? [] : [{ label: "Account", value: account }]),
       { label: "Effect", value: call.readOnly ? "Only reads" : "Changes data" },
       ...people,
     ];
-    const preview = orderPreview(args);
-    const shown = preview.fields.slice(0, FIELDS - fields.length);
-    const all = argumentsDisplay(args);
-    const sent: ApprovalSent = {
-      from: fields.length,
-      cut:
-        preview.truncated ||
-        shown.length < preview.fields.length ||
-        // A label that long may have lost its end.
-        shown.some((f) => f.label.length >= LABEL),
-      // Of every argument, also those the fields leave out and those deep inside a value.
-      notices: {
-        hiddenCharacters: preview.notices.hiddenCharacters || all.hidden,
-        maskedSecret: preview.notices.maskedSecret || all.masked,
-      },
-      json: all.json,
-    };
+    const { fields: shown, ...rest } = whatIsSent(args, FIELDS - fields.length);
+    const sent: ApprovalSent = { from: fields.length, ...rest };
     return {
-      fields: [...fields, ...shown.map((f) => ({ label: f.label, value: f.value.trim() || "(empty)" }))],
+      fields: [...fields, ...shown],
       sent,
     };
   }
@@ -206,7 +219,12 @@ export function workConnectorCallKind(deps: {
           ? `${call.accountLabel} (your account)`
           : `${cut(author, 200)}'s own account`;
       // A bot writes its sponsor's prompts for whoever asked it: the sponsor sees for whom his account is used.
+      const app =
+        call.serverId === MINI_APPS_SERVICE_ID
+          ? await deps.apps?.nameOf(tx, parse(call.argumentsCanonical).appId)
+          : null;
       const { fields, sent } = detailsOf(call, account, [
+        ...(app ? [{ label: "App", value: cut(app, 200) }] : []),
         ...(mine ? [] : [{ label: "Prompt by", value: cut(author, 200) }]),
         ...(call.requesterUserId === call.authorUserId
           ? []

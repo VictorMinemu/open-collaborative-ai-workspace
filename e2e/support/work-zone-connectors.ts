@@ -30,6 +30,8 @@ type Turn = {
   text: string;
   connectors: ConnectorBridgeGrant | null;
   workspace: { generation: string } | null;
+  /** ADR-0186: the session may only read its project. */
+  readOnly: boolean;
 };
 const BRIDGE = { version: 1 as const, runtimes: ["claude-code" as const] };
 const WORKSPACE = { ...BRIDGE, protocol: OCW_MCP_PROTOCOL } as const;
@@ -55,7 +57,7 @@ export function connectorPeer(
   },
 ) {
   let link: DeviceLink | undefined;
-  const sessions = new Map<string, { seq: number; turn: Turn | null }>();
+  const sessions = new Map<string, { seq: number; turn: Turn | null; readOnly: boolean }>();
   const answers = new Map<string, (response: never) => void>();
   const arrived: Array<[string, Turn]> = [];
   const waiting = new Map<string, (turn: Turn) => void>();
@@ -197,6 +199,7 @@ export function connectorPeer(
           runtimes: [{ id: "claude-code", installed: true, version: "2.1.332", loggedIn: true }],
           connectorBridge: BRIDGE,
           workspaceMcp: WORKSPACE,
+          readOnly: 1,
         },
         {
           type: "capabilities",
@@ -259,7 +262,7 @@ export function connectorPeer(
           const payload = SessionStartPayload.safeParse(command.payload).data;
           if (payload?.projectLocalId !== options.localId || payload.runtime !== "claude-code")
             return ack(false);
-          sessions.set(sessionId, { seq: 0, turn: null });
+          sessions.set(sessionId, { seq: 0, turn: null, readOnly: payload.readOnly === true });
           ack(true);
           record(sessionId, {
             type: "session.started",
@@ -278,6 +281,7 @@ export function connectorPeer(
           text: payload.text,
           connectors: payload.connectors ?? null,
           workspace: payload.workspaceMcp ?? null,
+          readOnly: session.readOnly,
         };
         session.turn = turn;
         ack(true);

@@ -988,7 +988,20 @@ function LoadedSession({
                   onOpenSignIn={session.browser?.status === "available" ? openSignIn : undefined}
                 />
               ) : null}
-              {leftProject ? (
+              {session.readOnly ? (
+                // ADR-0186: it looked at the project for a review and takes no more messages.
+                <div className="mx-auto w-full max-w-3xl px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6 sm:pb-4">
+                  <p
+                    data-testid="composer-read-only"
+                    className="flex min-h-11 items-center gap-2 rounded-lg border bg-muted/40 px-3 text-muted-foreground text-xs"
+                  >
+                    <Info aria-hidden className="size-3.5 shrink-0" />
+                    <span>
+                      This session only looked at the project. It changed nothing and takes no messages.
+                    </span>
+                  </p>
+                </div>
+              ) : leftProject ? (
                 // D-12: the creator who left keeps reading and archiving; prompts need project access. One line in
                 // the composer's place (no disabled input, no Send); the agent bar and the footer stay.
                 <div className="mx-auto w-full max-w-3xl px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6 sm:pb-4">

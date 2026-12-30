@@ -248,7 +248,11 @@ function itemLine(item: ReminderListItem): string {
   const kind =
     item.kind === "notice" ? "reminder" : item.kind === "agent_run" ? "task" : shown(item.kind, 64);
   const next = item.nextRunAt === null ? "no next run" : `next run ${shown(item.nextRunAt, 40)}`;
-  const watch = item.watch ? `; watch ${JSON.stringify(item.watch)}, version ${item.version}` : "";
+  const watch = item.watch
+    ? `; watch ${JSON.stringify(item.watch)}, version ${item.version}`
+    : item.appReview
+      ? `; appReview ${JSON.stringify(item.appReview)}, version ${item.version}`
+      : "";
   return (
     `- «${shown(item.name, AUTOMATION_LIMITS.nameMax)}» (${kind}): ${scheduleText(item.when)}; ${next}${watch} ` +
     `[automationId ${shownId(item.automationId)}]`

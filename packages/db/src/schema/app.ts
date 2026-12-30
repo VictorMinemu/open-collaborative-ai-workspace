@@ -1,4 +1,5 @@
 import type {
+  AppReviewSettings,
   AutomationWatch,
   BrowserSignInStep,
   CheckoutAdmission,
@@ -6,6 +7,7 @@ import type {
   SessionArtifactFailure,
   SessionArtifactManifest,
   SessionFileSelection,
+  WorkFinding,
 } from "@ocw/contracts";
 import {
   APPEARANCE_CHAT_STYLES,
@@ -1945,6 +1947,8 @@ export const devices = appSchema.table(
      * device's own hello, never from a web route.
      */
     skillsVersion: integer("skills_version"),
+    /** ADR-0186: `hello.readOnly`; null = the daemon runs no session that can only read. Written only from its hello. */
+    readOnlyVersion: integer("read_only_version"),
   },
   (t) => [
     index("devices_org_idx").on(t.organizationId),
@@ -1985,6 +1989,10 @@ export const devices = appSchema.table(
     check(
       "devices_skills_version_ck",
       sql`${t.skillsVersion} is null or ${t.skillsVersion} between 1 and 100`,
+    ),
+    check(
+      "devices_read_only_version_ck",
+      sql`${t.readOnlyVersion} is null or ${t.readOnlyVersion} between 1 and 100`,
     ),
     modeCheck("devices_share_max_mode_ck", t.shareMaxMode),
     check("devices_host_kind_ck", sql`${t.hostKind} in ('desktop','service')`),
@@ -2708,12 +2716,21 @@ export const workSessions = appSchema.table(
     /** ADR-0158: the session whose agent started this one for the author of its turn; null = nobody's child. */
     parentSessionId: uuid("parent_session_id"),
     /**
+     * ADR-0186: the session looks into its project and changes nothing. Set only by the server, at the start; it takes one
+     * prompt, no grant and no change of settings.
+     */
+    readOnly: boolean("read_only").notNull().default(false),
+    /**
      * ADR-0178: the process on the device holds a proxy credential that is not good any more. `due` = replace it before
      * the next turn; a uuid = the `session.stop` that retires it now; null = nothing to replace. Never a credential.
      */
     relaunch: text("relaunch"),
   },
   (t) => [
+    check(
+      "work_sessions_read_only_ck",
+      sql`not ${t.readOnly} or (${t.runtime} = 'claude-code' and ${t.permissionMode} = 'plan' and not ${t.worktree})`,
+    ),
     unique("session_folder_uq").on(t.organizationId, t.id, t.deviceId, t.createdBy, t.folderPreparationId),
     uniqueIndex("session_folder_reserved_uq")
       .on(t.folderPreparationId)
@@ -6635,6 +6652,9 @@ export const workZoneProposals = appSchema.table(
     tainted: boolean("tainted").notNull().default(false),
     /** ADR-0154: the private request to the device's owner this start waits for. Set once, by the person's Start. */
     admissionId: uuid("admission_id"),
+    /** ADR-0186: what a night's investigation found, for the person who decides. Null on every other proposal. */
+    title: text("title"),
+    finding: jsonb("finding").$type<WorkFinding>(),
     /** ADR-0181: what the person's words left open when the start was asked for with them. Set once, at insert. */
     startReview: text("start_review").array().notNull().default(sql`'{}'::text[]`),
   },
@@ -6691,6 +6711,11 @@ export const workZoneProposals = appSchema.table(
       sql`char_length(${t.prompt}) between 1 and ${sql.raw(String(PROPOSAL_PROMPT_MAX_CHARS))}`,
     ),
     check("work_zone_proposals_prompt_sha256_check", sql`${t.promptSha256} ~ ${SHA256_HEX}`),
+    check(
+      "work_zone_proposals_finding_ck",
+      sql`(${t.title} is null) = (${t.finding} is null) and (${t.title} is null or (${t.tainted}
+        and char_length(${t.title}) between 1 and 200 and jsonb_typeof(${t.finding}) = 'object'))`,
+    ),
     check(
       "work_zone_proposals_start_review_check",
       sql`${t.startReview} <@ array['request','project','device','order','unchecked']::text[]`,
@@ -7528,8 +7553,21 @@ export const automations = appSchema.table(
      * standing card, in its own agent chat, is `run_log_message_id`.
      */
     watch: jsonb("watch").$type<AutomationWatch>(),
+    /** ADR-0186: the run looks at the new rows of one mini app and prepares work on them. Null = any other automation. */
+    appReview: jsonb("app_review").$type<AppReviewSettings>(),
   },
   (t) => [
+    check(
+      "automations_app_review_check",
+      sql`${t.appReview} is null or (jsonb_typeof(${t.appReview}) = 'object' and ${t.actionKind} = 'agent_turn'
+          and ${t.triggerKind} = 'schedule' and ${t.scheduleKind} = 'cron' and ${t.targetKind} = 'dm'
+          and ${t.dmDelivery} = 'new_chat' and ${t.watch} is null and ${t.sourceKind} is null
+          and not ${t.fanOutEnabled})`,
+    ),
+    // One review per app at a time, whoever keeps it.
+    uniqueIndex("automations_app_review_uq")
+      .on(t.organizationId, sql`(app_review->>'appId')`)
+      .where(sql`app_review is not null and ended_at is null`),
     // ADR-0157: a watch repeats in the owner's own agent chat.
     check(
       "automations_watch_check",
@@ -8105,8 +8143,15 @@ export const automationDrafts = appSchema.table(
     sourceLanguage: text("source_language", { enum: ["es", "en"] }),
     /** ADR-0157: the proposed watch settings; null = an ordinary automation. */
     watch: jsonb("watch").$type<AutomationWatch>(),
+    /** ADR-0186: the proposed review of a mini app; null = any other automation. */
+    appReview: jsonb("app_review").$type<AppReviewSettings>(),
   },
   (t) => [
+    check(
+      "automation_drafts_app_review_check",
+      sql`${t.appReview} is null or (jsonb_typeof(${t.appReview}) = 'object' and ${t.actionKind} = 'agent_turn'
+          and ${t.scheduleKind} = 'cron' and ${t.targetKind} = 'dm' and ${t.watch} is null and ${t.sourceKind} is null)`,
+    ),
     check(
       "automation_drafts_watch_check",
       sql`${t.watch} is null or (jsonb_typeof(${t.watch}) = 'object' and ${t.actionKind} = 'agent_turn'
@@ -18533,10 +18578,16 @@ export const appVersions = appSchema.table(
     note: text("note").notNull().default(""),
     source: text("source").notNull(),
     collections: jsonb("collections").notNull(),
+    /** Connected services the page may ask for: `{ key, serverId, tools }`. */
+    services: jsonb("services").notNull().default([]),
     createdAt: createdAt(),
   },
   (t) => [
     madeAppParent("app_versions", t),
+    check(
+      "app_versions_services_ck",
+      sql`jsonb_typeof(${t.services})='array' and jsonb_array_length(${t.services})<=5 and octet_length(${t.services}::text)<=32768`,
+    ),
     unique("app_versions_number_uq").on(t.organizationId, t.appId, t.number),
     foreignKey({
       name: "app_versions_author_fk",
@@ -18548,6 +18599,41 @@ export const appVersions = appSchema.table(
       sql`${t.number}>0 and octet_length(${t.source}) between 1 and 524288 and char_length(${t.note})<=300 and jsonb_typeof(${t.collections})='array' and jsonb_array_length(${t.collections})<=20`,
     ),
     check("app_versions_made_by_ck", sql`${t.madeBy} in ('person','agent','work_zone')`),
+  ],
+);
+
+/** A person lets an app use one of their accounts of a service, for the tools they saw. Theirs alone (ADR-0186). */
+export const appServiceGrants = appSchema.table(
+  "app_service_grants",
+  {
+    ...madeAppKey(),
+    userId: uuid("user_id").notNull(),
+    serverId: uuid("server_id").notNull(),
+    accountId: uuid("account_id").notNull(),
+    tools: text("tools").array().notNull(),
+    /** Everybody who had written the page they allowed. One more asks again. */
+    authorIds: uuid("author_ids").array().notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    madeAppParent("app_service_grants", t),
+    primaryKey({ columns: [t.organizationId, t.appId, t.userId, t.serverId] }),
+    foreignKey({
+      name: "app_service_grants_user_fk",
+      columns: [t.organizationId, t.userId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "app_service_grants_server_fk",
+      columns: [t.organizationId, t.serverId],
+      foreignColumns: [mcpServers.organizationId, mcpServers.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "app_service_grants_account_fk",
+      columns: [t.organizationId, t.accountId],
+      foreignColumns: [connectorAccounts.organizationId, connectorAccounts.id],
+    }).onDelete("cascade"),
+    check("app_service_grants_tools_ck", sql`cardinality(${t.tools}) between 1 and 20`),
   ],
 );
 
@@ -18738,5 +18824,134 @@ export const appUsage = appSchema.table(
     primaryKey({ columns: [t.organizationId, t.appId] }),
     check("app_usage_ck", sql`${t.rows} between 0 and 50000 and ${t.bytes} between 0 and 268435456`),
     check("app_usage_files_ck", sql`${t.fileBytes} between 0 and 2147483648`),
+  ],
+);
+
+/**
+ * What the reviewer of an app has under way (ADR-0186): one row per night (`kind` `sort`: the new rows read and grouped)
+ * and one per thing worth doing (`item`). Private to the reviewer. Written only by the API's own steps, from what the
+ * read-only session answered, the person's decision and the session that followed.
+ */
+export const appWork = appSchema.table(
+  "app_work",
+  {
+    ...madeAppKey(),
+    id: id(),
+    userId: uuid("user_id").notNull(),
+    automationId: uuid("automation_id"),
+    /** The run that opened the night. */
+    runId: uuid("run_id"),
+    projectId: uuid("project_id").notNull(),
+    kind: text("kind", { enum: ["sort", "item"] }).notNull(),
+    /**
+     * `queued` waits for its session, `running` has one, `ready` has a finding nobody was told, `told` waits for the
+     * person, `started` has a session of its own, then `done` or `discarded`. `dropped` with its reason: given up,
+     * expired, or its review ended. A night ends `done`.
+     */
+    state: text("state", {
+      enum: ["queued", "running", "ready", "told", "started", "done", "discarded", "dropped"],
+    })
+      .notNull()
+      .default("queued"),
+    reason: text("reason"),
+    title: text("title").notNull().default(""),
+    /** What people wrote, as the sorting put it together. */
+    brief: text("brief").notNull().default(""),
+    /** 1 is the most urgent. */
+    priority: integer("priority").notNull().default(3),
+    finding: jsonb("finding").$type<WorkFinding>(),
+    prompt: text("prompt"),
+    attempts: integer("attempts").notNull().default(0),
+    /** The read-only session of the current attempt. */
+    lookSessionId: uuid("look_session_id"),
+    lookedAt: ts("looked_at"),
+    approvalId: uuid("approval_id"),
+    /** The session the person started from it. */
+    sessionId: uuid("session_id"),
+    /** On a night: from when its results may be told, and when they were (or that nothing could be read). */
+    tellAt: ts("tell_at"),
+    toldAt: ts("told_at"),
+    /** On a night: what kept it from working when it was told, so the same trouble is not told every morning. */
+    blocked: text("blocked"),
+    createdAt: createdAt(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    madeAppParent("app_work", t),
+    unique("app_work_org_uq").on(t.organizationId, t.appId, t.id),
+    foreignKey({
+      name: "app_work_user_fk",
+      columns: [t.organizationId, t.userId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }),
+    // The migration narrows these to the one column.
+    foreignKey({
+      name: "app_work_automation_fk",
+      columns: [t.organizationId, t.automationId],
+      foreignColumns: [automations.organizationId, automations.id],
+    }).onDelete("set null"),
+    foreignKey({
+      name: "app_work_look_fk",
+      columns: [t.organizationId, t.lookSessionId],
+      foreignColumns: [workSessions.organizationId, workSessions.id],
+    }).onDelete("set null"),
+    foreignKey({
+      name: "app_work_session_fk",
+      columns: [t.organizationId, t.sessionId],
+      foreignColumns: [workSessions.organizationId, workSessions.id],
+    }).onDelete("set null"),
+    uniqueIndex("app_work_run_uq").on(t.runId).where(sql`kind = 'sort'`),
+    uniqueIndex("app_work_approval_uq").on(t.approvalId).where(sql`approval_id is not null`),
+    // One look at a time per person and app.
+    uniqueIndex("app_work_running_uq").on(t.organizationId, t.appId, t.userId).where(sql`state = 'running'`),
+    index("app_work_open_idx").on(t.organizationId, t.userId, t.appId, t.state),
+    check(
+      "app_work_ck",
+      sql`${t.kind} in ('sort','item')
+        and ${t.state} in ('queued','running','ready','told','started','done','discarded','dropped')
+        and ${t.priority} between 1 and 5 and ${t.attempts} between 0 and 10
+        and char_length(${t.title})<=200 and char_length(${t.brief})<=8000
+        and (${t.finding} is null or jsonb_typeof(${t.finding})='object')
+        and (${t.prompt} is null or char_length(${t.prompt}) between 1 and ${sql.raw(String(PROPOSAL_PROMPT_MAX_CHARS))})
+        and (${t.state} not in ('ready','told') or (${t.kind}='item' and ${t.finding} is not null and ${t.prompt} is not null))
+        and (${t.kind}='item' or ${t.tellAt} is not null)`,
+    ),
+  ],
+);
+
+/**
+ * What Tandem does about one row, beside it: whoever reads the row reads this, and the app cannot write it. A row looked at
+ * and left alone is here too, without a state, so nobody looks again until its words change.
+ */
+export const appWorkRows = appSchema.table(
+  "app_work_rows",
+  {
+    ...madeAppKey(),
+    rowId: uuid("row_id")
+      .primaryKey()
+      .references(() => appRows.id, { onDelete: "cascade" }),
+    collection: text("collection").notNull(),
+    workId: uuid("work_id").notNull(),
+    /** Of the row's words when it was looked at, and the row's version then. */
+    seen: text("seen").notNull(),
+    version: integer("version").notNull(),
+    state: text("state", {
+      enum: ["investigating", "investigated", "waiting", "in_progress", "done", "discarded"],
+    }),
+    sessionId: uuid("session_id"),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    madeAppParent("app_work_rows", t),
+    foreignKey({
+      name: "app_work_rows_work_fk",
+      columns: [t.organizationId, t.appId, t.workId],
+      foreignColumns: [appWork.organizationId, appWork.appId, appWork.id],
+    }).onDelete("cascade"),
+    index("app_work_rows_work_idx").on(t.organizationId, t.appId, t.workId),
+    check(
+      "app_work_rows_ck",
+      sql`${t.seen} ~ ${SHA256_HEX} and (${t.state} is null or ${t.state} in ('investigating','investigated','waiting','in_progress','done','discarded'))`,
+    ),
   ],
 );

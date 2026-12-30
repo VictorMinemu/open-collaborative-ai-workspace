@@ -56,6 +56,13 @@ export interface ApprovalKind {
   readonly mode: ApprovalMode;
   readonly resourceType: string;
   readonly ttlMs: number;
+  /** The longest one request may ask for. Absent: `ttlMs`. */
+  readonly maxTtlMs?: number;
+  /**
+   * ADR-0186: whoever made the request tells the person about it, once for several. It brings no notice of its own, its
+   * card is silent, and its decision starts no turn of the agent.
+   */
+  quiet?(tx: Tx, row: ApprovalRow): Promise<boolean>;
   hashInput(tx: Tx, row: ApprovalRow): Promise<readonly HashAtom[]>;
   /** Only a grant kind with both hooks can accept explicit longer consent. */
   reusableScopes?(tx: Tx, row: ApprovalRow, viewerId: string): Promise<ReusableScope[]>;

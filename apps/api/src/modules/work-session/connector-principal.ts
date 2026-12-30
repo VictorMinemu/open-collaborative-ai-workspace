@@ -220,7 +220,7 @@ export async function connectorTurnView(
 }
 
 const serves = (capability: ConnectorBridgeCapability | undefined, s: SessionRow) =>
-  !!capability?.runtimes.some((r) => r === s.runtime);
+  !s.readOnly && !!capability?.runtimes.some((r) => r === s.runtime);
 
 /**
  * The turn a steer joins, when its lease may outlive the steer (ADR-0117 §1): the turn's own author both wrote the text

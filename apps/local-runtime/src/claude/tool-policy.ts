@@ -8,8 +8,8 @@ import { workspaceToolLabel } from "../ocw-mcp/tools.js";
 
 import { lstat, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, isAbsolute, resolve, sep } from "node:path";
-import { isSecretBasename, WORK_PROMPT_UPLOADS_DIR } from "@ocw/contracts";
+import { basename, isAbsolute, relative, resolve, sep } from "node:path";
+import { isSecretBasename, WORK_PROMPT_UPLOADS_DIR, workSessionFilePathRefusal } from "@ocw/contracts";
 import { resolveSessionPath } from "../session-files.js";
 
 // 07.17.1.1 (PD-09): the secret base-name rule (`.env*` but the templates, private keys, keychains, rc files) lives
@@ -248,6 +248,76 @@ export function folderToolDenyReason(
     )
   )
     return refuse;
+  return null;
+}
+
+export const READ_ONLY_CLAUDE_TOOLS = ["Read", "Glob", "Grep"];
+
+/**
+ * What a search of a whole directory leaves out in a read-only session: the CLI applies its Read rules to Glob and Grep.
+ * The names of `workSessionFilePathRefusal`, which decides every path given by name.
+ */
+export function readOnlyDenyRules(): string[] {
+  return [
+    ".env",
+    ".env.*",
+    "*.pem",
+    "*.p12",
+    "*.pfx",
+    "*.key",
+    "id_rsa*",
+    "id_dsa*",
+    "id_ecdsa*",
+    "id_ed25519*",
+    "*.keychain",
+    "*.keychain-db",
+    ".netrc",
+    ".npmrc",
+    ".pypirc",
+    "credentials",
+    "credentials.json",
+    ".credentials.json",
+    "device-token",
+    ".mcp.json",
+    ".git/**",
+    ".ocw-worktrees/**",
+    ".claude/**",
+    ".codex/**",
+  ].map((name) => `Read(**/${name})`);
+}
+
+/**
+ * ADR-0186: a session that only reads. Deny by default: the three tools above, and only on paths whose real place is
+ * inside the project. Its prompt carries what other people wrote, so nothing here depends on the model behaving.
+ */
+export async function readOnlyDenyReason(
+  cwd: string,
+  tool: string,
+  input: Record<string, unknown>,
+): Promise<string | null> {
+  if (!READ_ONLY_CLAUDE_TOOLS.includes(tool)) return "This session can only read the files of the project.";
+  const outside = "This session can only read inside the project.";
+  const paths = extractPaths(tool, input);
+  if (tool === "Read" && paths.length === 0) return outside;
+  for (const pattern of [tool === "Glob" ? str(input.pattern) : undefined, str(input.glob)])
+    if (pattern && (/^[/~\\]|^[A-Za-z]:/.test(pattern) || pattern.split(/[/\\{},]/).includes("..")))
+      return outside;
+  const closed = "This session cannot read that part of the project.";
+  // A glob that names a secret. The rules above keep every other search away from them.
+  for (const part of (tool === "Grep" ? (str(input.glob) ?? "") : "").split(/[/\\{},\s]/))
+    if (part && [part, part.replace(/[*?]/g, "")].some((name) => isSecretBasename(name))) return closed;
+  try {
+    const root = await realpath(cwd);
+    for (const path of paths) {
+      if (path.startsWith("~")) return outside;
+      const real = await realpath(resolve(cwd, path));
+      if (real !== root && !real.startsWith(root + sep)) return outside;
+      // Of the real file: a link with an innocent name may point at a secret.
+      if (workSessionFilePathRefusal(relative(root, real).split(sep).join("/"))) return closed;
+    }
+  } catch {
+    return "There is no such file in the project.";
+  }
   return null;
 }
 

@@ -113,7 +113,7 @@ import {
   watchedRecords,
   workSessions,
 } from "@ocw/db";
-import { and, eq, isNotNull, isNull, ne, sql } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import type { Env } from "../../config/env";
 import type { Core } from "../../core";
 import { actionTypeFor } from "../../lib/approval-actions";
@@ -1333,7 +1333,7 @@ async function memoryScopeKind(tx: Tx, conversationId: string, conversationKind:
   return humanCount === 1 ? "dm" : "dm_shared";
 }
 
-/** ADR-0157: the private chat where a watch tells its owner what it found. */
+/** The private chat where a watch (ADR-0157) or the review of an app (ADR-0186) tells its owner what it found. */
 export async function isWatchChat(tx: Tx, conversationId: string): Promise<boolean> {
   const [row] = await tx
     .select({ id: automations.id })
@@ -1343,7 +1343,7 @@ export async function isWatchChat(tx: Tx, conversationId: string): Promise<boole
       and(
         eq(agentChats.conversationId, conversationId),
         eq(agentChats.originKind, "automation"),
-        isNotNull(automations.watch),
+        or(isNotNull(automations.watch), isNotNull(automations.appReview)),
       ),
     )
     .limit(1);

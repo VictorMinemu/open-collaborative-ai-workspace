@@ -29,6 +29,7 @@
     <div id="status-field"><label for="status">Status</label><select id="status" name="status"><option>Open</option><option>In progress</option><option>Done</option></select></div>
     <div><label for="details">What happens</label><textarea id="details" name="details" rows="5"></textarea></div>
     <div><label for="shots">Screenshots</label><div class="thumbs" id="thumbs"></div><input id="shots" type="file" accept="image/*" multiple /></div>
+    <button type="button" id="work">Open the work session</button>
     <div class="row between">
       <button type="button" id="delete">Delete</button>
       <span class="row"><button type="button" id="cancel">Cancel</button><button type="submit" class="primary" id="save">Save</button></span>
@@ -41,6 +42,15 @@
   const form = $("editor").querySelector("form");
   const STATUSES = ["Open", "In progress", "Done"];
   const TONE = { High: "bad", Medium: "warn", Low: "" };
+  // What a nightly review says about an issue. Tandem writes it.
+  const WORK = {
+    investigating: "Being looked into",
+    investigated: "Looked into",
+    waiting: "Waiting for a decision",
+    in_progress: "Being worked on",
+    done: "Work finished",
+    discarded: "Will not be done",
+  };
   let status = "Open";
   let rows = [];
   let current = null;
@@ -59,6 +69,7 @@
             <strong>${r.title}</strong>
             <span class="row small muted">
               <span class="badge ${TONE[r.priority]}">${r.priority}</span>
+              ${WORK[r.work?.state] && ocw.html`<span class="badge">${WORK[r.work.state]}</span>`}
               ${r.kind} · ${r.shots.length ? ocw.html`📎 ${r.shots.length} · ` : ""}${ocw.name(r.author)} · ${new Date(r.created_at).toLocaleDateString()}
             </span>
           </button>`,
@@ -90,6 +101,7 @@
     for (const field of form.elements) if (field.name) field.disabled = locked;
     $("editor-title").textContent = row ? (locked ? "Issue" : "Edit issue") : "New issue";
     $("status-field").hidden = !row;
+    $("work").hidden = !row?.work?.session;
     $("shots").hidden = locked;
     $("save").hidden = locked;
     $("delete").hidden = !row || locked;
@@ -122,6 +134,7 @@
     await ocw.db.remove("issues", current);
     $("editor").close();
   });
+  $("work").addEventListener("click", () => ocw.openWork(current));
   $("cancel").addEventListener("click", () => $("editor").close());
   $("new").addEventListener("click", () => edit(null));
   $("filters").addEventListener("click", (event) => {

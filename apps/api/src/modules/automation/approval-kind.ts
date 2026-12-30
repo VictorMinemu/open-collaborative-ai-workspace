@@ -2,8 +2,10 @@ import {
   type AgentCardField,
   type AgentChannelAutomationPropose,
   type AgentChannelAutomationProposeResponse,
+  type AppReviewSettings,
   type ApprovalHeadline,
   AUTOMATION_LIMITS,
+  type AutomationAppReview,
   type AutomationDraftView,
   type AutomationSchedule,
   type AutomationTarget,
@@ -55,6 +57,7 @@ import { createConversationAccess } from "../chat";
 import { loadPersonalLink, personalAccess } from "../messaging/personal-state";
 import type { PermissionService } from "../organization";
 import { canCreate, decideTarget, dmTargetLabel, type TargetCode } from "./access";
+import type { AppReviewPort } from "./app-review";
 import {
   automationReviewBinding,
   type ReviewAutomation,
@@ -115,6 +118,8 @@ export type AutomationProposeInput = Omit<AgentChannelAutomationPropose, "instru
   action?: "agent_turn" | "reminder" | undefined;
   /** A reminder's note (plain text, at most `REMINDER_NOTE_MAX`). */
   note?: string | undefined;
+  /** ADR-0186: the review of a mini app, from `ocw_apps`. */
+  appReview?: AppReviewSettings | undefined;
   /** The board channel of a `board_date` schedule, and only then. */
   boardId?: string | undefined;
 };
@@ -162,7 +167,9 @@ export type ProposalRefusal =
   | "follow_up_unavailable"
   // ADR-0157: a watch is a personal agent's repeating schedule, and some check or summary must be able to run.
   | "watch_not_allowed"
-  | "watch_never_runs";
+  | "watch_never_runs"
+  | "app_review_not_allowed"
+  | "app_review_exists";
 
 /** The model-facing sentences (UI-SPEC § Copy › Natural-language card, model-facing tool results). */
 export const proposalSentences = {
@@ -275,6 +282,7 @@ export function draftToRequest(d: DraftRow): CreateAutomationRequest {
         }
       : {}),
     ...(d.watch ? { watch: d.watch } : {}),
+    ...(d.appReview ? { appReview: d.appReview, dmDelivery: "new_chat" as const } : {}),
     maxRunsPerDay: d.maxRunsPerDay,
   };
 }
@@ -288,6 +296,23 @@ interface DraftWords {
   targetLabel: string;
   when: string;
   firstRun: string | null;
+  /** ADR-0186: of a review. */
+  appReview: AutomationAppReview | null;
+}
+
+/** ADR-0186: what a review reads, where it looks and when it speaks. */
+function reviewFields(r: AutomationAppReview): AgentCardField[] {
+  return [
+    { label: "Reads", value: `New entries of ${r.appName}` },
+    {
+      label: "Investigates in",
+      value: `${r.projectName}. It reads the project and changes nothing. Up to ${r.perNight} things each time.`,
+    },
+    {
+      label: "Tells you",
+      value: `From ${r.tellAt}, only if there is something. Work starts when you press Start.`,
+    },
+  ];
 }
 
 /** ADR-0157: what a watch's card says about its rhythm. The checks count, so nobody is surprised by what they use. */
@@ -362,7 +387,9 @@ export function scheduleWords(s: AutomationSchedule): { when: string; firstRun: 
   return { when: `${scheduleSummary(s.cron)} · ${s.timeZone}${until}`, firstRun: first };
 }
 
-async function wordsOf(tx: Tx, d: DraftRow): Promise<DraftWords> {
+type Names = Pick<AppReviewPort, "names">;
+
+async function wordsOf(tx: Tx, d: DraftRow, reviews: Names): Promise<DraftWords> {
   const [bot] = await tx
     .select({ name: agents.name, scope: agents.scope })
     .from(agents)
@@ -412,7 +439,7 @@ async function wordsOf(tx: Tx, d: DraftRow): Promise<DraftWords> {
     targetLabel = deliverTo;
   } else if (d.targetKind === "dm") {
     // 07.24 (D-16): a reminder lands in its owner's Notices, never in a chat.
-    deliverTo = reminder ? "Your Notices" : d.watch ? `One chat with ${botName}` : dm;
+    deliverTo = reminder ? "Your Notices" : d.watch || d.appReview ? `One chat with ${botName}` : dm;
     targetLabel = deliverTo;
   } else if (d.targetKind === "thread") {
     deliverTo = "This thread";
@@ -431,6 +458,7 @@ async function wordsOf(tx: Tx, d: DraftRow): Promise<DraftWords> {
     targetLabel,
     when: words.when,
     firstRun: words.firstRun,
+    appReview: d.appReview && { ...d.appReview, ...(await reviews.names(tx, d.appReview)) },
   };
 }
 
@@ -461,9 +489,11 @@ function fieldsOf(d: DraftRow, w: DraftWords): AgentCardField[] {
     { label: "Runs as", value: clip(w.person) },
     ...(d.watch
       ? watchFields(draftSchedule(d), d.watch)
-      : reminder || d.scheduleKind === "once"
-        ? []
-        : [{ label: "Limit", value: plural(d.maxRunsPerDay) }]),
+      : w.appReview
+        ? reviewFields(w.appReview)
+        : reminder || d.scheduleKind === "once"
+          ? []
+          : [{ label: "Limit", value: plural(d.maxRunsPerDay) }]),
     ...(w.firstRun ? [{ label: "First run", value: w.firstRun }] : []),
     ...(reminder
       ? note === ""
@@ -526,6 +556,15 @@ function applyCode(code: string): string {
   }
 }
 
+const reviewAtoms = (r: AppReviewSettings) => [
+  r.appId,
+  r.collection,
+  r.projectId,
+  r.tellAt,
+  r.perNight,
+  r.runtime,
+];
+
 /**
  * The `automation.create` hash tuple of a draft (see the file comment). `binding`: the memory-growth review a suggested
  * draft came from, null for every other draft.
@@ -565,6 +604,7 @@ export function draftHashTuple(d: DraftRow, binding: { runId: string; digest: st
       d.watch.alertsPerDay,
       d.watch.summaryAt,
     );
+  if (d.appReview) tuple.push("app_review.v1", ...reviewAtoms(d.appReview));
   // A 07.6 draft (a repeating agent turn without an end date) keeps its tuple; any 07.24 field extends it.
   if (d.actionKind === "agent_turn" && d.scheduleKind === "cron" && d.endsOn === null) return tuple;
   return [
@@ -599,6 +639,7 @@ export function draftAction(d: DraftRow): unknown[] {
     when,
     where,
     d.watch,
+    d.appReview && reviewAtoms(d.appReview),
     [d.agentId, d.runAsUserId],
     [d.sourceKind, d.sourceLanguage],
   ];
@@ -613,8 +654,9 @@ export function automationCreateKind(deps: {
   core: Core;
   perms: PermissionService;
   service: AutomationService;
+  appReview: Names;
 }): ApprovalKind {
-  const { core, perms, service } = deps;
+  const { core, perms, service, appReview } = deps;
   async function visibleDraft(tx: Tx, row: ApprovalRow, lock = false) {
     const draft = await loadDraft(tx, row.resourceId);
     if (!draft?.growthSuggestionId) return draft;
@@ -678,7 +720,7 @@ export function automationCreateKind(deps: {
     async view(tx, row) {
       const d = await visibleDraft(tx, row);
       if (!d) return { type: "fields", title: GONE_TITLE, fields: [] };
-      const w = await wordsOf(tx, d);
+      const w = await wordsOf(tx, d, appReview);
       const target = { ...draftTarget(d), label: w.targetLabel } as AutomationTargetView;
       const view: AutomationDraftView = {
         type: "automation_draft",
@@ -696,6 +738,7 @@ export function automationCreateKind(deps: {
             : {}),
           target,
           ...(d.watch ? { watch: d.watch } : {}),
+          ...(w.appReview ? { appReview: w.appReview } : {}),
           maxRunsPerDay: d.maxRunsPerDay,
           status: draftStatus(d, row),
           automationId: d.automationId,
@@ -708,7 +751,7 @@ export function automationCreateKind(deps: {
     async headline(tx, row): Promise<ApprovalHeadline> {
       const d = await visibleDraft(tx, row);
       if (!d) return { title: GONE_TITLE, context: null, requester: "", tags: [] };
-      const w = await wordsOf(tx, d);
+      const w = await wordsOf(tx, d, appReview);
       return {
         title: titleOf(d).slice(0, 200),
         context: `${w.when} · ${w.targetLabel}`.slice(0, 120),
@@ -750,7 +793,7 @@ export function automationCreateKind(deps: {
           },
           labels: { approve: "Create automation", deny: "Discard", open: "Edit" },
         };
-      const w = await wordsOf(tx, d);
+      const w = await wordsOf(tx, d, appReview);
       const reminder = d.actionKind === "reminder";
       return {
         cardKind: "automation",
@@ -821,7 +864,7 @@ export function automationCreateKind(deps: {
 export function registerAutomationApprovalKind(
   approvals: ApprovalService,
   service: AutomationService,
-  deps: { core: Core; perms: PermissionService },
+  deps: { core: Core; perms: PermissionService; appReview: AppReviewPort },
 ): AutomationProposals {
   const kind = automationCreateKind({ ...deps, service });
   approvals.register(kind);
@@ -901,6 +944,7 @@ async function proposeAutomation(
     perms: PermissionService;
     approvals: ApprovalService;
     service: AutomationService;
+    appReview: AppReviewPort;
   },
   p: { turn: ProposingTurn | ReviewOrigin; input: Omit<AutomationProposeInput, "eventId"> },
 ): Promise<AgentChannelAutomationProposeResponse> {
@@ -1088,6 +1132,28 @@ async function proposeAutomation(
     return refuse("reminder_not_allowed", REMINDER_TOOL_SENTENCES.not_personal);
   if (watch && (!decided.personal || target.kind !== "dm" || input.routineTemplate))
     return refuse("watch_not_allowed", proposalSentences.watchNotAllowed(person));
+  // ADR-0186: read for the person who asked, in their own agent's chat, with what they may do today.
+  const review = input.appReview ?? null;
+  if (review) {
+    const why =
+      decided.personal &&
+      target.kind === "dm" &&
+      timing.scheduleKind === "cron" &&
+      !reminder &&
+      !watch &&
+      !input.source
+        ? await deps.appReview.refusal(tx, review)
+        : "Only a personal agent reviews an app, on a repeating schedule.";
+    if (why) return refuse("app_review_not_allowed", why);
+    const kept = await service.reviewOf(tx, review.appId);
+    if (kept)
+      return refuse(
+        "app_review_exists",
+        kept.runAsUserId === human
+          ? `This app already has a review: automation ${kept.id}, version ${kept.version}. Change, pause or run it with ocw_automation_manage.`
+          : `Somebody else already keeps a review of this app. Tell ${person} to ask them.`,
+      );
+  }
   // A follow-up is never a watch (FOLLOW_UP_NOT_WATCH): the body schema refuses the pair first; this guards other callers.
   if (watch && input.source) return refuse("watch_not_allowed", proposalSentences.watchNoSource);
 
@@ -1158,6 +1224,7 @@ async function proposeAutomation(
     sourceKind: input.source ?? null,
     sourceLanguage: input.source ? (input.language ?? "en") : null,
     watch,
+    appReview: review,
   };
   const proposed = (watch ? proposalSentences.watchProposed : proposalSentences.proposed)(name, person);
 
@@ -1206,7 +1273,8 @@ async function proposeAutomation(
       r.d.reminderNote === columns.reminderNote &&
       r.d.sourceKind === columns.sourceKind &&
       r.d.sourceLanguage === columns.sourceLanguage &&
-      (r.d.watch ? watchWords(r.d.watch) : null) === (watch ? watchWords(watch) : null),
+      (r.d.watch ? watchWords(r.d.watch) : null) === (watch ? watchWords(watch) : null) &&
+      String(r.d.appReview && reviewAtoms(r.d.appReview)) === String(review && reviewAtoms(review)),
   );
   if (again) {
     await approvals.consentPending(tx, again.approvalId);

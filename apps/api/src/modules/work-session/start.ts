@@ -211,6 +211,11 @@ export interface WorkSessionStartOptions {
   firstPromptTainted?: boolean;
   /** ADR-0158: the session whose agent asked for this one, as the author of its running turn (the actor). */
   parentSessionId?: string;
+  /**
+   * ADR-0186, server-only: the session looks into the project and answers once. Claude Code in `plan`, seen by its owner
+   * alone, with no grant and no writer lease; `input` names no setting.
+   */
+  readOnly?: true;
 }
 
 /** What a member is told when `device.use` refuses a device for a new session. */
@@ -484,6 +489,21 @@ export async function createWorkSession(
   if (prompt !== undefined && (prompt === "" || isSessionCommand(prompt, runtimeId))) {
     return { ok: false, code: "prompt_not_allowed", message: SLASH_COMMAND_MESSAGE };
   }
+  if (
+    opts.readOnly &&
+    (request.origin ||
+      input.scratch ||
+      input.worktree ||
+      opts.agent ||
+      opts.folder ||
+      opts.approvalId ||
+      opts.promotion ||
+      !prompt ||
+      runtimeId !== "claude-code" ||
+      input.permissionMode !== "plan" ||
+      input.visibility?.kind !== "owner")
+  )
+    throw new Error("a read-only session is a plan of its own");
   if (input.scratch && (opts.agent || opts.proposedByAgentId || opts.approvalId))
     return { ok: false, code: "project_not_found", message: "Project not found" };
   // Resolve a first instruction before scratch allocation, host selection, pool
@@ -532,7 +552,8 @@ export async function createWorkSession(
     !opts.agent &&
     !opts.folder &&
     !opts.proposedByAgentId &&
-    !opts.approvalId;
+    !opts.approvalId &&
+    !opts.readOnly;
   const projectQuery = tx
     .select({ p: projects, d: devices })
     .from(projects)
@@ -620,6 +641,12 @@ export async function createWorkSession(
   }
   if (runtime.unavailable)
     return { ok: false, code: "runtime_unavailable", message: CODEX_SANDBOX_UNAVAILABLE_MESSAGE };
+  if (opts.readOnly && d.readOnlyVersion === null)
+    return {
+      ok: false,
+      code: "runtime_unavailable",
+      message: `Update the Tandem app on ${d.name} so it can look without changing anything.`,
+    };
   // 07.11 (D-04, PD-13): a version the manifest marks `broken` refuses; `unsupported` and `unknown` still start.
   if (compatibilityOf(hub.runtimeManifest, runtimeId, runtime.version) === "broken") {
     return {
@@ -883,6 +910,7 @@ export async function createWorkSession(
       visibility: audience.kind,
       startedByAgentId: opts.agent?.layer.agentId ?? null,
       parentSessionId: opts.parentSessionId ?? null,
+      readOnly: opts.readOnly === true,
       poolAccountId: poolAccount?.id ?? null,
       // D-08: sticky from the start; Full access after this needs an isolated server (the context decides it).
       ...(handoff || opts.agent?.layer.tainted ? { taintedAt: sql`now()` } : {}),
@@ -1003,6 +1031,7 @@ export async function createWorkSession(
       ...(opts.agent ? { startedByAgentId: opts.agent.layer.agentId } : {}),
       ...(opts.parentSessionId ? { parentSessionId: opts.parentSessionId } : {}),
       ...(opts.agent?.layer.tainted ? { tainted: true } : {}),
+      ...(opts.readOnly ? { readOnly: true } : {}),
     },
   });
   // 07.13.1.1.3 (D-03): the person's own explicit start is their last used mode. Never a bot's, a proposal's or an
@@ -1013,6 +1042,7 @@ export async function createWorkSession(
     !opts.agent &&
     !opts.proposedByAgentId &&
     !opts.approvalId &&
+    !opts.readOnly &&
     s!.permissionMode === input.permissionMode
   ) {
     await recordLastPermissionMode(tx, s!.permissionMode);
@@ -1077,6 +1107,10 @@ function settingsFailure(field: string, reason: ControlDenialReason): WorkSessio
 
 // ---------------------------------------------------------------- helpers shared with the prompt routes
 
+/** ADR-0186: a session that only looked takes nothing more, whoever asks. */
+export const readOnlySession = () =>
+  conflict("This session only looked at the project. Start a new one to work on it.", "read_only_session");
+
 /** The member joins the session's conversation (owner when they created the session). */
 export async function joinConversation(tx: Tx, actor: WorkSessionActor, s: SessionRow): Promise<void> {
   await tx
@@ -1126,6 +1160,7 @@ export async function queueWorkPrompt(
     .select({ pos: max(workPrompts.position) })
     .from(workPrompts)
     .where(eq(workPrompts.workSessionId, s.id));
+  if (s.readOnly && pos !== null) throw readOnlySession();
   const origin =
     opts.hostFileRefs ||
     opts.authorAgentId ||

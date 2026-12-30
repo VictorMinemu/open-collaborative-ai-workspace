@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { ModelRef } from "./ai-generation";
+import { AppReviewChange, AppReviewSettings } from "./app-review";
 import { PreapprovedTools } from "./approval-consent";
 import {
   AutomationFanOutInput,
@@ -201,6 +202,10 @@ export const AutomationErrorCode = z.enum([
   "watch_not_allowed",
   /** ADR-0157: every check falls inside the quiet hours and there is no summary, so it would never run. */
   "watch_never_runs",
+  /** ADR-0186: this app, collection or project cannot be reviewed by this person every night. */
+  "app_review_not_allowed",
+  /** ADR-0186: somebody already keeps a review of this app. */
+  "app_review_exists",
 ]);
 export type AutomationErrorCode = z.infer<typeof AutomationErrorCode>;
 
@@ -913,6 +918,8 @@ interface ActionFields {
   fanOut?: { enabled: boolean } | undefined;
   escalation?: readonly unknown[] | undefined;
   watch?: AutomationWatch | undefined;
+  appReview?: unknown;
+  source?: unknown;
 }
 
 /**
@@ -972,6 +979,21 @@ function checkActionFields(body: ActionFields, ctx: z.RefinementCtx, creating: b
   ) {
     issue("watch", "a watch repeats in your own agent's chat");
   }
+  if (
+    body.appReview &&
+    (reminder ||
+      body.watch ||
+      body.source ||
+      body.model ||
+      body.preapprovedTools?.length ||
+      (body.trigger && body.trigger.kind !== "schedule") ||
+      (schedule && !isCronSchedule(schedule)) ||
+      (body.target && body.target.kind !== "dm") ||
+      body.dmDelivery === "same" ||
+      body.fanOut?.enabled)
+  ) {
+    issue("appReview", "a review of an app repeats in your own agent's chat");
+  }
   const target = body.target;
   if (target?.kind === "board") {
     // An update without its trigger keeps the stored schedule: the API re-checks the column against it.
@@ -1014,6 +1036,8 @@ export const CreateAutomationRequest = z
     source: AutomationSource.optional(),
     /** ADR-0157: makes it a watch; absent = an ordinary automation. */
     watch: AutomationWatch.optional(),
+    /** ADR-0186: reviews a mini app; absent = any other automation. Its `instructions` are what the person adds. */
+    appReview: AppReviewSettings.optional(),
   })
   .superRefine((body, ctx) => {
     checkInbound(body.trigger, body.inbound, ctx, true);
@@ -1049,6 +1073,8 @@ export const UpdateAutomationRequest = z
     dmDelivery: AutomationDmDelivery.optional(),
     /** ADR-0157: new settings of a watch; absent = unchanged. An automation never becomes, or stops being, a watch. */
     watch: AutomationWatch.optional(),
+    /** ADR-0186: changed settings of a review; an automation never becomes, or stops being, one. */
+    appReview: AppReviewChange.optional(),
     /** Phase 34 (D-04): the source is fixed at creation; an edit that carries one is refused, never dropped. */
     source: z.never({ error: "the source is fixed at creation" }).optional(),
   })
@@ -1077,6 +1103,14 @@ export type WebhookSecret = z.infer<typeof WebhookSecret>;
 
 export const AutomationViewerAction = z.enum(["edit", "run", "pause", "delete"]);
 export type AutomationViewerAction = z.infer<typeof AutomationViewerAction>;
+
+/** A review as the person sees it: names that are gone are empty. */
+export const AutomationAppReview = z.object({
+  ...AppReviewSettings.shape,
+  appName: z.string().max(60),
+  projectName: z.string().max(200),
+});
+export type AutomationAppReview = z.infer<typeof AutomationAppReview>;
 
 export const Automation = z.object({
   preapprovedTools: PreapprovedTools.optional(),
@@ -1137,6 +1171,8 @@ export const Automation = z.object({
   source: AutomationSource.nullable().optional(),
   /** ADR-0157: a watch's settings; null or absent = an ordinary automation. */
   watch: AutomationWatch.nullable().optional(),
+  /** ADR-0186: reads a mini app every time it runs; null or absent = any other automation. */
+  appReview: AutomationAppReview.nullable().optional().catch(null),
 });
 export type Automation = z.infer<typeof Automation>;
 
@@ -1179,6 +1215,8 @@ export const AutomationDraftView = z.object({
       maxRunsPerDay: MaxRunsPerDay,
       /** ADR-0157: absent = an ordinary automation. */
       watch: AutomationWatch.nullable().optional(),
+      /** ADR-0186: absent = any other automation. */
+      appReview: AutomationAppReview.nullable().optional().catch(null),
       status: z.enum(["pending", "applied", "discarded", "expired"]),
       /** The automation it created (applied only). */
       automationId: Id.nullable(),
@@ -1484,6 +1522,7 @@ export const ScheduledItem = z.object({
   canCancel: z.boolean(),
   /** ADR-0157: a watch's settings; null or absent = an ordinary item. */
   watch: AutomationWatch.nullable().optional(),
+  appReview: AutomationAppReview.nullable().optional().catch(null),
   version: z.int().positive().optional(),
   /** 07.24 (D-15, D-24): the item's own model (the row's model label); null or absent = the agent's. */
   model: AutomationModel.nullable().optional(),
@@ -1620,6 +1659,8 @@ export const ReminderListItem = z.object({
   nextRunAt: IsoDateTime.nullable(),
   /** ADR-0157: only on a watch: its settings and the version a change of them names. */
   watch: AutomationWatch.optional(),
+  /** ADR-0186: only on the review of an app: what a change of it may name. */
+  appReview: AppReviewChange.pick({ tellAt: true, perNight: true }).optional(),
   version: z.int().positive().optional(),
 });
 export type ReminderListItem = z.infer<typeof ReminderListItem>;
@@ -1665,10 +1706,12 @@ export const AutomationManagementChange = z.discriminatedUnion("action", [
       when: AutomationSchedule.optional(),
       maxRunsPerDay: MaxRunsPerDay.optional(),
       watch: AutomationWatchChange.optional(),
+      /** ADR-0186: only on the review of an app. */
+      appReview: AppReviewChange.optional(),
     })
     .refine(
       (v) =>
-        [v.name, v.instructions, v.reminderNote, v.when, v.maxRunsPerDay, v.watch].some(
+        [v.name, v.instructions, v.reminderNote, v.when, v.maxRunsPerDay, v.watch, v.appReview].some(
           (x) => x !== undefined,
         ),
       "Include at least one change",
@@ -1679,12 +1722,15 @@ export type AutomationManagementChange = z.infer<typeof AutomationManagementChan
 /**
  * ADR-0157: a change of a watch's rhythm, or a pause, and nothing else. It carries no text, so on a watch it is the one
  * change that may be proposed after outside content (the watch's own chat always holds some). The card still decides.
+ * The review of an app (ADR-0186) is the same.
  */
 export function changesOnlyWatch(change: Record<string, unknown>): boolean {
   const text = ["name", "instructions", "reminderNote", "when", "maxRunsPerDay"];
   return (
     change.action === "pause" ||
-    (change.action === "update" && change.watch !== undefined && text.every((k) => change[k] === undefined))
+    (change.action === "update" &&
+      (change.watch !== undefined || change.appReview !== undefined) &&
+      text.every((k) => change[k] === undefined))
   );
 }
 export const AgentChannelAutomationManage = z.discriminatedUnion("action", [
@@ -1722,6 +1768,8 @@ export const AgentChannelAutomationManageResponse = z.union([
       maxRunsPerDay: MaxRunsPerDay,
       preapprovedToolCount: z.int().nonnegative(),
       watch: AutomationWatch.nullable().optional(),
+      /** ADR-0186: only on the review of an app. */
+      appReview: AppReviewSettings.optional(),
     }),
   }),
   z.strictObject({

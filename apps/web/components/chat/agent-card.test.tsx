@@ -988,6 +988,54 @@ describe("AgentCardView: a linked Work Zone proposal card (07.5-14, D-03, UI-SPE
     expect(buttons(html)).toEqual(["Start session", "Dismiss"]);
   });
 
+  it("ADR-0186: what a review found is decided on the card in one press, once all of its order is on it", () => {
+    const fields = [
+      { label: "Cause", value: "<b>Totals</b> are cut before the tax." },
+      { label: "Plan", value: "Round once, at the end." },
+      { label: "Files", value: "src/totals.ts" },
+      { label: "Risk", value: "Old invoices may show one cent more." },
+      { label: "Asked in", value: "Improvements · 2 entries" },
+      ...wzCard().fields.slice(0, 3),
+    ];
+    const card = wzCard(
+      {
+        title: "Invoice totals are off by one cent",
+        fields,
+        actions: [
+          { kind: "approve", label: "Start", denyLabel: "Discard" },
+          { kind: "open", label: "See prompt", target: `/approvals/${APPROVAL_ID}` },
+        ],
+      },
+      { display: "summary" },
+    );
+    // Without its order there is nothing to start here (ADR-0181).
+    const unread = renderWz(card);
+    expect(buttons(unread)).toEqual(["Discard"]);
+    expect(unread).toContain("Loading the whole prompt…");
+    const html = render(card, "Invoice totals are off by one cent", {
+      me: ME,
+      authorName: "Scout",
+      review: {
+        id: APPROVAL_ID,
+        kind: "work_zone.start",
+        status: "pending",
+        actionHash: "d".repeat(64),
+        viewerCan: ["decide"],
+        view: { type: "work_zone_proposal", prompt: "Fix the totals. LAST WORDS" },
+      } as unknown as ApprovalDetail,
+    });
+    expect(textOf(html, "agent-card-wz-prompt")).toContain("LAST WORDS");
+    expect(textOf(html, "agent-card-finding")).toContain("Totals");
+    expect(html).toContain("&lt;b&gt;Totals&lt;/b&gt; are cut before the tax.");
+    expect(html).toContain("Old invoices may show one cent more.");
+    expect(textOf(html, "agent-card-wz-app")).toBe("Improvements · 2 entries");
+    expect(html).toMatch(/data-testid="agent-card-open"[^>]*>See prompt/);
+    expect(buttons(html)).toEqual(["Start", "Discard"]);
+    expect(renderWz(wzCard({ fields, viewerCan: [] }, { status: "denied" }))).toContain(
+      'aria-label="Status: Discarded"',
+    );
+  });
+
   it("everyone else reads that only the requester can start it, with no buttons and no Review", () => {
     const html = renderWz(wzCard({ viewerCan: [] }, { blocked: null }), OTHER);
     expect(textOf(html, "agent-card-wz-readonly")).toBe("Only Ana Pérez can start this session.");
@@ -1197,6 +1245,10 @@ describe("AgentCardView: a linked Work Zone proposal card (07.5-14, D-03, UI-SPE
 describe("cardExpiresIn (UI-SPEC Timer)", () => {
   const now = Date.parse("2026-10-15T10:00:00.000Z");
   const at = (ms: number) => new Date(now + ms).toISOString();
+  it("counts in days once it is more than two", () => {
+    expect(cardExpiresIn(at(48 * 3_600_000), now)).toBe("Expires in 48 h");
+    expect(cardExpiresIn(at(14 * 24 * 3_600_000), now)).toBe("Expires in 14 days");
+  });
   it.each([
     [24 * HOUR_MS - 5_000, "Expires in 24 h"],
     [23 * HOUR_MS + 20 * 60_000, "Expires in 23 h"],

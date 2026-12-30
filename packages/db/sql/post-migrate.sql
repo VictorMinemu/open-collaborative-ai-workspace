@@ -13860,7 +13860,10 @@ BEGIN
         WHERE v.organization_id=NEW.organization_id AND v.app_id=NEW.app_id;
       NEW.number:=last+1;
       DELETE FROM app.app_versions v WHERE v.organization_id=NEW.organization_id AND v.app_id=NEW.app_id
-        AND v.number<=last-199;
+        AND v.number<=last-199
+        -- The last one of each author stays: who wrote in it is never forgotten (app-services/use.ts).
+        AND EXISTS(SELECT FROM app.app_versions n WHERE n.organization_id=v.organization_id AND n.app_id=v.app_id
+          AND n.author_id=v.author_id AND n.number>v.number);
     ELSIF TG_TABLE_NAME='app_collections' THEN
       IF (NEW.app_id,NEW.organization_id,NEW.key) IS DISTINCT FROM (OLD.app_id,OLD.organization_id,OLD.key) THEN
         RAISE EXCEPTION 'app_identity' USING ERRCODE='23514';
@@ -13968,6 +13971,78 @@ BEGIN
   GRANT EXECUTE ON FUNCTION app.due_app_files(integer), app.purge_apps(uuid[]) TO ocw_app;
 END
 $made_apps$;
+
+-- The night review of a mini app (ADR-0186): the reviewer's own work, and what is said about it beside each row.
+DO $app_review$
+BEGIN
+  -- An older schema replays this file in the upgrade tests.
+  IF to_regclass('app.app_work_rows') IS NULL THEN RETURN; END IF;
+  REVOKE DELETE, TRUNCATE ON app.app_work, app.app_work_rows FROM ocw_app;
+
+  DROP POLICY IF EXISTS app_work_owner ON app.app_work;
+  CREATE POLICY app_work_owner ON app.app_work AS RESTRICTIVE FOR ALL
+    USING (user_id=app.mini_app_actor()) WITH CHECK (user_id=app.mini_app_actor());
+
+  -- Whoever reads a row reads what is being done about it: the row's own policies decide.
+  DROP POLICY IF EXISTS app_work_rows_read ON app.app_work_rows;
+  CREATE POLICY app_work_rows_read ON app.app_work_rows AS RESTRICTIVE FOR SELECT
+    USING (EXISTS (SELECT FROM app.app_rows r WHERE r.id=app_work_rows.row_id AND r.app_id=app_work_rows.app_id));
+  -- Written for the person whose work it is, who must be able to change the app to begin with. They may close what they
+  -- began after losing that right.
+  DROP POLICY IF EXISTS app_work_rows_add ON app.app_work_rows;
+  CREATE POLICY app_work_rows_add ON app.app_work_rows AS RESTRICTIVE FOR INSERT
+    WITH CHECK (app.app_role(app_id) IN ('owner','edit')
+      AND EXISTS (SELECT FROM app.app_work w WHERE w.id=app_work_rows.work_id AND w.app_id=app_work_rows.app_id)
+      AND EXISTS (SELECT FROM app.app_rows r WHERE r.id=app_work_rows.row_id AND r.app_id=app_work_rows.app_id AND r.collection=app_work_rows.collection));
+  DROP POLICY IF EXISTS app_work_rows_change ON app.app_work_rows;
+  CREATE POLICY app_work_rows_change ON app.app_work_rows AS RESTRICTIVE FOR UPDATE
+    USING (app.app_role(app_id) IN ('owner','edit') OR EXISTS (SELECT FROM app.app_work w WHERE w.id=app_work_rows.work_id))
+    WITH CHECK (EXISTS (SELECT FROM app.app_work w WHERE w.id=app_work_rows.work_id AND w.app_id=app_work_rows.app_id));
+
+  -- Whose reviews have something to do now. Ids only; every step is taken as that person, and decided again.
+  CREATE OR REPLACE FUNCTION app.due_app_work(p_limit integer)
+  RETURNS TABLE(organization_id uuid, user_id uuid, app_id uuid)
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+    SELECT w.organization_id,w.user_id,w.app_id FROM app.app_work w
+      LEFT JOIN app.automations a ON a.id=w.automation_id
+      LEFT JOIN app.projects p ON p.id=w.project_id
+      LEFT JOIN app.devices d ON d.id=p.device_id
+      LEFT JOIN app.work_sessions s ON s.id=w.session_id
+      LEFT JOIN app.approval_requests q ON q.id=w.approval_id
+     WHERE nullif(current_setting('app.organization_id',true),'') IS NULL
+       AND nullif(current_setting('app.user_id',true),'') IS NULL
+       AND (w.state='running'
+         OR (w.state='told' AND (q.id IS NULL OR q.status IN ('denied','applied','failed') OR (q.status='pending' AND q.expires_at<=now())))
+         OR (w.state='started' AND (s.id IS NULL OR s.settled_at IS NOT NULL OR s.status='archived'))
+         OR (w.state='done' AND w.kind='item' AND s.id IS NOT NULL AND s.settled_at IS NULL AND s.status<>'archived')
+         -- Its review ended: what was not told yet is dropped. A paused one waits.
+         OR (w.state IN ('queued','ready') AND (a.id IS NULL OR a.ended_at IS NOT NULL OR p.id IS NULL OR p.removed_at IS NOT NULL))
+         -- 'next_night' waits for the next run; any other trouble is tried again after a while.
+         OR (a.status='active' AND (
+           (w.state='queued' AND d.status='online' AND (w.reason IS NULL OR w.reason='device_offline'
+             OR (w.reason<>'next_night' AND w.updated_at<now()-interval '15 minutes')))
+           OR (w.kind='sort' AND w.state<>'dropped' AND w.told_at IS NULL AND w.tell_at<=now())
+           OR (w.state='ready' AND (w.reason IS NULL OR d.status='online') AND (SELECT n.told_at IS NOT NULL FROM app.app_work n
+                 WHERE n.organization_id=w.organization_id AND n.app_id=w.app_id AND n.user_id=w.user_id AND n.kind='sort'
+                 ORDER BY n.created_at DESC LIMIT 1)))))
+     GROUP BY 1,2,3 ORDER BY min(w.updated_at) LIMIT least(greatest(p_limit,1),1000)
+  $fn$;
+  REVOKE ALL ON FUNCTION app.due_app_work(integer) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.due_app_work(integer) TO ocw_app;
+END
+$app_review$;
+
+-- What a person lets a mini app do with their connected accounts (ADR-0186). Nobody else sees it, the app's owner included.
+DO $app_services$
+BEGIN
+  IF to_regclass('app.app_service_grants') IS NULL THEN RETURN; END IF;
+  REVOKE TRUNCATE ON app.app_service_grants FROM ocw_app;
+  DROP POLICY IF EXISTS app_service_grants_owner ON app.app_service_grants;
+  CREATE POLICY app_service_grants_owner ON app.app_service_grants AS RESTRICTIVE FOR ALL
+    USING (user_id=app.mini_app_actor())
+    WITH CHECK (user_id=app.mini_app_actor() AND app.app_role(app_id) IS NOT NULL);
+END
+$app_services$;
 
 -- ADR-0178: prompts waiting for usage or a fresh credential. Last, and guarded like the blocks above: upgrade tests
 -- install parts of this file on schemas without `work_prompts.pause`. The function discovers tenant IDs only. The

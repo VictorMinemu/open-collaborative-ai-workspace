@@ -9,6 +9,7 @@ import {
   CalendarDays,
   History,
   type LucideIcon,
+  MoonStar,
 } from "lucide-react";
 import { StatusMark } from "@/components/automations/automations-list";
 import { Badge } from "@/components/ui/badge";
@@ -113,9 +114,9 @@ export function doneReason(
   }
 }
 
-/** Reminder or Task (UI-SPEC § 7.3), or Watch (ADR-0157). */
-export const kindWord = (item: Pick<ScheduledItem, "actionKind" | "watch">) =>
-  item.actionKind === "reminder" ? "Reminder" : item.watch ? "Watch" : "Task";
+/** Reminder or Task (UI-SPEC § 7.3), Watch (ADR-0157) or Review (ADR-0186). */
+export const kindWord = (item: Pick<ScheduledItem, "actionKind" | "watch" | "appReview">) =>
+  item.actionKind === "reminder" ? "Reminder" : item.watch ? "Watch" : item.appReview ? "Review" : "Task";
 
 /** `data-schedule`: once, repeats (a cron) or board_date. */
 export function scheduleKindOf(item: Pick<ScheduledItem, "schedule">): "once" | "repeats" | "board_date" {
@@ -139,7 +140,8 @@ export function scheduleWords(item: ScheduledItem, ctx: ScheduledRowContext): st
 export function scheduledSummary(item: ScheduledItem, ctx: ScheduledRowContext): string {
   const model = item.model ? ` · ${ctx.modelLabel(item.model)}` : "";
   const watch = item.watch ? ` · ${watchText(item.watch)}` : "";
-  return `${kindWord(item)} · ${scheduleWords(item, ctx)}${watch}${model}`;
+  const review = item.appReview ? ` · tells you at ${wallTimeText(item.appReview.tellAt)}` : "";
+  return `${kindWord(item)} · ${scheduleWords(item, ctx)}${watch}${review}${model}`;
 }
 
 /**
@@ -159,6 +161,7 @@ export function reasonLine(item: Pick<ScheduledItem, "endedAt" | "status" | "las
 function iconOf(item: ScheduledItem): LucideIcon {
   if (item.actionKind === "reminder") return AlarmClock;
   if (item.watch) return BellRing;
+  if (item.appReview) return MoonStar;
   const kind = scheduleKindOf(item);
   return kind === "once" ? CalendarCheck : kind === "board_date" ? CalendarDays : CalendarClock;
 }

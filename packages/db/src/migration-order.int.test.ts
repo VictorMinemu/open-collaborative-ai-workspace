@@ -35,6 +35,8 @@ const OURS = [
   "20270125090000_sidebar_orders",
   "20270126090000_mini_apps_sharing",
   "20270127090000_work_zone_continue",
+  "20270128090000_mini_apps_night_review",
+  "20270129090000_mini_apps_services",
   "20270130090000_start_check",
   "20270204090000_computer_card",
 ];

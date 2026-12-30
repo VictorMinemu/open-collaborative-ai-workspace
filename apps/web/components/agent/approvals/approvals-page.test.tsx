@@ -418,7 +418,11 @@ const toolCall = (n: number, pointer: InboxItem["pointer"] = null): InboxItem =>
   }),
 });
 
-function workZone(n: number, blocked: WorkZoneProposalView["startBlocked"]) {
+function workZone(
+  n: number,
+  blocked: WorkZoneProposalView["startBlocked"],
+  finding: WorkZoneProposalView["finding"] = null,
+) {
   const summary = approval(n, {
     kind: "work_zone.start",
     headline: {
@@ -443,6 +447,7 @@ function workZone(n: number, blocked: WorkZoneProposalView["startBlocked"]) {
     origin: null,
     workSessionId: null,
     startBlocked: blocked,
+    finding,
   };
   const detail: ApprovalDetail = { ...summary, view };
   const entry: InboxItem = { type: "approval", decision: "inline", pointer: null, approval: summary };
@@ -483,6 +488,40 @@ describe("ApprovalItemDecision: each kind decides in place like its card (07.24-
         `<p[^>]*id="${reasonId}"[^>]*>MacBook Pro is offline. You can start it when the device is back.</p>`,
       ),
     );
+  });
+
+  it("ADR-0186: what a review found is read and answered on the item", () => {
+    const found = workZone(5, null, {
+      cause: "Totals are cut before the tax.",
+      plan: "Round once.",
+      files: ["src/totals.ts"],
+      risk: "Low.",
+      app: { id: id(800), name: "Improvements" },
+      rows: 2,
+    });
+    // Written after outside content, so the list alone may not decide it (ADR-0181).
+    const entry = { ...found.entry, decision: "open" } as InboxItem;
+    const unread = render({ data: list([entry]) });
+    expect(unread).toContain('data-testid="approval-item-open"');
+    expect(unread).not.toContain('data-testid="approval-item-approve"');
+    const html = render({ data: list([entry]) }, found.seed);
+    expect(html).toMatch(/data-testid="approval-item-prompt"[^>]*>.*Fix the footer/);
+    expect(html).not.toContain('data-testid="approval-item-open"');
+    expect(html).toContain("Totals are cut before the tax.");
+    expect(html).toContain("Low.");
+    expect(html).toMatch(/data-testid="approval-item-approve"[^>]*>.*Start<\/button>/);
+    expect(html).toMatch(/data-testid="approval-item-deny"[^>]*>.*Discard<\/button>/);
+    expect(html).toMatch(/data-testid="approval-item-review"[^>]*>.*See prompt<\/a>/);
+  });
+
+  it("ADR-0181: any other proposal the server marks open only opens, also with its detail loaded", () => {
+    const proposal = workZone(6, null);
+    const html = render(
+      { data: list([{ ...proposal.entry, decision: "open" } as InboxItem]) },
+      proposal.seed,
+    );
+    expect(html).toContain('data-testid="approval-item-open"');
+    expect(html).not.toContain('data-testid="approval-item-approve"');
   });
 
   it("a Work Zone item's device chip reads the live device, as Start's reason does (07.24-40)", () => {

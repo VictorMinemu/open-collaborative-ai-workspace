@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { WorkFinding } from "./app-review";
 import { Id, IsoDateTime } from "./common";
 import { RuntimeId } from "./session-events";
 import { ApprovalOrigin } from "./tool-approvals";
@@ -193,5 +194,7 @@ export const WorkZoneProposalView = z.object({
     .object({ ownerName: z.string().max(200), until: IsoDateTime })
     .nullable()
     .optional(),
+  /** ADR-0186: what the night's investigation found; absent on any other proposal. */
+  finding: WorkFinding.nullable().optional().catch(null),
 });
 export type WorkZoneProposalView = z.infer<typeof WorkZoneProposalView>;
