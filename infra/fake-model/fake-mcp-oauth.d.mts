@@ -51,6 +51,8 @@ export interface FakeMcpOAuthScenario {
   /** Every access token is refused at the MCP endpoint (401 `invalid_token`) while set, but no grant is revoked: a
    * refresh still succeeds and its new token is refused too (07.14-08: the second 401 after a forced refresh). */
   reject_access_tokens?: boolean;
+  /** `whoami` answers this text followed by the request's Authorization header (long answers, ADR-0183). */
+  whoami_text?: string;
   /** Delays each MCP `tools/call` by this many milliseconds. */
   slow_mcp_ms?: number;
   /** Delays each revocation (RFC 7009) answer by this many milliseconds (07.14 review WR-02: Disconnect races). */

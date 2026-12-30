@@ -159,6 +159,18 @@ export type ConnectorCallFailure = {
   outcome: "blocked" | "error";
 };
 
+/** ADR-0183: `full` is the whole text of a cut answer. It stays in the API: a caller names the fields it sends on. */
+export type ConnectorCallAnswer = AgentChannelConnectorCallResponse & { full?: string };
+
+/** Nothing of an answer over the transport's cap was read, and the service did get the call. */
+const TOO_LARGE_ANSWER: ConnectorCallAnswer = {
+  content:
+    "The service's answer was over 4 MB, so none of it was read. If this call only reads, ask for less: filters, " +
+    "dates, fewer fields, or page by page. If it sends or changes something, it may have been done: check before any repeat.",
+  truncated: false,
+  isError: true,
+};
+
 export type ConnectorCallOutcome = {
   apiAudit?: {
     transport: "http-api";
@@ -174,7 +186,7 @@ export type ConnectorCallOutcome = {
 } & (
   | {
       kind: "answer";
-      answer: AgentChannelConnectorCallResponse;
+      answer: ConnectorCallAnswer;
       /** The service refused for a missing permission; `answer` is our fixed sentence. */
       scopeRefused: boolean;
     }
@@ -400,7 +412,7 @@ export function createConnectorCallService(
           },
         );
       };
-      const answered = (answer: AgentChannelConnectorCallResponse, scopeRefused = false) =>
+      const answered = (answer: ConnectorCallAnswer, scopeRefused = false) =>
         ({ kind: "answer", answer, scopeRefused }) as const;
       const refused = (reason: "not_connected" | "needs_reconnect") => ({ kind: "refused", reason }) as const;
       const unauthorized = (err: unknown) => err instanceof McpUpstreamError && err.code === "unauthorized";
@@ -491,7 +503,9 @@ export function createConnectorCallService(
           ? answered({ content: ADVANCED_CALL_REFUSALS[err.reason], isError: true, truncated: false })
           : err instanceof McpUpstreamError && err.code === "insufficient_scope"
             ? answered(insufficientScopeAnswer(err, key.custody, fixed), true)
-            : ({ kind: "failed", ...connectorFailureOf(err) } as const),
+            : err instanceof McpUpstreamError && err.tooLarge
+              ? answered(TOO_LARGE_ANSWER)
+              : ({ kind: "failed", ...connectorFailureOf(err) } as const),
       );
       return { ...result, sent, durationMs: Date.now() - started, ...(apiAudit ? { apiAudit } : {}) };
     },

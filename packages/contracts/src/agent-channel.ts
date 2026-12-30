@@ -2116,6 +2116,10 @@ export const AgentChannelConnectorCallResponse = z.object({
     }),
   truncated: z.boolean(),
   isError: z.boolean(),
+  /** ADR-0183: the size of the whole text when `content` is only its start and all of it was read. */
+  totalBytes: z.number().int().positive().optional(),
+  /** ADR-0183: where the whole text is in the bot's own sandbox. */
+  savedAs: SandboxFilePath.optional(),
   /** ADR-0166: the account that answered, when the person has several or its address is known. */
   account: AgentChannelAccount.optional(),
 });

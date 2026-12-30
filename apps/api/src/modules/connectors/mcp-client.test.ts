@@ -33,6 +33,7 @@ describe("MCP tool discovery", () => {
 /** The shaping of whatever a remote MCP server returns before it reaches a model, an audit row or a log (D-06). */
 
 const TOKEN = "fakeat_c4n4ry-T0ken_value";
+const XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
 describe("shapeToolResult", () => {
   it("concatenates the text parts", () => {
@@ -61,23 +62,37 @@ describe("shapeToolResult", () => {
     expect(out.content).toBe('{"id":"rec_1"}');
   });
 
-  it("replaces image, audio and resource parts with a note", () => {
+  it("replaces images, audio, links and binary files with a note, and keeps a text file's text (ADR-0183)", () => {
     const out = shapeToolResult(
       {
         content: [
           { type: "image", data: "aGVsbG8=", mimeType: "image/png" },
           { type: "audio", data: "aGVsbG8=", mimeType: "audio/wav" },
-          { type: "resource", resource: { uri: "file:///x", text: "secret file" } },
-          { type: "resource_link", uri: "file:///y", name: "y" },
+          {
+            type: "resource",
+            resource: { uri: "file:///x.csv", mimeType: "text/csv", text: "id;total\n1;20" },
+          },
+          { type: "resource", resource: { uri: "file:///x", mimeType: XLSX, blob: "UEsDBA==" } },
+          { type: "resource", resource: { uri: "file:///x", mimeType: "a b\n[c]", blob: "UEsDBA==" } },
+          { type: "resource_link", uri: "file:///y", name: "y", mimeType: "text/csv" },
           { type: "text", text: "done" },
         ],
       },
       [],
     );
     expect(out.content).toBe(
-      "[image omitted]\n[audio omitted]\n[resource omitted]\n[resource omitted]\ndone",
+      "[image omitted]\n[audio omitted]\nid;total\n1;20\n" +
+        `[file not included: ${XLSX}]\n[file not included]\n[file not included: text/csv]\ndone`,
     );
-    expect(out.content).not.toContain("secret file");
+    expect(out.content).not.toContain("file:///");
+    expect(out.content).not.toContain("UEsDBA");
+  });
+
+  it("redacts a text file like any other text", () => {
+    const out = shapeToolResult({ content: [{ type: "resource", resource: { text: `k ${TOKEN}` } }] }, [
+      TOKEN,
+    ]);
+    expect(out.content).toBe("k [redacted]");
   });
 
   it("strips control characters except newline and tab", () => {
@@ -95,6 +110,14 @@ describe("shapeToolResult", () => {
     expect(out.content).not.toContain("�");
     const small = shapeToolResult({ content: [{ type: "text", text: "x".repeat(32 * 1024) }] }, []);
     expect(small.truncated).toBe(false);
+    expect(small).not.toHaveProperty("full");
+  });
+
+  it("a cut result keeps its whole text beside it, clean and redacted (ADR-0183)", () => {
+    const body = "é".repeat(40_000);
+    const out = shapeToolResult({ content: [{ type: "text", text: `${body}\u0000 ${TOKEN}` }] }, [TOKEN]);
+    expect(out.full).toBe(`${body} [redacted]`);
+    expect(out.content.length).toBeLessThan(out.full?.length ?? 0);
   });
 
   it("redacts every credential string and its base64 forms, before the cap", () => {

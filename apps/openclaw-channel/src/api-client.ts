@@ -384,6 +384,8 @@ export type AgentChannelClient = ReturnType<typeof createAgentChannelClient>;
  * API answers `timeout` itself, and inside the cell turn (a 20 s call completes in the real cell, research A4).
  */
 export const CONNECTOR_REQUEST_TIMEOUT_MS = 35_000;
+/** ADR-0183: a connector call may also save a long answer in the sandbox (15 s at most) before it answers. */
+export const CONNECTOR_CALL_TIMEOUT_MS = 55_000;
 
 /** Per-attempt budget of the Work Zone proposal routes (07.5-10): two attempts at most, both idempotent server side. */
 export const WORK_ZONE_REQUEST_TIMEOUT_MS = 20_000;
@@ -1097,7 +1099,7 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
     },
     /**
      * `ocw_connector_call` (07.4): one logical tool with the turn's human's own account, decided and audited by the API.
-     * One attempt (a connector tool may change things, and the route counts the call), 35 s budget. A refusal throws
+     * One attempt (a connector tool may change things, and the route counts the call), 55 s budget. A refusal throws
      * AgentChannelHttpError with its AgentChannelToolRefusal code. Never logs arguments or content.
      */
     async callConnector(
@@ -1105,7 +1107,7 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
       signal?: AbortSignal,
     ): Promise<AgentChannelConnectorCallResponse> {
       return AgentChannelConnectorCallResponse.parse(
-        await request("POST", "/connectors/call", req, signal, 1, CONNECTOR_REQUEST_TIMEOUT_MS),
+        await request("POST", "/connectors/call", req, signal, 1, CONNECTOR_CALL_TIMEOUT_MS),
       );
     },
     /**
