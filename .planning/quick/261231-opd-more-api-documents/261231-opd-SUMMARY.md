@@ -65,7 +65,15 @@ The image's Node, limit 512 MB, no network: GitLab YAML 331–335 MB, DigitalOce
 DocuSign 114, Stripe 94. Generated YAML of 8 and 15 MiB stopped the child at 336–362 MB in under 2 seconds with
 `spec_too_large`; the API went on. One child at a time in each API process.
 
+## Checks
+
+Integration, one file at a time: `api-draft` (18) and 44 more files (673), all passed. Unit and web tests of what changed,
+types, Biome and `pnpm guard` pass. `pnpm verify` was not run. Two security reviews: nothing critical or high; every
+finding is fixed in the code, except one where the ADR was wrong.
+
 ## Not verified
+
+- The card was tested as markup, not looked at in a browser.
 
 - No real account and no conversation with a live model.
 - Split documents over the real network: this Mac's connections stalled, so 27 to 33 of some 36 Mailchimp files arrived
