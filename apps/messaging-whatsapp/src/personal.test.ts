@@ -280,7 +280,8 @@ describe("personal filter", () => {
     );
     expect(kept).toEqual([]);
     expect(words.filter((w) => w === "held_live")).toHaveLength(5);
-    expect(words).toContain("before_window");
+    // The message older than the window is not held: its chat is not chosen yet, so it counts as out of scope.
+    expect(words.filter((w) => w === "out_of_scope")).toHaveLength(1);
     expect(f.held).toBe(5);
     // The first choice (L1 only): L1's three leave as live messages, L2's and the group's are deleted, counted.
     f.setScope(scope("chosen", [L1]));
@@ -301,7 +302,12 @@ describe("personal filter", () => {
     expect(f.release()).toEqual([]);
     // After the first choice a live message of a chat not allowed is dropped and counted, never held.
     words.length = 0;
-    f.observe(live(personalRow(LG, { id: "3EB0LATE", text: "Tarde" })), true, none, note);
+    f.observe(
+      live(personalRow(LG, { id: "3EB0LATE", text: "Tarde", participant: "90034@lid" })),
+      true,
+      none,
+      note,
+    );
     expect(words).toEqual(["out_of_scope"]);
     expect(f.held).toBe(0);
   });

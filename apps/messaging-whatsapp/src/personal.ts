@@ -433,7 +433,8 @@ export class PersonalFilter {
    * the scope may hold that chat under the id this message did not carry, so it reads as out of scope.
    */
   #unpaired(row: unknown, aliases: ReadonlyMap<string, string>, note: Note) {
-    if (this.#scope.mode !== "chosen") return;
+    // Only a scope that names chats can name this one under its other id.
+    if (this.#scope.mode !== "chosen" || !this.#scope.chats.length) return;
     const key = fields(fields(row).key);
     const remote = personalJid(key.remoteJid);
     if (remote && !remote.endsWith("@g.us") && !contactJid(key.remoteJidAlt ?? aliases.get(remote)))
@@ -535,10 +536,11 @@ export function forApi(frame: MessagingFrame, frames: 2 | 3 | undefined): Messag
   if (frames === 3) return frame;
   if (frames === 2) {
     if (frame.kind !== "trace") return frame;
-    const counts = Object.fromEntries(
-      Object.entries(frame.counts).filter(([w]) => (PERSONAL_TRACE_V2 as readonly string[]).includes(w)),
+    const kept = Object.entries(frame.counts).filter(([w]) =>
+      (PERSONAL_TRACE_V2 as readonly string[]).includes(w),
     );
-    return Object.keys(counts).length ? { kind: "trace", counts } : undefined;
+    if (kept.length === Object.keys(frame.counts).length) return frame;
+    return kept.length ? { kind: "trace", counts: Object.fromEntries(kept) } : undefined;
   }
   if (frame.kind === "anchors") return;
   if (frame.kind === "personal") {
