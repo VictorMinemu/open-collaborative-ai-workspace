@@ -17,6 +17,7 @@ beforeEach(async () => {
 });
 
 const AT_ONE = "2027-01-04T13:00:00Z";
+const secret = `sk-${"x".repeat(24)}`;
 /** A planned wake at one o'clock about an automation that stopped. */
 async function aboutStop(name = "Invoices") {
   const p = humanPulse(f);
@@ -164,23 +165,31 @@ describe("a message", () => {
     expect(await p.said()).toHaveLength(2);
   });
 
-  it("with a secret in it never leaves, and one kept in mind does not skip the second look", async () => {
-    const secret = ["sk", "proj-abcdefghijklmnopqrstuvwxyz0123456789ABCD"].join("-");
+  it("with a secret anywhere in it is refused before anything is stored, and can be reported again", async () => {
     const p = await aboutStop();
-    p.judge.second_look = "wait";
-    await p.report(p.ev, {
-      ...about(p.thing.key),
-      matters: [{ what: `Key ${secret}` }, { what: "Ask Ana" }],
-    });
+    const again = async (body: Json) =>
+      (await p.s.cell("/pulse-reports", { eventId: p.ev.eventId, agentId: p.ev.agent.id, ...body })).body;
+    for (const body of [
+      { ...about(p.thing.key), message: `Use ${secret}` },
+      { ...about(p.thing.key), draft: `Hi Ana, ${secret}` },
+      { matters: [{ what: "The key", why: secret }] },
+    ])
+      expect(await again(body)).toMatchObject({ ok: false, code: "secret" });
+    expect(await p.rows("select * from app.pulse_matters")).toEqual([]);
+    expect(await last(p)).toMatchObject({ state: "running", pending: null });
+    expect(await again(about(p.thing.key))).toMatchObject({ ok: true });
     await p.look();
-    expect(p.judge.asked).toMatchObject([{ input: { ask: "second_look", matters: [{ what: "Ask Ana" }] } }]);
-    expect(await last(p)).toMatchObject({ reason: "held", verdict: "wait" });
-    p.clock.set("2027-01-05T09:00:00Z");
-    await p.report((await p.wake()).ev, { ...about(p.thing.key), draft: `Use ${secret}` });
+    expect(await p.said()).toHaveLength(1);
+  });
+
+  it("is still judged when something around it carries a secret, which the small model never sees", async () => {
+    const p = await aboutStop(`Invoices ${secret}`);
+    await p.report(p.ev, about(p.thing.key));
     await p.look();
     expect(p.judge.asked).toHaveLength(1);
-    expect(await last(p)).toMatchObject({ reason: "held", verdict: null });
-    expect(await p.said()).toEqual([]);
+    expect(JSON.stringify(p.judge.asked)).toContain("Invoices");
+    expect(JSON.stringify(p.judge.asked)).not.toContain(secret);
+    expect((await p.said()).join()).not.toContain(secret);
   });
 
   it("is told again the day it promised to come back, once per answer of the person", async () => {
@@ -445,10 +454,7 @@ describe("something new", () => {
         participants: [{ kind: "user", id: p.s.samId }],
       }) as Promise<Res>,
     );
-    const texts = [
-      `I need your ok before 12:00. ${"And more. ".repeat(60)}`,
-      ["The key is sk", "proj-abcdefghijklmnopqrstuvwxyz0123456789ABCD"].join("-"),
-    ];
+    const texts = [`I need your ok before 12:00. ${"And more. ".repeat(60)}`, `The key is ${secret}`];
     for (const body of texts)
       await p.rows(
         `with m as (insert into app.messages(organization_id,conversation_id,author_kind,author_id,body,seq,created_at)
@@ -462,8 +468,8 @@ describe("something new", () => {
     const items = ((p.judge.asked[0]?.input ?? {}) as Json).items as Json[];
     const words = items.map((i: Json) => i.words).sort();
     expect(words).toHaveLength(2);
-    expect(words).toContain(null);
-    const [begins] = words.filter(Boolean);
+    expect(JSON.stringify(words)).not.toContain(secret);
+    const begins = words.find((w: string) => w.startsWith("I need"));
     expect(begins).toMatch(/^I need your ok before 12:00\./u);
     expect(begins.length).toBeLessThanOrEqual(240);
     const { id } = await p.row();

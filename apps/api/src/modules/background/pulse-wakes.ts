@@ -3,6 +3,7 @@ import {
   AgentChannelEventTypes,
   type AgentChannelTurnDone,
   cellTopic,
+  hasChatSecret,
   PULSE_REPORT_LIMITS as LIMITS,
   type PulseCause,
   type PulseFactItem,
@@ -524,6 +525,15 @@ export async function sendPending(
     .where(eq(P.id, person.id));
 }
 
+/** Everything of a report that is stored, shown or read by a model later. */
+const wordsOf = (r: PulseReport): string =>
+  [
+    r.message ?? "",
+    r.draft ?? "",
+    ...r.about.flatMap((a) => [a.key, a.state ?? ""]),
+    ...r.matters.flatMap((m) => [m.what ?? "", m.why ?? ""]),
+  ].join("\n");
+
 type Who = { organizationId: string; userId: string };
 
 /** What the Agent Channel says about the turn of a wake. */
@@ -544,6 +554,8 @@ export function pulsePort(
       if (!wake || wake.agentId !== turn.agentId) return "not_in_turn";
       if (wake.state !== "running")
         return wake.state === "reported" || wake.state === "done" ? "already_reported" : "ended";
+      // Before anything is stored. Cutting it out would leave a draft that is no longer what the person says yes to.
+      if (hasChatSecret(wordsOf(report))) return "secret";
       const w = { ...wake, tainted: wake.tainted || turn.tainted };
       await keepMatters(tx, person, w, report.matters, now);
       if (report.message === null) {

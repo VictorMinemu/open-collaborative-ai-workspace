@@ -3009,12 +3009,13 @@ export const AgentChannelPulseReport = z
   .refine((r) => !r.unwanted || r.message === null);
 export type AgentChannelPulseReport = z.infer<typeof AgentChannelPulseReport>;
 
-export const PulseReportRefusal = z.enum(["not_in_turn", "already_reported", "ended"]);
+export const PulseReportRefusal = z.enum(["not_in_turn", "already_reported", "ended", "secret"]);
 export type PulseReportRefusal = z.infer<typeof PulseReportRefusal>;
 export const PULSE_REPORT_SENTENCES: Readonly<Record<PulseReportRefusal, string>> = {
   not_in_turn: "This turn is not a wake of Pulse, so there is nothing to report here.",
   already_reported: "This wake already has its report. End your turn.",
   ended: "This wake is over. End your turn.",
+  secret: "Something in it looks like a password or a key, so nothing was stored. Report again without it.",
 };
 /** A refusal code from a newer API stays a string. */
 export const AgentChannelPulseReportResponse = z.discriminatedUnion("ok", [

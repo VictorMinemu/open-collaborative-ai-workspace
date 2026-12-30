@@ -1,4 +1,4 @@
-import { hasChatSecret, PULSE_JUDGE_LIMITS, PulsePlan } from "@ocw/contracts";
+import { PULSE_JUDGE_LIMITS, PulsePlan } from "@ocw/contracts";
 import { pulsePeople as P, type Tx, pulseWakes as W } from "@ocw/db";
 import { and, eq, inArray } from "drizzle-orm";
 import type { PulseCheckRequest, PulseVerdict } from "../ai-chat";
@@ -153,12 +153,6 @@ async function secondLook(
     await sendPending(tx, deps, person, wake, check, "unchecked", now);
     return null;
   }
-  // A secret goes neither to the small model nor to the chat. Anything around it is left out, so that a check is never
-  // skipped because of what somebody once wrote.
-  if (hasChatSecret(`${wake.pending.message}\n${wake.pending.draft ?? ""}`)) {
-    await endWake(tx, deps, wake, "done", "held", now);
-    return null;
-  }
   const { messages: earlier } = await pulseHistory(tx, { pulseId: person.id, userId: person.userId });
   const said = await saidLately(
     tx,
@@ -178,11 +172,9 @@ async function secondLook(
       message: wake.pending.message,
       draft: wake.pending.draft,
       about: check.about,
-      said: said.filter((s) => !hasChatSecret(s.text)),
-      matters: matters.flatMap(({ tainted: _, ...m }) =>
-        hasChatSecret(`${m.what}\n${m.why ?? ""}`) ? [] : [m],
-      ),
-      earlier: earlier.filter((m) => !hasChatSecret(`${m.text}\n${m.answer ?? ""}`)),
+      said,
+      matters: matters.map(({ tainted: _, ...m }) => m),
+      earlier,
     },
   };
 }

@@ -15,6 +15,13 @@ export function hasChatSecret(text: string): boolean {
   return false;
 }
 
+/** For a prompt or a list that the server builds: a text with a secret loses it, never its place in the list. */
+export function withoutChatSecrets(text: string): string {
+  if (!hasChatSecret(text)) return text;
+  const kept = removeChatSecrets(text).trim();
+  return kept && !hasChatSecret(kept) ? kept : "[removed]";
+}
+
 /** Local editing only. Detector offsets and String.slice both use UTF-16 code units. */
 export function removeChatSecrets(text: string): string {
   let cursor = 0;

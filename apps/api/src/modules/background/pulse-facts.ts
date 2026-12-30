@@ -1,11 +1,11 @@
 import {
-  hasChatSecret,
   PULSE_REPORT_LIMITS as LIMITS,
   PULSE_JUDGE_LIMITS,
   type PulseFactItem,
   PulseFacts,
   type PulseFate,
   type PulseSource,
+  withoutChatSecrets,
 } from "@ocw/contracts";
 import {
   automations,
@@ -60,7 +60,13 @@ const thing = (
   source: PulseSource,
   id: string,
   t: { text: string; state: string; at: string | Date; href: string | null },
-): PulseThing => ({ key: `${source}:${id}`, source, ...t, text: line(t.text), at: iso(t.at) });
+): PulseThing => ({
+  key: `${source}:${id}`,
+  source,
+  ...t,
+  text: line(withoutChatSecrets(t.text)),
+  at: iso(t.at),
+});
 
 function readers(deps: BackgroundDeps): Record<PulseSource, Reader> {
   const access = createConversationAccess(deps.core);
@@ -246,12 +252,10 @@ export async function firstWords(tx: Tx, things: readonly PulseThing[]): Promise
     .from(messages)
     .where(and(inArray(messages.id, ids), isNull(messages.deletedAt)));
   return new Map(
-    rows.flatMap((r): [string, string][] =>
-      // One message with a secret in it must not leave the others without an answer.
-      hasChatSecret(r.body)
-        ? []
-        : [[`messages:${r.id}`, snippetOf(r.body).slice(0, PULSE_JUDGE_LIMITS.wordsMax)]],
-    ),
+    rows.map((r): [string, string] => [
+      `messages:${r.id}`,
+      snippetOf(withoutChatSecrets(r.body)).slice(0, PULSE_JUDGE_LIMITS.wordsMax),
+    ]),
   );
 }
 
@@ -366,7 +370,7 @@ export async function pulseHistory(tx: Tx, p: { pulseId: string; userId: string 
         .limit(1);
       const until = before.get(sent.conversationId);
       if (first && (until === undefined || first.seq < until)) {
-        answer = first.body.slice(0, 1_000);
+        answer = withoutChatSecrets(first.body).slice(0, 1_000);
         tainted ||= (await agentChatOf(tx, sent.conversationId))?.tainted === true;
       }
       before.set(sent.conversationId, sent.seq);
@@ -438,14 +442,21 @@ export async function promisedAgain(
 const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
 
 /** Their own last words to this agent, newest first. */
-export const saidLately = (tx: Tx, p: { userId: string; agentId: string }, now: Date, limit: number) =>
-  ownRecentWords(tx, {
+export async function saidLately(
+  tx: Tx,
+  p: { userId: string; agentId: string },
+  now: Date,
+  limit: number,
+): Promise<PulseFacts["said"]> {
+  const said = await ownRecentWords(tx, {
     userId: p.userId,
     agentId: p.agentId,
     since: new Date(now.getTime() - SAID_MS),
     limit,
     maxChars: 1_000,
   });
+  return said.map(({ at, text }) => ({ at, text: withoutChatSecrets(text) }));
+}
 
 /** What one wake is told, at most `factsBytes`. `tainted`: some of it was written after reading other people's words. */
 export async function pulseFacts(

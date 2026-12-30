@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { hasChatSecret, removeChatSecrets } from "./chat-secret";
+import { hasChatSecret, removeChatSecrets, withoutChatSecrets } from "./chat-secret";
 
 const key = `sk-${"x".repeat(20)}`;
 it("refuses the exact boundary on every retry but permits PII, short text, and attachment-only messages", () => {
@@ -23,4 +23,10 @@ it("checks newlines and tabs in pasted JSON with the same secret rules and exact
   expect(removeChatSecrets(draft) === clean).toBe(true);
   const mixed = `${key} ${draft} ${key}`;
   expect(removeChatSecrets(mixed) === ` ${clean} `).toBe(true);
+});
+
+it("leaves no secret in a text for a prompt, and never an empty one", () => {
+  expect(withoutChatSecrets("hello")).toBe("hello");
+  expect(withoutChatSecrets(`The key is ${key}`)).toBe("The key is");
+  expect(withoutChatSecrets(key)).toBe("[removed]");
 });
