@@ -560,14 +560,53 @@ describe("a yes typed under a waiting card: ADR-0189 as shipped, never the judge
     await s.done(cut.yes);
   });
 
-  it("a turn that inherited outside content: only the tap", async () => {
-    const { yes, event } = await waiting("canary-yes-inherited Nos vemos el jueves.");
-    await s.su.query("update app.agent_turns set tainted = true where event_id = $1", [yes.eventId]);
-    expect(await ok(answerCard(yes))).toMatchObject({ ok: false });
-    expect((await sent(event.eventId)).jobs).toHaveLength(0);
-    expect(judge.calls).toHaveLength(0);
-    await s.done(yes);
-  });
+  // Outside content as #266 has it, with sending on words on and off alike. "turn": this turn read it or inherited
+  // its mark, and only the tap counts. "earlier": an earlier turn of this chat read it; a yes counts for the only
+  // card shown since the person's previous message, with the whole text on it.
+  const taint = (eventId: string) =>
+    s.su.query("update app.agent_turns set tainted = true where event_id = $1", [eventId]);
+  for (const on of [true, false]) {
+    const mode = on ? "on" : "off";
+
+    it(`outside content in this turn (own or inherited), sending on words ${mode}: only the tap`, async () => {
+      await byWords(on);
+      const { yes, event } = await waiting(`canary-yes-turn-${mode} Nos vemos el jueves.`);
+      await taint(yes.eventId);
+      expect(await ok(answerCard(yes))).toMatchObject({ ok: false, code: "tainted" });
+      expect((await sent(event.eventId)).jobs).toHaveLength(0);
+      await s.done(yes);
+    });
+
+    it(`outside content in an earlier turn, sending on words ${mode}: a yes to the only card, shown whole, sends`, async () => {
+      await byWords(on);
+      const { yes, event } = await waiting(`canary-yes-earlier-${mode} Nos vemos el domingo.`);
+      await taint(event.eventId);
+      expect(await ok(answerCard(yes))).toMatchObject({ ok: true, status: "applied" });
+      expect((await sent(event.eventId)).jobs).toHaveLength(1);
+      expect(judge.calls).toHaveLength(0);
+      await s.done(yes);
+    });
+
+    it(`outside content in an earlier turn, sending on words ${mode}: two cards, or a text not shown whole, only the tap`, async () => {
+      await byWords(on);
+      const { id, event } = await s.open("Prepara mensajes para Dani Sanz y Eva Mora");
+      await draft(event, { to: "Dani Sanz", text: `canary-two-a-${mode} Hola.` }, null);
+      await draft(event, { to: "Eva Mora", text: `canary-two-b-${mode} Hola.` }, null);
+      await taint(event.eventId);
+      const yes = await writes(id, event, "Sí, mándalo");
+      expect(await ok(answerCard(yes))).toMatchObject({ ok: false, code: "choose" });
+      expect((await sent(event.eventId)).jobs).toHaveLength(0);
+      await s.done(yes);
+      const long = Array.from({ length: 20 }, (_, i) => `canary-earlier-long-${mode} línea ${i + 1}`).join(
+        "\n",
+      );
+      const cut = await waiting(long, "Carlos Gil");
+      await taint(cut.event.eventId);
+      expect(await ok(answerCard(cut.yes))).toMatchObject({ ok: false, code: "review_needed" });
+      expect((await sent(cut.event.eventId)).jobs).toHaveLength(0);
+      await s.done(cut.yes);
+    });
+  }
 });
 
 describe("review fixes (ADR-0202)", () => {

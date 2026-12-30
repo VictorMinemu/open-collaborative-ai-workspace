@@ -2,7 +2,7 @@
 export function growthPurpose(instructions) {
   const first = instructions[0]?.split("\n")[0];
   // ADR-0202: a WhatsApp send is judged with its own prompt and answered the same way, and so is its second question.
-  if (first === "OCW_START_CHECK_V1" || first === "OCW_SEND_CHECK_V1" || first === "OCW_SEND_PICK_V1")
+  if (first === "OCW_START_CHECK_V1" || first === "OCW_SEND_CHECK_V3" || first === "OCW_SEND_PICK_V1")
     return "start_check";
   return /^OCW_MEMORY_GROWTH_V1\/(private|shared|style|completion|baseline|candidate)$/u.exec(first)?.[1];
 }

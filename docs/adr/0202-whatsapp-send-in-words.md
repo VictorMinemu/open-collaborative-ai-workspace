@@ -48,7 +48,7 @@ prove by itself.
    model or else the organization's pool (ADR-0114), the same `start_check` usage producer, the same three answers per
    message and the same 7 seconds. Only these widen:
    - `JudgedAction` and `StartCheckInput.untrusted.proposed` become unions tagged `session` or `whatsapp`;
-   - the instructions file gets a second, separate prompt (`OCW_SEND_CHECK_V1`), chosen by that tag;
+   - the instructions file gets a second, separate prompt (`OCW_SEND_CHECK_V3`; V1 before the friction measure, V2 an abandoned draft), chosen by that tag;
    - the WhatsApp action's missing codes are `request`, `chat` and `text`.
 
    This is not ADR-0181's rule for sessions, on purpose. A session is judged only once outside content reached the
@@ -200,6 +200,15 @@ prove by itself.
    new message of the person after it, once, and only the tap after a mark the turn inherited. An earlier no of the
    judge does not block it: that no is why the card was posted. A first version read the yes with the judge too; on GPT
    it left clear yeses on their card, and turning sending on words on must never make worse what works without it.
+
+   Outside content is as in #266. When this turn read it or inherited its mark (`outside: turn`), only the tap counts
+   (`tainted`). When only an earlier turn of the chat read it (`earlier`), a yes counts for the only card shown since the
+   person's previous message, with the whole text on it (`answersOnly`, `answerable`). Making `earlier` tap-only would
+   mean that one email or WhatsApp read in a chat stops every typed yes there for good. What the server proves on this
+   path: the person's current message, written after the card, by them in their own app; one card waiting; the whole
+   text shown; once; no doubt about the recipient. Whether that message says yes is the agent's reading, as in #266:
+   the agent calls the answer only when the person agreed, and a message that is not a yes is the agent's to leave
+   unanswered.
 
 6. **Older plugins never see the new answer** (finding 8). The answer `sending` exists only for a call that carried a
    claim, and only plugins with this change claim for `ocw_whatsapp_draft`. An older plugin's call always gets
