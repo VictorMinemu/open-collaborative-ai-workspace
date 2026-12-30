@@ -23,6 +23,7 @@ import {
 import { agents, modelProviders, orgUnits, type Tx, tenantOf } from "@ocw/db";
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { Core } from "../../core";
+import { anthropicUpstream } from "../../lib/provider-address";
 import { MissingSecretError } from "../../lib/secret-store";
 import { listPoolAccounts, loadPoolPolicy, servesConsumer } from "../account-pool";
 import { invalidateUseBindings } from "../keychain";
@@ -461,18 +462,18 @@ export async function cellProviders(core: Core, tx: Tx): Promise<CellProvider[]>
 /**
  * 07.18-19 R2.1 (D-15): the `anthropic` provider of a cell whose Claude pool tokens serve bots while the organization
  * has no usable Anthropic key. It carries no key (`apiKey: null`): the cell renders the entry without one and the token
- * profiles serve every Claude bot (A-05). Base URL and models follow the `anthropic` row when one exists.
+ * profiles serve every Claude bot (A-05). The models follow the `anthropic` row when one exists; its address never does
+ * (ADR-0195): it is the key's, and the pool's accounts are only used at Anthropic, as in the model proxy.
  */
 export async function cellPoolClaudeProvider(core: Core, tx: Tx): Promise<CellProvider | null> {
   const [row] = await tx.select().from(modelProviders).where(eq(modelProviders.provider, "anthropic"));
-  const baseUrl = resolveBaseUrl("anthropic", row?.baseUrl, core.env.OCW_MOCK_MODEL_BASE_URL);
   const models = claudePoolModelIds(row);
-  if (!baseUrl || models.length === 0) return null;
+  if (models.length === 0) return null;
   return {
     id: OPENCLAW_PROVIDER_ID.anthropic,
     kind: "anthropic",
     api: PROVIDER_API.anthropic,
-    baseUrl,
+    baseUrl: anthropicUpstream(core.env),
     apiKey: null,
     models,
     ...imageModelsOf("anthropic", models),

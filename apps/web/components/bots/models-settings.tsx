@@ -375,7 +375,11 @@ function ConnectDialog({
                 id="provider-base-url"
                 label="Base URL"
                 error={errors.baseUrl}
-                hint="OpenAI-compatible endpoint"
+                hint={
+                  existing
+                    ? "The saved key only works with this address, so a new one needs its key again."
+                    : "OpenAI-compatible endpoint"
+                }
               >
                 <Input
                   id="provider-base-url"

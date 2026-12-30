@@ -41,6 +41,7 @@ import { and, asc, eq, inArray, notInArray } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { type ApiModule, authOf, type Core, tenant } from "../../core";
 import { badRequest, conflict, notFound } from "../../lib/errors";
+import { sameServer } from "../../lib/provider-address";
 import { removeCellProfiles } from "../account-pool";
 import { ensureDm, setAgentDmsArchived } from "../chat";
 import {
@@ -269,6 +270,15 @@ export function createAgentModule(core: Core, deps: AgentModuleDeps): ApiModule 
             const baseUrl = body.baseUrl === undefined ? (existing?.baseUrl ?? null) : body.baseUrl;
             if (catalogEntry(body.provider)?.baseUrlRequired && !baseUrl) {
               throw badRequest("A base URL is required for this provider", "base_url_required");
+            }
+            // ADR-0195: the saved key belongs to the server it was entered for; at another one it is asked for again.
+            const usual = catalogEntry(body.provider)?.defaultBaseUrl ?? null;
+            if (
+              existing?.secretRef &&
+              !body.apiKey &&
+              !sameServer(existing.baseUrl || usual, baseUrl || usual)
+            ) {
+              throw badRequest("The address changed, so enter the API key again", "api_key_required");
             }
             const allowed = [...new Set(body.allowedModels.map((m) => m.trim()))];
 

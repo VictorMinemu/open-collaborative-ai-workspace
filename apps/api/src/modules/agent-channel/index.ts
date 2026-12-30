@@ -39,6 +39,7 @@ import { z } from "zod";
 import { type ApiModule, type App, authOf, type Core, tenant } from "../../core";
 import { randomToken, sha256Hex } from "../../lib/crypto";
 import { HttpError, notFound } from "../../lib/errors";
+import { ANTHROPIC_UPSTREAM, sameServer } from "../../lib/provider-address";
 import {
   applyCellStatus,
   cellAgents,
@@ -605,14 +606,14 @@ export function createAgentChannelModule(
                   const topic = cellTopic(cell.cellId);
                   const providers = await cellProviders(core, tx);
                   // 07.18 (D-02, D-12, PD-13): the account pool for bots; the org key goes after its tokens (D-15).
+                  const key = providers.find((p) => p.kind === "anthropic");
                   const pool = await cellAccountPool(tx, core, {
-                    anthropicKey: providers.some((p) => p.kind === "anthropic"),
+                    anthropicKey: !!key,
+                    // ADR-0195: one provider entry has one address, so a key with its own keeps the pool's accounts out.
+                    ...(key && !sameServer(key.baseUrl, ANTHROPIC_UPSTREAM) ? { claudeTokens: false } : {}),
                   });
                   // 07.18-19 R2.1 (D-15): Claude bots run on the pool's tokens alone when there is no usable key.
-                  if (
-                    pool.accountPool?.claude.tokens.length &&
-                    !providers.some((p) => p.kind === "anthropic")
-                  ) {
+                  if (pool.accountPool?.claude.tokens.length && !key) {
                     const claude = await cellPoolClaudeProvider(core, tx);
                     if (claude) providers.push(claude);
                   }

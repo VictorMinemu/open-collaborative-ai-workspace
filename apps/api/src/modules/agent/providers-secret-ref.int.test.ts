@@ -264,6 +264,79 @@ describe("the AI chat policy switches org keys off for AI chats only", () => {
   });
 });
 
+describe("a saved key stays with the server it was entered for (ADR-0195)", () => {
+  const save = (body: Json) =>
+    call(admin, "POST", "/api/v1/model-providers", {
+      provider: "openai-compatible",
+      allowedModels: ["llama-4-70b"],
+      ...body,
+    });
+  const row = async () =>
+    (
+      await su.query(
+        "select base_url, secret_ref, key_hint, allowed_models, enabled from app.model_providers where provider = 'openai-compatible'",
+      )
+    ).rows[0] as Json;
+  const HOME = "https://models.acme.example/v1";
+
+  beforeAll(async () => {
+    await ok(save({ apiKey: KEY_A, baseUrl: HOME }));
+  });
+  afterAll(async () => {
+    for (const p of ["openai-compatible", "openai"])
+      await call(admin, "DELETE", `/api/v1/model-providers/${p}`);
+  });
+
+  it("anything else changes without the key, the same address included", async () => {
+    const { secret_ref } = await row();
+    await ok(save({ allowedModels: ["llama-4-70b", "qwen-3"] }));
+    await ok(save({ enabled: false }));
+    await ok(save({ enabled: true, baseUrl: HOME }));
+    await ok(save({ baseUrl: "https://MODELS.acme.example:443/v1/" }));
+    expect(await row()).toMatchObject({ secret_ref, enabled: true });
+  });
+
+  it.each([
+    "https://other.example/v1",
+    "http://models.acme.example/v1",
+    "https://models.acme.example:8443/v1",
+  ])("another server (%s) asks for the key again and changes nothing", async (baseUrl) => {
+    const before = await row();
+    const res = await save({ baseUrl, allowedModels: ["qwen-3"] });
+    expect(res.status).toBe(400);
+    expect(errorOf(res).code).toBe("api_key_required");
+    expect(await row()).toEqual(before);
+  });
+
+  it("switching the provider off first does not let the key travel", async () => {
+    await ok(save({ enabled: false }));
+    expect((await save({ baseUrl: "https://other.example/v1", enabled: false })).status).toBe(400);
+  });
+
+  it("with the key typed again the new address is saved, and the old key is gone", async () => {
+    const before = await row();
+    await ok(save({ apiKey: KEY_B, baseUrl: "https://other.example/v1" }));
+    const after = await row();
+    expect(after.base_url).toBe("https://other.example/v1");
+    expect(after.secret_ref).not.toEqual(before.secret_ref);
+  });
+
+  it("the provider's usual address and a custom one are two servers, in both directions", async () => {
+    const openai = (body: Json) =>
+      call(admin, "POST", "/api/v1/model-providers", {
+        provider: "openai",
+        allowedModels: ["gpt-5"],
+        ...body,
+      });
+    await ok(openai({ apiKey: KEY_A }));
+    await ok(openai({ baseUrl: "https://api.openai.com/v1" }));
+    expect((await openai({ baseUrl: "https://other.example/v1" })).status).toBe(400);
+    await ok(openai({ apiKey: KEY_A, baseUrl: "https://other.example/v1" }));
+    expect((await openai({ baseUrl: null })).status).toBe(400);
+    await ok(openai({ enabled: true }));
+  });
+});
+
 describe("keys are resolved only through secret_ref (D-07, P-10)", () => {
   let adminRef: Json;
 
