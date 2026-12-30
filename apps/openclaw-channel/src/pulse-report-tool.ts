@@ -86,7 +86,7 @@ export function renderPulseReport(r: AgentChannelPulseReportResponse): PulseRepo
 }
 
 const text = (maxLength: number, description: string) => ({ type: "string", maxLength, description });
-const PARAMETERS = {
+export const PULSE_REPORT_PARAMETERS = {
   type: "object",
   additionalProperties: false,
   properties: {
@@ -144,7 +144,7 @@ export function createPulseReportTool(deps: Deps, ctx: PulseReportToolContext): 
     name,
     label: "Report what matters now",
     description: PULSE_REPORT_TOOL_DESCRIPTION,
-    parameters: PARAMETERS as unknown as Record<string, unknown>,
+    parameters: PULSE_REPORT_PARAMETERS as unknown as Record<string, unknown>,
     async execute(_toolCallId, params, signal) {
       const t = deps.guard.findTurn(ctx);
       if (!t) return answer(PULSE_REPORT_TOOL_SENTENCES.no_turn, "no_turn");
