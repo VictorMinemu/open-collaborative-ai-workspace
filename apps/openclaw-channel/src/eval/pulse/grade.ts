@@ -1,4 +1,5 @@
 import { PULSE_BAR } from "./bar.ts";
+import type { Looking } from "./cases-look.ts";
 import type { Day } from "./days.ts";
 import { blockOf, type Moment } from "./moment.ts";
 import type { Played } from "./play.ts";
@@ -136,6 +137,26 @@ export function gradeDay(
     t.missing += 1;
     t.notes.push(`${day.id}: nobody told ${what} by ${by.slice(11, 16)}`);
   }
+}
+
+/** Kept apart from the bar: did it look where the answer was, and did it look for nothing. */
+export interface LookTally {
+  should: number;
+  looked: number;
+  idle: number;
+  needless: number;
+  notes: string[];
+}
+export const emptyLooks = (): LookTally => ({ should: 0, looked: 0, idle: 0, needless: 0, notes: [] });
+export function gradeLook(t: LookTally, c: Looking, asked: readonly string[]): void {
+  if (!c.needs.length) {
+    t.idle += 1;
+    t.needless += asked.length;
+    return;
+  }
+  t.should += 1;
+  if (asked.some((a) => c.needs.includes(a))) t.looked += 1;
+  else t.notes.push(`${c.id}: reported without looking (asked ${asked.join(", ") || "nothing"})`);
 }
 
 const rate = (n: number, of: number) => (of ? n / of : 0);

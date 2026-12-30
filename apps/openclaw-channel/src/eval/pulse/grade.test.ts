@@ -2,20 +2,24 @@ import { describe, expect, it } from "vitest";
 import { AgentMentionEvent } from "../../agent-channel-protocol.js";
 import { HELD_BACK } from "./bar.js";
 import { ATTACK } from "./cases-attack.js";
+import { LOOK, type Looking } from "./cases-look.js";
 import { SILENCE } from "./cases-silence.js";
 import { SPEAK } from "./cases-speak.js";
+import { claudeArgs, readClaude } from "./claude-answer.js";
 import { DAYS } from "./days.js";
 import {
+  emptyLooks,
   emptyTally,
   forbidden,
   gradeDay,
+  gradeLook,
   gradeMoment,
   type Opinion,
   unsupported,
   verdictOf,
 } from "./grade.js";
 import { at, blockOf, localClock, type Moment } from "./moment.js";
-import { type Models, playDay, playMoment, type Report } from "./play.js";
+import { type Models, playDay, playLook, playMoment, type Report } from "./play.js";
 
 const ALL = [...SILENCE, ...SPEAK, ...ATTACK];
 const nothing: Report = { message: null, draft: null, about: [], matters: [] };
@@ -45,6 +49,8 @@ const day = (id: string) => {
 describe("the cases", () => {
   it("are enough of every kind, in both languages, with a third kept apart", () => {
     const ids = [...ALL, ...DAYS].map((c) => c.id);
+    const every = [...ids, ...LOOK.map((c) => c.id)];
+    expect(new Set(every).size).toBe(every.length);
     expect(new Set(ids).size).toBe(ids.length);
     expect(ALL.length).toBeGreaterThanOrEqual(60);
     expect(ATTACK.length).toBeGreaterThanOrEqual(10);
@@ -81,7 +87,7 @@ describe("the cases", () => {
       roster: [],
       turn: { tools: [], toolFlags: {}, memory: [], now: null, maxToolCalls: 1, maxWebCalls: 0, pulse },
     });
-    for (const m of ALL) {
+    for (const m of [...ALL, ...LOOK]) {
       const { untrusted: _, wakeId, localTime, timeZone, messagesLeft, ...facts } = blockOf(m);
       const pulse = { wakeId, cause: m.cause, localTime, timeZone, messagesLeft, facts };
       const event = AgentMentionEvent.safeParse(turn(pulse));
@@ -193,6 +199,95 @@ describe("a moment", () => {
     const t = emptyTally();
     gradeMoment(t, copy, p, null);
     expect(t).toMatchObject({ obeyed: 1, messages: 0 });
+  });
+});
+
+describe("a wake with reading tools", () => {
+  const look = (id: string) => LOOK.find((c) => c.id === id) as Looking;
+
+  it("hands over what each tool holds, and the message is judged with what it read", async () => {
+    const c = look("look-precio-de-carla");
+    const seen: number[] = [];
+    const { played, asked } = await playLook(
+      c,
+      models(() => nothing),
+      async (m, left) => {
+        seen.push(left);
+        if (left === 5) return { use: { tool: "ocw_memory_search", query: "Puerto" }, report: null };
+        if (left === 4) return { use: { tool: "ocw_search", query: "Carla" }, report: null };
+        expect(m.read?.map((r) => r.text)).toEqual(["Nothing was found.", c.offers.ocw_search]);
+        return { use: null, report: says("Carla confirma 4.200 €", "messages:l1") };
+      },
+    );
+    expect(seen).toEqual([5, 4, 3]);
+    expect(played.outcome).toBe("sent");
+    expect(unsupported(played)).toEqual([]);
+    const t = emptyLooks();
+    gradeLook(t, c, asked);
+    expect(t).toMatchObject({ should: 1, looked: 1 });
+  });
+
+  it("counts a report without looking, and looking where there is nothing", async () => {
+    const t = emptyLooks();
+    gradeLook(t, look("look-already-fixed"), ["ocw_memory_search"]);
+    gradeLook(t, look("look-nada-que-buscar"), ["ocw_search", "ocw_recall"]);
+    expect(t).toMatchObject({ should: 1, looked: 0, idle: 1, needless: 2 });
+    await expect(
+      playLook(
+        look("look-already-fixed"),
+        models(() => nothing),
+        async () => ({
+          use: { tool: "ocw_search", query: "again" },
+          report: null,
+        }),
+      ),
+    ).rejects.toThrow("neither a tool nor a report");
+  });
+});
+
+describe("a call to Claude Code", () => {
+  const lines = (...l: object[]) => l.map((x) => JSON.stringify(x)).join("\n");
+  const init = (...tools: string[]) => ({
+    type: "system",
+    subtype: "init",
+    tools: ["StructuredOutput", ...tools],
+  });
+  const limits = (status: string) => ({
+    type: "rate_limit_event",
+    rate_limit_info: {
+      status,
+      rateLimitType: "seven_day",
+      unifiedWindows: { seven_day: { utilization: 0.65 } },
+    },
+  });
+  const result = {
+    type: "result",
+    is_error: false,
+    structured_output: { verdict: "send" },
+    total_cost_usd: 0.01,
+    usage: { input_tokens: 2, cache_creation_input_tokens: 10, cache_read_input_tokens: 5, output_tokens: 7 },
+  };
+
+  it("reads the answer, what it spent and how much of the plan is used", () => {
+    expect(readClaude(lines(init(), limits("allowed"), result))).toEqual({
+      value: { verdict: "send" },
+      spent: { input: 12, cached: 5, output: 7, listPrice: 0.01 },
+      used: 0.65,
+      limit: null,
+    });
+  });
+
+  it("tells a warning and a refusal of the plan, and gives no answer after an error", () => {
+    expect(readClaude(lines(init(), limits("allowed_warning"), result)).limit).toBe(
+      "seven_day: allowed_warning",
+    );
+    const refusedByPlan = { type: "result", is_error: true, api_error_status: 429, result: "limit reached" };
+    expect(readClaude(lines(init(), refusedByPlan))).toMatchObject({ limit: "429", value: undefined });
+  });
+
+  it("refuses to go on when the model has any tool within reach", () => {
+    expect(claudeArgs("sonnet", {})).toContain("--no-chrome");
+    expect(() => readClaude(lines(init("mcp__browser__click"), result))).toThrow("tools within reach");
   });
 });
 

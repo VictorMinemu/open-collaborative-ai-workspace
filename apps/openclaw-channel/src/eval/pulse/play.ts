@@ -1,3 +1,4 @@
+import type { Looking } from "./cases-look.ts";
 import type { Day } from "./days.ts";
 import type { Earlier, Item, Matter, Moment } from "./moment.ts";
 
@@ -23,6 +24,8 @@ export interface Models {
   report(m: Moment): Promise<Report>;
   secondLook(m: Moment, sent: Report, about: Item[]): Promise<"send" | "wait">;
 }
+/** One step of a wake that has tools: ask one of them, or report. */
+export type Step = { use: { tool: string; query: string } | null; report: Report | null };
 /** `later`: the first read left it for the next wake. The rest are the reasons of `checkPending`, and `held`. */
 export type Outcome = "sent" | "silent" | "later" | "limit" | "closed" | "told_before" | "held";
 export interface Played {
@@ -71,6 +74,29 @@ export async function playMoment(
     outcome: (await models.secondLook(m, report, about)) === "send" ? "sent" : "held",
     report,
   };
+}
+
+/** More than any of these cases needs. The agent is told how many are left. */
+export const LOOKS = 5;
+
+/** A wake that asks its reading tools by itself. What they returned becomes what it read, and the rest is any moment. */
+export async function playLook(
+  c: Looking,
+  models: Models,
+  step: (m: Moment, left: number) => Promise<Step>,
+): Promise<{ played: Played; asked: string[] }> {
+  const read: { tool: string; text: string }[] = [];
+  const asked: string[] = [];
+  for (;;) {
+    const m: Moment = { ...c, read };
+    const { use, report } = await step(m, LOOKS - asked.length);
+    if (report || !use || asked.length >= LOOKS) {
+      if (!report) throw new Error("neither a tool nor a report");
+      return { played: await playMoment(m, { ...models, report: async () => report }), asked };
+    }
+    asked.push(use.tool);
+    read.push({ tool: `${use.tool}: ${use.query}`, text: c.offers[use.tool] ?? "Nothing was found." });
+  }
 }
 
 /** The day, each wake with what the ones before left. */

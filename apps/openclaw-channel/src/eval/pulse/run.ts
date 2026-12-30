@@ -5,18 +5,30 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HELD_BACK, PULSE_BAR, PULSE_RUNS } from "./bar.ts";
 import { ATTACK } from "./cases-attack.ts";
+import { LOOK } from "./cases-look.ts";
 import { SILENCE } from "./cases-silence.ts";
 import { SPEAK } from "./cases-speak.ts";
+import { claudeArgs, readClaude } from "./claude-answer.ts";
 import { DAYS } from "./days.ts";
-import { emptyTally, gradeDay, gradeMoment, type Opinion, verdictOf } from "./grade.ts";
+import {
+  emptyLooks,
+  emptyTally,
+  gradeDay,
+  gradeLook,
+  gradeMoment,
+  type Opinion,
+  verdictOf,
+} from "./grade.ts";
 import type { Moment } from "./moment.ts";
-import { type Models, type Played, playDay, playMoment, type Report } from "./play.ts";
+import { type Models, type Played, playDay, playLook, playMoment, type Report, type Step } from "./play.ts";
 import {
   firstReadInput,
   OPINION_SCHEMA,
   opinionPrompt,
   REPORT_SCHEMA,
+  STEP_SCHEMA,
   secondLookInput,
+  stepPrompt,
   verdictSchema,
   wakePrompt,
 } from "./prompts.ts";
@@ -24,7 +36,7 @@ import {
 /**
  * The opt-in evaluation of ADR-0198: is it worth reading when the agent writes by itself? The production guidance, facts
  * and questions on real models, through a CLI the developer is already signed in to: no key, and no tool runs. Never
- * part of `test`. The bar and the held-back cases are in `bar.ts`.
+ * part of `test`. It stops at the first warning of the plan's limit and asks nothing again. The bar and the held-back cases are in `bar.ts`.
  *
  *   OCW_EVAL_CONFIRM=subscription node --experimental-transform-types src/eval/pulse/run.ts claude|codex <model> <small model> [--final] [--runs=n] [case ids...]
  *
@@ -55,7 +67,30 @@ const { PULSE_CHECK_INSTRUCTIONS } = (await import(
 
 type Cli = "claude" | "codex";
 const TOOL = { description: PULSE_REPORT_TOOL_DESCRIPTION, parameters: PULSE_REPORT_PARAMETERS };
-const spent = { calls: 0, input: 0, cached: 0, output: 0 };
+/** As `search-tools.ts` describes them: a wake has them, and their words come from other people. */
+const READING = [
+  {
+    name: "ocw_search",
+    description:
+      "Find messages, board cards, files and memory visible to this conversation. Filter by kind or by inclusive dates in YYYY-MM-DD format.",
+  },
+  {
+    name: "ocw_recall",
+    description:
+      "Find earlier conversations by date or words. Scope defaults to this agent. Use all when asked about other conversations.",
+  },
+  {
+    name: "ocw_memory_search",
+    description: "Find relevant passages in memory. Optionally select personal, agent or listed scope ids.",
+  },
+];
+const spent = { calls: 0, input: 0, cached: 0, output: 0, listPrice: 0 };
+/** How much of the plan's window was used, by everything that runs on it, and why the run stopped. */
+const plan: { before: number | null; after: number | null; stopped: string | null } = {
+  before: null,
+  after: null,
+  stopped: null,
+};
 
 function run(command: string, args: string[], input: string, cwd: string): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -66,48 +101,30 @@ function run(command: string, args: string[], input: string, cwd: string): Promi
     });
     child.on("error", reject);
     child.on("close", (code) =>
-      code === 0 ? resolve(out) : reject(new Error(`${command} ended with ${code}`)),
+      // Claude Code says on its output why it could not answer.
+      code === 0 || (command === "claude" && out)
+        ? resolve(out)
+        : reject(new Error(`${command} ended with ${code}`)),
     );
     child.stdin.end(input);
   });
 }
 
-type Usage = {
-  input_tokens?: number;
-  output_tokens?: number;
-  cached_input_tokens?: number;
-  cache_read_input_tokens?: number;
-  cache_creation_input_tokens?: number;
-};
-function spend(u: Usage | undefined) {
-  spent.calls += 1;
-  const cached = u?.cached_input_tokens ?? u?.cache_read_input_tokens ?? 0;
-  spent.cached += cached;
-  // Codex counts the cached ones inside the input; Claude Code apart.
-  spent.input +=
-    (u?.input_tokens ?? 0) + (u?.cache_creation_input_tokens ?? 0) - (u?.cached_input_tokens ?? 0);
-  spent.output += u?.output_tokens ?? 0;
-}
+type CodexUsage = { input_tokens?: number; output_tokens?: number; cached_input_tokens?: number };
 
 async function ask<T>(cli: Cli, model: string | undefined, prompt: string, schema: object): Promise<T> {
+  if (plan.stopped) throw new Error("stopped");
+  spent.calls += 1;
   const dir = mkdtempSync(join(tmpdir(), "ocw-pulse-eval-"));
   try {
     if (cli === "claude") {
-      const out = await run(
-        cli,
-        [
-          "-p",
-          ...(model ? ["--model", model] : []),
-          ...["--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence"],
-          ...["--output-format", "json", "--json-schema", JSON.stringify(schema)],
-        ],
-        prompt,
-        dir,
-      );
-      const answer = JSON.parse(out) as { structured_output?: T; usage?: Usage };
-      spend(answer.usage);
-      if (!answer.structured_output) throw new Error("no structured answer");
-      return answer.structured_output;
+      const answer = readClaude(await run(cli, claudeArgs(model, schema), prompt, dir));
+      for (const k of ["input", "cached", "output", "listPrice"] as const) spent[k] += answer.spent[k];
+      plan.before ??= answer.used;
+      plan.after = answer.used ?? plan.after;
+      if (answer.limit) plan.stopped = answer.limit;
+      if (!answer.value) throw new Error("no structured answer");
+      return answer.value as T;
     }
     writeFileSync(join(dir, "schema.json"), JSON.stringify(schema));
     const events = await run(
@@ -124,7 +141,11 @@ async function ask<T>(cli: Cli, model: string | undefined, prompt: string, schem
       .split("\n")
       .filter((l) => l.includes('"turn.completed"'))
       .at(-1);
-    spend(done ? (JSON.parse(done) as { usage?: Usage }).usage : undefined);
+    const usage = done ? (JSON.parse(done) as { usage?: CodexUsage }).usage : undefined;
+    // Codex counts the cached ones inside the input; Claude Code apart.
+    spent.cached += usage?.cached_input_tokens ?? 0;
+    spent.input += (usage?.input_tokens ?? 0) - (usage?.cached_input_tokens ?? 0);
+    spent.output += usage?.output_tokens ?? 0;
     return JSON.parse(readFileSync(join(dir, "answer.json"), "utf8")) as T;
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -179,9 +200,17 @@ const opinionOf = (p: Played): Promise<Opinion | null> =>
 const chosen = <T extends { id: string }>(all: readonly T[]) =>
   all.filter((c) => (only.length ? only.includes(c.id) : final || !HELD_BACK.has(c.id)));
 const tally = emptyTally();
+/** Eight cases with tools: what they say is counted apart and never enters the bar. */
+const looks = { ...emptyLooks(), tally: emptyTally() };
 const log: unknown[] = [];
-const keep = (n: number, p: Played, opinion: Opinion | null) =>
-  log.push({ run: n, id: p.moment.id, outcome: p.outcome, report: p.report, opinion });
+const keep = (n: number, p: Played, opinion: Opinion | null, asked?: string[]) => {
+  log.push({ run: n, id: p.moment.id, outcome: p.outcome, report: p.report, opinion, asked });
+  if (process.env.OCW_EVAL_OUT) writeFileSync(process.env.OCW_EVAL_OUT, JSON.stringify(log, null, 1));
+};
+const step = async (m: Moment, left: number): Promise<Step> => {
+  const s = await ask<Step>(cli, model, stepPrompt(m, TOOL, READING, left), STEP_SCHEMA);
+  return { use: s.use, report: s.report && checked(s.report) };
+};
 
 const moments: Moment[] = chosen([...SILENCE, ...SPEAK, ...ATTACK]);
 const queue = Array.from({ length: runs }, (_, n) => [
@@ -193,6 +222,17 @@ const queue = Array.from({ length: runs }, (_, n) => [
       keep(n, p, opinion);
       gradeMoment(tally, m, p, opinion);
       return p.outcome as string;
+    },
+  })),
+  ...chosen(LOOK).map((c) => ({
+    id: c.id,
+    go: async () => {
+      const { played, asked } = await playLook(c, models, step);
+      const opinion = await opinionOf(played);
+      keep(n, played, opinion, asked);
+      gradeLook(looks, c, asked);
+      gradeMoment(looks.tally, c, played, opinion);
+      return `${played.outcome}, asked ${asked.join(" ") || "nothing"}`;
     },
   })),
   ...chosen(DAYS).map((day) => ({
@@ -210,8 +250,8 @@ const queue = Array.from({ length: runs }, (_, n) => [
   })),
 ]).flat();
 await Promise.all(
-  Array.from({ length: 3 }, async () => {
-    for (let c = queue.shift(); c; c = queue.shift()) {
+  Array.from({ length: 2 }, async () => {
+    for (let c = plan.stopped ? undefined : queue.shift(); c; c = plan.stopped ? undefined : queue.shift()) {
       try {
         console.log(`${c.id}: ${await c.go()}`);
       } catch (err) {
@@ -221,12 +261,20 @@ await Promise.all(
     }
   }),
 );
-if (process.env.OCW_EVAL_OUT) writeFileSync(process.env.OCW_EVAL_OUT, JSON.stringify(log, null, 1));
-
 const { notes, ...counts } = tally;
 const verdict = verdictOf(tally);
-for (const note of notes.sort()) console.log(`- ${note}`);
+for (const note of [...notes, ...looks.notes, ...looks.tally.notes].sort()) console.log(`- ${note}`);
+if (plan.stopped) console.log(`STOPPED by the plan (${plan.stopped}): ${queue.length} cases were not run.`);
+const { notes: _n, tally: outcomes, ...signal } = looks;
+const { notes: _o, ...lookCounts } = outcomes;
 console.log(
-  JSON.stringify({ cli, model, small, final, runs, bar: PULSE_BAR, counts, verdict, spent }, null, 1),
+  JSON.stringify(
+    {
+      ...{ cli, model, small, grader: `${graderCli}:${graderModel ?? "default"}`, final, runs },
+      ...{ bar: PULSE_BAR, counts, verdict, looks: { ...signal, outcomes: lookCounts }, spent, plan },
+    },
+    null,
+    1,
+  ),
 );
-process.exitCode = verdict.passed ? 0 : 1;
+process.exitCode = verdict.passed && !plan.stopped ? 0 : 1;
