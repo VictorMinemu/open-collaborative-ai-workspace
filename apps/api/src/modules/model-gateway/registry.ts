@@ -1,7 +1,14 @@
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createOpenAI } from "@ai-sdk/openai";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
-import { catalogEntry, MOCK_MODEL, type ModelCaps, type ModelProviderKind } from "@ocw/contracts";
+import {
+  catalogEntry,
+  MOCK_MODEL,
+  type ModelCaps,
+  type ModelFacts,
+  type ModelProviderKind,
+  modelCapabilities,
+} from "@ocw/contracts";
 import type { JSONValue, LanguageModel } from "ai";
 
 /**
@@ -74,23 +81,14 @@ export function mockLanguageModel(baseUrl: string, opts: { fetch?: typeof fetch 
 }
 
 /**
- * Conservative capabilities of an org-key or mock model. Web search on these backends is the SearXNG function tool
- * (D-04), never a provider-hosted (metered) search.
+ * Capabilities of an org-key or mock model, by the one rule bots follow too (`modelCapabilities`, ADR-0187). Web search
+ * on these backends is the SearXNG function tool (D-04), never a provider-hosted (metered) search.
  */
-export function orgModelCaps(provider: ModelProviderKind, modelId: string): ModelCaps {
-  const caps = (vision: boolean, pdf: boolean): ModelCaps => ({ vision, pdf, webSearch: "function" });
-  switch (provider) {
-    case "anthropic":
-      return /^claude-/u.test(modelId) ? caps(true, true) : caps(false, false);
-    case "openai":
-      return /^gpt-(5|6|4\.1)/u.test(modelId) ? caps(true, true) : caps(false, false);
-    case "openrouter":
-      if (modelId.startsWith("anthropic/")) return caps(true, true);
-      if (modelId.startsWith("openai/")) return caps(true, false);
-      return caps(false, false);
-    case "mock":
-      return caps(true, true);
-    default:
-      return caps(false, false);
-  }
+export function orgModelCaps(
+  provider: ModelProviderKind,
+  modelId: string,
+  facts?: ModelFacts | null,
+): ModelCaps {
+  const { image, pdf } = modelCapabilities(provider, modelId, facts);
+  return { vision: image, pdf, webSearch: "function" };
 }

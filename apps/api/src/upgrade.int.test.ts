@@ -275,6 +275,10 @@ const APP_SERVICES = "20270129090000_mini_apps_services";
 const START_CHECK = "20270130090000_start_check";
 /** ADR-0185: the `computer` card kind and its partial index. */
 const COMPUTER_CARD = "20270204090000_computer_card";
+/** ADR-0187: what each provider listed at its last check (a new table). */
+const PROVIDER_MODELS = "20270205090000_provider_model_lists";
+/** ADR-0190: a sealed newest-message key per personal chat, and messages kept by kind. */
+const WHATSAPP_ANCHORS = "20270207100000_personal_whatsapp_anchors";
 const POST_MIGRATE = join(
   dirname(fileURLToPath(import.meta.url)),
   "../../../packages/db/sql/post-migrate.sql",
@@ -440,6 +444,8 @@ const HEAD_ONLY = [
   APP_SERVICES,
   START_CHECK,
   COMPUTER_CARD,
+  PROVIDER_MODELS,
+  WHATSAPP_ANCHORS,
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -2733,6 +2739,8 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         APP_SERVICES,
         START_CHECK,
         COMPUTER_CARD,
+        PROVIDER_MODELS,
+        WHATSAPP_ANCHORS,
       ]);
       const client = new pg.Client({ connectionString: urls.migrator });
       await client.connect();

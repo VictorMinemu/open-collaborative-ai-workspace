@@ -1,6 +1,7 @@
 "use client";
 
 import type {
+  ModelCheck,
   ModelProvider,
   ProviderAuthStatus,
   ProviderCatalogEntry,
@@ -78,9 +79,11 @@ function formatCountdown(ms: number): string {
 export function SubscriptionCard({
   entry,
   provider,
+  check,
 }: {
   entry: ProviderCatalogEntry;
   provider: ModelProvider | null;
+  check: ModelCheck | null;
 }) {
   const kind = entry.provider as SubscriptionProviderKind;
   const auth = useProviderAuth(kind);
@@ -335,6 +338,7 @@ export function SubscriptionCard({
               <AllowedModels
                 entry={entry}
                 provider={provider}
+                check={check}
                 onChange={(allowedModels, message) => void save({ allowedModels }, message)}
                 customPlaceholder="Add a model id your plan includes, e.g. gpt-5.4"
               />

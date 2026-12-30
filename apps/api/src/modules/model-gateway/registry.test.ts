@@ -1,3 +1,4 @@
+import { NO_FACTS } from "@ocw/contracts";
 import { describe, expect, it } from "vitest";
 import { anthropicBase, mockLanguageModel, orgLanguageModel, orgModelCaps } from "./registry";
 
@@ -81,12 +82,16 @@ describe("orgModelCaps", () => {
       webSearch: "function",
     });
   });
-  it("openai gpt-5* / gpt-6* / gpt-4.1* → vision + pdf", () => {
+  it("openai: every GPT that talks, whatever its version → vision + pdf", () => {
     expect(orgModelCaps("openai", "gpt-5")).toEqual(vp);
     expect(orgModelCaps("openai", "gpt-5-mini")).toEqual(vp);
     expect(orgModelCaps("openai", "gpt-6-astra")).toEqual(vp);
     expect(orgModelCaps("openai", "gpt-4.1")).toEqual(vp);
-    expect(orgModelCaps("openai", "o3")).toEqual({ vision: false, pdf: false, webSearch: "function" });
+    expect(orgModelCaps("openai", "gpt-7.1-sol")).toEqual(vp);
+    const none = { vision: false, pdf: false, webSearch: "function" };
+    expect(orgModelCaps("openai", "text-embedding-3-large")).toEqual(none);
+    // What is declared about it wins over its family (ADR-0187).
+    expect(orgModelCaps("openai", "gpt-7-blind", { ...NO_FACTS, image: false, pdf: false })).toEqual(none);
   });
   it("openrouter anthropic/… → vision + pdf, openai/… → vision only", () => {
     expect(orgModelCaps("openrouter", "anthropic/claude-sonnet-5.5")).toEqual(vp);

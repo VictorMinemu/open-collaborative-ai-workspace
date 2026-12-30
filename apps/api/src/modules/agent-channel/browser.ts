@@ -24,7 +24,6 @@ import {
   type BrowserToolName,
   BUILTIN_TOOLS,
   canonicalJson,
-  modelAcceptsImages,
   REDACTED_VALUE,
   SANDBOX_LIMITS,
   type SandboxdErrorCode,
@@ -36,7 +35,7 @@ import {
   TOOL_APPROVAL_LIMITS,
   type TurnToolFlags,
 } from "@ocw/contracts";
-import { agents, agentTurns, type Tx, withSavepoint } from "@ocw/db";
+import { agentTurns, type Tx, withSavepoint } from "@ocw/db";
 import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { App, Core } from "../../core";
@@ -77,6 +76,7 @@ import {
   validHost,
 } from "../browser";
 import type { PermissionService } from "../organization";
+import { readsImages } from "../provider-models";
 import {
   markState,
   pushPolicy,
@@ -116,6 +116,7 @@ import {
   waitingRoute,
 } from "./sandbox";
 import { approvalDetails, approvalVerdict, type ToolApprovalGate } from "./tool-calls";
+import { turnModel } from "./turn-usage";
 
 /**
  * The bots' browser routes of the Agent Channel (07.8-14; BRW-01, BRW-03, SBX-04; D-05, D-07, D-09, D-11, D-12, D-13;
@@ -431,7 +432,7 @@ interface Begun {
   context: LoadedContext | null;
   /** The browser is available for this bot and human now (the decision says it again, and records it). */
   available: boolean;
-  /** The bot's model reads images (D-14). */
+  /** The model of the turn reads images (D-14). */
   images: boolean;
 }
 
@@ -469,16 +470,12 @@ async function begin(
       { agentId: turn.agentId, userId: turn.userId },
       "browser",
     );
-    const [bot] = await tx
-      .select({ provider: agents.modelProvider, modelId: agents.modelId })
-      .from(agents)
-      .where(eq(agents.id, turn.agentId))
-      .limit(1);
+    const model = await turnModel(tx, turn);
     return {
       turn,
       context,
       available: available.ok,
-      images: !!bot && modelAcceptsImages(bot.provider, bot.modelId),
+      images: !!model && (await readsImages(tx, model.provider, model.modelId)),
     };
   });
   if (!read) throw noTrigger();

@@ -91,6 +91,8 @@ const optionalServiceUrl = (defaultUrl: string) =>
     });
 
 export const McpRegistryUrl = optionalServiceUrl(MCP_REGISTRY_DEFAULT_URL);
+/** ADR-0187: a public list that declares what each model reads, its limits and its price. */
+export const MODEL_CATALOG_DEFAULT_URL = "https://openrouter.ai/api/v1/models";
 export const COMPOSIO_DEFAULT_URL = "https://backend.composio.dev";
 export const ComposioBaseUrl = optionalServiceUrl(COMPOSIO_DEFAULT_URL);
 /** Phase 07.26-08 (D-15, D-50): the assistant import's upload limit when none is configured (64 MiB). */
@@ -611,6 +613,11 @@ export const EnvSchema = z
      * registry step off. Read as `mcpRegistryUrl` (see McpRegistryUrl).
      */
     OCW_MCP_REGISTRY_URL: McpRegistryUrl,
+    /**
+     * ADR-0187: where the daily model check reads what OpenAI's own list does not say (pictures, limits, price). A plain
+     * public GET: nothing of the organization leaves. `off` or empty turns it off; the model's family decides then.
+     */
+    OCW_MODEL_CATALOG_URL: optionalServiceUrl(MODEL_CATALOG_DEFAULT_URL),
     OCW_COMPOSIO_BASE_URL: ComposioBaseUrl,
     /** Operator-vetted v1 availability adapters. Empty by default. Only full canonical endpoint URLs. */
     OCW_INVENTORY_ENDPOINTS: z
@@ -952,7 +959,7 @@ export const EnvSchema = z
       }
     }
     // Plain HTTP only for a declared egress test host outside production.
-    for (const field of ["OCW_MCP_REGISTRY_URL", "OCW_COMPOSIO_BASE_URL"] as const) {
+    for (const field of ["OCW_MCP_REGISTRY_URL", "OCW_COMPOSIO_BASE_URL", "OCW_MODEL_CATALOG_URL"] as const) {
       const url = v[field];
       if (!url?.startsWith("http:")) continue;
       const host = new URL(url).hostname.toLowerCase();

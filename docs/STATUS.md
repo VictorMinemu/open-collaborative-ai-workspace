@@ -1234,3 +1234,6 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
   each one comes from (ADR-0182); the agent tries other ways before it reports a failure and works on whole connector
   answers with code (ADR-0183); Pulse and follow-ups are kept by talking (ADR-0184); a card connects a computer or
   chooses a folder on it (ADR-0185). Not yet checked with a real model, real accounts or a real Windows computer.
+- **New models by themselves (ADR-0187):** every day each connected provider is asked for its models, by key or by ChatGPT
+  plan, and the new ones appear in the pickers, reading images from the first moment. Settings › Models shows the last
+  check, what is new and what is leaving. No bot changes its model. Not yet checked with a real account.

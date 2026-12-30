@@ -8,7 +8,7 @@ import { type AttachmentRow, attachmentKindOf, cutChars, EXTRACT_LIMITS, isRecor
 
 /** What `buildTurnAttachments` needs to know about this bot on this turn (07.15 PD-04). */
 export interface TurnAttachmentContext {
-  /** The bot's model reads images (`modelAcceptsImages`; false for ChatGPT-plan bots by design, D-13). */
+  /** The model of the turn reads images (`readsImages`, ADR-0187). */
   imageModel: boolean;
   /** The turn offers `ocw_sandbox_import`. */
   importOffered: boolean;

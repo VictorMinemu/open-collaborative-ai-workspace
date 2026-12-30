@@ -122,6 +122,8 @@ describe("the offer (UI-SPEC § 1.2, W1)", () => {
     expect(html).toContain(es["card.scopeWorkHint"]);
     expect(html).toContain(es["risk.unofficial"]);
     expect(html).toContain(es["risk.privacy"]);
+    // ADR-0190: before linking, the person reads that unchosen chats' messages wait only in memory, unsaved.
+    expect(es["risk.privacy"]).toMatch(/solo en la memoria de la conexión, sin guardarse/u);
     expect(buttons(html)).toEqual([es["card.notNow"], es["card.cta"]]);
     // The risk box sits directly above the footer (W1).
     expect(html.indexOf(es["risk.privacy"])).toBeLessThan(html.indexOf(es["card.notNow"]));

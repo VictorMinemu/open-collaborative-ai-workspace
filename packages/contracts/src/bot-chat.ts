@@ -1,7 +1,8 @@
 /** Private bot chats (ADR-0069). The API and all clients share these limits and pure decisions. */
 import { z } from "zod";
 import { Id, IsoDateTime } from "./common";
-import { costMicrosOf, MODEL_PRICES } from "./model-prices";
+import { CELL_NATIVE_MODELS, type ModelFacts, modelTakesEffort } from "./model-catalog";
+import { costMicrosOf, MODEL_PRICES, type ModelPrice } from "./model-prices";
 
 export const BOT_QUEUE_MAX = 10;
 export const BOT_STEER_MAX = 5;
@@ -112,6 +113,12 @@ export const CONTEXT_READ_REFUSAL_TEXT: Readonly<Record<ContextReadRefusal, stri
 export const ModelTier = z.enum(["fast", "balanced", "frontier"]);
 export type ModelTier = z.infer<typeof ModelTier>;
 export const MODEL_TIERS: Readonly<Record<string, ModelTier>> = Object.freeze({
+  "anthropic/claude-opus-5-6": "frontier",
+  "anthropic/claude-sonnet-5-6": "balanced",
+  "anthropic/claude-haiku-5-5": "fast",
+  "openai/gpt-6.3-astra": "frontier",
+  "openai/gpt-6.2-sol": "balanced",
+  "openai/gpt-6-luna": "fast",
   "anthropic/claude-opus-5-5": "frontier",
   "anthropic/claude-sonnet-5-5": "balanced",
   "anthropic/claude-haiku-4-5": "fast",
@@ -122,14 +129,21 @@ export const MODEL_TIERS: Readonly<Record<string, ModelTier>> = Object.freeze({
   "openrouter/openai/gpt-5": "frontier",
   "mock/mock-1": "fast",
 });
-export function modelTierOf(ref: string): ModelTier {
-  return MODEL_TIERS[ref] ?? "balanced";
+/** A model outside the table goes by its declared price (USD per million output tokens), else in the middle. */
+export function modelTierOf(ref: string, price?: ModelPrice | null): ModelTier {
+  const known = MODEL_TIERS[ref];
+  if (known || !price) return known ?? "balanced";
+  return price.outputPerMTokUsd >= 15 ? "frontier" : price.outputPerMTokUsd <= 5 ? "fast" : "balanced";
 }
 export const REASONING_MODELS: ReadonlySet<string> = new Set(
   Object.keys(MODEL_TIERS).filter((ref) => ref !== "openai/gpt-4.1" && ref !== "mock/mock-1"),
 );
-export function isReasoningModel(ref: string) {
-  return REASONING_MODELS.has(ref);
+/** Whether the Effort control applies: today's models by their list, every other by what is known about it. */
+export function isReasoningModel(ref: string, facts?: ModelFacts | null) {
+  if (REASONING_MODELS.has(ref)) return true;
+  if (CELL_NATIVE_MODELS.has(ref)) return false;
+  const slash = ref.indexOf("/");
+  return modelTakesEffort(ref.slice(0, slash), ref.slice(slash + 1), facts);
 }
 export const BotEffort = z.enum(["low", "medium", "high"]);
 export type BotEffort = z.infer<typeof BotEffort>;
@@ -173,43 +187,50 @@ export function effectiveEffort({
   preference,
   ref,
   pinned,
+  facts,
 }: {
   mode: ChatModelMode;
   preference: AutoPreference;
   ref: string;
   pinned: BotEffort | null;
+  facts?: ModelFacts | null;
 }): BotEffort | null {
-  if (!BOT_EFFORT_ENABLED || !isReasoningModel(ref)) return null;
+  if (!BOT_EFFORT_ENABLED || !isReasoningModel(ref, facts)) return null;
   return pinned ?? (mode === "auto" ? AUTO_EFFORT[preference] : null);
 }
 export const PRICE_MIX = { inputTokens: 4000, outputTokens: 1000 } as const;
-function mixCost(ref: string) {
-  const price = MODEL_PRICES[ref];
+export type DeclaredPrices = Readonly<Record<string, ModelPrice>>;
+const priceIn = (ref: string, prices?: DeclaredPrices) => MODEL_PRICES[ref] ?? prices?.[ref] ?? null;
+function mixCost(ref: string, prices?: DeclaredPrices) {
+  const price = priceIn(ref, prices);
   return price ? costMicrosOf(price, { ...PRICE_MIX, cachedInputTokens: 0 }) : null;
 }
-const tierRank = (ref: string) => ModelTier.options.indexOf(modelTierOf(ref));
 /** The server supplies the allowed catalog and hard-turn facts. Selection consumes no model calls. */
 export function pickAutoModel({
   preference,
   catalog,
   defaultRef,
   hard,
+  prices,
 }: {
   preference: AutoPreference;
   catalog: readonly string[];
   defaultRef: string;
   hard: boolean;
+  /** Declared prices of models the price table does not have. */
+  prices?: DeclaredPrices;
 }): string {
+  const mix = (ref: string) => mixCost(ref, prices);
+  const tierOf = (ref: string) => modelTierOf(ref, priceIn(ref, prices));
+  const tierRank = (ref: string) => ModelTier.options.indexOf(tierOf(ref));
   const byPrice = [...catalog].sort(
-    (a, b) => (mixCost(a) ?? Infinity) - (mixCost(b) ?? Infinity) || a.localeCompare(b),
+    (a, b) => (mix(a) ?? Infinity) - (mix(b) ?? Infinity) || a.localeCompare(b),
   );
   const fallback = catalog.includes(defaultRef) ? defaultRef : (byPrice[0] ?? defaultRef);
-  if (preference === "cost")
-    return byPrice.find((ref) => modelTierOf(ref) === "fast") ?? byPrice[0] ?? fallback;
+  if (preference === "cost") return byPrice.find((ref) => tierOf(ref) === "fast") ?? byPrice[0] ?? fallback;
   if (preference === "smartest")
     return (
-      byPrice.sort((a, b) => tierRank(b) - tierRank(a) || (mixCost(b) ?? -1) - (mixCost(a) ?? -1))[0] ??
-      fallback
+      byPrice.sort((a, b) => tierRank(b) - tierRank(a) || (mix(b) ?? -1) - (mix(a) ?? -1))[0] ?? fallback
     );
   return hard ? (byPrice.find((ref) => tierRank(ref) === tierRank(fallback) + 1) ?? fallback) : fallback;
 }
@@ -221,9 +242,9 @@ export const CostFactor = z.strictObject({
 export type CostFactor = z.infer<typeof CostFactor>;
 export const COST_FACTOR_WINDOW_DAYS = 30;
 export const USAGE_FACTOR_MIN_ROWS = 20;
-export function priceFactor(ref: string, defaultRef: string) {
-  const current = mixCost(ref),
-    base = mixCost(defaultRef);
+export function priceFactor(ref: string, defaultRef: string, prices?: DeclaredPrices) {
+  const current = mixCost(ref, prices),
+    base = mixCost(defaultRef, prices);
   return current === null || !base ? null : current / base;
 }
 export function roundFactor(n: number) {
@@ -234,11 +255,13 @@ export function costFactorFrom({
   counts,
   ref,
   defaultRef,
+  prices,
 }: {
   medians: Readonly<Record<string, number>>;
   counts: Readonly<Record<string, number>>;
   ref: string;
   defaultRef: string;
+  prices?: DeclaredPrices;
 }): CostFactor | null {
   const current = medians[ref],
     base = medians[defaultRef];
@@ -250,7 +273,7 @@ export function costFactorFrom({
     (counts[defaultRef] ?? 0) >= USAGE_FACTOR_MIN_ROWS
   )
     return { value: roundFactor(current / base), basis: "usage" };
-  const estimate = priceFactor(ref, defaultRef);
+  const estimate = priceFactor(ref, defaultRef, prices);
   return estimate === null ? null : { value: roundFactor(estimate), basis: "prices" };
 }
 export const ChatModelRef = z
