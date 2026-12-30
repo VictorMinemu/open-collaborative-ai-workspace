@@ -4,14 +4,26 @@ import { PulseSummary } from "./pulse-settings";
 import { preview, pulse, settings } from "./test-pulse";
 
 const render = (view: typeof pulse) =>
-  renderToStaticMarkup(<PulseSummary data={view} edit={() => {}} disable={() => {}} busy={false} />);
+  renderToStaticMarkup(
+    <PulseSummary
+      data={view}
+      zone="America/Bogota"
+      edit={() => {}}
+      enable={() => {}}
+      disable={() => {}}
+      busy={false}
+    />,
+  );
 it("keeps Off by default, shows shared spending and separates quiet checks from schedules", () => {
   const html = render(pulse);
   expect(html).toMatch(/<h2[^>]*>Pulse<\/h2>[\s\S]*<h3[^>]*>Daily pulse limit/);
   for (const label of [
     "Pulse",
     "Off",
-    "Set up pulse",
+    "Turn on",
+    "Change settings",
+    "Monday to Friday, 09:00–17:00, every hour (America/Bogota)",
+    "No model is used",
     "Shared by your agents in this workspace",
     "Only checks that don’t use a model.",
     "Spent",
@@ -22,6 +34,8 @@ it("keeps Off by default, shows shared spending and separates quiet checks from 
   ])
     expect(html).toContain(label);
   expect(html).not.toContain("Enable pulse");
+  // What a check may cost stays one step away while nothing can be spent.
+  expect(html).toMatch(/<details[^>]*><summary[^>]*>.*?Model and daily limit<\/summary>/);
   const enabled = render({
     ...pulse,
     enabled: true,
@@ -44,6 +58,12 @@ it("keeps Off by default, shows shared spending and separates quiet checks from 
     "routines",
   ])
     expect(enabled).toContain(label);
+});
+it("never says it is free once there is a daily limit, and shows the cost", () => {
+  const html = render({ ...pulse, balance: { ...pulse.balance, dailyMicros: 1000000 } });
+  expect(html).toContain("Turn on");
+  expect(html).not.toContain("No model is used");
+  expect(html).not.toContain("<details");
 });
 it("explains unknown, unavailable, unfinalized and over-limit charges separately", () => {
   const balance = { ...pulse.balance, dailyMicros: 1 };

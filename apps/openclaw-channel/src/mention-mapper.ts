@@ -47,6 +47,7 @@ import {
 } from "./agent-channel-protocol.js";
 import { computerDoneInstruction, computerGuidance } from "./computer-guidance.js";
 import { permissionGuidance } from "./permission-guidance.js";
+import { pulseGuidance } from "./pulse-guidance.js";
 import { SIGNIN_SENTENCES } from "./signin-sentences.js";
 import { TEAMMATE_GUIDANCE } from "./teammate-guidance.js";
 import { personRequestGuidance } from "./teammate-tool.js";
@@ -1516,6 +1517,7 @@ export function mapMention(
               promptTools.includes("ocw_automation_manage")
             ? WATCH_CHAT_GUIDANCE
             : null,
+      privateChat && ordinaryTurn && !event.caseBrief ? pulseGuidance(promptTools) : null,
       turn.personRequest
         ? personRequestGuidance(sanitizeName(turn.personRequest.from))
         : direct && promptTools.includes(TEAMMATE_TOOL)

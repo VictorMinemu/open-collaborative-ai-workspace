@@ -73,6 +73,11 @@ export interface ApprovalKind {
    */
   said?(tx: Tx, row: ApprovalRow): Promise<Said>;
   /**
+   * ADR-0184: words of the agent's in the request that it reads again another day. Once outside content reached the chat,
+   * the person must have written or seen them, else the card waits. Null: it keeps none.
+   */
+  keeps?(tx: Tx, row: ApprovalRow): Promise<string | null>;
+  /**
    * ADR-0150: everything the request does, without the ids of the proposal and its turn, so two proposals of the same
    * action are equal. Once one is approved in the chat, the others that wait close. Without it none ever does.
    */
