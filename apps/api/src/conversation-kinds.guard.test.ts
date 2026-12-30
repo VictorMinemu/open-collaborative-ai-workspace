@@ -56,6 +56,11 @@ const ALLOWLIST: ReadonlyArray<Readonly<Record<"file" | "reason", string>>> = [
       "finds the personal agent's DM, where a new chat's files are staged, by `dm_key`, which only `dm` rows carry",
   },
   {
+    file: "apps/api/src/modules/agent-channel/accounts-here.ts",
+    reason:
+      "an AI chat's readers come from its grants; `dm` is the scope `memberAccountFacts` already resolved, not a kind",
+  },
+  {
     file: "apps/api/src/modules/agent-channel/browser.ts",
     reason:
       "an AI chat's audience comes from its grants (`audienceOf`, ADR-0019); every other kind from its members",
