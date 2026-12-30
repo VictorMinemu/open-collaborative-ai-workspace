@@ -456,7 +456,12 @@ describe("ocw_browser_signin says what happened (ADR-0188)", () => {
     };
     const sent = async (next: string) => {
       await tool("ocw_browser_signin").execute("tc-1", { ...everything, next });
-      const { eventId: _e, agentId: _a, reason: _r, ...rest } = calls.at(-1)?.body as Record<string, unknown>;
+      const {
+        eventId: _e,
+        agentId: _a,
+        reason: _r,
+        ...rest
+      } = (calls.at(-1)?.body ?? {}) as Record<string, unknown>;
       return rest;
     };
     expect(await sent("ask")).toEqual({
