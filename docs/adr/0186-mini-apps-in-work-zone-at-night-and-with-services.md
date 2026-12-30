@@ -37,7 +37,7 @@ whole before starting it after outside content.
 
 - **An ordinary automation may be bound to one app** (`app_review`: the list, one project, the hour to tell, how many
   proposals a night). It runs as its person, who must be able to change the app and start sessions in the project. One
-  review per person and app. The person authorizes it once: from the app's menu, or on the card of what the agent
+  review per app at a time, whoever keeps it. The person authorizes it once: from the app's menu, or on the card of what the agent
   proposed in the chat, never in a turn that read outside content.
 - **No agent with tools ever reads the entries.** Its run is no agent turn. It takes the rows whose words are new and
   asks a Work Zone session that can only read: first one that groups them and sets aside what is not work, then one per
