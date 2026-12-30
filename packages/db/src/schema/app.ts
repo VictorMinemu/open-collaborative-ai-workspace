@@ -939,6 +939,8 @@ export const botPolicies = appSchema.table(
     personMessages: text("person_messages", { enum: ["always", "ask", "notify", "off"] })
       .notNull()
       .default("always"),
+    /** ADR-0198: every member with a personal agent gets Pulse. Off everywhere until an administrator turns it on. */
+    pulseEnabled: boolean("pulse_enabled").notNull().default(false),
   },
   (t) => [
     check("bot_policies_person_messages_check", sql`${t.personMessages} in ('always','ask','notify','off')`),

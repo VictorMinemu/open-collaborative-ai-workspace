@@ -5,6 +5,7 @@ import type {
   FollowUpTerms,
   HelperClaim,
   MissionPlan,
+  PulsePlan,
   PulseSettings,
 } from "@ocw/contracts";
 import { sql } from "drizzle-orm";
@@ -219,6 +220,11 @@ export const pulseEnrollments = appSchema.table(
     meterHash: text("meter_hash"),
     enabled: boolean("enabled").notNull().default(false),
     nextDueAt: ts("next_due_at"),
+    /**
+     * ADR-0198: when its owner switched it off. Null while it is on, and null when it is off because the owner lost
+     * access or the agent was disabled (`app.suspend_background`): that is not a no.
+     */
+    stoppedAt: ts("stopped_at"),
     lastSlot: text("last_slot"),
     lastCheckedAt: ts("last_checked_at"),
     lastResult: text("last_result", { enum: outcomes }),
@@ -243,7 +249,98 @@ export const pulseEnrollments = appSchema.table(
  and jsonb_typeof(settings->'days')='array' and jsonb_array_length(settings->'days') between 1 and 7
  and (settings->>'intervalMinutes')::int between 5 and 1440 and settings->>'start' <> settings->>'end'`,
     ),
+    check("pulse_enrollments_stopped_ck", sql`not enabled or stopped_at is null`),
     index("pulse_enrollments_due_idx").on(t.nextDueAt, t.id).where(sql`enabled`),
+  ],
+);
+
+// ADR-0198: a Pulse like a person. One row per person, whatever agents they have had, so that their "no" outlives the
+// agent they said it to. The agent is a ledger id on purpose, never a cascade.
+export const pulsePeople = appSchema.table(
+  "pulse_people",
+  {
+    id: id(),
+    ...owner(),
+    agentId: uuid("agent_id"),
+    /** `waiting` = signed up and not introduced yet; `off` = the person's own decision. */
+    state: text("state", { enum: ["waiting", "on", "off"] }).notNull(),
+    decidedBy: text("decided_by", { enum: ["default", "person"] }).notNull(),
+    version: version(),
+    plan: jsonb("plan").$type<PulsePlan>().notNull(),
+    /** The one chat where it writes; null until the first message. */
+    conversationId: uuid("conversation_id"),
+    /** The next look for something new, which costs no model. */
+    lookAt: ts("look_at"),
+    /** The next moment to think even when nothing is new. */
+    wakeAt: ts("wake_at"),
+    createdAt: createdAt(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    ...owned(t, "pulse_people"),
+    pgPolicy("pulse_people_agent", {
+      as: "restrictive",
+      for: "all",
+      to: "ocw_app",
+      using: sql`true`,
+      withCheck: sql`agent_id is null or exists(select 1 from app.agents a where a.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+     and a.id=agent_id and a.scope='personal' and a.owner_user_id=nullif(current_setting('app.user_id',true),'')::uuid)`,
+    }),
+    unique("pulse_people_person_uq").on(t.organizationId, t.userId),
+    unique("pulse_people_id_uq").on(t.organizationId, t.userId, t.id),
+    check(
+      "pulse_people_state_ck",
+      sql`version>0 and decided_by in ('default','person') and case state
+ when 'off' then decided_by='person' and look_at is null and wake_at is null
+ when 'waiting' then agent_id is not null and look_at is not null
+ when 'on' then agent_id is not null and look_at is not null
+ else false end`,
+    ),
+    check(
+      "pulse_people_plan_ck",
+      sql`jsonb_typeof(plan)='object' and plan ?& array['days','start','end','timeZone','messagesPerDay','wakesPerDay']
+ and (plan->>'messagesPerDay')::int between 1 and 10 and (plan->>'wakesPerDay')::int between 1 and 12`,
+    ),
+    index("pulse_people_look_idx").on(t.lookAt, t.id).where(sql`look_at is not null`),
+  ],
+);
+
+/** One time the agent was woken to think. A look that finds nothing new leaves no row. */
+export const pulseWakes = appSchema.table(
+  "pulse_wakes",
+  {
+    id: id(),
+    ...actor(),
+    pulseId: uuid("pulse_id").notNull(),
+    cause: text("cause", { enum: ["introduction", "planned", "news"] }).notNull(),
+    state: text("state", { enum: ["queued", "running", "done", "failed", "cancelled"] })
+      .notNull()
+      .default("queued"),
+    /** Why it ended as it did: a code, never words of the turn. */
+    reason: text("reason"),
+    /** The person's own calendar day, which the daily limit counts. */
+    day: date("day").notNull(),
+    leaseUntil: ts("lease_until").notNull(),
+    createdAt: createdAt(),
+    finishedAt: ts("finished_at"),
+  },
+  (t) => [
+    ...personal(t, "pulse_wakes"),
+    foreignKey({
+      name: "pulse_wakes_person_fk",
+      columns: [t.organizationId, t.userId, t.pulseId],
+      foreignColumns: [pulsePeople.organizationId, pulsePeople.userId, pulsePeople.id],
+    }).onDelete("cascade"),
+    check(
+      "pulse_wakes_state_ck",
+      sql`cause in ('introduction','planned','news') and state in ('queued','running','done','failed','cancelled')
+ and ((state in ('done','failed','cancelled'))=(finished_at is not null)) and (reason is null or reason ~ '^[a-z_]{1,40}$')`,
+    ),
+    /** Two ticks, or two replicas, open one wake. */
+    uniqueIndex("pulse_wakes_open_uq")
+      .on(t.organizationId, t.userId)
+      .where(sql`state in ('queued','running')`),
+    index("pulse_wakes_day_idx").on(t.organizationId, t.userId, t.day),
   ],
 );
 

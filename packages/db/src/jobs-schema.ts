@@ -160,6 +160,8 @@ export const JOB_QUEUE_NAMES = [
   // ADR-0187: the tick that finds the organizations whose providers are due, and one organization's check (ids only).
   "provider_models.tick",
   "provider_models.check",
+  // ADR-0198: one person's look for something new (ids only).
+  "pulse.look",
 ] as const;
 export type JobQueueName = (typeof JOB_QUEUE_NAMES)[number];
 

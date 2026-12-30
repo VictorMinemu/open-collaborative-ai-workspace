@@ -8025,6 +8025,10 @@ BEGIN
   SET state='cancelled',finished_at=now()
   WHERE organization_id=org AND (user_id=p_user OR agent_id=p_agent) AND state IN ('queued','claimed','admitted');
 
+  -- ADR-0198. Their decision about Pulse is theirs and stays as it is; the look checks access again.
+  UPDATE app.pulse_wakes SET state='cancelled',reason='suspended',finished_at=now()
+  WHERE organization_id=org AND (user_id=p_user OR agent_id=p_agent) AND state IN ('queued','running');
+
   -- Never infer non-delivery. Keep the entire reservation until a receipt arrives.
   UPDATE app.pulse_reservations SET state='uncertain'
   WHERE organization_id=org AND (user_id=p_user OR agent_id=p_agent) AND state='held';
@@ -14094,3 +14098,88 @@ BEGIN
   GRANT EXECUTE ON FUNCTION app.due_model_checks(integer, timestamptz) TO ocw_app;
 END
 $model_checks$;
+
+-- ADR-0198: the clock of a Pulse like a person. It has its own claim, not a branch of app.background_due: everybody in a
+-- company has a look every few minutes and would fill that page of 200. Only the dispatcher, before any tenant, may
+-- call the first two; they answer ids. The job enters the tenant again and decides everything as the person.
+DO $human_pulse$
+BEGIN
+  IF to_regclass('app.pulse_people') IS NULL THEN RETURN; END IF;
+  REVOKE DELETE, TRUNCATE ON app.pulse_people FROM ocw_app;
+  REVOKE TRUNCATE ON app.pulse_wakes FROM ocw_app;
+
+  -- Claims due looks and moves them on in one statement: a second tick or replica finds nothing, and a crash after this
+  -- costs one look. The spread keeps a company that starts together from staying together.
+  CREATE OR REPLACE FUNCTION app.claim_pulse_looks(p_limit integer, p_now timestamptz)
+  RETURNS TABLE (organization_id uuid, id uuid)
+  LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+    WITH due AS (
+      SELECT p.id FROM app.pulse_people p
+      JOIN app.bot_policies b ON b.organization_id = p.organization_id AND b.pulse_enabled
+      JOIN app.org_members m ON m.organization_id = p.organization_id AND m.user_id = p.user_id AND m.deactivated_at IS NULL
+      JOIN app.agents a ON a.organization_id = p.organization_id AND a.id = p.agent_id AND a.deleted_at IS NULL
+        AND a.status <> 'disabled'
+      WHERE p.look_at <= p_now
+        AND nullif(current_setting('app.organization_id', true), '') IS NULL
+        AND nullif(current_setting('app.user_id', true), '') IS NULL
+      ORDER BY p.look_at, p.id
+      LIMIT least(greatest(p_limit, 1), 1000)
+      FOR UPDATE OF p SKIP LOCKED
+    )
+    UPDATE app.pulse_people p
+    SET look_at = p_now + interval '10 minutes' + random() * interval '3 minutes'
+    FROM due WHERE p.id = due.id
+    RETURNING p.organization_id, p.id
+  $fn$;
+  REVOKE ALL ON FUNCTION app.claim_pulse_looks(integer, timestamptz) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.claim_pulse_looks(integer, timestamptz) TO ocw_app;
+
+  -- Who to sign up, or to move to another agent because theirs is gone: the oldest ready personal agent whose interview
+  -- is not going on, never the HR one, of an active member whose time zone is known. Somebody who said no is not listed.
+  CREATE OR REPLACE FUNCTION app.pulse_candidates(p_limit integer)
+  RETURNS TABLE (organization_id uuid, user_id uuid, agent_id uuid)
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+    SELECT m.organization_id, m.user_id, pick.id
+    FROM app.bot_policies b
+    JOIN app.org_members m ON m.organization_id = b.organization_id AND m.deactivated_at IS NULL
+    JOIN app.person_preferences z ON z.organization_id = m.organization_id AND z.user_id = m.user_id
+      AND z.time_zone IS NOT NULL
+    CROSS JOIN LATERAL (
+      SELECT a.id FROM app.agents a
+      WHERE a.organization_id = m.organization_id AND a.owner_user_id = m.user_id AND a.scope = 'personal'
+        AND a.status = 'ready' AND a.deleted_at IS NULL
+        AND NOT EXISTS (SELECT FROM app.hr_settings h WHERE h.organization_id = a.organization_id AND h.agent_id = a.id)
+        AND NOT EXISTS (SELECT FROM app.agent_onboarding o WHERE o.organization_id = a.organization_id
+                         AND o.agent_id = a.id AND o.owner_user_id = m.user_id AND o.status = 'running')
+      ORDER BY a.created_at, a.id LIMIT 1
+    ) pick
+    WHERE b.pulse_enabled
+      AND nullif(current_setting('app.organization_id', true), '') IS NULL
+      AND nullif(current_setting('app.user_id', true), '') IS NULL
+      AND NOT EXISTS (
+        SELECT FROM app.pulse_people p
+        LEFT JOIN app.agents a ON a.organization_id = p.organization_id AND a.id = p.agent_id
+          AND a.deleted_at IS NULL AND a.status <> 'disabled'
+        WHERE p.organization_id = m.organization_id AND p.user_id = m.user_id AND (p.state = 'off' OR a.id IS NOT NULL))
+    ORDER BY m.created_at, m.user_id
+    LIMIT least(greatest(p_limit, 1), 1000)
+  $fn$;
+  REVOKE ALL ON FUNCTION app.pulse_candidates(integer) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.pulse_candidates(integer) TO ocw_app;
+
+  -- Like app.background_actor: whose Pulse one id is, inside its tenant and before any person.
+  CREATE OR REPLACE FUNCTION app.pulse_actor(p_id uuid)
+  RETURNS TABLE (user_id uuid, agent_id uuid)
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+    SELECT p.user_id, p.agent_id FROM app.pulse_people p
+    JOIN app.org_members m ON m.organization_id = p.organization_id AND m.user_id = p.user_id AND m.deactivated_at IS NULL
+    JOIN app.agents a ON a.organization_id = p.organization_id AND a.id = p.agent_id AND a.deleted_at IS NULL
+      AND a.status <> 'disabled'
+    WHERE p.id = p_id AND p.state <> 'off'
+      AND p.organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+      AND nullif(current_setting('app.user_id', true), '') IS NULL
+  $fn$;
+  REVOKE ALL ON FUNCTION app.pulse_actor(uuid) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.pulse_actor(uuid) TO ocw_app;
+END
+$human_pulse$;

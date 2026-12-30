@@ -20,6 +20,8 @@ export const BACKGROUND_TABLES = [
   "background_executions",
   "background_failures",
   "automation_watch_items",
+  "pulse_people",
+  "pulse_wakes",
 ].map((name) => `app.${name}`);
 
 export async function seedBackground(c: pg.Client, org: string, user: string, bot: string, dm: string) {
@@ -144,6 +146,14 @@ export async function seedBackground(c: pg.Client, org: string, user: string, bo
       `insert into app.background_executions(organization_id,user_id,agent_id,conversation_id,task_id,parent_event_id,helper_id,event_id,ordinal,connection_id,lane_id,model_revision)
             values ($1,$2,$3,$4,$5,$6,$7,$8,1,uuidv7(),uuidv7(),'a')`,
       [dm, task, parent, helper, child],
+    );
+    const { rows } = await q(
+      `insert into app.pulse_people(organization_id,user_id,agent_id,state,decided_by,plan,look_at)
+            values ($1,$2,$3,'waiting','default','{"days":[1],"start":"09:00","end":"17:00","timeZone":"UTC","messagesPerDay":5,"wakesPerDay":8}',now()) returning id`,
+    );
+    await q(
+      `insert into app.pulse_wakes(organization_id,user_id,agent_id,pulse_id,cause,day,lease_until) values ($1,$2,$3,$4,'planned',current_date,now())`,
+      [rows[0].id],
     );
     await c.query("commit");
   } catch (e) {

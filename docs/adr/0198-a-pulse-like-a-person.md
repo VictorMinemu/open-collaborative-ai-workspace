@@ -1,6 +1,6 @@
 # ADR-0198 · A Pulse like a person
 
-**Status** Proposed. When accepted it supersedes, only where they conflict, parts of
+**Status** Accepted. It supersedes, only where they conflict, parts of
 [ADR-0068](0068-background-work.md), [ADR-0146](0146-proactive-onboarding.md) and [ADR-0184](0184-pulse-from-the-chat.md)
 (see "What changes"). Extends [ADR-0157](0157-a-watch-tells-only-what-matters.md).
 
@@ -27,7 +27,11 @@ message says still holds. No topic, phrase or service has a rule of its own. The
 
 **On, and introduced.** Where the company switched it on, every member with a personal agent gets Pulse. Its first message
 says what it looks at, when it writes and how to stop it. The company switch starts off on every installation and an
-administrator turns it on. A person who stops it is never signed up again.
+administrator turns it on. A person who stops it is never signed up again. A Pulse that stopped because the person lost
+access or the agent was disabled is not a no: the two are told apart by who switched it off.
+
+The introduction comes the same day when Pulse is switched on inside the person's hours with time left to answer, and at
+the start of their next working day otherwise. If something already matters, the introduction carries it.
 
 **What it reads.** From the first day, what its owner can already see in Tandem and the owner's own private chats with that
 agent, to remember what they left open. Chats that are shared, incognito, archived or marked by outside content are left
@@ -59,7 +63,8 @@ does. The small questions use the person's small model or, without one, the orga
 decision ADR-0114 and ADR-0115 ask for each new use of that pool.
 
 **Its own rows.** Pulse is not an automation: it would use one of a person's ten, show in lists, be edited as a schedule
-and disappear with its agent, and the person's no with it. It keeps the clock of `background` and a turn origin of its own.
+and disappear with its agent, and the person's no with it. It keeps the minute tick of `background`, with a claim of its
+own because everybody has a look every ten minutes or so, and a turn origin of its own.
 Its wakes do not count against the agent's daily turns, so a company that turns it on allows up to its wakes on top.
 
 **Checking an account without a model.** The agent may ask the server to repeat a call it made in that wake. The server
@@ -88,7 +93,8 @@ goes once to the small model and is not stored.
 - **More on top of watches.** A watch answers a request and keeps its place. Making it carry this would give two meanings
   to one thing.
 - **Fixed weights and kinds of notice.** Easier to test, and it fails at the first case nobody wrote.
-- **A silent trial week.** Rejected by the owner. A set of cases on the real model comes before the release instead.
+- **A silent trial week.** Rejected by the owner. A set of cases on the real models comes before the release instead,
+  Claude and GPT apart, with the bar and the held-back cases written before the first run.
 
 ## Consequences
 

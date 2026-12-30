@@ -176,6 +176,8 @@ export const BotPolicy = z.object({
   memberRegistryInstalls: z.boolean(),
   /** ADR-0151: the most a member may let a colleague's request do through their agent. */
   personMessages: PersonMessagesPolicy,
+  /** ADR-0198: every member with a personal agent gets Pulse. Off until an administrator turns it on. */
+  pulseEnabled: z.boolean(),
   /** null = no policy saved yet (the defaults apply). */
   updatedAt: IsoDateTime.nullable(),
 });
@@ -216,6 +218,7 @@ export const DEFAULT_BOT_POLICY: Omit<BotPolicy, "updatedAt"> = {
   conversations: { ...DEFAULT_BOT_CONVERSATIONS },
   memberRegistryInstalls: true,
   personMessages: "always",
+  pulseEnabled: false,
 };
 
 /**

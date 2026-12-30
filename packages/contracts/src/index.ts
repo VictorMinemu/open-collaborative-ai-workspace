@@ -126,6 +126,7 @@ export * from "./private-action";
 export * from "./product";
 export * from "./project-tools";
 export * from "./public-files";
+export * from "./pulse";
 export * from "./questions";
 export * from "./quorum";
 export * from "./realtime";
