@@ -33,7 +33,8 @@ too, which would otherwise go on the day the company switches this one off. A Pu
 access or the agent was disabled is not a no: the two are told apart by who switched it off.
 
 The introduction comes the same day when Pulse is switched on inside the person's hours with time left to answer, and at
-the start of their next working day otherwise. If something already matters, the introduction carries it.
+the start of their next working day otherwise. If something already matters, the introduction carries it, and that counts
+as told like in any other message.
 
 **What it reads.** From the first day, what its owner can already see in Tandem and the owner's own private chats with that
 agent, to remember what they left open. Chats that are shared, incognito, archived or marked by outside content are left
@@ -53,8 +54,9 @@ their first words, under the same limits. They are somebody else's, so they mark
 sensible colleague would send this now. It sees what the person said lately and what the agent has in mind, because a
 message can only be judged beside them. A no keeps it for the next wake, which judges it by itself: the person never saw
 it, so nothing takes it for said, not this look, not the day's limit and not the agent when they ask why it wrote. Then the server checks again the switch, the
-hours, the limit, what was already told, that the item is still open and that the person closed no matter meanwhile:
-whether the message is about that matter only its words say, so it waits for the next wake. The question is asked once,
+hours, the limit, what was already told, that the item is still open and that the person closed no matter meanwhile,
+dropped or done: whether the message is about that matter only its words say, so it waits for the next wake. A matter the
+agent closes in the same report does not count. The question is asked once,
 by one look at a time, so a repeated or interrupted job never sends what the answer holds back. With no small model
 available the agent's judgement stands and the record says so.
 
@@ -65,11 +67,16 @@ was told, and only if the person answered in that chat since. Each new telling n
 agent may report again without it. What surrounds a message loses its secrets where it is read, so the second look is
 never skipped because of what somebody once wrote.
 
+**Nothing about a person from their name.** Whether somebody is a man or a woman is a fact like a date: the agent says it
+only when something it read does, in any language. No list of names or words checks it. The evaluation counts it as an
+invention.
+
 **One chat, and answers work.** All of it happens in one private chat. The person's reply is an ordinary turn. An action
 follows ADR-0150: the exact thing was shown and the person said yes, else a card. An answer inside a mail
 thread carries an id nobody can read, so it asks for one tap. A yes covers only what the person could read, so a draft
 carries its recipient, its subject and the account it leaves from. What only the person can decide stays in it as a gap that
-the agent names in its report, and that includes their yes or no to what somebody asks. The platform shows such a draft as
+the agent names in its report, and that includes their yes or no to what somebody asks. The second look sees those gaps
+and waits for a draft that already gives, in its subject too, what one of them leaves open, or that has one nobody named. The platform shows such a draft as
 unfinished, so no yes covers it: the agent fills it with them and shows it whole. The server keeps the gaps of what it
 posted, so this holds also where ADR-0150 compares no text: after such a draft, what goes out from this chat to other
 people was written by the person or shown to them whole, else a card. This lasts the 30 days the report is kept, also once
