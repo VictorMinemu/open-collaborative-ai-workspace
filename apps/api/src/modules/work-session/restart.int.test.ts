@@ -464,8 +464,8 @@ describe("a turn that must not go on", () => {
 
 describe("a colleague's session on this computer", () => {
   /** The computer's project belongs to a team, and its owner said yes to the colleague's sessions there. */
-  async function team() {
-    const c = await computer();
+  async function team(options: Connect = {}) {
+    const c = await computer(options);
     const mate = await invite(stack, admin, `mate-${n}@restart.example.test`, "Mate", "developer");
     const { unitId } = await createTeamProject(stack, admin, {
       name: `Restart team ${n}`,
@@ -487,14 +487,17 @@ describe("a colleague's session on this computer", () => {
         runtime: "claude-code",
         maxMode,
       });
-    return { c, mate, consent };
-  }
-
-  it.each(["the owner's yes", "part of the owner's yes", "the account"])(
-    "starts nothing when they lost %s while the computer was off",
-    async (lost) => {
-      const { c, mate, consent } = await team();
-      const { id: grantId, revision } = await consent("acceptEdits");
+    const revoke = async (grant: { id: string; revision: number }) => {
+      const grants = `/api/v1/devices/${c.deviceId}/work-host-grants`;
+      const { keyGeneration } = (await owner.request("GET", grants)).body!;
+      const gone = await owner.request("DELETE", `${grants}/${grant.id}`, {
+        keyGeneration,
+        expectedRevision: grant.revision,
+      });
+      expect(gone.status, JSON.stringify(gone.body)).toBe(200);
+    };
+    /** The colleague's own session, with their turn at work. */
+    const theirs = async () => {
       const id = await startSession(
         mate.client,
         c.device,
@@ -507,19 +510,22 @@ describe("a colleague's session on this computer", () => {
         body: "Rename the parser",
       });
       expect(sent.status, JSON.stringify(sent.body)).toBe(200);
-      const { promptId } = await take(c, id);
+      return { id, promptId: (await take(c, id)).promptId };
+    };
+    return { c, mate, consent, revoke, theirs };
+  }
+
+  it.each(["the owner's yes", "part of the owner's yes", "the account"])(
+    "starts nothing when they lost %s while the computer was off",
+    async (lost) => {
+      const { c, mate, consent, revoke, theirs } = await team();
+      const grant = await consent("acceptEdits");
+      const { id, promptId } = await theirs();
       await c.device.close();
       if (lost === "the account")
         expect((await admin.request("POST", `/api/v1/members/${mate.userId}/deactivate`)).status).toBe(200);
-      else if (lost === "the owner's yes") {
-        const grants = `/api/v1/devices/${c.deviceId}/work-host-grants`;
-        const { keyGeneration } = (await owner.request("GET", grants)).body!;
-        const gone = await owner.request("DELETE", `${grants}/${grantId}`, {
-          keyGeneration,
-          expectedRevision: revision,
-        });
-        expect(gone.status, JSON.stringify(gone.body)).toBeLessThan(300);
-      } else await consent("default");
+      else if (lost === "the owner's yes") await revoke(grant);
+      else await consent("default");
 
       await restart(c);
       await quiet(c, "session.start");
@@ -543,6 +549,54 @@ describe("a colleague's session on this computer", () => {
     await up(c, id);
     expect((await take(c, id)).promptId).toBe(promptId);
   });
+
+  it.each([true, false])(
+    "decides a turn that waits for the person who wrote it when the session gets another owner (still allowed: %s)",
+    async (allowed) => {
+      const { c, mate, consent, revoke, theirs } = await team({ host: "service" });
+      const grant = await consent("acceptEdits");
+      const { id, promptId } = await theirs();
+      await restart(c);
+      c.device.ack((await starting(c, id)).id, false, "checkout_unavailable");
+      await deviceBarrier(c.device);
+      const taken = await owner.request("POST", `${root}/${id}/assign`);
+      expect(taken.status, JSON.stringify(taken.body)).toBe(200);
+      expect(await sessionRow(id)).toMatchObject({ created_by: ownerId, status: "provisioning" });
+      expect((await promptRow(promptId)).status).toBe("queued");
+      if (!allowed) await revoke(grant);
+
+      const mine = await ask(id, "Then the docs");
+      await up(c, id);
+      const next = await take(c, id);
+      const row = await promptRow(promptId);
+      const { rows: payers } = await su.query(
+        "select owner_user_id from app.usage_attempts where grant_id=$1",
+        [(await promptRow(next.promptId)).execution_grant.id],
+      );
+      if (allowed) {
+        expect(next.promptId).toBe(promptId);
+        // The new owner has the session; the turn stays the colleague's, and so does what it uses.
+        expect(row.execution_grant).toMatchObject({
+          ownerId,
+          payerId: mate.userId,
+          actorId: mate.userId,
+        });
+        expect(payers).toEqual([{ owner_user_id: mate.userId }]);
+        await finish(c, id, promptId);
+        expect((await take(c, id)).promptId).toBe(mine);
+      } else {
+        // It is refused, never run in the new owner's name, and the owner's own message is not held up.
+        expect(next).toEqual({ promptId: mine, text: "Then the docs" });
+        expect(row.status).toBe("failed");
+        expect(payers).toEqual([{ owner_user_id: ownerId }]);
+      }
+      const { rows: ran } = await su.query(
+        `select user_id from app.audit_events where action='work_prompt.dispatched' and resource_id=$1 order by occurred_at`,
+        [promptId],
+      );
+      expect(ran).toEqual(Array(allowed ? 2 : 1).fill({ user_id: mate.userId }));
+    },
+  );
 });
 
 describe("sessions come back a few at a time", () => {
