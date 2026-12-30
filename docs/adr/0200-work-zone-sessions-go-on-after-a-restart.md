@@ -37,6 +37,8 @@ answer and must be asked again if it is still needed. An answer to the old card 
 decision. What had been allowed "for this session" ends with the process too, also when only the process ended: the new
 process asks again. The conversation stays, because the allowance was never in it. Since v0.7 the server keeps it and
 answers the device for one call at a time; Claude Code gets no permission update and Codex no approval for the session.
+`apps/local-runtime/scripts/probe-resume-approvals.ts` proves it on the pinned CLIs (Claude Code 2.1.332, Codex 0.172.0):
+both ask again in the resumed conversation, also when the project holds a rule that Claude Code had saved for itself.
 
 **It does not go on** after a Stop; with a change of agent waiting; when the session has another owner now; in a folder
 session (ADR-0072); when it was launched from outside content, whose one run is spent (ADR-0181); or when the platform
@@ -101,4 +103,7 @@ a few at a time, and a cut turn waits for a person's message, as before.
   repeat the lack of memory.
 - The limits are constants. The device does not report its memory.
 - A background command that was still running after its turn had ended is lost, and that session is not woken.
+- Codex says when it never saved a thread and opens a new one. Claude Code only fails the turn. A session whose first turn
+  was cut before Claude Code saved anything therefore stops after three attempts, and **Try again** does not help: it
+  needs a new session. This was already so; a later change can start a new conversation there too.
 - Sessions that failed before this change are not continued by themselves. **Try again** brings them back.

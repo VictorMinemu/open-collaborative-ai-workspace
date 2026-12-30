@@ -1240,3 +1240,6 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
 - **The runtime after a crash or a power cut (ADR-0199):** it starts by itself when the restart gave the disk another
   number or its process number to another program, and the sessions on the computer keep their folders. If it cannot
   start it keeps trying, and the menu and the log say why. Not yet checked with a real restart or on real Windows.
+- **Work Zone after a restart (ADR-0200):** sessions that were working when the computer, the app or a server restarted go
+  on by themselves in the same conversation, a few at a time and people's first, with their queue behind. What had been
+  allowed "for this session" is asked again. Not yet checked with a real restart.
