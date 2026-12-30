@@ -30,7 +30,7 @@
 
 import { type ChildProcess, spawn } from "node:child_process";
 import { closeSync, mkdirSync, openSync, statSync, truncateSync } from "node:fs";
-import { hostname } from "node:os";
+import { hostname, uptime } from "node:os";
 import { basename, join } from "node:path";
 import { Duplex } from "node:stream";
 import { pathToFileURL } from "node:url";
@@ -165,6 +165,15 @@ import {
   saveFolderRecovery,
   stopFolderSelection,
 } from "./local-folders";
+import {
+  AT_LOGIN_ARG,
+  createLoginItem,
+  LOGIN_ITEM_CHECK_MS,
+  type LoginItemSystem,
+  loginItemPlace,
+  loginItemQuestion,
+  openedAtLogin,
+} from "./login-item";
 import {
   createAdhocMacUpdater,
   macInstallTarget,
@@ -1495,6 +1504,81 @@ function quickChatItems(): MenuItemConstructorOptions[] {
   ];
 }
 
+// ---- open at login --------------------------------------------------------------------------
+
+const loginSystem: LoginItemSystem = {
+  read: () => app.getLoginItemSettings(process.platform === "win32" ? { args: [AT_LOGIN_ARG] } : undefined),
+  write: (openAtLogin) =>
+    app.setLoginItemSettings({
+      openAtLogin,
+      ...(process.platform === "win32" ? { args: [AT_LOGIN_ARG] } : {}),
+    }),
+};
+const loginItem = createLoginItem({
+  platform: process.platform,
+  place: () => loginItemPlace(process.platform, app.isPackaged, app.getPath("exe")),
+  system: loginSystem,
+  version: app.getVersion(),
+  bootedAt: Math.max(0, Math.round(Date.now() - uptime() * 1000)),
+  record: () => store.config.loginItem,
+  save: (next) => store.update({ loginItem: next }),
+  paired: () => store.paired && store.config.onboarded,
+  ready: () =>
+    !!mainWindow &&
+    !mainWindow.isDestroyed() &&
+    mainWindow.isFocused() &&
+    !quitting &&
+    !resetting &&
+    !lifecycleAction &&
+    !pairing &&
+    !enrollment?.busy,
+  ask: async (reason) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return false;
+    const { message, detail, yes, no } = loginItemQuestion(process.platform, reason);
+    const { response } = await dialog.showMessageBox(mainWindow, {
+      type: "question",
+      title: PRODUCT_NAME,
+      message,
+      detail,
+      buttons: [no, yes],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    });
+    return response === 1 && !quitting;
+  },
+  refused: () => void loginItemRefused(),
+  changed: () => refreshChrome(),
+});
+/** The person's own switch in the system wins: say where it is instead of insisting. */
+async function loginItemRefused(): Promise<void> {
+  const mac = process.platform === "darwin";
+  const { response } = await dialog.showMessageBox({
+    type: "info",
+    title: PRODUCT_NAME,
+    message: mac
+      ? `macOS keeps ${PRODUCT_NAME} from opening at login`
+      : `Windows keeps ${PRODUCT_NAME} from opening at login`,
+    detail: mac
+      ? `Turn ${PRODUCT_NAME} on in System Settings, General, Login Items.`
+      : `Turn ${PRODUCT_NAME} on in Settings, Apps, Startup.`,
+    buttons: ["Close", "Open settings"],
+    defaultId: 1,
+    cancelId: 0,
+    noLink: true,
+  });
+  if (response !== 1) return;
+  await shell
+    .openExternal(
+      mac ? "x-apple.systempreferences:com.apple.LoginItems-Settings.extension" : "ms-settings:startupapps",
+    )
+    .catch(() => log("Could not open the system's login settings"));
+}
+function loginItemMenu(): MenuItemConstructorOptions[] {
+  const item = loginItem.menu();
+  return item ? [{ ...item, type: "checkbox", click: () => void loginItem.toggle() }] : [];
+}
+
 // Detached views use only the workspace transport. Native calls stay in
 // the current main window, with a separate minimal bridge for quick chat.
 const chatWindows = createChatWindows({
@@ -2307,6 +2391,7 @@ function runtimeItems(s: DesktopStatus): MenuItemConstructorOptions[] {
     { type: "separator" },
     fullAccessItem(s),
     browserItem(),
+    ...loginItemMenu(),
     ...runtimeUpdatesItems(),
   ];
 }
@@ -2474,9 +2559,11 @@ async function main(): Promise<void> {
     copyright: "Tandem · AGPL-3.0",
   });
 
-  app.on("second-instance", () => {
+  app.on("second-instance", (_event, argv) => {
     // During a quit (an update's restart included) a second start must not reopen windows (T-07.13.1-05-05).
     if (quitting) return;
+    // Windows opened the app at login and it was already open: nobody asked for a window.
+    if (process.platform === "win32" && argv.includes(AT_LOGIN_ARG)) return;
     if (store?.config.onboarded) openMain();
     else openOnboarding();
   });
@@ -2624,8 +2711,16 @@ async function main(): Promise<void> {
     if (installReady) appUpdate?.onQuit();
   });
 
-  if (store.config.onboarded && store.config.webUrl) openMain();
-  else openOnboarding();
+  // Opened at login: the tray and the runtime, without a window.
+  const atLogin = openedAtLogin(process.platform, process.argv, loginSystem);
+  await loginItem.start(atLogin);
+  if (!atLogin) {
+    if (store.config.onboarded && store.config.webUrl) openMain();
+    else openOnboarding();
+  }
+  setInterval(() => void loginItem.check(), LOGIN_ITEM_CHECK_MS).unref();
+  // Back from the system's settings: the menu shows what the person just changed there.
+  app.on("browser-window-focus", () => void loginItem.check());
 
   // Before the daemon starts: the first automatic check waits for its first status, so the leftover sweep is done
   // before any download can stage a new update beside the app.

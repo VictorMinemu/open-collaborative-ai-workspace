@@ -485,3 +485,18 @@ it("stores the update channel per installation and drops only an unreadable one"
     expect(next.config).toEqual({ ...saved, updateChannel: undefined });
   }
 });
+
+it("keeps what was last seen of Open at login, and drops an unreadable record alone", async () => {
+  const store = new ConfigStore(dir, cipher);
+  await store.load();
+  const loginItem = { offered: true, bootedAt: 1_800_000_000_000, version: "0.8.4", on: true };
+  await store.update({ webUrl: "https://example.test", loginItem });
+  expect(store.config.loginItem).toEqual(loginItem);
+  await store.update({ loginItem: { ...loginItem, bootedAt: -1 } });
+  expect(store.config.loginItem).toEqual(loginItem);
+  const saved = JSON.parse(readFileSync(store.file, "utf8"));
+  writeFileSync(store.file, JSON.stringify({ ...saved, loginItem: "yes" }));
+  const again = new ConfigStore(dir, cipher);
+  await again.load();
+  expect(again.config).toEqual({ ...saved, loginItem: undefined });
+});
