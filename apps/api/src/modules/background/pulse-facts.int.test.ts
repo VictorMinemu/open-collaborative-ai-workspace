@@ -65,6 +65,28 @@ it("reads what waits for the person from every source, without anybody's prose",
      values ($1,'SECRET TITLE',$2,'failed',3,true,'auto'),($1,'SECRET RENAME',$2,'failed',4,false,'user') returning id`,
     [s.orgA, s.samId],
   );
+  // An automatic title from a prompt somebody else wrote: a colleague, an agent they sponsor, a proposal, another
+  // session's agent; and a session an agent started.
+  const seeded = [
+    { author: s.alexId },
+    { agent: p.actor.agentId },
+    { proposed: p.actor.agentId },
+    { source: session?.id },
+    { starter: p.actor.agentId },
+  ];
+  for (const by of seeded) {
+    const [o] = await p.rows(
+      `insert into app.work_sessions(organization_id,title,title_source,created_by,status,last_local_seq,started_by_agent_id)
+       values ($1,'SECRET PROMPT','heuristic',$2,'failed',5,$3) returning id`,
+      [s.orgA, s.samId, by.starter ?? null],
+    );
+    await p.rows(
+      `insert into app.work_prompts(organization_id,work_session_id,body,position,status,completed_at,author_user_id,author_agent_id,proposed_by_agent_id,source_session_id)
+       values ($1,$2,'SECRET PROMPT',1,'failed',now(),$3,$4,$5,$6)`,
+      [s.orgA, o?.id, by.author ?? s.samId, by.agent ?? null, by.proposed ?? null, by.source ?? null],
+    );
+    others.push(...(o ? [o] : []));
+  }
   const asked = await s.turnOf(s.sam, f.get().dm, p.actor.agentId);
   await ok(
     s.cell("/questions", {

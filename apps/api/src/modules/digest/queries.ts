@@ -260,11 +260,14 @@ export async function workZoneSessions(
       createdBy: workSessions.createdBy,
       deviceId: workSessions.deviceId,
       title: workSessions.title,
-      // A typed title does not say who typed it, and an automatic one comes from every prompt of the session.
+      // A typed title does not say who typed it, and an automatic one comes from every prompt of the session. What an
+      // agent wrote carries its sponsor as the author, so each prompt must be one the person wrote (`humanAuthor`).
       own: sql<boolean>`${workSessions.createdBy} = ${userId} and ${workSessions.titleSource} <> 'user'
+        and ${workSessions.startedByAgentId} is null
         and not ${workSessions.mcpTainted} and ${workSessions.taintedAt} is null and not exists (
           select 1 from app.work_prompts p where p.work_session_id = ${workSessions.id}
-            and (p.tainted or p.author_user_id <> ${userId}))`,
+            and (p.tainted or p.author_user_id <> ${userId} or p.author_agent_id is not null
+              or p.proposed_by_agent_id is not null or p.source_session_id is not null))`,
       status: workSessions.status,
       lastLocalSeq: workSessions.lastLocalSeq,
       updatedAt: workSessions.updatedAt,
