@@ -107,7 +107,7 @@ import {
 } from "./session-people";
 import { projectInitials } from "./session-sidebar";
 import { SessionUsageIndicator } from "./session-usage";
-import { SessionWaiting } from "./session-waiting";
+import { SessionWaiting, TryAgain } from "./session-waiting";
 import { firstSteerable } from "./steer";
 import { type ReadingSpot, readingAnchor, type StreamMode } from "./stream-modes";
 import { connectorCalls, oldestWaiting } from "./timeline-model";
@@ -1345,6 +1345,7 @@ function SessionHeader({
           {sessionErrorText(session.lastError, queued)}
         </p>
       ) : null}
+      <TryAgain session={session} viewerCan={viewerCan} />
     </>
   );
 

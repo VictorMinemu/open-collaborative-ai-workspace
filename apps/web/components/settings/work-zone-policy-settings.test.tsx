@@ -526,6 +526,23 @@ describe("Archive completed sessions", () => {
   });
 });
 
+describe("After a restart (ADR-0200)", () => {
+  it("is on by default, is not offered by an older server, and is sent when it changes", () => {
+    const on = render(policy());
+    expect(tagsOf(on, "continue-after-restart")[0]).toContain('aria-checked="true"');
+    expect(text(on)).toContain("Continue the work that was cut");
+    const off = render(policy({ continueAfterRestart: false }));
+    expect(tagsOf(off, "continue-after-restart")[0]).toContain('aria-checked="false"');
+    expect(render(policy({ continueAfterRestart: undefined }))).not.toContain("continue-after-restart");
+    const saved = toDraft(policy());
+    expect(toPolicyBody({ ...saved, continueAfterRestart: false }, RESTRICT_NONE, saved)).toMatchObject({
+      continueAfterRestart: false,
+    });
+    const older = toDraft(policy({ continueAfterRestart: undefined }));
+    expect(toPolicyBody(older, RESTRICT_NONE, older).continueAfterRestart).toBeUndefined();
+  });
+});
+
 describe("Cloud Artifact Storage", () => {
   it("offers protected publication and explicit retention choices in the existing form", () => {
     const html = render(policy());

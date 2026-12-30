@@ -738,6 +738,28 @@ export function PolicyForm({
         />
       </Section>
 
+      {policy.continueAfterRestart !== undefined ? (
+        <Section
+          title="After a restart"
+          description="When a computer or the app restarts, its sessions start again a few at a time."
+        >
+          <div className="flex min-h-11 items-center justify-between gap-3">
+            <label className="cursor-pointer text-sm" htmlFor="continue-after-restart">
+              <span className="block font-medium">Continue the work that was cut</span>
+              <span className="mt-0.5 block text-muted-foreground text-xs leading-relaxed">
+                Off: the session waits for a message.
+              </span>
+            </label>
+            <Switch
+              id="continue-after-restart"
+              data-testid="continue-after-restart"
+              checked={draft.continueAfterRestart ?? true}
+              onCheckedChange={(continueAfterRestart) => setDraft((d) => ({ ...d, continueAfterRestart }))}
+            />
+          </div>
+        </Section>
+      ) : null}
+
       {policy.completedArchiveDays !== undefined ? (
         <Section
           title="Completed sessions"
