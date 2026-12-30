@@ -93,7 +93,7 @@ describe("the read a key is tried with (ADR-0194)", () => {
     const card = apiPreviewOf(d, { service: "Shop", outsideContent: true, warnings: [] }).actions[0];
     expect(card?.path).toBe("/v1/orders/{op}");
     expect(card?.inputs).toEqual([
-      "op: /^purge$/",
+      "op: ^purge$",
       "action: delete_all",
       "tags: a | b",
       expect.stringMatching(/^status: state 0 \| state 1 .* \| \+\d+$/u),
@@ -101,6 +101,23 @@ describe("the read a key is tried with (ADR-0194)", () => {
       "n: 7",
     ]);
     expect(scanApiConnectorDefinition(d)).toMatchObject([{ code: "get_looks_like_write", tool: 0 }]);
+  });
+  it("puts a pattern before the values it may exclude, and says when a text is cut", () => {
+    const line = (field: object) => {
+      const tool = read("list_orders", "/orders", ["action"]);
+      Object.assign(tool.inputSchema.properties, { action: { type: "string", ...field } });
+      return apiPreviewOf(definition({ tools: [tool] }), { service: "S", outsideContent: true, warnings: [] })
+        .actions[0]?.inputs?.[0];
+    };
+    expect(line({ pattern: "^purge$", enum: ["list", "purge"] })).toBe("action: ^purge$ | list | purge");
+    expect(line({ pattern: `^${"[a-z]{0}".repeat(15)}delete_all$` })).toMatch(/… \+\d+$/u);
+  });
+  it("still tries a key with a read whose inputs only resemble a change", () => {
+    const tool = read("list_orders", "/orders", ["sender", "payment_id", "published_after"]);
+    tool.inputSchema.required = [];
+    expect(apiKeyCheck(definition({ tools: [tool], keyCheck: "list_orders" }))).not.toBeNull();
+    const dotted = read("chat", "/chat.delete");
+    expect(apiKeyCheck(definition({ tools: [dotted], keyCheck: "chat" }))).toBeNull();
   });
   it("shows the key check without the inputs it is called without", () => {
     const tool = read("list_orders", "/orders", ["dry_run"]);

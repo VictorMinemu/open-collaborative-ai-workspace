@@ -6,7 +6,7 @@ import {
   ApiScanWarningCode,
   type ApiSchemaField,
   type ApiTool,
-  apiInputValues,
+  apiInputLimits,
   apiPathPlaceholders,
   ConnectApiPreview,
   canonicalJson,
@@ -67,25 +67,21 @@ const signInUrls = ({ auth }: ApiConnectorDefinition): URL[] =>
     ? [auth.authorizationUrl, auth.tokenUrl].flatMap((url) => (url ? [new URL(url)] : []))
     : [];
 
-/** A model's words as the card shows them: a character that hides or reorders text is spelled out. */
-const shown = (text: string) =>
-  revealInvisible(text.replace(/\p{Cc}/gu, " "))
-    .slice(0, 120)
-    .toWellFormed();
+/** A model's words as the card shows them: what hides or reorders text is spelled out, and a cut is seen. */
+function shown(text: string): string {
+  const all = revealInvisible(text.replace(/\p{Cc}/gu, " "));
+  if (all.length <= 120) return all;
+  return `${all.slice(0, 100)}… +${all.length - 100}`.toWellFormed();
+}
 
-/** What a call may put in the address, with what limits it: "status: open | closed", "op: purge", "page". */
+/** What a call may put in the address, with what limits it: "status: open | closed", "op: ^purge$", "page". */
 function inputLine(name: string, field: ApiSchemaField | undefined): string {
-  const one = field && "items" in field ? field.items : field;
-  const values = apiInputValues(field);
-  if (one && "pattern" in one && one.pattern) values.push(`/${one.pattern}/`);
-  if (one && "minimum" in one && one.minimum !== undefined && one.minimum === one.maximum)
-    values.push(String(one.minimum));
-  let line = values.length > 0 ? `${name}: ${shown(values[0] ?? "")}` : name;
-  for (const [at, value] of values.entries()) {
-    if (at === 0) continue;
-    const next = `${line} | ${shown(value)}`;
+  const limits = apiInputLimits(field).map(shown);
+  let line = name;
+  for (const [at, limit] of limits.entries()) {
+    const next = `${line}${at === 0 ? ":" : " |"} ${limit}`;
     // Never cut in silence: what does not fit is counted.
-    if (next.length > 170) return `${line} | +${values.length - at}`;
+    if (next.length > 200) return `${line} | +${limits.length - at}`;
     line = next;
   }
   return line;

@@ -88,13 +88,20 @@ const INLINE_CREDENTIAL =
   /\b(?:passwd|password|passcode|contraseña|authorization|cookie|(?:access[ _-]?|refresh[ _-]?|id[ _-]?)?token|(?:api|private)[ _-]?key|(?:client[ _-]?)?secret)["']?\s*[:=]\s*\S/iu;
 const WRITE_VERB = /^(?:send|delete|remove|publish|pay|transfer|cancel)/i;
 const WRITE_WORD = /(?:^|[^a-z])(?:send|delete|remove|publish|pay|transfer|cancel)(?:[^a-z]|$)/i;
-/** For what a request carries besides its path ("bulk_delete", "deleteAll"): the word anywhere in it. */
-const saysWrite = (text: string) =>
-  WRITE_VERB.test(text) || WRITE_WORD.test(text.replace(/([a-z])([A-Z])/gu, "$1_$2"));
-/** The only values an input (or each item of a list) may have; empty when it is free. */
-export function apiInputValues(field: ApiSchemaField | undefined): string[] {
+/** The word anywhere in it ("bulk_delete", "chat.delete", "deleteAll"), never a longer one ("sender", "payment_id"). */
+const hasWriteWord = (text: string) => WRITE_WORD.test(text.replace(/([a-z])([A-Z])/gu, "$1_$2"));
+const saysWrite = (text: string) => WRITE_VERB.test(text) || hasWriteWord(text);
+/** What limits an input (or each item of a list): its pattern first, then its one number or its only values. */
+export function apiInputLimits(field: ApiSchemaField | undefined): string[] {
   const one = field && "items" in field ? field.items : field;
-  return one && "enum" in one ? [...new Set(one.enum?.map(String))] : [];
+  if (!one) return [];
+  return [
+    ...("pattern" in one && one.pattern ? [one.pattern] : []),
+    ...("minimum" in one && one.minimum !== undefined && one.minimum === one.maximum
+      ? [String(one.minimum)]
+      : []),
+    ...("enum" in one ? new Set(one.enum?.map(String)) : []),
+  ];
 }
 
 /** The definition is already parsed and depth-bounded. Check map keys too, never retain matched text. */
@@ -137,7 +144,7 @@ export function scanApiConnectorDefinition(definition: ApiConnectorDefinition): 
   for (const pair of definition.fixedHeaders) if (refusedFixed(pair)) add("header_forbidden");
   // A fixed query or header may choose what an action does (`?action=delete_all`).
   const pairWrites = ({ name, value }: { name: string; value: string }) =>
-    saysWrite(name) || saysWrite(value);
+    hasWriteWord(name) || saysWrite(value);
   const allWrite = [...definition.fixedQuery, ...definition.fixedHeaders].some(pairWrites);
   tools.forEach((tool, index) => {
     walk(tool, index);
@@ -146,11 +153,11 @@ export function scanApiConnectorDefinition(definition: ApiConnectorDefinition): 
       tool.method === "GET" &&
       (allWrite ||
         (tool.headers ?? []).some(pairWrites) ||
-        Object.entries(tool.inputSchema.properties).some(([name, field]) =>
-          [name, ...apiInputValues(field)].some(saysWrite),
+        Object.entries(tool.inputSchema.properties).some(
+          ([name, field]) => hasWriteWord(name) || apiInputLimits(field).some(saysWrite),
         ) ||
-        WRITE_VERB.test(tool.name) ||
-        tool.pathTemplate.split("/").some((segment) => WRITE_VERB.test(segment)))
+        saysWrite(tool.name) ||
+        tool.pathTemplate.split("/").some(saysWrite))
     )
       add("get_looks_like_write", index);
   });
