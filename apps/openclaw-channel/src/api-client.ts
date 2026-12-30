@@ -548,6 +548,7 @@ export function trimTrailingSlash(url: string): string {
 }
 
 import { AppToolReply } from "./app-protocol.js";
+import { type ComputerInput, ComputerResult } from "./computer-protocol.js";
 import { type TeammateInput, TeammateResult } from "./teammate-protocol.js";
 import { isPrivateTurn, privateRequestHeaders } from "./turn-auth.js";
 export function createAgentChannelClient(opts: AgentChannelClientOptions) {
@@ -1724,6 +1725,11 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
     async teammate(body: { eventId: string; agentId: string; call: TeammateInput }, signal?: AbortSignal) {
       const raw = await request("POST", "/teammate", body, signal, 1, REMINDER_REQUEST_TIMEOUT_MS);
       return TeammateResult.parse(raw);
+    },
+    /** ADR-0185. One attempt; a repeat on the same turn answers with the same card. */
+    async computer(body: { eventId: string; agentId: string } & ComputerInput, signal?: AbortSignal) {
+      const raw = await request("POST", "/computers", body, signal, 1, REMINDER_REQUEST_TIMEOUT_MS);
+      return ComputerResult.parse(raw);
     },
     /** ADR-0173. One attempt: a save whose answer was lost may have been stored. */
     async apps(
