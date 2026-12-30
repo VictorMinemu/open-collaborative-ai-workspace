@@ -69,6 +69,7 @@ export async function runWorker(
       started.mode === "personal"
         ? {
             scope: started.scope ?? { mode: "none" as const, chats: [], since: Date.now() },
+            ...(started.names ? { names: started.names } : {}),
             ...(started.phone ? { phone: started.phone } : {}),
           }
         : undefined;

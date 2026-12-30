@@ -1,4 +1,4 @@
-import { type MessagingFrame, PersonalJid } from "@ocw/contracts";
+import { type MessagingFrame, PersonalJid, type PersonalTrace } from "@ocw/contracts";
 import { messagingLinks, messagingPersonal, messagingPersonalChats, type Tx } from "@ocw/db";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import type { Deps } from "./access";
@@ -90,6 +90,8 @@ type Win = {
   idle?: NodeJS.Timeout;
   deadline?: NodeJS.Timeout;
   counts: { messages: number; chats: number; keyBatches: number };
+  /** What the worker saw, as counts of fixed words (ADR-0180). In the window's audit when there is any. */
+  trace: Partial<Record<PersonalTrace, number>>;
   waiters: Set<Waiter>;
   history: Promise<unknown>;
   lastRequestAt: number;
@@ -215,6 +217,7 @@ export class PersonalWindows {
       holds: 0,
       fetching: 0,
       counts: { messages: 0, chats: 0, keyBatches: 0 },
+      trace: {},
       waiters: new Set(),
       history: Promise.resolve(),
       lastRequestAt: 0,
@@ -265,8 +268,13 @@ export class PersonalWindows {
         w.waiters.clear();
         this.#schedule(linkId, w);
         break;
+      case "trace":
+        for (const [event, n] of Object.entries(f.counts) as [PersonalTrace, number][])
+          w.trace[event] = (w.trace[event] ?? 0) + n;
+        break;
       case "history_done":
-        w.historySeen = true;
+        // One lost part is not the end: the phone may still send another one, so a pairing keeps waiting for it.
+        if (!f.unavailable) w.historySeen = true;
         w.page?.done();
         this.#schedule(linkId, w);
         break;
@@ -303,7 +311,7 @@ export class PersonalWindows {
     const w = this.#wins.get(linkId);
     if (!w || w.closing) return;
     w.closing = true;
-    const { lease, counts, drained } = w;
+    const { lease, counts, trace, drained } = w;
     const seconds = Math.max(0, Math.round((Date.now() - w.openedAt) / 1000));
     await this.#hooks.stop(linkId).catch(() => null);
     this.detach(linkId, lease);
@@ -324,7 +332,7 @@ export class PersonalWindows {
           action: "messaging.personal_window",
           resourceType: "messaging_link",
           resourceId: l.id,
-          metadata: { ...counts, seconds },
+          metadata: { ...counts, seconds, ...(Object.keys(trace).length ? { trace } : {}) },
         });
         return l.ownerUserId;
       })

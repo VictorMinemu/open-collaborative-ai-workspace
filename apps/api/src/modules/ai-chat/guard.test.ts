@@ -104,8 +104,9 @@ describe("prompts and models stay behind their one door (P-04, P-05)", () => {
   it("keeps growth calls bounded at the shared one-shot door", () => {
     const source = read(join(API, "modules/ai-chat/one-shot.ts"));
     expect(source).toContain("maxRetries: 0");
-    expect(source).toContain("GROWTH_LIMITS.outputTokens");
-    expect(source).toContain("GROWTH_LIMITS.outputBytes");
+    expect(source).toContain("review ? GROWTH_LIMITS : check ? START_CHECK_LIMITS : null");
+    expect(source).toContain("maxOutputTokens: caps.outputTokens");
+    expect(source).toContain("bytes > caps.outputBytes");
     expect(source).not.toMatch(/\btools\s*:/u);
   });
   it("every model caller reaches buildModelMessages( directly or through turn.ts", () => {

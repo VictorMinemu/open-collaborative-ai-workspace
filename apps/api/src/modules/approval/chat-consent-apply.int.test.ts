@@ -362,6 +362,13 @@ describe("a written answer to a waiting card", () => {
 });
 
 describe("a start and the cards around it (ADR-0154)", () => {
+  // ADR-0181 has its own tests: here no outside content ever entered the chat.
+  beforeAll(async () => {
+    await su.query(
+      "update app.agent_turns set tainted = false, member_data = false, session_output_read = false",
+    );
+  });
+
   type Place = { projectId: string; deviceId: string };
   const start = (t: Json, at: Place, prompt: string, { claim, ...more }: Json = {}) =>
     cell(t, "/work-zone/proposals", { ...at, prompt, ...more }, claim);

@@ -122,8 +122,7 @@ test("Work Zone: pair a device, run a session, approve, review changes", async (
     });
     const readCard = page.getByTestId("tool-card").filter({ hasText: "Read", visible: true }).first();
     await expect(readCard).toBeVisible();
-    await expect(readCard).toContainText("Read");
-    await expect(readCard).toContainText("Tool started");
+    await expect(readCard).toContainText("Read a file");
     await expect(page.getByTestId("tool-card").filter({ hasText: "README.md" })).toHaveCount(0);
     const normal = page.getByRole("radio", { name: "Normal", exact: true });
     await inDetails(page, async () => {

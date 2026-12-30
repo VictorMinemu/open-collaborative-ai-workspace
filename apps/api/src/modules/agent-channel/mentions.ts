@@ -339,8 +339,21 @@ export async function buildMentionEvents(
   // Phase 07.23 (D-14): the turn's taint carries into the opened chat: an agent chat opened by a tainted turn (or for an
   // inbound item) is stored `tainted`, and every turn in it starts tainted, whatever its history window still holds.
   const agentChatTainted = agentChat?.tainted === true;
-  const taintedAtStart =
-    mention.taintedAtStart === true ||
+  // ADR-0181: a mark that came with the chat, its history or the question answered is kept apart from one that this very
+  // delivery brings (a transferred message, a file of someone else, an inbound thread): only the first is inherited.
+  const [transferred] = (
+    await tx.execute<{ now: boolean; before: boolean }>(
+      // Destination trust outlives the receipt, edits and the history window. A channel has independent roots.
+      sql`select app.transfer_untrusted(${conv.id},${aiChat ? null : (root ?? mention.messageId)}::uuid)
+            or exists(select from app.message_file_refs r where r.root='shared' and r.conversation_id=${conv.id}
+               and r.message_id=${mention.messageId}) as now,
+          exists(select from app.message_file_refs r where r.root='shared' and r.conversation_id=${conv.id}
+             and r.message_id in ${[mention.messageId, ...historyRows.map((m) => m.id)]}) as before`,
+    )
+  ).rows;
+  const answered = mention.origin?.kind === "question_answer";
+  const inheritedTaint =
+    (answered && mention.taintedAtStart === true) ||
     historyRows.some(
       (m) =>
         m.originKind === "workspace_mcp" ||
@@ -349,14 +362,10 @@ export async function buildMentionEvents(
         (m.authorKind === "user" && m.clientKind === "agent"),
     ) ||
     agentChatTainted ||
-    // Destination trust outlives the receipt, edits and the history window. A channel has independent roots.
-    (
-      await tx.execute(
-        sql`select app.transfer_untrusted(${conv.id},${aiChat ? null : (root ?? mention.messageId)}::uuid)
-          or exists(select from app.message_file_refs r where r.root='shared' and r.conversation_id=${conv.id}
-             and r.message_id in ${[mention.messageId, ...historyRows.map((m) => m.id)]}) as untrusted`,
-      )
-    ).rows[0]?.untrusted === true ||
+    transferred?.before === true;
+  const broughtTaint =
+    (!answered && mention.taintedAtStart === true) ||
+    transferred?.now === true ||
     (await inboundRooted(
       tx,
       root,
@@ -364,6 +373,7 @@ export async function buildMentionEvents(
     )) ||
     // CR-01: a turn that reads a run log thread starts tainted once a run there read outside content.
     (!fanOutRun && (await runLogTainted(tx, root)));
+  const taintedAtStart = inheritedTaint || broughtTaint;
   // D-12: an automation run's turn has nobody present (no browser tools); a person's message never is one. Phase 07.7
   // (D-13): neither has a consult hop turn (the question to a consulted bot, the answer back to the asker). Phase 07.16
   // (D-09): nor a Work Zone wake (the bot hears about its session; nobody is there to watch a browser). Phase 07.17
@@ -596,6 +606,7 @@ export async function buildMentionEvents(
         clientTimeZone: zone,
         briefOnly: !!caseBrief,
         taintedAtStart: botTainted,
+        taintInherited: !broughtTaint && !caseBrief && !unattended,
         unattended,
         // ADR-0151: a request its owner accepted keeps their connected services; every write still asks them.
         ownerRun: (mention.trigger === "automation" && mention.ownerRun === true) || requestRun,

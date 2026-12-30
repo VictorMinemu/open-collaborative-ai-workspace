@@ -312,6 +312,7 @@ async function personalSession(
   chats: string[] = [],
   mode: "all" | "chosen" | "none" = "chosen",
   phone?: string,
+  namesAfterMs?: number,
 ) {
   const lib = fakePackage();
   const frames: MessagingFrame[] = [];
@@ -326,6 +327,7 @@ async function personalSession(
     revision: 0,
     pairing: true,
     personal: { scope: { mode, chats, since: Date.now() - 14 * DAY }, ...(phone ? { phone } : {}) },
+    ...(namesAfterMs === undefined ? {} : { namesAfterMs }),
     live: () => true,
     emit: async (e) => {
       frames.push(e);
@@ -364,6 +366,45 @@ it("personal mode accepts the bootstrap, recent and on-demand history within the
   expect(org.lib.config()?.shouldSyncHistoryMessage({ syncType: 3 })).toBe(false);
   expect(org.lib.config()?.shouldSyncHistoryMessage({ syncType: 6 })).toBe(false);
   await org.worker.stop(false);
+});
+
+it("a pairing whose phone sends no history asks for the names and says the history is unavailable (ADR-0180)", async () => {
+  const { lib, frames, worker, open } = await personalSession([], "chosen", undefined, 30);
+  lib.peer.resyncAppState = async (collections) => {
+    expect(collections).toEqual(["critical_unblock_low"]);
+    lib.ev.emit("contacts.upsert", [
+      { id: PA, name: "Agenda" },
+      { id: PB, name: "~user", username: "~user" },
+      { id: "34600000003@s.whatsapp.net" },
+      { id: "10000:18@s.whatsapp.net", name: "Yo" },
+    ]);
+  };
+  lib.peer.groupFetchAllParticipating = async () => ({ [PG]: { id: PG, subject: "Equipo", desc: "x" } });
+  open();
+  await expect.poll(() => frames.at(-1)?.kind, { timeout: 3000 }).toBe("history_done");
+  expect(frames.find((f) => f.kind === "chats")).toEqual({
+    kind: "chats",
+    items: [
+      { jid: PG, group: true, name: "Equipo", nameSource: "subject", lastAt: null },
+      { jid: PA, group: false, name: "Agenda", nameSource: "contact", lastAt: null },
+      { jid: PB, group: false, name: "~user", nameSource: "push", lastAt: null },
+    ],
+  });
+  expect(frames.at(-1)).toEqual({ kind: "history_done", chats: 3, messages: 0, unavailable: true });
+  await worker.stop(false);
+});
+
+it("a history that arrives leaves the contact list alone", async () => {
+  const { historySet } = await import("./testing");
+  const { lib, frames, worker, open } = await personalSession([], "chosen", undefined, 100);
+  open();
+  lib.ev.emit("messaging-history.set", historySet([PA], 1));
+  await new Promise((done) => setTimeout(done, 300));
+  expect(lib.calls).not.toContain("contacts");
+  expect(frames.filter((f) => f.kind === "history_done")).toEqual([
+    { kind: "history_done", chats: 1, messages: 0 },
+  ]);
+  await worker.stop(false);
 });
 
 it("transport allows a history archive only in personal mode, by the exact path the phone announced (ADR-0170)", async () => {

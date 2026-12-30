@@ -42,6 +42,8 @@ import { ADMIN } from "./env";
  *   the row; ArrowDown from that row reaches the next row link, never its ⋯ (D-05);
  * - phone: the ⋯ shows without hover and is at least 44 px; its menu's items are 44 px; Settle moves the row to Settled;
  *   the header's ⋯ offers Move back to active and brings it back (D-05);
+ * - the open session: its row leaves the project before the API answers and only Settled lists it, the conversation
+ *   stays, focus stays in the sidebar; Move back to active is as immediate and a refusal puts the row back;
  * - the agent: the fake runtime's `session settle {}` line runs `ocw_session_settle`; the row stays active while the
  *   turn runs and is in Settled for Ana once it ends, with the API's sentence in the timeline; Pia's next prompt brings
  *   it back with `settledAt` cleared (D-03, D-06).
@@ -366,6 +368,92 @@ test("on a phone the ⋯ is always there, 44 px; Settle, then the header brings 
   await expectActive(anaPage, T.main);
 });
 
+test("the open session leaves its project on the press, and a refusal puts it back", async ({ browser }) => {
+  test.setTimeout(240_000);
+  const page = await open(browser, PIA);
+  await goSession(page, S.main);
+  const list = await sidebar(page);
+  const row = activeRow(list, T.main);
+  await expect(row).toHaveAttribute("aria-current", "page", { timeout: 15_000 });
+  /** Holds the next answer of the route until released; `refuse` answers 403 instead of asking the API. */
+  const hold = async (path: "settle" | "unsettle", refuse = false) => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route(
+      `**/api/v1/work-sessions/${S.main}/${path}`,
+      async (route) => {
+        await gate;
+        if (refuse)
+          await route.fulfill({
+            status: 403,
+            json: { error: { code: "forbidden", message: "You can't settle this session" } },
+          });
+        else await route.continue();
+      },
+      { times: 1 },
+    );
+    return release;
+  };
+  const press = async (target: Locator, item: "session-settle" | "session-unsettle", keyboard: boolean) => {
+    if (keyboard) {
+      await target.focus();
+      await page.keyboard.press("Shift+F10");
+      const menu = await openMenu(page);
+      await expect(menu.getByRole("menuitem").first()).toBeFocused();
+      for (let i = 0; i < 8; i++) {
+        if (await menu.getByTestId(item).evaluate((el) => el === document.activeElement)) break;
+        await page.keyboard.press("ArrowDown");
+      }
+      await page.keyboard.press("Enter");
+    } else {
+      await target.hover();
+      await dotsOf(target, T.main).click();
+      await (await openMenu(page)).getByTestId(item).click();
+    }
+  };
+  const focusInSidebar = () =>
+    expect
+      .poll(() => page.evaluate(() => !!document.activeElement?.closest('[data-testid="session-list"]')))
+      .toBe(true);
+  // A phone's row has no Shift+F10; its ⋯ is always there.
+  for (const keyboard of mobile ? [false] : [true, false]) {
+    // ---- settled: gone from the project while the API still thinks, only in Settled; the conversation stays
+    let release = await hold("settle");
+    await press(row, "session-settle", keyboard);
+    await expect(row).toHaveCount(0, { timeout: 2_000 });
+    await focusInSidebar();
+    const group = await settledGroup(list);
+    await expect(settledRow(group, T.main)).toHaveAttribute("aria-current", "page");
+    expect(await settledAt(ana, S.main), "the API has not answered yet").toBeNull();
+    release();
+    await expectToast(page, SETTLED_TOAST);
+    await expect(row).toHaveCount(0);
+    expect(page.url()).toContain(S.main);
+    await expect(page.getByTestId("session-view")).toBeAttached();
+    if (!keyboard) await captureReview(page, `07131112-open-settled-${tag}`);
+
+    // ---- and back, as immediately
+    release = await hold("unsettle");
+    await press(settledRow(group, T.main), "session-unsettle", keyboard);
+    await expect(row).toBeVisible({ timeout: 2_000 });
+    await focusInSidebar();
+    release();
+    await expectToast(page, UNSETTLED_TOAST);
+    await expect(row).toBeVisible();
+  }
+
+  // ---- refused: the row leaves, then stands in its place again and the API's sentence shows
+  const release = await hold("settle", true);
+  await press(row, "session-settle", false);
+  await expect(row).toHaveCount(0, { timeout: 2_000 });
+  release();
+  await expectToast(page, "You can't settle this session");
+  await expect(row).toBeVisible();
+  expect(await settledAt(ana, S.main)).toBeNull();
+});
+
 test("the session's agent settles it when asked; the next prompt brings it back", async ({ browser }) => {
   test.setTimeout(240_000);
   T.agent = `Finish the release notes ${run}`;
@@ -401,7 +489,7 @@ test("the session's agent settles it when asked; the next prompt brings it back"
     .locator("[data-turn]")
     .filter({ has: reply })
     .getByTestId("tool-card")
-    .filter({ has: piaPage.getByText("Tool", { exact: true }) });
+    .filter({ hasText: "Used a tool" });
   await expect(tool).toHaveCount(1);
   await expect(tool.locator('[aria-label="Done"]')).toBeAttached();
   await expect(tool).not.toContainText("ocw_session_settle");

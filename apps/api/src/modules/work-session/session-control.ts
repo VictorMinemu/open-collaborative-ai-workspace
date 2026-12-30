@@ -60,7 +60,7 @@ import { buildSessionControls, decideSettings, pickSettings, requestedSettings }
 import { sessionFacts } from "./facts";
 import { attempt, lockPromptOperation } from "./prompt-identity";
 import { TAINTED_PROPOSAL_NOTICE, WORK_ZONE_PROPOSAL_RESOURCE } from "./proposals";
-import { changePrompt, promptChoices } from "./queue-order";
+import { changePrompt, mayJump, promptChoices, queuedPromptById } from "./queue-order";
 import { applyTitle } from "./rename";
 import type { SessionRow, StoredApprovalRequest, WorkSessionService } from "./service";
 import { changeSettings } from "./settings-change";
@@ -272,6 +272,9 @@ function rightsFor(c: WorkZoneChange): readonly Permission[] {
   }
 }
 
+/** The person's right on one session, or on one queued message of it. */
+type Can = (permission: Permission, queuedPrompt?: "own" | "other") => Promise<boolean>;
+
 export function createSessionControl(deps: SessionControlDeps): WorkSessionControl {
   const { core, perms, svc, hub } = deps;
   const controller: WorkSessionControllerDeps = { core, svc, startDeps: { core, perms, svc, hub } };
@@ -300,14 +303,23 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
       : ((await tx.select().from(workSessions).where(eq(workSessions.id, id)).limit(1))[0] ?? null);
     if (!s || s.folderPreparationId) return null;
     const facts = await sessionFacts(tx, userId, s);
-    const can = async (p: Permission) => (await perms.decide(tx, { kind: "user", userId }, p, facts)).allowed;
+    const can: Can = async (p, queuedPrompt) =>
+      (await perms.decide(tx, { kind: "user", userId }, p, queuedPrompt ? { ...facts, queuedPrompt } : facts))
+        .allowed;
     return (await can("work_session.read")) ? { s, can } : null;
   }
 
-  async function rightsOf(can: (p: Permission) => Promise<boolean>): Promise<Permission[]> {
+  async function rightsOf(can: Can, queuedPrompt?: "own" | "other"): Promise<Permission[]> {
     const out: Permission[] = [];
-    for (const p of RIGHTS) if (await can(p)) out.push(p);
+    for (const p of RIGHTS) if (await can(p, queuedPrompt)) out.push(p);
     return out;
+  }
+
+  /** Every right the change needs, asked about the very message it is for (ADR-0176). */
+  async function allowed(tx: Tx, userId: string, { s, can }: { s: SessionRow; can: Can }, c: WorkZoneChange) {
+    const whose = "promptId" in c ? await queuedPromptById(tx, s.id, c.promptId, userId) : undefined;
+    for (const right of rightsFor(c)) if (!(await can(right, whose))) return false;
+    return true;
   }
 
   async function runningTurn(tx: Tx, s: SessionRow) {
@@ -449,7 +461,10 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
     const waiting = (await svc.prompts(tx, id, userId)).filter(
       (p) => !p.steeredInto && (p.status === "queued" || p.status === "dispatched" || p.status === "running"),
     );
-    const choices = await promptChoices(tx, w, waiting, userId, rights);
+    const choices = await promptChoices(tx, w, waiting, userId, rights, {
+      own: await rightsOf(can, "own"),
+      other: await rightsOf(can, "other"),
+    });
     const prompts = waiting.slice(0, L.prompts).map((p) => {
       const c = choices[p.id];
       return {
@@ -547,7 +562,7 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
   async function bind(
     tx: Tx,
     userId: string,
-    { s, can }: { s: SessionRow; can: (p: Permission) => Promise<boolean> },
+    { s, can }: { s: SessionRow; can: Can },
     c: WorkZoneChange,
     tainted: boolean,
   ): Promise<{ ok: true; bound: Stored["bound"] } | Refused> {
@@ -579,6 +594,7 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
         if (p?.status !== "queued" || p.steeredInto) return refused("prompt_not_queued");
         if (p.version !== c.expectedVersion) return refused("version_conflict");
         if (c.action === "run_next" && p.runNext) return refused("no_change");
+        if (c.action === "run_next" && !(await mayJump(tx, svc, s, userId))) return refused("not_allowed");
         if (c.action === "edit_prompt") {
           // Its author stays the person, so text written after outside content never goes under their name unmarked.
           if (tainted) return refused("tainted");
@@ -653,9 +669,8 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
     await lockPromptOperation(tx, p.operationId);
     const found = await open(tx, p.userId, c.workSessionId, true);
     if (!found) throw conflict(GONE, "not_found");
-    const { s, can } = found;
-    for (const right of rightsFor(c))
-      if (!(await can(right))) throw conflict("Permission changed.", "not_allowed");
+    const { s } = found;
+    if (!(await allowed(tx, p.userId, found, c))) throw conflict("Permission changed.", "not_allowed");
     if (s.status === "archived") throw conflict("This session is archived", "session_archived");
     const actor = { userId: p.userId, organizationId: tenantOf(tx).organizationId, clientKind: null };
     const turn = bound.turn && {
@@ -1129,9 +1144,8 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
         return refuse(refused("not_allowed"), null);
       const found = await open(tx, turn.userId, change.workSessionId);
       if (!found) return refuse(refused("not_found"), null);
-      const { s, can } = found;
-      for (const right of rightsFor(change))
-        if (!(await can(right))) return refuse(refused("not_allowed"), s);
+      const { s } = found;
+      if (!(await allowed(tx, turn.userId, found, change))) return refuse(refused("not_allowed"), s);
       const at = await bind(tx, turn.userId, found, change, tainted);
       if (!at.ok) return refuse(at, s);
       const stored: Stored = { change, bound: at.bound };

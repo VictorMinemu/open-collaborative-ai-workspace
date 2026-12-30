@@ -13,6 +13,7 @@ import type { approvalRequests, Tx } from "@ocw/db";
 import type { Said } from "./consent-targets";
 import type { HashAtom } from "./hash";
 import type { ConsentSession } from "./service";
+import type { JudgedAction } from "./start-check";
 
 /** One `app.approval_requests` row, as every kind hook receives it. */
 export type ApprovalRow = typeof approvalRequests.$inferSelect;
@@ -92,6 +93,11 @@ export interface ApprovalKind {
    * card that is not `answerable`, on the proof that permission given with the call needs. Without it only the card can.
    */
   asCalled?(tx: Tx, row: ApprovalRow): Promise<{ args: unknown; session: ConsentSession } | null>;
+  /**
+   * ADR-0181: the action as people read it. With it, once outside content reached the chat, a separate model answers
+   * whether the person's own words ask for exactly this, instead of the comparisons above; every other proof stays.
+   */
+  judged?(tx: Tx, row: ApprovalRow): Promise<JudgedAction | null>;
   /** Additional live proof required for an approval or a grant consumption. Denial stays available. */
   readyToApprove?(tx: Tx, row: ApprovalRow): Promise<boolean>;
   canDecide(tx: Tx, deciderUserId: string, row: ApprovalRow): Promise<boolean>;

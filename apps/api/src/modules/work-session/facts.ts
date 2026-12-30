@@ -50,7 +50,10 @@ export interface SessionFactsRow {
  * recheck membership, access and the exact grant against the independent target on every use.
  * Never populate these from a request, a device event or another participant's assignment.
  */
-type SessionPermissionContext = Pick<ResourceFacts, "sessionTemplate" | "fileId" | "sessionFile"> & {
+type SessionPermissionContext = Pick<
+  ResourceFacts,
+  "sessionTemplate" | "fileId" | "sessionFile" | "queuedPrompt"
+> & {
   /** Independent agent decision. Its sponsor is checked separately with the ordinary user facts. */
   agentId?: string;
 };
@@ -76,6 +79,7 @@ export function sessionResourceOf(
       sessionId: row.sessionId,
       sessionMissing: row.sessionMissing,
       sessionTemplate: row.sessionTemplate ?? context?.sessionTemplate,
+      queuedPrompt: context?.queuedPrompt,
       fileId: context?.fileId,
       sessionFile: context?.sessionFile,
       tool: tool ?? null,

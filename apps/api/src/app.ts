@@ -64,7 +64,7 @@ import {
   type SandboxBudgets,
 } from "./modules/agent-channel";
 import { companySettings, createAgentSettings, mySettings } from "./modules/agent-settings";
-import { createAiChatModule } from "./modules/ai-chat";
+import { createAiChatModule, judgeStart } from "./modules/ai-chat";
 import { type ApprovalService, createApprovalModule } from "./modules/approval";
 import { createApprovalsInboxModule } from "./modules/approvals-inbox";
 import { createAppsModule } from "./modules/apps";
@@ -934,6 +934,7 @@ export async function buildApp(
       memory,
       projectTools: workSession.projectTools,
       workZone: workSession.proposals, // 07.5-08: Work Zone proposals (D-03)
+      startJudge: (p) => judgeStart(core, modelGateway, p), // ADR-0181: after outside content, their words are read apart
       workSession, // 07.16-15: a bot's own Work Zone sessions, in its sponsor's name (PD-03)
       storage: artifactModule.storage, // 07.17.1.1 review IN-04: the one storage instance the file moves use
       automations: automation.proposals, // 07.6-12: natural-language automation proposals (AUTO-03)

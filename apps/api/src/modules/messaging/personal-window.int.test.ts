@@ -132,6 +132,51 @@ describe("sync windows", () => {
     expect((await personalRow(link.linkId)).history_state).toBe("done");
   });
 
+  it("a lost part of the first history does not end the wait, and the audit says what the worker saw", async () => {
+    const owner = await person();
+    const link = await f.link(owner.userId);
+    const drained = Date.now();
+    const peer = await f.connect(link, nextIdentity());
+    // A new link knows no name, so its worker asks WhatsApp for them (ADR-0180).
+    expect(peer.started).toMatchObject({ kind: "start", names: true });
+    await peer.emit({ kind: "trace", counts: { notice_recent: 1, failed_http: 1 } });
+    await peer.emit({ kind: "trace", counts: { notice_recent: 1, contacts: 12 } });
+    await peer.emit({ kind: "history_done", chats: 0, messages: 0, unavailable: true });
+    await eventually(async () => stops(peer.received).length === 1, 10_000);
+    const stoppedAt = peer.times[peer.received.findIndex((fr) => fr.kind === "stop")] ?? 0;
+    expect(stoppedAt - drained).toBeGreaterThanOrEqual(FIRST - 20);
+    await eventually(async () => (await windowAudits(link.linkId)).length === 1);
+    expect((await windowAudits(link.linkId))[0]).toMatchObject({
+      trace: { notice_recent: 2, failed_http: 1, contacts: 12 },
+    });
+    expect((await personalRow(link.linkId)).history_state).toBe("unavailable");
+  });
+
+  it("asks for the names again until the link has one, then never again", async () => {
+    const owner = await person();
+    const link = await f.link(owner.userId);
+    const identity = nextIdentity();
+    const peer = await f.connect(link, identity);
+    // A chat first seen in live traffic has at most the name the other person chose: not the member's list.
+    await peer.emit({
+      kind: "chats",
+      items: [{ jid: work, group: false, name: "Someone", nameSource: "push", lastAt: null }],
+    });
+    await peer.emit({ kind: "history_done", chats: 0, messages: 0 });
+    await eventually(async () => (await row(link.linkId)).writer === null, 10_000);
+    const ref = { organizationId: link.organizationId, linkId: link.linkId };
+    await windows().sync(ref, "follow_up");
+    const second = await f.handshake(link.linkId, identity);
+    expect(second.started).toMatchObject({ names: true });
+    await second.peer.emit({
+      kind: "chats",
+      items: [{ jid: family, group: false, name: "Agenda", nameSource: "contact", lastAt: null }],
+    });
+    await eventually(async () => (await row(link.linkId)).writer === null, 10_000);
+    await windows().sync(ref, "follow_up");
+    expect((await f.handshake(link.linkId, identity)).started).not.toHaveProperty("names");
+  });
+
   it("ends a window a minute after the worker drained: stop without revoke, connected, fenced, one audit", async () => {
     expect(PERSONAL_WINDOW_IDLE_MS).toBe(60_000);
     const s = f.get();

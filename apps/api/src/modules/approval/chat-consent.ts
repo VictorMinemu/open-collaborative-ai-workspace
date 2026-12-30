@@ -48,6 +48,7 @@ import {
   valuesShown,
   visibleText,
 } from "./consent-targets";
+import type { StartChecked } from "./start-check";
 
 /**
  * ADR-0150: the server's half of permission given in the chat. The agent's model judged that the person agreed and
@@ -60,6 +61,8 @@ interface ConsentScope {
   /** The request's own arguments, for the destination check and the replay digest. */
   args: Record<string, unknown>;
   route: string;
+  /** ADR-0181: what the model answered about this call's action, before the call was claimed. */
+  checked?: StartChecked;
   /** What the response tells the plugin. */
   outcome: string | null;
 }
@@ -77,6 +80,12 @@ export async function underConsent<T>(
   const store: ConsentScope = { ...input, outcome: null };
   const result = await scopes.run(store, fn);
   return { result, outcome: store.outcome };
+}
+
+/** ADR-0181: binds the model's answer to the call being served. Without a claim there is nothing to bind. */
+export function bindStartCheck(checked: StartChecked | null): void {
+  const scope = scopes.getStore();
+  if (scope && checked) scope.checked = checked;
 }
 
 export function reportConsent(outcome: { applied: string | null } | { card: ChatConsentRefusal }): void {
@@ -124,13 +133,15 @@ export interface ConsentProof {
   current: boolean;
   /** Outside content reached this chat's agent in this turn or an earlier one. */
   outside: "never" | "earlier" | "turn";
+  /** ADR-0181: `turn` only by marks it started with; it read nothing from outside itself. */
+  inherited: boolean;
 }
 
 export type Proved = { ok: true; proof: ConsentProof } | { ok: false; reason: ChatConsentRefusal };
 const no = (reason: ChatConsentRefusal): Proved => ({ ok: false, reason });
 
 const PERSON_TURNS: ReadonlySet<string> = new Set(["mention", "reply_mode", "question_answer"]);
-const APP_CLIENTS: ReadonlySet<string> = new Set(["web", "desktop", "mobile"]);
+export const APP_CLIENTS: ReadonlySet<string> = new Set(["web", "desktop", "mobile"]);
 
 /** Serializes the actions one message approves, so the cap and the replay check are exact. */
 export async function lockConsentMessage(tx: Tx, messageId: string): Promise<void> {
@@ -269,6 +280,7 @@ export async function proveConsent(tx: Tx, claim: ChatConsentClaim): Promise<Pro
       scope: claim.scope,
       current: messageId === joined,
       outside: await outsideOf(tx, turn),
+      inherited: turn.taintInherited,
     },
   };
 }
@@ -320,8 +332,13 @@ const APPROVED_RECIPIENT_DAYS = 180;
 const EMAILS = /[\w.%+-]+@[\w-]+(?:\.[\w-]+)+/g;
 
 /** What the agent wrote between the person's previous message and the one that gives permission, oldest first. */
-async function agentSaid(tx: Tx, p: ConsentProof, previous: number) {
-  return tx
+export async function agentSaid(
+  tx: Tx,
+  p: ConsentProof,
+  previous: number,
+  keep: "oldest" | "newest" = "oldest",
+) {
+  const rows = await tx
     .select({
       seq: messages.seq,
       body: messages.body,
@@ -344,8 +361,9 @@ async function agentSaid(tx: Tx, p: ConsentProof, previous: number) {
         lt(messages.seq, p.seq),
       ),
     )
-    .orderBy(messages.seq)
+    .orderBy(keep === "newest" ? desc(messages.seq) : messages.seq)
     .limit(20);
+  return keep === "newest" ? rows.reverse() : rows;
 }
 
 export interface Exchange {
