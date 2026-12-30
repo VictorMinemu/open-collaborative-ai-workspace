@@ -65,6 +65,34 @@ describe("a wake", () => {
     expect((await p.wake()).ev.turn.pulse.cause).toBe("planned");
   });
 
+  it("what the introduction shows counts as told, with its link, and one that closed meanwhile waits", async () => {
+    const p = humanPulse(f);
+    const thing = await p.stopped("Invoices");
+    const { ev } = await p.wake();
+    const intro = { message: "I will write here. Invoices stopped.", about: [{ key: "introduction" }] };
+    intro.about.push({ key: thing.key });
+    await thing.restart();
+    await p.report(ev, intro);
+    await p.look();
+    expect(await last(p)).toMatchObject({ reason: "closed" });
+    expect(await p.row()).toMatchObject({ state: "waiting" });
+    // The next one introduces itself still, and only then is it on.
+    await p.rows("update app.automations set status='needs_attention' where id=$1", [thing.id]);
+    p.clock.set(AT_ONE);
+    const again = await p.wake();
+    expect(again.ev.turn.pulse.cause).toBe("introduction");
+    await p.report(again.ev, intro);
+    await p.look();
+    expect((await p.said())[0]).toContain(`](/bots/automations?edit=${thing.id})`);
+    expect(await p.row()).toMatchObject({ state: "on" });
+    p.clock.set("2027-01-05T09:00:00Z");
+    const next = await p.wake();
+    expect(next.ev.turn.pulse.facts.items).toMatchObject([{ key: thing.key, new: false }]);
+    await p.report(next.ev, about(thing.key));
+    await p.look();
+    expect(await last(p)).toMatchObject({ reason: "told_before" });
+  });
+
   it("writes in the same chat every time, with one card", async () => {
     const p = await aboutStop();
     await p.report(p.ev, about(p.thing.key));
@@ -346,6 +374,45 @@ describe("a message", () => {
     await p.report(next.ev, about(p.thing.key));
     await p.look();
     expect(await p.said()).toHaveLength(1);
+  });
+
+  it("nor when they marked one as done, unless it was the agent that closed it in this same report", async () => {
+    const p = await aboutStop();
+    const matter = async (what: string) => {
+      const [made] = await p.rows(
+        `insert into app.pulse_matters(organization_id,user_id,pulse_id,what,tainted,expires_at)
+         values ($1,$2,$3,$4,false,'2027-02-01') returning id`,
+        [p.s.orgA, p.s.samId, (await p.row()).id, what],
+      );
+      return made?.id as string;
+    };
+    const [theirs, its] = [await matter("Theirs"), await matter("Its own")];
+    p.clock.set("2027-01-04T13:01:00Z");
+    await p.report(p.ev, { ...about(p.thing.key), matters: [{ id: its, done: true }] });
+    p.judge.meanwhile = async () => {
+      await p.rows("update app.pulse_matters set state='done',closed_at='2027-01-04T13:01:30Z' where id=$1", [
+        theirs,
+      ]);
+    };
+    await p.look();
+    expect(await last(p)).toMatchObject({ reason: "closed" });
+    expect(await p.said()).toEqual([]);
+    p.judge.meanwhile = async () => {};
+    p.clock.set("2027-01-05T09:00:00Z");
+    const next = await p.wake();
+    const closing = await matter("Its own again");
+    p.clock.set("2027-01-05T09:01:00Z");
+    await p.report(next.ev, { ...about(p.thing.key), matters: [{ id: closing, done: true }] });
+    await p.look();
+    expect(await p.said()).toHaveLength(1);
+  });
+
+  it("is judged knowing which gaps its draft declared", async () => {
+    const p = await aboutStop();
+    const draft = { draft: "Hi Ana, on [day].", gaps: ["[day]"] };
+    await p.report(p.ev, { ...about(p.thing.key), ...draft });
+    await p.look();
+    expect((p.judge.asked.at(-1) as Json).input).toMatchObject({ ask: "second_look", ...draft });
   });
 
   it("is not sent outside the person's hours, and the next wake knows", async () => {

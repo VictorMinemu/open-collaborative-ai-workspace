@@ -103,7 +103,10 @@ export const AgentChannelPulseReport = z
 export type AgentChannelPulseReport = z.infer<typeof AgentChannelPulseReport>;
 
 /** What a report leaves waiting for the second look. The draft stays whole: a yes covers exactly it. */
-export type PulsePending = Pick<PulseReport, "message" | "draft" | "gaps" | "about">;
+export type PulsePending = Pick<PulseReport, "message" | "draft" | "gaps" | "about"> & {
+  /** The matters this same report closed. Any other one that closes meanwhile was closed by the person. */
+  closed?: string[];
+};
 
 export const PulseReportRefusal = z.enum(["not_in_turn", "already_reported", "ended", "secret"]);
 export type PulseReportRefusal = z.infer<typeof PulseReportRefusal>;
@@ -245,6 +248,8 @@ export const PulseJudgeInput = z.discriminatedUnion("ask", [
     localTime: z.string().max(60),
     message: z.string().max(PULSE_REPORT_LIMITS.messageMax),
     draft: z.string().max(PULSE_REPORT_LIMITS.draftMax).nullable(),
+    /** The pieces of the draft that the agent said only the person can give. */
+    gaps: z.array(z.string().max(PULSE_REPORT_LIMITS.gapMax)).max(PULSE_REPORT_LIMITS.gapsMax),
     /** The facts it is about, as the API reads them now. */
     about: PulseFacts.shape.items,
     /** Why it may matter: the person's own last words to the agent, and what the agent has on its mind. */

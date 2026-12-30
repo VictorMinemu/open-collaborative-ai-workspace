@@ -21,7 +21,7 @@ import {
   type Tx,
   pulseWakes as W,
 } from "@ocw/db";
-import { and, count, eq, gt, inArray, isNotNull, lt, lte, ne } from "drizzle-orm";
+import { and, count, eq, gt, inArray, isNotNull, lt, lte, ne, notInArray } from "drizzle-orm";
 import type { AgentMention, PlatformCardInput } from "../../lib/chat-agent-bridge";
 import type { PulseWakePort } from "../../lib/pulse";
 import { hasConfirmedProfile } from "../agent";
@@ -353,14 +353,16 @@ function matterTime(plan: PulsePlan, at: string, now: Date): Date {
   return inWindow(plan, asked) ? asked : nextOpening(plan, asked);
 }
 
+/** Returns the ones it closed. */
 async function keepMatters(
   tx: Tx,
   person: PulsePerson,
   w: PulseWake,
   changes: PulseReport["matters"],
   now: Date,
-) {
-  if (!changes.length) return;
+): Promise<string[]> {
+  const closed: string[] = [];
+  if (!changes.length) return closed;
   const plan = PulsePlan.parse(person.plan);
   const open = new Map(
     (
@@ -409,8 +411,11 @@ async function keepMatters(
         updatedAt: at,
       })
       .where(eq(M.id, c.id));
-    if (c.done) open.delete(c.id);
+    if (!c.done) continue;
+    open.delete(c.id);
+    closed.push(c.id);
   }
+  return closed;
 }
 
 /** What a message would say now, or the code of why it is not sent. */
@@ -438,16 +443,16 @@ export async function checkPending(
   if (!(await atWork(tx, deps, person, now))) return no("outside_hours");
   if ((await sentOn(tx, person.id, w.day)) >= plan.messagesPerDay) return no("limit");
   const about = w.pending?.about ?? [];
-  if (w.cause === "introduction") return { refused: null, about: [], links: [], states: about };
-
   // What they have just closed may be what this is about, and only words say so. Nothing counts as told, so the next wake
   // knows it and can still write.
-  const [dropped] = await tx
+  const [closed] = await tx
     .select({ id: M.id })
     .from(M)
-    .where(and(eq(M.pulseId, person.id), eq(M.state, "dropped"), gt(M.closedAt, w.createdAt)))
+    .where(
+      and(eq(M.pulseId, person.id), gt(M.closedAt, w.createdAt), notInArray(M.id, w.pending?.closed ?? [])),
+    )
     .limit(1);
-  if (dropped) return no("closed");
+  if (closed) return no("closed");
 
   let current = new Map<string, PulseThing>();
   let unread: PulseSource[] = [];
@@ -469,7 +474,8 @@ export async function checkPending(
   const states = about.map(({ key, state }) => ({ key, state: current.get(key)?.state ?? state }));
   const ledger = pulseLedger(deps.core, { organizationId: person.organizationId, pulseId: person.id });
   const told = await ledger.told(tx, states);
-  if (told.size === new Set(states.map((s) => s.key)).size) {
+  // The introduction is said once whatever it shows, and a second agent of theirs introduces itself again.
+  if (w.cause !== "introduction" && told.size === new Set(states.map((s) => s.key)).size) {
     const last = [...told.values()].sort().at(-1) ?? now.toISOString();
     if (!(await promisedAgain(tx, person, w.dueAt, last))) return no("told_before");
   }
@@ -568,7 +574,7 @@ export function pulsePort(
       // Before anything is stored. Cutting it out would leave a draft that is no longer what the person says yes to.
       if (hasChatSecret(wordsOf(report))) return "secret";
       const w = { ...wake, tainted: wake.tainted || turn.tainted };
-      await keepMatters(tx, person, w, report.matters, now);
+      const closed = await keepMatters(tx, person, w, report.matters, now);
       if (report.message === null) {
         await endWake(tx, deps, w, "done", "silent", now, { tainted: w.tainted });
         await tx.update(P).set({ failures: 0 }).where(eq(P.id, person.id));
@@ -581,7 +587,7 @@ export function pulsePort(
         .set({
           state: "reported",
           tainted: w.tainted,
-          pending: { message, draft, gaps, about },
+          pending: { message, draft, gaps, about, closed },
           leaseUntil: now.toISOString(),
         })
         .where(eq(W.id, w.id));
