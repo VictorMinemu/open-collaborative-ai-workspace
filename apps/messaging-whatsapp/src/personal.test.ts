@@ -346,6 +346,43 @@ describe("personal filter", () => {
     expect(f.release().map((m) => [m.chat, m.text])).toEqual([[B, "Nuevo"]]);
   });
 
+  it("never stores a message deleted while its chat was not allowed, once the chat is allowed (ADR-0190)", () => {
+    const f = new PersonalFilter(scope("chosen"));
+    const at = Date.now() - DAY;
+    f.observe(
+      live(personalRow(A, { message: { protocolMessage: { type: 0, key: { id: "3EB0DEL" } } } })),
+      true,
+      none,
+    );
+    f.setScope(scope("chosen", [A]));
+    const page = f.history(
+      { ...historySet([], 0), messages: [personalRow(A, { id: "3EB0DEL", text: "Borrado", at })] },
+      none,
+    );
+    expect(page?.items).toEqual([]);
+    expect(f.release()).toEqual([]);
+  });
+
+  it("drops a held message whose edit would pass the memory cap, and remembers an oversized edit as a delete (ADR-0190)", () => {
+    const f = new PersonalFilter(scope("chosen"), { heldChars: 20, lateChars: 10 });
+    const at = Date.now() - DAY;
+    f.history(
+      { ...historySet([], 0), messages: [personalRow(A, { id: "3EB0BIG", text: "0123456789", at })] },
+      none,
+    );
+    const edit = (chat: string, id: string, text: string) =>
+      personalRow(chat, {
+        message: { protocolMessage: { type: 14, key: { id }, editedMessage: { conversation: text } } },
+      });
+    f.observe(live(edit(A, "3EB0BIG", "x".repeat(30)), edit(B, "3EB0LONG", "y".repeat(11))), true, none);
+    f.history(
+      { ...historySet([], 0), messages: [personalRow(B, { id: "3EB0LONG", text: "Viejo", at })] },
+      none,
+    );
+    f.setScope(scope("all"));
+    expect(f.release()).toEqual([]);
+  });
+
   it("reports each chat's newest message once it moves, without any text (ADR-0190)", () => {
     const f = new PersonalFilter(scope("none"));
     f.history(historySet([A, G], 6, { days: 2 }), none);
