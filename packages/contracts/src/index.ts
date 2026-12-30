@@ -104,6 +104,7 @@ export * from "./mini-app-schema";
 export * from "./mini-app-sharing";
 export * from "./mini-app-tools";
 export * from "./mini-app-view";
+export * from "./model-catalog";
 export * from "./model-prices";
 export * from "./model-proxy";
 export * from "./module-access";
