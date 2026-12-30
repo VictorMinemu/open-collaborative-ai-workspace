@@ -26,9 +26,9 @@ import { summaryModelFor } from "./titles";
  * content reached their chat. ADR-0202: the same judge, with its own prompt, for every WhatsApp sent on their words. It has no tools, reads only what the API built, and answers with closed words. The person's
  * own small model answers, else the organization's subscription pool, as for chat titles (ADR-0114): no new provider.
  *
- * It never throws and never says yes by default. No model, a late, cut or malformed answer: `unchecked`; a second call
- * for the same message and action, or past its limit: `repeated` (ADR-0202). Either way the card decides. Its yes is
- * necessary, never sufficient.
+ * It never throws and never says yes by default. No model, a late, cut or malformed answer, a second call for the same
+ * message and action: all of them are `unchecked` (for a send, a second call or one past the limit is `repeated`,
+ * ADR-0202), and the card decides. Its yes is necessary, never sufficient.
  */
 
 const CHECK_NS = "3f1a8c52-6d4b-4e0f-9a57-2b8e1c7d9f30";
@@ -116,8 +116,9 @@ export async function judgeStart(
       : parseStartVerdict(out.text, isSendCheck(input) ? "send" : "session");
     return verdict ? verdict.missing : UNCHECKED;
   } catch (err) {
+    // A send's second ask is said so (ADR-0202); a session's stays `unchecked`, as ADR-0181 has it.
     if (err instanceof HttpError && (err.code === "already_dispatched" || err.code === "check_limit"))
-      return REPEATED;
+      return isSendCheck(input) ? REPEATED : UNCHECKED;
     core.log.warn({ code: gateway.classify(err).code, userId: p.userId }, "start check fallback");
     return UNCHECKED;
   }
@@ -155,7 +156,7 @@ function beforeAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
 function textOf(input: StartCheckInput): string {
   const { person, untrusted } = input;
   const proposed = isSendCheck(input)
-    ? [input.untrusted.proposed.chat, input.untrusted.proposed.text]
+    ? [input.untrusted.proposed.chat, input.untrusted.proposed.text, ...(input.untrusted.other_chats ?? [])]
     : [input.untrusted.proposed.order];
   return [...person.map((m) => m.text), ...untrusted.shown_to_person.map((m) => m.text), ...proposed].join(
     "\n",

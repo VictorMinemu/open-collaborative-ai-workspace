@@ -71,6 +71,7 @@ import {
   createApprovalRegistry,
 } from "./registry";
 import {
+  earlierStartAnswer,
   type JudgedAction,
   type PreparedStartCheck,
   type StartChecked,
@@ -1068,9 +1069,10 @@ export function createApprovalService(
         // stop it with; only now can no newer one slip in before the decision.
         const claim = consentScope()?.claim;
         const again = kind.judgedAlways && !input.consent && claim ? await proveConsent(tx, claim) : null;
-        if (again && !again.ok) {
+        // The same message, too: one steered into the turn meanwhile is now `current`, and it did not ask for this.
+        if (again && (!again.ok || again.proof.messageId !== consent.proof.messageId)) {
           consent = null;
-          reportConsent({ card: again.reason });
+          reportConsent({ card: again.ok ? "message" : again.reason });
         }
       } else if (input.card) {
         await core.realtime.lockStreams(tx, [
@@ -1108,6 +1110,7 @@ export function createApprovalService(
         messageId: proof.messageId,
         actionHash: hash,
         input: await startCheckInput(tx, proof, hash, p.action),
+        ...(always ? { kept: true as const } : {}),
       };
     },
 
@@ -1130,6 +1133,7 @@ export function createApprovalService(
         // ADR-0202: one answer per action, so a twin card of it gets the same one.
         actionHash: (await kind?.judgedHash?.(tx, row)) ?? row.actionHash,
         input: await startCheckInput(tx, proof, row.actionHash, action),
+        ...(kind?.judgedAlways ? { kept: true as const } : {}),
       };
     },
 
@@ -1185,7 +1189,18 @@ export function createApprovalService(
           const open = START_CHECK_REASONS.find((r) => r !== "unchecked" && missing === `start_${r}`);
           if (open || (missing && missing !== "start_unchecked"))
             return refuse("review_needed", undefined, START_ANSWER_SENTENCES[open ?? "unchecked"]);
-          if (outside && missing === "start_unchecked") return refuse("review_needed");
+          if (missing === "start_unchecked") {
+            // The judge may not have read this answer (several cards when it was asked): what it already said about
+            // this message and action still holds.
+            const kept = await earlierStartAnswer(
+              tx,
+              proof.messageId,
+              (await kind.judgedHash?.(tx, row)) ?? row.actionHash,
+            );
+            const said = START_CHECK_REASONS.find((r) => r !== "unchecked" && kept?.includes(r));
+            if (said) return refuse("review_needed", undefined, START_ANSWER_SENTENCES[said]);
+            if (outside) return refuse("review_needed");
+          }
           const approvable =
             (!outside || (await answersOnly(tx, proof, row.id))) &&
             !!(await kind.answerable?.(tx, row, { outside }));

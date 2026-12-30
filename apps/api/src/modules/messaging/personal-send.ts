@@ -10,6 +10,7 @@ import {
   PersonalSendDetail,
   type PersonalSendView,
   WHATSAPP_SEND_KIND as SEND_KIND,
+  START_CHECK_LIMITS,
   WHATSAPP_LIMITS,
   WHATSAPP_RISK_SENTENCE,
   WhatsAppChatName,
@@ -173,8 +174,10 @@ const SAME_NAME_SCAN = 20_000;
  *   spaces and a small reviewed table of Latin look-alikes; not full UTS #39). Compared here, in the API, over the
  *   owner's own chat names, never in SQL.
  * - `similar_name` (ADR-0202): another chat of the same kind (a person, or a group) holds this name as whole words
- *   ("Ana García" beside "Ana"), allowed or not: "send it to Ana" may mean either. A group named after someone is not
- *   a person of that name. It leaves the words nothing to settle (`needsCard`) and is only shown on the card.
+ *   ("Ana García" beside "Ana"), allowed or not, compared in `nameSkeleton` form: "send it to Ana" may mean either. A
+ *   group named after someone is not a person of that name. Only this direction is fixed: "Ana García" beside "Ana" is
+ *   the judge's to read (`other_chats`), or every full name would need the card. It leaves the words nothing to settle
+ *   (`needsCard`) and is only shown on the card.
  * All of them are bound into the approval hash with the label, so a card can never be decided on a view without them.
  */
 async function recipient(tx: Tx, chatId: string) {
@@ -205,7 +208,7 @@ async function recipient(tx: Tx, chatId: string) {
   if (
     others.some((o) => {
       const other = o.isGroup === chat.isGroup ? recipientLabel(o.name) : null;
-      return !!other && nameSkeleton(other) !== key && answersTo(other, label);
+      return !!other && nameSkeleton(other) !== key && holds(other, label);
     })
   )
     warnings.push("similar_name");
@@ -224,6 +227,10 @@ const phrase = (name: string) =>
 /** Whether `name` answers to `way`: the whole of it, or whole words of it ("Ana" is also "Ana María"). */
 const answersTo = (name: string, way: string) =>
   phrase(way).trim() !== "" && phrase(name).includes(phrase(way));
+/** `phrase` over the comparison form (`nameSkeleton`), so that look-alike letters meet. */
+const words = (name: string) => phrase(nameSkeleton(name));
+/** `answersTo` in that form: whether chat `name` holds the whole of `way` as whole words. */
+const holds = (name: string, way: string) => words(way).trim() !== "" && words(name).includes(words(way));
 
 /** Every named chat of the link, with its label (a name the owner can recognise) and whether it is readable now. */
 async function namedChats(tx: Tx, linkId: string) {
@@ -376,15 +383,47 @@ async function hashTuple(tx: Tx, d: DraftRow) {
   return [d.id, ...(await actionAtoms(tx, d))];
 }
 
-/** ADR-0202: the WhatsApp as the judge reads it: the chat's name, whether it is a group, and the whole text. */
+/**
+ * ADR-0202: the WhatsApp as the judge reads it: the chat's name, whether it is a group, the whole text, and the other
+ * chats of the same kind whose names share a word with it (allowed or not, so the judge can tell whether "Ana" could be
+ * another one). Those names go only to the judge: never to the agent, an answer or an audit.
+ */
 async function judgedSend(tx: Tx, d: SendAction): Promise<JudgedSend | null> {
+  const c = messagingPersonalChats;
   const label = await recipientOf(tx, d.chatId);
-  const [chat] = await tx
-    .select({ group: messagingPersonalChats.isGroup })
-    .from(messagingPersonalChats)
-    .where(eq(messagingPersonalChats.id, d.chatId));
+  const [chat] = await tx.select({ group: c.isGroup, linkId: c.linkId }).from(c).where(eq(c.id, d.chatId));
   if (!label || !chat || !d.body) return null;
-  return { kind: "whatsapp", chat: label, group: chat.group, text: d.body, shownWhole: wholeOnCard(d.body) };
+  const mine = new Set(words(label).trim().split(" "));
+  const rows = await tx
+    .select({ name: c.name })
+    .from(c)
+    .where(
+      and(eq(c.linkId, chat.linkId), not(eq(c.id, d.chatId)), eq(c.isGroup, chat.group), isNotNull(c.name)),
+    )
+    .limit(SAME_NAME_SCAN);
+  const others = [
+    ...new Set(
+      rows.flatMap((r) => {
+        const other = recipientLabel(r.name);
+        return other &&
+          words(other)
+            .trim()
+            .split(" ")
+            .some((w) => mine.has(w))
+          ? [other]
+          : [];
+      }),
+    ),
+  ].sort();
+  return {
+    kind: "whatsapp",
+    chat: label,
+    group: chat.group,
+    text: d.body,
+    shownWhole: wholeOnCard(d.body),
+    others: others.slice(0, START_CHECK_LIMITS.otherChats),
+    othersCut: others.length > START_CHECK_LIMITS.otherChats,
+  };
 }
 
 /** ADR-0202: at most this many WhatsApps go out on one message's words; the next ones wait on their cards. */

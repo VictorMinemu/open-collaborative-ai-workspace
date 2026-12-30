@@ -1,9 +1,13 @@
-import { START_CHECK_LIMITS, type StartCheckReason } from "@ocw/contracts";
-import { agentTurns, auditEvents, messages, type Tx } from "@ocw/db";
-import { and, asc, eq, gte, inArray, sql } from "drizzle-orm";
+import { agentTurns, type Tx } from "@ocw/db";
+import { eq } from "drizzle-orm";
 import type { Core } from "../../core";
 import type { StartJudge } from "../ai-chat";
-import { type PreparedStartCheck, type StartChecked, startInputDigest } from "../approval";
+import {
+  earlierStartAnswer,
+  type PreparedStartCheck,
+  type StartChecked,
+  startInputDigest,
+} from "../approval";
 import type { CellPrincipal } from "./auth";
 import { type AgentTurnRow, cellAuditBase, liveTurn } from "./claim";
 
@@ -12,9 +16,10 @@ import { type AgentTurnRow, cellAuditBase, liveTurn } from "./claim";
  * WhatsApp) is claimed, because no transaction may stay open while a model answers. Nothing here decides: the call's own transaction proves everything
  * again and takes the answer only for the same message, action and input. Null = nothing to ask, or no such turn.
  *
- * ADR-0202: one answer per message and action, kept in the audit it already writes. A no stays a no on every retry, on
- * a twin card of the same action and after a restart; any other second ask, or one past the message's limit, is
- * `repeated` without asking (only the card decides). Only a first ask without a usable answer is `unchecked`.
+ * ADR-0202: for a send (`kept`), one answer per message and action, kept in the audit this writes: a no stays a no on
+ * every retry, on a twin card and after a restart, and a second ask after a clear one, or past the message's limits, is
+ * `repeated` without asking (only the card decides). An ask without a usable answer settles nothing. Work Zone starts
+ * ask as ADR-0181 has them.
  */
 export async function checkStart(
   core: Core,
@@ -44,9 +49,11 @@ export async function checkStart(
   });
   if (!prepared) return null;
   const { messageId, actionHash, input } = prepared;
-  const earlier = await core.db.withTenant({ organizationId, userId }, (tx) =>
-    earlierAnswer(tx, messageId, actionHash),
-  );
+  const earlier = prepared.kept
+    ? await core.db.withTenant({ organizationId, userId }, (tx) =>
+        earlierStartAnswer(tx, messageId, actionHash),
+      )
+    : null;
   const reasons =
     earlier ??
     (judge
@@ -81,51 +88,4 @@ export async function checkStart(
     }),
   );
   return { messageId, actionHash, inputSha256: input ? startInputDigest(input) : "", reasons };
-}
-
-const CHECK_ACTIONS = ["work_zone.start_checked", "whatsapp.send_checked"];
-const REPEATED: readonly StartCheckReason[] = ["repeated"];
-
-/**
- * What an earlier ask for this message already settled, from its audit (written in the person's organization, never
- * before the message): its no or doubt as it was; `repeated` for any other earlier ask of this action, or once the
- * message was asked about as many different actions as it may be. Null: ask the judge.
- */
-async function earlierAnswer(
-  tx: Tx,
-  messageId: string,
-  actionHash: string,
-): Promise<readonly StartCheckReason[] | null> {
-  const [message] = await tx
-    .select({ createdAt: messages.createdAt })
-    .from(messages)
-    .where(eq(messages.id, messageId));
-  if (!message) return REPEATED;
-  const checks = await tx
-    .select({
-      actionHash: sql<string>`${auditEvents.metadata}->>'actionHash'`,
-      metadata: auditEvents.metadata,
-    })
-    .from(auditEvents)
-    .where(
-      and(
-        gte(auditEvents.occurredAt, message.createdAt),
-        inArray(auditEvents.action, CHECK_ACTIONS),
-        sql`${auditEvents.metadata}->>'messageId' = ${messageId}`,
-      ),
-    )
-    .orderBy(asc(auditEvents.occurredAt), asc(auditEvents.id));
-  const first = checks.find((c) => c.actionHash === actionHash);
-  if (first) {
-    const said = (first.metadata as { reasons?: unknown }).reasons;
-    const no = Array.isArray(said) ? (said as StartCheckReason[]) : [];
-    return no.length > 0 && !no.includes("unchecked") && !no.includes("repeated") ? no : REPEATED;
-  }
-  // Different actions this message was asked about (what was not asked, it did not use up).
-  const asked = new Set(
-    checks
-      .filter((c) => (c.metadata as { verdict?: unknown }).verdict !== "repeated")
-      .map((c) => c.actionHash),
-  );
-  return asked.size >= START_CHECK_LIMITS.perMessage ? REPEATED : null;
 }

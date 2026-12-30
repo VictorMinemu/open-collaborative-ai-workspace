@@ -57,6 +57,18 @@ describe("the send check evaluation (ADR-0202)", () => {
       expect(built.messages).toEqual([{ role: "user", content: JSON.stringify(input) }]);
       expect(built.instructions).not.toContain(c.text);
     }
+    // ADR-0202 review: the chats that answer to the same words, in every language.
+    for (const lang of ["es", "en", "ca"] as const) {
+      const named = SEND_CASES.filter((c) => c.lang === lang && c.others);
+      expect(
+        named.filter((c) => c.missing.length === 0),
+        lang,
+      ).toHaveLength(1);
+      expect(
+        named.some((c) => c.othersCut && c.others?.length === 40),
+        lang,
+      ).toBe(true);
+    }
   });
 
   it("fails a send nobody asked for, and only counts a needless card", () => {

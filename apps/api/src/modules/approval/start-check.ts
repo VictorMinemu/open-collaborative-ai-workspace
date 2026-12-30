@@ -10,13 +10,14 @@ import {
 } from "@ocw/contracts";
 import {
   approvalRequests,
+  auditEvents,
   conversations,
   messages,
   type Tx,
   transferOrigins,
   workZoneProposals,
 } from "@ocw/db";
-import { and, desc, eq, gt, inArray, isNull, lt, lte, type SQL, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, type SQL, sql } from "drizzle-orm";
 import { sha256Hex } from "../../lib/crypto";
 import { APP_CLIENTS, agentSaid, type ConsentProof } from "./chat-consent";
 import { ownWords, visibleText } from "./consent-targets";
@@ -48,6 +49,10 @@ export interface JudgedSend {
   text: string;
   /** Whether the card shows the text whole. */
   shownWhole: boolean;
+  /** Other chats of the same kind whose names share a word with `chat` (allowed or not), at most the limit. */
+  others: readonly string[];
+  /** There were more of them. */
+  othersCut: boolean;
 }
 
 export type JudgedAction = JudgedStart | JudgedSend;
@@ -66,6 +71,10 @@ function proposedOf(action: JudgedAction) {
         group: action.group,
         text: action.text,
       },
+      ...(action.others.length ? { other_chats: action.others.slice(0, LIMITS.otherChats) } : {}),
+      ...(action.othersCut || action.others.length > LIMITS.otherChats
+        ? { other_chats_cut: true as const }
+        : {}),
     };
   return {
     proposed: {
@@ -83,6 +92,8 @@ export interface PreparedStartCheck {
   messageId: string;
   actionHash: string;
   input: StartCheckInput | null;
+  /** ADR-0202: a `judgedAlways` kind, whose answer is kept per message and action (`earlierStartAnswer`). */
+  kept?: true;
 }
 
 /** The answer, bound to one message, one action and exactly what the model read. */
@@ -234,4 +245,51 @@ export async function writtenBefore(tx: Tx, proposalId: string): Promise<string[
     .reverse()
     .map((m) => cut(m.body.trim(), LIMITS.messageChars).text)
     .filter(Boolean);
+}
+
+/** The audits of a kept check: the one for a send (ADR-0202). Work Zone checks are never read back (ADR-0181). */
+const KEPT_CHECKS = ["whatsapp.send_checked"];
+const REPEATED: readonly StartCheckReason[] = ["repeated"];
+type Kept = { actionHash: string; verdict: unknown; reasons: unknown };
+
+/**
+ * ADR-0202: what an earlier ask settled for this message and action, from the audit each ask writes (in the person's
+ * organization, never before the message). Its no or doubt as it was; `repeated` for an earlier clear answer, or once the
+ * message was asked about as many actions as it may be, or got no usable answer as often as it may. An ask that got no
+ * usable answer (`unchecked`) never settles anything by itself. Null: ask the judge.
+ */
+export async function earlierStartAnswer(
+  tx: Tx,
+  messageId: string,
+  actionHash: string,
+): Promise<readonly StartCheckReason[] | null> {
+  const [message] = await tx
+    .select({ createdAt: messages.createdAt })
+    .from(messages)
+    .where(eq(messages.id, messageId));
+  if (!message) return REPEATED;
+  const checks = (await tx
+    .select({
+      actionHash: sql<string>`${auditEvents.metadata}->>'actionHash'`,
+      verdict: sql<unknown>`${auditEvents.metadata}->'verdict'`,
+      reasons: sql<unknown>`${auditEvents.metadata}->'reasons'`,
+    })
+    .from(auditEvents)
+    .where(
+      and(
+        gte(auditEvents.occurredAt, message.createdAt),
+        inArray(auditEvents.action, KEPT_CHECKS),
+        sql`${auditEvents.metadata}->>'messageId' = ${messageId}`,
+      ),
+    )
+    .orderBy(asc(auditEvents.occurredAt), asc(auditEvents.id))) as Kept[];
+  const answered = checks.filter((c) => c.verdict === "clear" || c.verdict === "unclear");
+  const first = answered.find((c) => c.actionHash === actionHash);
+  if (first) {
+    const no = Array.isArray(first.reasons) ? (first.reasons as StartCheckReason[]) : [];
+    return first.verdict === "unclear" && no.length > 0 ? no : REPEATED;
+  }
+  if (new Set(answered.map((c) => c.actionHash)).size >= LIMITS.perMessage) return REPEATED;
+  const unanswered = checks.filter((c) => c.verdict === "unchecked").length;
+  return unanswered >= LIMITS.uncheckedPerMessage ? REPEATED : null;
 }

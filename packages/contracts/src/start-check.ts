@@ -61,6 +61,10 @@ export const START_CHECK_LIMITS = {
   projects: 20,
   /** ADR-0202: a WhatsApp's whole text, never cut (`WHATSAPP_LIMITS.draftMax`). */
   textChars: 4_096,
+  /** ADR-0202: other chats of the same kind whose names share a word with the chosen one; past this the list is cut. */
+  otherChats: 40,
+  /** ADR-0202: asks for one message's sends that got no usable answer; past this, only the card. */
+  uncheckedPerMessage: 3,
 } as const;
 
 const text = (max: number) => z.string().max(max);
@@ -124,6 +128,13 @@ export const SendCheckInput = z.strictObject({
       group: z.boolean(),
       text: z.string().min(1).max(START_CHECK_LIMITS.textChars),
     }),
+    /**
+     * Other chats of the same kind (people for a person, groups for a group) whose names share a word with `chat`,
+     * allowed or not: names only, never shown to the agent. Absent when there are none.
+     */
+    other_chats: z.array(text(200)).min(1).max(START_CHECK_LIMITS.otherChats).optional(),
+    /** There are more such chats than `other_chats` lists. */
+    other_chats_cut: z.literal(true).optional(),
   }),
 });
 

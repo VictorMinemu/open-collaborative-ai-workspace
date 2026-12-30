@@ -1086,7 +1086,7 @@ describe("purpose start_check: a session or a WhatsApp send (ADR-0181, ADR-0202)
   it("reads a send with its own versioned prompt, and a session with the one it always had", () => {
     const sent = buildModelMessages({ purpose: "start_check", input: send });
     expect(sent.instructions).toBe(SEND_CHECK_INSTRUCTIONS);
-    expect(sent.instructions.split("\n")[0]).toBe("OCW_SEND_CHECK_V1");
+    expect(sent.instructions.split("\n")[0]).toBe("OCW_SEND_CHECK_V2");
     expect(sent.instructions).toMatch(/"missing":\["request","chat","text"\]/u);
     expect(JSON.parse(String(sent.messages[0]?.content))).toEqual(send);
     const started = buildModelMessages({ purpose: "start_check", input: session });

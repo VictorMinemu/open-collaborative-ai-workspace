@@ -234,6 +234,29 @@ describe("ocw_whatsapp_draft (ADR-0189, ADR-0202)", () => {
   it("has a reason for each card the judge leaves for a send", () => {
     expect(CARD_REASONS.start_chat).toMatch(/chat/u);
     expect(CARD_REASONS.start_text).toMatch(/text/u);
+    expect(CARD_REASONS.start_repeated).toMatch(/already checked/u);
+  });
+
+  it("an older plugin that does not know a reason (start_repeated) still says what the API answered, and no more", async () => {
+    const known = CARD_REASONS.start_repeated;
+    const current = await setup([{ body: proposed, consent: "card;start_repeated" }]).run(CONTROL, {
+      ...rename,
+      allowed_by_message: "current",
+    });
+    expect(current).toContain(known);
+    // The table as an older plugin has it.
+    delete CARD_REASONS.start_repeated;
+    try {
+      const older = await setup([{ body: proposed, consent: "card;start_repeated" }]).run(CONTROL, {
+        ...rename,
+        allowed_by_message: "current",
+      });
+      expect(older).toContain("Nothing has been applied");
+      expect(older).not.toMatch(/Done\.|undefined/u);
+      expect(older).not.toContain("The card is needed because");
+    } finally {
+      CARD_REASONS.start_repeated = known as string;
+    }
   });
 });
 

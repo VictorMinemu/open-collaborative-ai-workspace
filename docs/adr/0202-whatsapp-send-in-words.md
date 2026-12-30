@@ -54,13 +54,20 @@ prove by itself.
    - the person's last messages in this chat, the newest last, exactly as ADR-0181 builds them;
    - what their agent showed them just before (`shown_to_person`), as untrusted data;
    - whether a card of this send was on screen;
-   - under `untrusted.proposed`, the chat's name as the owner sees it, whether it is a group, and the whole text.
+   - under `untrusted.proposed`, the chat's name as the owner sees it, whether it is a group, and the whole text;
+   - under `untrusted.other_chats`, the names of the owner's other chats of the same kind (people for a person, groups
+     for a group) that share a word with it, allowed or not, at most 40 (`other_chats_cut` when there are more), and
+     nothing when there are none. They are part of what the digest binds, so a chat that comes to share a word with it
+     before the send sends it back to its card. These names reach only the judge: never the agent's answer, a reason
+     or an audit.
 
    It never reads WhatsApp messages, tool results, other chats or a colleague's words. The chat's name is untrusted, since
    a group's members set it, and so is the text, since the agent wrote it. The question is whether the person's own words
    ask to send this text to this chat now. The answer:
    - `request`: the newest message does not ask or agree to send it now;
-   - `chat`: their words do not settle on this chat, or the chat's name appears only as part of what to say (finding 3);
+   - `chat`: their words do not settle on this chat, or the chat's name appears only as part of what to say (finding 3),
+     or they fit a chat in `other_chats` just as well (a general rule in the prompt, `OCW_SEND_CHECK_V2`, never a list
+     of names);
    - `text`: the text says something they neither asked for nor agreed to, or leaves out or contradicts what they asked,
      including text the agent made up beyond the request (finding 1).
 
@@ -74,7 +81,8 @@ prove by itself.
      the person wrote may follow the message, and that is checked again in the transaction that queues the send, after
      the judge answered: a "wait" that arrives while the judge reads still stops it. It is checked once more after that
      transaction holds the conversation's stream lock, so a message committed between the proof and the lock stops it
-     too. Other kinds keep a single proof. `whatsapp.send` declares no `said`,
+     too, and so does one steered into the turn meanwhile (the proof must be about the same message). Other kinds keep
+     a single proof. `whatsapp.send` declares no `said`,
      so it never goes through `valuesSaid`, which does not change here (ADR-0161 stands).
    - **One send on words per message and chat** (finding 4). The kind declares a consent key of kind plus chat, without
      the text, so the single-use digest is per (message, chat). The existing unique index
@@ -85,10 +93,14 @@ prove by itself.
      sent and points to its card. No new card is made, so nothing invites sending it a second time.
    - **One answer per message and action, kept.** The judge's answer is stored with the audit it already writes
      (`whatsapp.send_checked`, ids and codes only), bound to the message and the action hash without the draft's id. A no
-     or a doubt stays one on every retry, on a twin card of the same send and after a restart: the judge is not asked
-     again. Any other second ask of the same action, and any ask once the message was asked about three different
-     actions, is `repeated` without asking, and only the card decides. Only a first ask without a usable answer (no
-     model, late, malformed) is `unchecked`.
+     or a doubt stays one on every retry, on a twin card of the same send, under a card the judge did not read for this
+     answer, and after a restart: the judge is not asked again. A second ask after a clear answer, and any ask once the
+     message was asked about three different actions, is `repeated` without asking, and only the card decides. An ask
+     without a usable answer (no model, late, malformed) settles nothing and does not count toward the three: the next
+     ask goes to the judge, whose own one-call-per-message-and-action rule still holds. Those asks have a cap of their
+     own (`uncheckedPerMessage`, three per message), so a looping agent cannot ask without end. This is only for sends:
+     Work Zone starts ask exactly as ADR-0181 has them, and never see `repeated`. An older plugin that does not know a
+     reason code shows the API's own answer, as it does for any code it does not know.
    - **At most three sends on words per message.** That is the judge's cap of three answers per message, and the server
      also counts the sends that message already approved. From the fourth chat on, each send waits on its card.
    - **The whole text, never fragments** (finding 5). The judge reads the text uncut. A text over the judge's limit or
@@ -99,8 +111,11 @@ prove by itself.
      changed (`name_changed`) or a name another chat shares (`same_name`) gets the card. So does a name other chats
      answer to (`similar_name`): another chat of the same kind holds it as whole words ("Ana García" beside "Ana"),
      whether the agent may use that chat or not. People are compared with people and groups with groups, so a group
-     "Cumple de Ana" does not make "Ana" doubtful. The card warns that other chats go by this name, and the agent's
-     answer never names them. The warning leaves ADR-0189's yes under the card as it was (it is not one of its doubts). A group goes on words only when
+     "Cumple de Ana" does not make "Ana" doubtful. Names are compared in `nameSkeleton` form, so look-alike letters
+     meet. Only this direction is a fixed rule: "Ana García" beside "Ana", or beside "Ana López", is the judge's to read
+     through `other_chats`, or every full name would need the card. The card warns that other chats go by this name,
+     and the agent's answer never names them. The warning leaves ADR-0189's yes under the card as it was (it is not one
+     of its doubts). A group goes on words only when
      the member chose it among the chats the agent may use (scope `chosen`, allowed) or already sent to it once from a
      card. With scope `all` and no earlier send, only the tap counts.
    - **Nothing that may already have gone out** (`maybeSent`). The same text to the same chat, queued, attempting or
@@ -162,6 +177,8 @@ prove by itself.
   the server proved beyond doubt, once.
 - A migration (`20270214090000_whatsapp_send_by_words`) adds `messaging_personal.send_by_words boolean not null default false` and
   `messaging_personal.send_by_words_at timestamptz`. It is additive, and every existing link reads off.
+- `similar_name` is bound into the approval hash, so a card still waiting at deploy (60 minutes at most) whose chat now
+  gets the warning refuses its tap with `approval_action_changed` once; the agent can make the card again.
 - `approval/` changes only through three hooks on `ApprovalKind`, so every other kind behaves as before:
   - `judgedAlways`: the judge in every chat, with `current;once` required, in `unproved`, `prepareStart`,
     `prepareAnswer` and `answerWaiting`;
