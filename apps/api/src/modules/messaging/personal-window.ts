@@ -121,7 +121,7 @@ function unavailable() {
 function userless(ref: PersonalRef) {
   return { organizationId: ref.organizationId, userId: null };
 }
-function verified(l: Link) {
+export function verified(l: Link) {
   return !!l.verifiedAt && l.keyRevision > 0 && l.claimed && !!l.fingerprint;
 }
 /**

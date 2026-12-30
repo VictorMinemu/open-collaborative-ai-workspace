@@ -91,6 +91,18 @@ Written first, **not run yet (tests paused on the dev Mac)**:
   (plugin): the view-3 header on reads and drafts, the freshness lines in the owner's zone or as full ISO, `since`, and
   `action_unavailable`.
 
+## Verification (local, on origin/staging 57f724631 + #272)
+
+- tsc: contracts, messaging-whatsapp, openclaw-channel, api, all clean.
+- Unit (`--maxWorkers=2`):
+  - messaging-whatsapp: all 13 files, 247 tests;
+  - plugin (whatsapp-tools, api-client, plugin-contract): 259;
+  - contracts (agent-channel, messaging) and whatsapp-offer: 67.
+- Integration, one file at a time:
+  - personal-whatsapp-fresh 8, personal-whatsapp 15, personal-window 20, personal-ingest 20;
+  - controller callers: personal-pair-code 18, personal-send 19, personal-retention 6.
+- No migration.
+
 ## Risk
 
 - An owner's read can take up to 20 s longer when the link is stale. It is bounded and never holds a transaction.
@@ -101,7 +113,9 @@ Written first, **not run yet (tests paused on the dev Mac)**:
   `lost`, `automatic` off, and the agent would say WhatsApp needs attention. The worker's `ready` frame carries no
   version, and adding one would break the other direction (an older API strict-parses `ready`). So the API reads a
   close within 5 s of a newer start, with no frame and no close reason, as that refusal:
-  - the lease is released with the link as it was (audit `messaging.whatsapp_closed`, reason `older_worker`);
+  - the lease is released as at a window's end, so a verified link is `connected` again (audit
+    `messaging.whatsapp_closed`, reason `older_worker`); a pairing in progress still ends in `attention`, so the member
+    can retry at once;
   - for 10 minutes personal workers start with the ADR-0190 frame (`frames: 2`, no `holdLive`);
   - a read waiting on that window answers `syncing: true` with the last finished sync as `currentAt`, link
     `connected`, and the next window (the sync it requested, or the next question) works on the older image.

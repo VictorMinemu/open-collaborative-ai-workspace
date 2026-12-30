@@ -22,7 +22,7 @@ import {
 } from "./personal-ingest";
 import type { PersonalTransport } from "./personal-send";
 import { personalLinkAllowed } from "./personal-state";
-import { PersonalWindows, type WindowOptions } from "./personal-window";
+import { PersonalWindows, verified, type WindowOptions } from "./personal-window";
 import type { PairingFrames } from "./qr";
 import type { ConnectWorker, WorkerLink } from "./worker-link";
 
@@ -245,8 +245,9 @@ export function createWhatsAppController(
     }
   }
   async function receive(s: Current, f: MessagingFrame): Promise<MessagingFrame | null> {
-    // The worker read its start: from here a close is the link's own (ADR-0201).
-    if (f.kind !== "ready") s.newStartAt = undefined;
+    // Any frame after the first `ready` (a second `ready` included) means the worker read its start: from here a
+    // close is the link's own (ADR-0201).
+    if (s.ready) s.newStartAt = undefined;
     const reply = await accept(s, f);
     // A personal worker's accepted frames drive its window (counts, drain, history pages, idle stop).
     if (s.personal && f.kind !== "ready" && sessions.get(s.lease.linkId) === s)
@@ -413,14 +414,20 @@ export function createWhatsAppController(
     s.port.wire.close();
     return result?.kind === "stopped" && result.revoked;
   }
-  /** ADR-0201: the lease ends with the link as it was (a refused start is no fault of the link): fence only. */
+  /**
+   * ADR-0201: the lease ends as at a window's end (a refused start is no fault of the link): fenced, and a verified
+   * link connected again, so the next read or sync opens a window with the older frame.
+   */
   async function released(lease: Lease) {
     await core.db
       .withTenant(lease, async (tx) => {
         const l = await lockLink(tx, lease.linkId);
         if (l.epoch !== lease.epoch || l.writer !== lease.writer) return;
         frames.cancel(l.id);
-        await changeLink(tx, l, fence(l));
+        await changeLink(tx, l, {
+          ...fence(l),
+          ...(verified(l) && l.status !== "pairing" ? { status: "connected" as const } : {}),
+        });
         await core.audit.record(tx, {
           action: "messaging.whatsapp_closed",
           resourceType: "messaging_link",
@@ -472,8 +479,11 @@ export function createWhatsAppController(
         // on this window answers "syncing" with the last finished sync.
         if (s.newStartAt !== undefined && !s.reason && Date.now() - s.newStartAt < REFUSED_START_MS) {
           legacyUntil = Date.now() + LEGACY_START_MS;
-          await released(lease);
-          return;
+          // A pairing the member is watching ends as before (attention, so they can try again at once).
+          if (!s.pairing) {
+            await released(lease);
+            return;
+          }
         }
         await ended(lease, s.reason);
       });

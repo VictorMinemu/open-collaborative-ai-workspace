@@ -329,7 +329,7 @@ describe("a worker image older than the API, during a half-finished deploy (ADR-
       const row = (
         await s.su.query("select status, reason from app.messaging_links where id = $1", [link.linkId])
       ).rows[0];
-      expect(row?.status).not.toBe("attention");
+      expect(row?.status).toBe("connected");
       expect(row?.reason).toBeNull();
       const closed = await s.su.query(
         `select metadata from app.audit_events where action = 'messaging.whatsapp_closed' and resource_id = $1

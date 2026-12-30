@@ -288,8 +288,12 @@ describe("sync windows", () => {
     expect(after.epoch).toBeGreaterThan(link.epoch);
     expect((await personalRow(link.linkId)).last_sync_at).not.toBeNull();
     const [audit] = await windowAudits(link.linkId);
-    expect(Object.keys(audit ?? {}).sort()).toEqual(["chats", "keyBatches", "messages", "seconds"]);
+    // ADR-0201: what the API did with what arrived, as counts per fixed word (`ingest`).
+    expect(Object.keys(audit ?? {}).sort()).toEqual(["chats", "ingest", "keyBatches", "messages", "seconds"]);
     expect(audit).toMatchObject({ chats: 1, messages: 2, keyBatches: 1 });
+    expect(Object.values((audit as { ingest: Record<string, unknown> }).ingest).every(Number.isInteger)).toBe(
+      true,
+    );
     expect(JSON.stringify(audit)).not.toMatch(/\d{7}|whatsapp\.net|export feature|Nacho/);
     expect(windows().live()).toBe(0);
     // The fenced lease refuses a late frame from that worker: the wire is closed and the lease is stale.

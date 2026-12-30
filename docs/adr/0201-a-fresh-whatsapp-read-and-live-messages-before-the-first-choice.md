@@ -55,7 +55,8 @@ between linking and choosing chats was lost: ADR-0190 holds history of chats not
   new column.
 - **Mixed versions.** A worker image older than the API refuses a start with `frames: 3` or `holdLive`: its strict parse
   closes the wire before any frame. The worker announces no version, so the API reads such a close (within 5 s of the
-  newer start, no frame, no close reason) as that refusal and not as a lost link. The lease is released with the link
-  as it was (audit `messaging.whatsapp_closed`, reason `older_worker`), and for ten minutes the API starts personal
+  newer start, no frame, no close reason) as that refusal and not as a lost link. The lease is released as at a
+  window's end, so a verified link is connected again (audit `messaging.whatsapp_closed`, reason `older_worker`). A
+  pairing the member is watching still ends in attention, so they can try again at once. For ten minutes the API starts personal
   workers with the ADR-0190 frame (`frames: 2`, no `holdLive`). A read waiting on that window answers `syncing` with
   the last finished sync, never an error or "attention", and the next window works on the older image.
