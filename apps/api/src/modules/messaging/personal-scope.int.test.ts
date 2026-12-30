@@ -305,13 +305,10 @@ describe("the scope", () => {
       expect([...(scopeFrames(peer.received).at(-1)?.scope.chats ?? [])].sort()).toEqual(
         [family, work].sort(),
       );
-      await eventually(async () => fetches(peer.received).length === 2, 15_000);
-      expect(
-        fetches(peer.received)
-          .map((fr) => fr.chat)
-          .sort(),
-      ).toEqual([family, work].sort());
+      // ADR-0190: neither chat has a known message (no anchor), so WhatsApp cannot be asked for older ones: nothing
+      // is requested and history says so at once.
       await eventually(async () => (await personalRow(link.linkId)).history_state === "unavailable", 15_000);
+      expect(fetches(peer.received)).toEqual([]);
       expect(await personalRow(link.linkId)).toMatchObject({ suggested: null, suggest_requested: false });
 
       await peer.emit({ kind: "personal", items: [item(work), item(family), item(team)] });
@@ -420,6 +417,16 @@ describe("the scope", () => {
           { jid: family, group: false, name: "Mamá", lastAt: Date.now() - 2000 },
           { jid: team, group: true, name: "Equipo", lastAt: Date.now() - 3000 },
         ],
+      });
+      // ADR-0190: each chat's newest message is known (no text), so each can be asked for older ones.
+      await peer.emit({
+        kind: "anchors",
+        items: [work, family, team].map((chat, i) => ({
+          chat,
+          id: `3EB0ANCHOR${i}`,
+          fromMe: false,
+          at: Date.now() - 1000 * (i + 1),
+        })),
       });
       const chats = await chatIdsOf(link.linkId);
       expect(

@@ -1,5 +1,6 @@
 import {
   type AttemptKey,
+  declaredPrice,
   EventTypes,
   estimateCostMicros,
   Id,
@@ -13,6 +14,7 @@ import { z } from "zod";
 import { conflict, notFound } from "../../lib/errors";
 import type { NoticeWriter } from "../../lib/notices";
 import { utcDay } from "../bot-capabilities";
+import { modelFactsOf } from "../provider-models";
 import type { RealtimeService } from "../realtime";
 import { asRequester } from "./requester";
 import { addToToday } from "./usage";
@@ -144,14 +146,17 @@ export const rejectAttempt = (tx: Tx, key: AttemptKey) => transition(tx, key, "d
 export const doubtAttempt = (tx: Tx, key: AttemptKey) => transition(tx, key, "dispatched", "in_doubt");
 
 type Row = typeof attempts.$inferSelect;
-function price(row: Row, e: InvocationEvidence) {
+async function price(tx: Tx, row: Row, e: InvocationEvidence) {
   if (e.coverage === "unavailable" || (row.backend !== "mock" && row.backend !== "org_key"))
     return { costMicrosUsd: null, priceRef: null };
-  return estimateCostMicros(row.backend, ModelProviderKind.parse(row.provider), row.modelId, {
+  const provider = ModelProviderKind.parse(row.provider);
+  const usage = {
     inputTokens: e.inputTokens,
     outputTokens: e.outputTokens,
     cachedInputTokens: e.cachedInputTokens ?? null,
-  });
+  };
+  const declared = declaredPrice(await modelFactsOf(tx, provider, row.modelId));
+  return estimateCostMicros(row.backend, provider, row.modelId, usage, declared);
 }
 async function legacyKey(tx: Tx, row: Row, link: AttemptLinks) {
   const other = { kind: "invocation" as const, subjectId: row.id };
@@ -257,7 +262,7 @@ export async function settleAttempt(
           : row.modelId,
       ...legacy,
       ...counts,
-      ...price(row, e),
+      ...(await price(tx, row, e)),
       createdAt: row.createdAt,
       estimated: e.coverage === "estimated" || e.coverage === "unavailable" || e.coverage === "partial",
     })

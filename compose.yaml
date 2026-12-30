@@ -175,6 +175,8 @@ services:
       OCW_MCP_INTROSPECTION_SECRET:
       OCW_MCP_INTROSPECTION_SECRET_FILE: ${OCW_MCP_INTROSPECTION_SECRET_FILE:-}
       OCW_MCP_REGISTRY_URL: ${OCW_MCP_REGISTRY_URL:-https://registry.modelcontextprotocol.io}
+      # The public list the daily model check reads what OpenAI's own list leaves out (ADR-0187). off: nothing is asked.
+      OCW_MODEL_CATALOG_URL: ${OCW_MODEL_CATALOG_URL-https://openrouter.ai/api/v1/models}
       # The company's own Composio (advanced connections, ADR-0115 §4). Set to off to remove the feature.
       OCW_COMPOSIO_BASE_URL: ${OCW_COMPOSIO_BASE_URL-https://backend.composio.dev}
       OCW_INVENTORY_ENDPOINTS: ${OCW_INVENTORY_ENDPOINTS:-}
@@ -294,7 +296,9 @@ services:
       dockerfile: infra/openclaw/Dockerfile
     image: ocw-openclaw:${OCW_IMAGE_TAG:-local}
     restart: unless-stopped
-    stop_grace_period: 30s
+    # The cell's own limit for running turns (OCW_CELL_DRAIN_SECONDS, 120) and what OpenClaw needs to close after it. A
+    # gateway killed earlier keeps its state lease for 5 minutes and the next one has to wait for it (ADR-0192).
+    stop_grace_period: 150s
     environment:
       OCW_API_URL: http://api:4000
       OCW_CELL_TOKEN_FILE: /run/secrets/ocw_cell_token
@@ -321,7 +325,8 @@ services:
       test: ["CMD", "node", "dist/docker-healthcheck.js"]
       interval: 10s
       timeout: 5s
-      start_period: 60s
+      # Long enough to outlive the lease of a gateway that was killed (ADR-0192). A healthy cell is reported at once.
+      start_period: 420s
       retries: 6
     depends_on:
       api:

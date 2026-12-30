@@ -157,6 +157,9 @@ export const JOB_QUEUE_NAMES = [
   "agent_chat.title_sweep",
   // ADR-0158: a child session's answer on its way to its parent (ids only).
   "work_session.child_result",
+  // ADR-0187: the tick that finds the organizations whose providers are due, and one organization's check (ids only).
+  "provider_models.tick",
+  "provider_models.check",
 ] as const;
 export type JobQueueName = (typeof JOB_QUEUE_NAMES)[number];
 

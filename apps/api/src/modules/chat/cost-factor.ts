@@ -1,4 +1,10 @@
-import { COST_FACTOR_WINDOW_DAYS, costFactorFrom, roundFactor, USAGE_FACTOR_MIN_ROWS } from "@ocw/contracts";
+import {
+  COST_FACTOR_WINDOW_DAYS,
+  costFactorFrom,
+  type DeclaredPrices,
+  roundFactor,
+  USAGE_FACTOR_MIN_ROWS,
+} from "@ocw/contracts";
 import { agentTurns, aiUsageRecords as records, type Tx, tenantOf } from "@ocw/db";
 import { and, eq, gte, inArray, isNotNull, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -41,11 +47,17 @@ export async function orgCostMedians(core: Core, tx: Tx): Promise<Medians> {
   await redis.set(key, JSON.stringify(result), { expiration: { type: "EX", value: 600 } }).catch(() => {});
   return result;
 }
-export function catalogFactors(data: Medians, defaultRef: string, ref: string) {
-  return costFactorFrom({ ...data, defaultRef, ref });
+export function catalogFactors(data: Medians, defaultRef: string, ref: string, prices: DeclaredPrices = {}) {
+  return costFactorFrom({ ...data, defaultRef, ref, prices });
 }
 /** This chat's Automatic mix, computed in the viewer's transaction. Fixed overrides do not enter its average. */
-export async function autoChatFactor(tx: Tx, conversationId: string, defaultRef: string, data: Medians) {
+export async function autoChatFactor(
+  tx: Tx,
+  conversationId: string,
+  defaultRef: string,
+  data: Medians,
+  prices: DeclaredPrices,
+) {
   const rows = await tx
     .select({ ref: reference, n: sql<number>`count(*)`.mapWith(Number) })
     .from(records)
@@ -63,7 +75,7 @@ export async function autoChatFactor(tx: Tx, conversationId: string, defaultRef:
   let sum = 0,
     count = 0;
   for (const row of rows) {
-    const factor = catalogFactors(data, defaultRef, row.ref);
+    const factor = catalogFactors(data, defaultRef, row.ref, prices);
     if (!factor) continue;
     sum += factor.value * row.n;
     count += row.n;

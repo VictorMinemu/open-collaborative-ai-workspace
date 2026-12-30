@@ -120,9 +120,9 @@ const EN = {
   "picker.shown": "Showing {shown} of {total}",
   "picker.emptyHeading": "No chats yet",
   "picker.emptyBody": "They appear once WhatsApp finishes syncing. It usually takes a minute.",
-  "picker.noHistoryHeading": "WhatsApp didn't send your chats",
+  "picker.noHistoryHeading": "WhatsApp hasn't sent your chats yet",
   "picker.noHistoryBody":
-    "Disconnect WhatsApp and link it again, keeping it open on your phone until your chats appear.",
+    "Their names come in on their own as WhatsApp sends them; you don't need to unlink. Earlier messages didn't come. Linking again may bring them, but WhatsApp doesn't always send them.",
   "picker.noResults": "No chat matches “{q}”.",
   "picker.clearSearch": "Clear search",
   "picker.loadError": "Couldn't load your chats. Try again.",
@@ -288,7 +288,7 @@ const EN = {
   "risk.unofficial":
     "This uses an unofficial WhatsApp Web connection. WhatsApp may restrict your number; reading only is lower risk than sending.",
   "risk.privacy":
-    "Messages from other people in the chats you allow are processed to help you. Stored messages are deleted after the retention you choose, and raw messages never reach memory. Chats your follow-ups open are your own work and are not deleted automatically.",
+    "Messages from other people in the chats you allow are processed to help you. Stored messages are deleted after the retention you choose, and raw messages never reach memory. Chats your follow-ups open are your own work and are not deleted automatically. While you link, the messages WhatsApp sends from chats you have not chosen yet wait only in the connection's memory, never saved, and are gone when it closes; if you choose one of those chats before then, its messages are kept.",
   "risk.admin":
     "It uses an unofficial WhatsApp Web connection. WhatsApp may restrict the numbers of people who use it; reading only is lower risk than sending.",
 } as const;
@@ -400,9 +400,9 @@ const ES: Readonly<Record<PersonalWaCopyKey, string>> = {
   "picker.shown": "Mostrando {shown} de {total}",
   "picker.emptyHeading": "Aún no hay chats",
   "picker.emptyBody": "Aparecerán cuando WhatsApp termine de sincronizar. Suele tardar un minuto.",
-  "picker.noHistoryHeading": "WhatsApp no ha enviado tus chats",
+  "picker.noHistoryHeading": "WhatsApp aún no ha enviado tus chats",
   "picker.noHistoryBody":
-    "Desconecta WhatsApp y vuelve a vincularlo, con WhatsApp abierto en el móvil hasta que aparezcan tus chats.",
+    "Sus nombres llegan solos a medida que WhatsApp los envía; no hace falta desvincular. Los mensajes anteriores no han llegado. Vincular de nuevo puede traerlos, pero WhatsApp no siempre los envía.",
   "picker.noResults": "Ningún chat coincide con «{q}».",
   "picker.clearSearch": "Borrar búsqueda",
   "picker.loadError": "No se han podido cargar tus chats. Inténtalo de nuevo.",
@@ -563,7 +563,7 @@ const ES: Readonly<Record<PersonalWaCopyKey, string>> = {
   "risk.unofficial":
     "Usa una conexión no oficial de WhatsApp Web. WhatsApp puede restringir tu número; solo leer es menos arriesgado que enviar.",
   "risk.privacy":
-    "Los mensajes de otras personas en los chats que permitas se procesan para ayudarte. Los mensajes guardados se borran cuando pasa el tiempo que elijas y nunca pasan a la memoria. Los chats que abren tus seguimientos son tu trabajo y no se borran solos.",
+    "Los mensajes de otras personas en los chats que permitas se procesan para ayudarte. Los mensajes guardados se borran cuando pasa el tiempo que elijas y nunca pasan a la memoria. Los chats que abren tus seguimientos son tu trabajo y no se borran solos. Mientras vinculas, los mensajes que WhatsApp envía de chats que aún no has elegido esperan solo en la memoria de la conexión, sin guardarse, y desaparecen cuando se cierra; si eliges uno de esos chats antes, sus mensajes se guardan.",
   "risk.admin":
     "Usa una conexión no oficial de WhatsApp Web. WhatsApp puede restringir los números de quienes lo usen; solo leer es menos arriesgado que enviar.",
 };

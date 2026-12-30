@@ -14,9 +14,11 @@ import { createGatewayHeal } from "./gateway-heal.js";
 import { createCellKeepAlive, tokenHostReachable } from "./keepalive.js";
 import { CHANNEL_ID, parseTarget } from "./mention-mapper.js";
 import { createOpenClawOAuthHealth } from "./oauth-health.js";
-import { createOpenClawAuthDriver } from "./openclaw-auth.js";
+import { createOpenClawAuthDriver, storedChatgptCredentials } from "./openclaw-auth.js";
 import { createOpenClawPort, type PluginRuntimeLike, runDetached } from "./openclaw-port.js";
+import { createPlanModels } from "./plan-models.js";
 import { createPluginInstaller, reportPluginViaChild } from "./plugin-installer.js";
+import { onCellShutdown } from "./shutdown-drain.js";
 import { verifiedPrivateTurns } from "./subagent-lane.js";
 import { createSubscriptionAuth } from "./subscription-auth.js";
 import { setToolGuardClient, toolGuard } from "./tool-guard.js";
@@ -121,6 +123,12 @@ async function startOcwAccount(ctx: ChannelGatewayContext<ResolvedOcwAccount>): 
     signal,
     log,
   });
+  // ADR-0187: the plan's models, asked with the sign-ins OpenClaw holds; only ids and what they declare leave.
+  const planModels = createPlanModels({
+    credentials: () => storedChatgptCredentials(runtime),
+    report: (body) => client.reportSubscriptionModels(body, signal),
+    log,
+  });
   // Marketplace executor (D-14): approved installs only, behind OpenClaw's install gate (infra/openclaw/install-policy.mjs).
   const plugins = createPluginInstaller({
     client,
@@ -170,6 +178,7 @@ async function startOcwAccount(ctx: ChannelGatewayContext<ResolvedOcwAccount>): 
     subscriptions,
     plugins,
     poolHealth,
+    planModels,
     keepAlive,
     turnAuth,
     heal,
@@ -178,6 +187,12 @@ async function startOcwAccount(ctx: ChannelGatewayContext<ResolvedOcwAccount>): 
     ...(privateTurns ? { privateTurns } : {}),
   });
   bridgeRef = bridge;
+  const offShutdown = onCellShutdown({
+    hold: bridge.hold,
+    cut: () => active.abort(new Error("the cell is stopping")),
+    running: bridge.runningTurns,
+    log,
+  });
   const cursorFile = path.join(resolveStateDir(runtime), "ocw-channel", `cursor-${account.accountId}.json`);
 
   ctx.setStatus({
@@ -201,6 +216,7 @@ async function startOcwAccount(ctx: ChannelGatewayContext<ResolvedOcwAccount>): 
     }
   }
   if (!startup) {
+    offShutdown();
     releaseActiveAccount(active);
     return;
   }
@@ -243,6 +259,7 @@ async function startOcwAccount(ctx: ChannelGatewayContext<ResolvedOcwAccount>): 
         }),
     });
   } finally {
+    offShutdown();
     releaseActiveAccount(active);
     if (signal.aborted && !ctx.abortSignal.aborted)
       log.info("superseded by a newer plugin instance; stopped");

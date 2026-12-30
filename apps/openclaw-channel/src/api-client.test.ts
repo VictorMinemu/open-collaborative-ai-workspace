@@ -43,6 +43,21 @@ const CELL = {
 };
 
 describe("agent channel client", () => {
+  it("asks the WhatsApp read for every kind and the link's status, and only there (ADR-0190)", async () => {
+    const answer = { ok: false, code: "not_linked", sentence: "x" };
+    const { fetchImpl, calls } = scriptedFetch([
+      { status: 200, body: answer },
+      { status: 200, body: { ok: false, code: "not_linked", sentence: "x" } },
+    ]);
+    const client = createAgentChannelClient({ apiUrl: "http://api", token: () => "t", fetch: fetchImpl });
+    const turn = { eventId: randomUUID(), agentId: randomUUID() };
+    await client.whatsappRead({ ...turn, action: "chats", scope: "allowed" });
+    await client.whatsappDraft({ ...turn, action: "offer_link" }).catch(() => {});
+    const header = (i: number) => new Headers(calls[i]?.init.headers).get("x-ocw-whatsapp-view");
+    expect(header(0)).toBe("2");
+    expect(header(1)).toBeNull();
+  });
+
   it("sends the bearer token and the v1 path; reads the token on every request", async () => {
     let token = "t1";
     const { fetchImpl, calls } = scriptedFetch([

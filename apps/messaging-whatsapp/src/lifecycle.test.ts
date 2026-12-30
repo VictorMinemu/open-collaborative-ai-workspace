@@ -326,7 +326,11 @@ async function personalSession(
     store: testStore(),
     revision: 0,
     pairing: true,
-    personal: { scope: { mode, chats, since: Date.now() - 14 * DAY }, ...(phone ? { phone } : {}) },
+    personal: {
+      scope: { mode, chats, since: Date.now() - 14 * DAY },
+      frames: 2,
+      ...(phone ? { phone } : {}),
+    },
     ...(namesAfterMs === undefined ? {} : { namesAfterMs }),
     live: () => true,
     emit: async (e) => {
@@ -574,6 +578,27 @@ it("fetches older messages of an allowed chat from its anchor and forwards only 
   expect(await worker.fetchHistory({ chat: PG, count: 10 })).toEqual(unavailable);
   expect(await worker.fetchHistory({ chat: PB, count: 10 })).toEqual(unavailable);
   expect(fetch).toHaveBeenCalledOnce();
+  await worker.stop(false);
+});
+
+it("after a restart asks older messages from the anchor the API stored, and keeps reading new ones (ADR-0190)", async () => {
+  // A fresh worker: nothing of the chat is in memory, only the API's stored newest message key.
+  const { lib, frames, worker, open } = await personalSession([PA]);
+  const { personalRow } = await import("./testing");
+  open();
+  await worker.flush();
+  const fetch = vi.spyOn(lib.peer, "fetchMessageHistory");
+  const before = { id: "3EB0STORED", fromMe: true, at: Date.now() - DAY };
+  expect(await worker.fetchHistory({ chat: PA, count: 50, before })).toEqual({ kind: "ack" });
+  expect(fetch.mock.calls[0]?.[1]).toEqual({ remoteJid: PA, fromMe: true, id: "3EB0STORED" });
+  expect(fetch.mock.calls[0]?.[2]).toBe(before.at);
+  // A chat the scope does not allow is never asked, stored anchor or not.
+  expect(await worker.fetchHistory({ chat: PB, count: 50, before })).toMatchObject({ unavailable: true });
+  expect(fetch).toHaveBeenCalledOnce();
+  frames.length = 0;
+  lib.ev.emit("messages.upsert", { type: "notify", messages: [personalRow(PA, { text: "Nuevo" })] });
+  await worker.flush();
+  expect(frames.flatMap((f) => (f.kind === "personal" ? f.items.map((m) => m.text) : []))).toEqual(["Nuevo"]);
   await worker.stop(false);
 });
 

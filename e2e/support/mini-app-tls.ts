@@ -49,6 +49,7 @@ export function productionProbeEnv(
     OCW_APP_PUBLIC_ORIGIN: origin("forms.test", edgePort),
     OCW_TRUST_PROXY: loopback,
     OCW_MCP_REGISTRY_URL: "off",
+    OCW_MODEL_CATALOG_URL: "off",
   };
 }
 

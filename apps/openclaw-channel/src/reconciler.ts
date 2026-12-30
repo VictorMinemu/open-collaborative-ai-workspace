@@ -2,6 +2,7 @@ import type {
   CellAgent,
   CellConversations,
   CellMcpServer,
+  CellModelInfo,
   CellProvider,
   CellSnapshot,
   CellSubscription,
@@ -268,6 +269,52 @@ export function desiredAgentEntry(
 export const IMAGE_MODEL_INPUT = ["text", "image"] as const;
 
 /**
+ * ADR-0187: a model this OpenClaw does not ship, in its words (proved on the pinned 2026.9.7 image). Without them it
+ * talks to it as to an old model:
+ * - Claude: `canonicalModelId` names a shipped Claude that thinks adaptively, so thinking and effort go the way every
+ *   later Claude takes them. The request still carries the model's own id.
+ * - GPT on a key: the Responses API. The older one has no tools for a reasoning GPT.
+ */
+const ADAPTIVE_CLAUDE = "claude-opus-5-5";
+function describedModel(kind: string, info: CellModelInfo): Record<string, unknown> {
+  const limits = { contextWindow: info.contextWindow, maxTokens: info.maxOutputTokens };
+  if (!info.reasoning) return limits;
+  if (kind === "anthropic")
+    return { ...limits, reasoning: true, params: { canonicalModelId: ADAPTIVE_CLAUDE } };
+  if (kind === "openai") return { ...limits, reasoning: true, api: "openai-responses" };
+  return { ...limits, reasoning: true };
+}
+
+/** OpenClaw's address and wire format for a ChatGPT sign-in. */
+export const CHATGPT_PLAN_API = "openai-chatgpt-responses";
+const CHATGPT_PLAN_URL = "https://chatgpt.com/backend-api/codex";
+
+/**
+ * ADR-0187: the ChatGPT plan's models this OpenClaw does not ship. The ones it ships need no entry, so without any
+ * other there is none, as before. The sign-in stays OpenClaw's own profile (`auth: "oauth"`).
+ */
+export function desiredPlanEntry(subscription: CellSubscription): ProviderEntry | null {
+  const models = subscription.modelInfo ?? [];
+  if (models.length === 0) return null;
+  return {
+    baseUrl: CHATGPT_PLAN_URL,
+    api: CHATGPT_PLAN_API,
+    auth: "oauth",
+    // The API-key provider may have lived under this id before.
+    apiKey: undefined,
+    models: models.map((m) => ({
+      id: m.id,
+      name: m.name,
+      input: m.images ? [...IMAGE_MODEL_INPUT] : ["text"],
+      ...describedModel(subscription.kind, m),
+      ...(m.reasoning && m.efforts?.length
+        ? { compat: { supportsReasoningEffort: true, supportedReasoningEfforts: m.efforts } }
+        : {}),
+    })),
+  };
+}
+
+/**
  * @param opts.keyInProfiles 07.18 (D-02, A-05): the `anthropic` entry carries no `apiKey` while Claude pool tokens serve
  *   bots; the org key is then the last auth profile (cell-account-pool.ts). `undefined` here = remove it on write.
  */
@@ -280,14 +327,23 @@ export function desiredProviderEntry(
   // 07.8 (D-14): OpenClaw passes a tool's image to the model only when the model declares image input; our custom
   // providers have no catalog discovery, so the API's per-model flag is the only source.
   const images = new Set(provider.imageModels ?? []);
+  const info = new Map((provider.modelInfo ?? []).map((m) => [m.id, m]));
   const keyInProfiles = opts.keyInProfiles === true && provider.id === "anthropic";
   return {
     baseUrl: provider.baseUrl,
     api: provider.api,
+    // The ChatGPT plan's entry may have lived under this id before (`desiredPlanEntry`).
+    ...(provider.kind === "openai" ? { auth: undefined } : {}),
     apiKey: keyInProfiles ? undefined : provider.apiKey ? envRef(providerKeyEnvName(provider.id)) : "none",
-    models: ids.map((id) =>
-      images.has(id) ? { id, name: id, input: [...IMAGE_MODEL_INPUT] } : { id, name: id },
-    ),
+    models: ids.map((id) => {
+      const about = info.get(id);
+      return {
+        id,
+        name: about?.name ?? id,
+        ...(images.has(id) ? { input: [...IMAGE_MODEL_INPUT] } : {}),
+        ...(about ? describedModel(provider.kind, about) : {}),
+      };
+    }),
   };
 }
 
@@ -404,6 +460,32 @@ function imageModelIds(value: unknown): string[] {
     .sort();
 }
 
+const DESCRIBED_KEYS = ["api", "reasoning", "contextWindow", "maxTokens"] as const;
+/**
+ * ADR-0187: what we say of the models OpenClaw does not ship, as it stands in `before`. Only what `desired` says of a
+ * model counts: OpenClaw fills in the rest by itself.
+ */
+function sameDescriptions(before: unknown, desired: unknown): boolean {
+  const byId = (value: unknown) =>
+    new Map(
+      (Array.isArray(value) ? value : [])
+        .filter((m): m is Record<string, unknown> => !!m && typeof m === "object")
+        .map((m) => [m.id, m]),
+    );
+  const have = byId(before);
+  return [...byId(desired)].every(([id, want]) => {
+    const has = have.get(id);
+    if (!has) return false;
+    return (
+      DESCRIBED_KEYS.every((k) => want[k] === undefined || has[k] === want[k]) &&
+      (want.params === undefined || sub(has.params).canonicalModelId === sub(want.params).canonicalModelId) &&
+      (want.compat === undefined ||
+        stableStringify(sub(has.compat).supportedReasoningEfforts) ===
+          stableStringify(sub(want.compat).supportedReasoningEfforts))
+    );
+  });
+}
+
 /**
  * Semantic provider comparison. OpenClaw's runtime view enriches model entries and shows `${ENV}`
  * refs already resolved, so compare baseUrl, api, key (ref or resolved secret), model id sets and (07.8) the ids of the
@@ -421,7 +503,8 @@ function sameProvider(
     before.baseUrl === desired.baseUrl &&
     before.api === desired.api &&
     stableStringify(modelIds(before.models)) === stableStringify(modelIds(desired.models)) &&
-    stableStringify(imageModelIds(before.models)) === stableStringify(imageModelIds(desired.models))
+    stableStringify(imageModelIds(before.models)) === stableStringify(imageModelIds(desired.models)) &&
+    sameDescriptions(before.models, desired.models)
   );
 }
 
@@ -627,7 +710,16 @@ export function planReconcile(
   }
   // The API-key OpenAI entry lives under exactly one id; drop the other one if we wrote it before.
   const staleOpenAIId = renameOpenAI ? "openai" : RENAMED_OPENAI_PROVIDER;
-  const removeProviders = staleOpenAIId in existingProviders ? [staleOpenAIId] : [];
+  // ADR-0187: with a ChatGPT sign-in, `openai` holds the plan's models OpenClaw does not ship, when there are any.
+  const plan = [...subscriptions.values()].find((s) => s.runtimeProvider === "openai");
+  const planEntry = plan ? desiredPlanEntry(plan) : null;
+  if (planEntry && !sameProvider(existingProviders.openai, planEntry, null))
+    upsertProviders.openai = planEntry;
+  const stalePlan =
+    !planEntry && !("openai" in upsertProviders) && existingProviders.openai?.api === CHATGPT_PLAN_API;
+  const removeProviders = [staleOpenAIId, ...(stalePlan ? ["openai"] : [])].filter(
+    (id, i, all) => id in existingProviders && !(id === "openai" && planEntry) && all.indexOf(id) === i,
+  );
 
   // MCP servers (D-13): only servers with an enabled tool are rendered, so the cell never connects to the rest.
   const existingMcp = current.mcpServers ?? {};

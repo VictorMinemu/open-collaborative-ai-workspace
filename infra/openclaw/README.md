@@ -194,6 +194,18 @@ therefore sets `npm_config_fetch_retries=1` and short retry and fetch timeouts u
 | `OCW_SEARXNG_URL` | SearXNG base URL as seen from the cell (`http://searxng:8080` with the `search` profile) |
 | `OCW_CLAWHUB_URL` | the only origin marketplace artifacts are downloaded from (default `https://clawhub.ai`; same value as the API) |
 | `OCW_BREAKER_BACKOFF_MS` | back-off before the plugin starts the `ocw` channel itself after OpenClaw's restart-loop breaker (default `60000`) |
+| `OCW_CELL_DRAIN_SECONDS` | how long a cell that is asked to stop lets its running turns go on (default `120`, at most `300`); keep compose's `stop_grace_period` 30 s above it |
+
+## Stopping and replacing the cell
+
+[ADR-0192](../../docs/adr/0192-an-upgrade-stops-the-agents-cell-cleanly.md). On SIGTERM the plugin starts no more turns
+(`[ocw] stopping: N turn(s) running, at most 120 s to finish`), ends the ones that outlive the limit and leaves
+everything unfinished unacknowledged for the next cell. OpenClaw then closes and releases its lease on the state
+directory (`state_leases` in `state/openclaw.sqlite`).
+
+A killed gateway keeps that lease for up to 5 minutes, and a new container cannot start until it expires. The entrypoint
+(`owner-lease.mjs`) waits for it: `[ocw-cell] the previous gateway did not stop cleanly; its lease on the state ends in
+N s, waiting`. Never delete the row by hand: it is what keeps two gateways off one state directory.
 
 ## Restart-loop breaker
 
@@ -266,6 +278,10 @@ ClawHub on the fake model. The fake ClawHub serves the `npm pack` of the pinned 
 `breaker` SIGKILLs the cell until OpenClaw's restart-loop breaker trips on the next boot, then checks that the plugin
 noticed the suppressed channel, reported the pause to the fake API and started the channel itself (the smoke cell
 runs with `OCW_BREAKER_BACKOFF_MS=5000`).
+
+`replace` (ADR-0192) replaces the cell container on the same state volume: while a turn runs that ends within the limit,
+while one runs that does not (it is cut, and the next cell answers it), and after a SIGKILL (the next cell waits for the
+lease instead of restarting). Each time the messages written meanwhile are answered.
 
 `bot_attachments` (07.15-10) runs the working-tree plugin's `ocw_attachment_read` in the real cell against the fake
 API (`POST /__test/attachments` sets each file's answer) and the fake model. Each case is its own DM, so a model request

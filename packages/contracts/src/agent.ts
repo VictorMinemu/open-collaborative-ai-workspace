@@ -2,6 +2,7 @@ import { z } from "zod";
 import { AgentColor, defaultAgentColor } from "./agent-colors";
 import { CHAT_MODELS_MAX, ChatModelRef } from "./bot-chat";
 import { Id, IsoDateTime, isReservedHandle } from "./common";
+import { ModelCheckError, ProviderModelStatus, readableModelName } from "./model-catalog";
 import { OnboardingLocale } from "./onboarding";
 import { Permission, UnitKind } from "./permissions";
 
@@ -36,31 +37,6 @@ export type SubscriptionProviderKind = z.infer<typeof SubscriptionProviderKind>;
 
 export function isSubscriptionProvider(p: string): p is SubscriptionProviderKind {
   return SubscriptionProviderKind.safeParse(p).success;
-}
-
-/**
- * 07.8-14 (D-14): whether a model reads images, so a screenshot a tool returns reaches it (the cell renders it with
- * `input: ["text", "image"]`, and `ocw_browser_screenshot` is offered only to such a bot). Known families only, failing
- * closed: an `openai-compatible` model is unknown. A ChatGPT-plan (`openai-codex`) model's input is OpenClaw's own
- * catalog (`openai/<id>`): the pinned 2026.9.7 image declares `["text", "image"]` for the GPT-6 and GPT-5.4–5.6 ids, and
- * only those are accepted here (07.15 D-13 lifted, quick 261228-grd). The mock model (E2E) reads images.
- */
-export function modelAcceptsImages(provider: string, modelId: string): boolean {
-  const id = modelId.toLowerCase();
-  switch (provider) {
-    case "anthropic":
-      return /^claude-/u.test(id);
-    case "openai":
-      return /^(gpt-4o|gpt-4\.1|gpt-5|gpt-6|o3|o4)/u.test(id);
-    case "openai-codex":
-      return /^gpt-(6|5\.[4-6])(?:[-.]|$)/u.test(id);
-    case "openrouter":
-      return /^(anthropic\/claude-|openai\/(gpt-4o|gpt-4\.1|gpt-5|gpt-6|o3|o4)|google\/gemini-)/u.test(id);
-    case "mock":
-      return true;
-    default:
-      return false;
-  }
 }
 
 export const ProviderAuthMode = z.enum(["api_key", "subscription"]);
@@ -247,8 +223,41 @@ export const ModelProvider = z.object({
 });
 export type ModelProvider = z.infer<typeof ModelProvider>;
 
+/** One model the provider has today, as Settings shows it (ADR-0187). */
+export const ListedModel = z.object({
+  id: z.string(),
+  label: z.string(),
+  status: ProviderModelStatus,
+  releasedAt: IsoDateTime.nullable(),
+  retiresAt: IsoDateTime.nullable(),
+  /** The last check no longer found it. It stays allowed if it was. */
+  missing: z.boolean(),
+  /** The daily check turned it on and nobody has looked at the list since. */
+  isNew: z.boolean(),
+  images: z.boolean(),
+});
+export type ListedModel = z.infer<typeof ListedModel>;
+
+/** What the daily check knows about one provider of the organization. */
+export const ModelCheck = z.object({
+  provider: ModelProviderKind,
+  /** The models it lists are read from it (never for `openai-compatible`: no common way to describe them). */
+  lastOkAt: IsoDateTime.nullable(),
+  lastTryAt: IsoDateTime.nullable(),
+  error: ModelCheckError.nullable(),
+  /** New models are turned on by themselves. */
+  autoAdd: z.boolean(),
+  models: z.array(ListedModel),
+});
+export type ModelCheck = z.infer<typeof ModelCheck>;
+
+export const UpdateModelCheckRequest = z.strictObject({ autoAdd: z.boolean() });
+export type UpdateModelCheckRequest = z.infer<typeof UpdateModelCheckRequest>;
+
 export const ModelProviderList = z.object({
   providers: z.array(ModelProvider),
+  /** One per provider that can be checked and has been set up (Claude also through the account pool alone). */
+  checks: z.array(ModelCheck),
   /** True when the operator enabled the deterministic mock provider (OCW_MODEL_PROVIDER=mock). */
   mockEnabled: z.boolean(),
 });
@@ -277,6 +286,8 @@ export const AllowedModel = z.object({
   label: z.string(),
   /** The recommended default for new bots. */
   isDefault: z.boolean(),
+  /** ADR-0187: it came by itself and no administrator has looked at the list since. Auto never picks it. */
+  isNew: z.boolean().optional(),
 });
 export type AllowedModel = z.infer<typeof AllowedModel>;
 export const AllowedModelList = z.object({ models: z.array(AllowedModel) });
@@ -308,7 +319,10 @@ export interface ProviderCatalogEntry {
 /** Default model for new bots (owner decision 5, 01-BUILD-SPEC). */
 export const DEFAULT_MODEL = { provider: "anthropic", modelId: "claude-sonnet-5-5" } as const;
 
-/** Presets shown in Settings › Models. Admins can also add any custom model id. */
+/**
+ * Where an installation starts: what Settings › Models shows before the first check, or always without a connection
+ * (2026-12-30). The daily check adds what each provider really has (ADR-0187). Admins can also add any id.
+ */
 export const MODEL_PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
   {
     provider: "anthropic",
@@ -321,14 +335,17 @@ export const MODEL_PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     keyPlaceholder: "sk-ant-…",
     keyUrl: "https://console.anthropic.com/settings/keys",
     models: [
+      { id: "claude-sonnet-5-6", label: "Claude Sonnet 5.6", hint: "Balanced", preselected: true },
+      { id: "claude-opus-5-6", label: "Claude Opus 5.6", hint: "Most capable", preselected: true },
+      { id: "claude-haiku-5-5", label: "Claude Haiku 5.5", hint: "Fastest, lowest cost", preselected: true },
       {
         id: "claude-sonnet-5-5",
         label: "Claude Sonnet 5.5",
         hint: "Balanced · recommended",
         preselected: true,
       },
-      { id: "claude-opus-5-5", label: "Claude Opus 5.5", hint: "Most capable", preselected: true },
-      { id: "claude-haiku-4-5", label: "Claude Haiku 4.5", hint: "Fastest, lowest cost", preselected: true },
+      { id: "claude-opus-5-5", label: "Claude Opus 5.5", hint: "Previous Opus", preselected: true },
+      { id: "claude-haiku-4-5", label: "Claude Haiku 4.5", hint: "Previous Haiku", preselected: true },
     ],
   },
   {
@@ -342,8 +359,11 @@ export const MODEL_PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     keyPlaceholder: "sk-…",
     keyUrl: "https://platform.openai.com/api-keys",
     models: [
-      { id: "gpt-5", label: "GPT-5", hint: "Flagship", preselected: true },
-      { id: "gpt-5-mini", label: "GPT-5 mini", hint: "Fast, lower cost", preselected: true },
+      { id: "gpt-6.3-astra", label: "GPT-6.3 Astra", hint: "Most capable", preselected: false },
+      { id: "gpt-6.2-sol", label: "GPT-6.2 Sol", hint: "Balanced", preselected: true },
+      { id: "gpt-6-luna", label: "GPT-6 Luna", hint: "Fastest", preselected: true },
+      { id: "gpt-5", label: "GPT-5", hint: "Previous generation", preselected: true },
+      { id: "gpt-5-mini", label: "GPT-5 mini", hint: "Previous generation, fast", preselected: true },
       { id: "gpt-4.1", label: "GPT-4.1", hint: "Previous generation", preselected: false },
     ],
   },
@@ -390,9 +410,10 @@ export const MODEL_PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     baseUrlRequired: false,
     keyPlaceholder: "",
     keyUrl: null,
-    // Ids of the OpenAI Codex catalog in OpenClaw 2026.9.7 (`openai/<id>` there). Which ones a given
-    // account may use depends on its plan; admins can add any other id the account exposes.
+    // Which ones a given account may use depends on its plan: the daily check asks the account itself.
     models: [
+      { id: "gpt-6.3-astra", label: "GPT-6.3 Astra", hint: "Most capable", preselected: false },
+      { id: "gpt-6.2-sol", label: "GPT-6.2 Sol", hint: "Balanced", preselected: false },
       { id: "gpt-6-astra", label: "GPT-6 Astra", hint: "Codex default · recommended", preselected: true },
       { id: "gpt-5.6-terra", label: "GPT-5.6 Terra", hint: "Balanced", preselected: true },
       { id: "gpt-5.6-luna", label: "GPT-5.6 Luna", hint: "Fastest", preselected: true },
@@ -418,7 +439,10 @@ export function providerShortLabel(provider: ModelProviderKind): string {
 
 export function modelLabel(provider: ModelProviderKind, modelId: string): string {
   if (provider === "mock" && modelId === MOCK_MODEL.modelId) return MOCK_MODEL.label;
-  return catalogEntry(provider)?.models.find((m) => m.id === modelId)?.label ?? modelId;
+  return (
+    catalogEntry(provider)?.models.find((m) => m.id === modelId)?.label ??
+    readableModelName(provider, modelId)
+  );
 }
 
 // ---------------------------------------------------------------- bots runtime (OpenClaw cell)

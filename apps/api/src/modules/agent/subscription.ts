@@ -11,6 +11,7 @@ import { modelProviders, type Tx, tenantOf } from "@ocw/db";
 import { eq } from "drizzle-orm";
 import type { Core } from "../../core";
 import { listPoolAccounts, loadPoolPolicy, type PoolChange } from "../account-pool";
+import { lockListOf, queueModelCheck } from "../provider-models";
 import { notifyCell, toProviderDto } from "./service";
 
 /**
@@ -53,6 +54,7 @@ export async function applySubscriptionConnected(
   opts: { flowId: string | null },
 ): Promise<ModelProvider> {
   const { organizationId } = tenantOf(tx);
+  await lockListOf(tx, provider);
   const existing = await findRow(tx, provider);
   const now = new Date().toISOString();
   const sameAccount =
@@ -109,6 +111,8 @@ export async function applySubscriptionConnected(
     provider,
   });
   await notifyCell(core, tx, "providers.updated", null);
+  // ADR-0187: another account may have other models.
+  await queueModelCheck(core, tx, provider);
   return toProviderDto(row);
 }
 

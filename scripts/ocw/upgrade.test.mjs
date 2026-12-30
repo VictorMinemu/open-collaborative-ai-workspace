@@ -87,6 +87,7 @@ const fakes = (projectDir, over = {}) => ({
   log: (l) => lines.push(l),
   isTTY: false,
   workZoneBusy: () => false,
+  agentTurnsRunning: () => false,
   now: new Date("2026-11-05T10:00:00Z"),
   backup: async (argv) => record(["backup", ...argv]),
   setup: (argv) => record(["setup", ...argv]),
@@ -124,6 +125,7 @@ describe("ocw upgrade", () => {
       ["backup", "--consistent", "--out", backupDir, "--env-file", envFile],
       ["setup", "setup", "--add-missing", "--env-file", envFile],
       ["compose", "build"],
+      ["compose", "stop", "openclaw"],
       ["compose", "up", "-d", "--no-build", "--wait"],
     ]);
     assert.match(readFileSync(envFile, "utf8"), /^OCW_IMAGE_TAG=v0\.2\.0$/m);
@@ -142,7 +144,7 @@ describe("ocw upgrade", () => {
     );
     assert.deepEqual(
       calls.map((c) => (c[0] === "compose" ? c[1] : c[0])),
-      ["waiting", "backup", "setup", "build", "waiting", "up"],
+      ["waiting", "backup", "setup", "build", "waiting", "stop", "up"],
     );
     assert.equal(busy.length, 0);
   });
@@ -159,6 +161,42 @@ describe("ocw upgrade", () => {
     );
     assert.deepEqual(calls, []);
     assert.equal(headOf(dir), "v0.1.0");
+  });
+
+  it("lets the agents finish their turns before each stop of the cell (ADR-0192)", async () => {
+    const dir = install(makeOrigin(["v0.1.0", "v0.2.0"]), "v0.1.0");
+    const running = [true, false, true, true, false];
+    const over = { agentTurnsRunning: () => running.shift(), sleep: async () => record(["waiting"]) };
+    assert.equal(await run(dir, ["--yes"], over), 0);
+    assert.deepEqual(
+      calls.map((c) => (c[0] === "compose" ? c[1] : c[0])),
+      ["waiting", "backup", "setup", "build", "waiting", "waiting", "stop", "up"],
+    );
+  });
+
+  it("does not wait for ever for an agent's turn: the cell itself ends it", async () => {
+    const dir = install(makeOrigin(["v0.1.0", "v0.2.0"]), "v0.1.0");
+    let waited = 0;
+    const over = {
+      agentTurnsRunning: () => true,
+      sleep: async (ms) => {
+        waited += ms;
+      },
+    };
+    assert.equal(await run(dir, ["--yes"], over), 0);
+    assert.equal(waited, 2 * 180_000);
+    assert.match(lines.join("\n"), /still running/);
+  });
+
+  it("an unreadable count of agent turns does not stop the upgrade", async () => {
+    const dir = install(makeOrigin(["v0.1.0", "v0.2.0"]), "v0.1.0");
+    const over = {
+      agentTurnsRunning: () => {
+        throw new Error("no such column");
+      },
+    };
+    assert.equal(await run(dir, ["--yes"], over), 0);
+    assert.equal(headOf(dir), "v0.2.0");
   });
 
   it("does nothing on the newest release", async () => {

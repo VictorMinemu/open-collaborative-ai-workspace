@@ -1832,6 +1832,33 @@ export const modelProviders = appSchema.table(
   (t) => [uniqueIndex("model_providers_org_provider_uq").on(t.organizationId, t.provider)],
 );
 
+/**
+ * What each provider of an organization listed at its last good check (ADR-0187): models with the facts it declares.
+ * No row in `model_providers` is needed (Claude may serve bots through the account pool alone). Never a key, never a
+ * prompt: ids, names, limits and dates.
+ */
+export const providerModelLists = appSchema.table(
+  "provider_model_lists",
+  {
+    organizationId: orgId(),
+    provider: text("provider", { enum: ["anthropic", "openai", "openrouter", "openai-codex"] }).notNull(),
+    /** `ProviderModel[]` (contracts), validated on every read. */
+    models: jsonb("models").$type<unknown[]>().notNull().default(sql`'[]'::jsonb`),
+    /** New models are turned on by themselves. */
+    autoAdd: boolean("auto_add").notNull().default(true),
+    lastOkAt: ts("last_ok_at"),
+    lastTryAt: ts("last_try_at"),
+    /** Why the last try failed (`ModelCheckError`); null after a good one. */
+    error: text("error"),
+    /** ChatGPT plan: the question the bots' runtime has to answer. */
+    requestId: uuid("request_id"),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organizationId, t.provider] }),
+    check("provider_model_lists_models_ck", sql`jsonb_typeof(${t.models}) = 'array'`),
+  ],
+);
+
 // ---------------------------------------------------------------- devices & projects
 
 /** The permission mode ladder (P-03); every mode column carries this check. */
@@ -13989,6 +14016,11 @@ export const messagingPersonalChats = appSchema.table(
     allowed: boolean("allowed").notNull().default(false),
     allowedAt: ts("allowed_at"),
     lastAt: ts("last_at"),
+    /**
+     * ADR-0190: the chat's newest message key (id, own or not, time), sealed (`kind: anchor`), never its text. The phone
+     * sends older messages of a chat only when asked from one of its messages, so a chat allowed later can get them.
+     */
+    anchorId: uuid("anchor_id"),
     createdAt: createdAt(),
   },
   (t) => [
@@ -13997,6 +14029,11 @@ export const messagingPersonalChats = appSchema.table(
     foreignKey({
       name: "messaging_personal_chats_address_fk",
       columns: [t.organizationId, t.addressId],
+      foreignColumns: [secrets.organizationId, secrets.id],
+    }),
+    foreignKey({
+      name: "messaging_personal_chats_anchor_fk",
+      columns: [t.organizationId, t.anchorId],
       foreignColumns: [secrets.organizationId, secrets.id],
     }),
     unique("messaging_personal_chat_handle").on(t.organizationId, t.linkId, t.handle),
@@ -14035,7 +14072,7 @@ export const messagingPersonalMessages = appSchema.table(
     senderName: text("sender_name"),
     /** HMAC of a group sender's id (never the id or a number): edits and deletes must come from the same author. */
     senderHandle: text("sender_handle"),
-    kind: text("kind", { enum: ["text", "photo", "video", "file"] }).notNull(),
+    kind: text("kind", { enum: ["text", "photo", "video", "file", "audio", "sticker", "other"] }).notNull(),
     body: text("body"),
     sentAt: ts("sent_at").notNull(),
     source: text("source", { enum: ["live", "offline", "history"] }).notNull(),
@@ -14069,7 +14106,7 @@ export const messagingPersonalMessages = appSchema.table(
     index("messaging_personal_messages_expiry_idx").on(t.expiresAt).where(sql`body is not null`),
     check(
       "messaging_personal_message_check",
-      sql`${t.providerKey} ~ '^[0-9a-f]{64}$' and ${t.kind} in ('text','photo','video','file')
+      sql`${t.providerKey} ~ '^[0-9a-f]{64}$' and ${t.kind} in ('text','photo','video','file','audio','sticker','other')
         and ${t.source} in ('live','offline','history')
         and (${t.body} is null or char_length(${t.body}) <= 4096)
         and (${t.senderName} is null or char_length(${t.senderName}) between 1 and 80)

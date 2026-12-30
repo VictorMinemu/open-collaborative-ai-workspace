@@ -22,6 +22,7 @@ import {
   AgentChannelRuntimeHealReport,
   AgentChannelRuntimeReport,
   AgentChannelStatusReport,
+  AgentChannelSubscriptionModels,
   AgentChannelTyping,
   BotPoolSignIn,
   CellSnapshot,
@@ -47,6 +48,7 @@ import {
   cellProviders,
   cellSubscriptions,
   findAgent,
+  modelCheckPorts,
 } from "../agent";
 import type { AgentSettings } from "../agent-settings";
 import type { StartJudge } from "../ai-chat";
@@ -70,6 +72,7 @@ import type { MessagingService } from "../messaging";
 import type { MiniApps } from "../mini-apps";
 import { channelResource, createPermissionService, type ResourceFacts } from "../organization";
 import { cellApprovedPlugins } from "../plugins";
+import { applySubscriptionModels } from "../provider-models";
 import type { SandboxdClient, SandboxEventsConsumer } from "../sandbox";
 import type { SkillsModule } from "../skills";
 // Types only: the watched module reaches modules that import this one (a value import would be a cycle).
@@ -868,6 +871,27 @@ export function createAgentChannelModule(
             async (req) => {
               const ctx = { organizationId: cellOf(req).organizationId, userId: null };
               await core.db.withTenant(ctx, (tx) => applyCellTokenHealth(core, tx, req.body));
+              return { ok: true as const };
+            },
+          );
+
+          // ADR-0187: the models of the ChatGPT plan signed in in the cell, the answer to `models.check.v1`.
+          scope.post(
+            "/subscription-models",
+            {
+              ...cellRoute,
+              schema: {
+                tags,
+                security: bearer,
+                body: AgentChannelSubscriptionModels,
+                response: { 200: Ok },
+              },
+            },
+            async (req) => {
+              const { organizationId } = cellOf(req);
+              if (!(await applySubscriptionModels(core, modelCheckPorts, organizationId, req.body))) {
+                throw notFound("Unknown model check", "unknown_model_check");
+              }
               return { ok: true as const };
             },
           );

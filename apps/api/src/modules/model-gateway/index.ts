@@ -8,8 +8,10 @@ import {
   isSubscriptionProvider,
   MOCK_MODEL,
   type ModelCaps,
+  type ModelFacts,
   type ModelRef,
   type ModelUnavailableReason,
+  modelCapabilities,
   modelLabel,
   providerShortLabel,
 } from "@ocw/contracts";
@@ -19,6 +21,7 @@ import { and, asc, eq, ne } from "drizzle-orm";
 import type { ApiModule, App, Core } from "../../core";
 import { MissingSecretError } from "../../lib/secret-store";
 import { allowedModels } from "../agent";
+import { loadKnownModels, modelFactsOf } from "../provider-models";
 import {
   CatalogUnavailableError,
   cachedPlanCatalog,
@@ -241,7 +244,7 @@ const PLAN_PLACEHOLDER: ModelRef = { backend: "chatgpt_plan", provider: "openai"
 
 /**
  * Capabilities of a plan model (05-12): the catalog's `input_modalities` when it lists them ("image" = vision, "file"
- * = PDFs), else a conservative allowlist (gpt-5* and gpt-6* read images and PDFs); hosted web search.
+ * = PDFs), else what its family reads (`modelCapabilities`, ADR-0187); hosted web search.
  */
 export function planCaps(slug: string, inputModalities?: string[]): ModelCaps {
   if (inputModalities) {
@@ -251,8 +254,8 @@ export function planCaps(slug: string, inputModalities?: string[]): ModelCaps {
       webSearch: "hosted",
     };
   }
-  const known = /^gpt-[56]/u.test(slug);
-  return { vision: known, pdf: known, webSearch: "hosted" };
+  const { image, pdf } = modelCapabilities("openai-codex", slug);
+  return { vision: image, pdf, webSearch: "hosted" };
 }
 
 /** A plan model refused hosted web search for this credential (05-11): no web search on it for a day. */
@@ -273,8 +276,12 @@ export function createModelGateway(core: Core, opts: { fetch?: typeof fetch } = 
   /** Direct providers work without a configured metasearch service. The operator can switch all web tools off. */
   const functionSearch = (): ModelCaps["webSearch"] =>
     core.env.OCW_WEB_RESEARCH === "off" ? "none" : "function";
-  const orgCaps = (provider: ModelRef["provider"], modelId: string): ModelCaps => ({
-    ...orgModelCaps(provider, modelId),
+  const orgCaps = (
+    provider: ModelRef["provider"],
+    modelId: string,
+    facts: ModelFacts | null = null,
+  ): ModelCaps => ({
+    ...orgModelCaps(provider, modelId, facts),
     webSearch: functionSearch(),
   });
 
@@ -387,16 +394,17 @@ export function createModelGateway(core: Core, opts: { fetch?: typeof fetch } = 
       if (err instanceof MissingSecretError) throw new ModelUnavailableError("no_key");
       throw err;
     }
+    const known = await loadKnownModels(tx);
     const built = orgLanguageModel({ provider, baseUrl: row.baseUrl }, apiKey, ref.modelId, {
       fetch: fetchImpl,
     });
     return {
       ref,
       model: built.model,
-      label: modelLabel(provider, ref.modelId),
+      label: known.label(provider, ref.modelId),
       providerLabel: providerShortLabel(provider),
       metered: true,
-      caps: orgCaps(provider, ref.modelId),
+      caps: orgCaps(provider, ref.modelId, known.facts(provider, ref.modelId)),
       providerOptions: built.providerOptions,
       maxRetries: 2,
       allowsMaxOutputTokens: true,
@@ -425,6 +433,7 @@ export function createModelGateway(core: Core, opts: { fetch?: typeof fetch } = 
   /** The `organization` group: every allowed model of every enabled API-key provider, available or with a reason. */
   async function organizationModels(tx: Tx, policy: AiChatPolicy): Promise<AiModelOption[]> {
     const rows = await tx.select().from(modelProviders).orderBy(asc(modelProviders.createdAt));
+    const known = await loadKnownModels(tx);
     const out: AiModelOption[] = [];
     for (const row of rows) {
       const provider = row.provider;
@@ -433,11 +442,11 @@ export function createModelGateway(core: Core, opts: { fetch?: typeof fetch } = 
       for (const modelId of row.allowedModels) {
         out.push({
           ref: { backend: "org_key", provider, modelId },
-          label: modelLabel(provider, modelId),
+          label: known.label(provider, modelId),
           providerLabel: providerShortLabel(provider),
           group: "organization",
           metered: true,
-          caps: orgCaps(provider, modelId),
+          caps: orgCaps(provider, modelId, known.facts(provider, modelId)),
           available: reason === null,
           reason,
           isDefault: false,
@@ -637,7 +646,8 @@ export function createModelGateway(core: Core, opts: { fetch?: typeof fetch } = 
     },
 
     async capsOf(tx, ref, requesterUserId) {
-      if (ref.backend !== "chatgpt_plan") return orgCaps(ref.provider, ref.modelId);
+      if (ref.backend !== "chatgpt_plan")
+        return orgCaps(ref.provider, ref.modelId, await modelFactsOf(tx, ref.provider, ref.modelId));
       const row = await credentialOf(tx, requesterUserId);
       const cached = row ? await cachedPlanCatalog(core, row.id) : null;
       return planCapsFor(

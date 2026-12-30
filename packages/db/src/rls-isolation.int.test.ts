@@ -268,6 +268,10 @@ async function seedOrg(c: pg.Client, org: string) {
     "insert into app.model_providers (organization_id, provider, secret_id, allowed_models) values ($1, 'mock', $2, '{mock-1}')",
     [org, secret],
   );
+  await c.query(
+    `insert into app.provider_model_lists (organization_id, provider, models) values ($1, 'anthropic', '[{"id":"claude-opus-9"}]')`,
+    [org],
+  );
   await q(
     "insert into app.devices (id, organization_id, owner_user_id, name, platform, token_hash) values ($1, $2, $3, 'laptop', 'darwin', $4)",
     [device, org, user, `dev-${device}`],
