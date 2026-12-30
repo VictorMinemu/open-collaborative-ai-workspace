@@ -535,6 +535,21 @@ The runtime itself follows the same level on servers: the **Tandem runtime** row
 build your workspace serves ([SERVER.md › Updates](SERVER.md#updates)). On a desktop, the runtime ships inside the
 app and changes when you install a new app release.
 
+## Open the desktop app at login
+
+After a restart, the Work Zone sessions of a computer can go on only while the app is open there. **Open at login**, in
+the tray and the Runtime menu on macOS and Windows, opens it by itself: in the menu bar or the system tray, without a
+window.
+
+- It is off until somebody turns it on. The app asks once, after pairing or at the first start after a restart that did
+  not open it.
+- The setting belongs to the system. Turning it off in System Settings (General, Login Items) or in Task Manager turns
+  it off in the menu too, and the app does not turn it on again.
+- The macOS app has a new signature with every version. If an update loses the setting, the app asks whether to turn it
+  on again.
+- On a Mac running from the disk image, move the app to Applications first. Linux has no such item: add the app to your
+  desktop's own startup list.
+
 ## Desktop app updates and the Staging channel
 
 The desktop app installed from a GitHub release updates itself from later releases: the tray and the Runtime menu show
