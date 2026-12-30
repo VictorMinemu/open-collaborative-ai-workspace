@@ -288,7 +288,7 @@ const EN = {
   "risk.unofficial":
     "This uses an unofficial WhatsApp Web connection. WhatsApp may restrict your number; reading only is lower risk than sending.",
   "risk.privacy":
-    "Messages from other people in the chats you allow are processed to help you. Stored messages are deleted after the retention you choose, and raw messages never reach memory. Chats your follow-ups open are your own work and are not deleted automatically.",
+    "Messages from other people in the chats you allow are processed to help you. Stored messages are deleted after the retention you choose, and raw messages never reach memory. Chats your follow-ups open are your own work and are not deleted automatically. While you link, the messages WhatsApp sends from chats you have not chosen yet wait only in the connection's memory, never saved, and are gone when it closes; if you choose one of those chats before then, its messages are kept.",
   "risk.admin":
     "It uses an unofficial WhatsApp Web connection. WhatsApp may restrict the numbers of people who use it; reading only is lower risk than sending.",
 } as const;
@@ -563,7 +563,7 @@ const ES: Readonly<Record<PersonalWaCopyKey, string>> = {
   "risk.unofficial":
     "Usa una conexión no oficial de WhatsApp Web. WhatsApp puede restringir tu número; solo leer es menos arriesgado que enviar.",
   "risk.privacy":
-    "Los mensajes de otras personas en los chats que permitas se procesan para ayudarte. Los mensajes guardados se borran cuando pasa el tiempo que elijas y nunca pasan a la memoria. Los chats que abren tus seguimientos son tu trabajo y no se borran solos.",
+    "Los mensajes de otras personas en los chats que permitas se procesan para ayudarte. Los mensajes guardados se borran cuando pasa el tiempo que elijas y nunca pasan a la memoria. Los chats que abren tus seguimientos son tu trabajo y no se borran solos. Mientras vinculas, los mensajes que WhatsApp envía de chats que aún no has elegido esperan solo en la memoria de la conexión, sin guardarse, y desaparecen cuando se cierra; si eliges uno de esos chats antes, sus mensajes se guardan.",
   "risk.admin":
     "Usa una conexión no oficial de WhatsApp Web. WhatsApp puede restringir los números de quienes lo usen; solo leer es menos arriesgado que enviar.",
 };
