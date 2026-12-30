@@ -758,7 +758,7 @@ export function createBrowsers(options: BrowsersOptions): Browsers {
       await onContext<unknown>(
         input,
         "contextHold",
-        { hold: input.hold, reason: input.reason },
+        { hold: input.hold, reason: input.reason, ...(input.site ? { site: input.site } : {}) },
         { activity: false },
       );
       return { held: ctx.holdUntil > now };

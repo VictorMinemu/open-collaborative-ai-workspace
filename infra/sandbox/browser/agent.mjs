@@ -306,24 +306,32 @@ const closedToBot = (ctx) => {
     outside(ctx, host)
   );
 };
+/** An answer of the person's is in this page, from the card or by their own hand, and the sign-in has not ended. */
+const midway = (ctx) => ctx.signingIn || ctx.byHand;
 /**
  * With a provider's state in the browser, any host out of its site. While the first sign-in runs there is no such state
  * yet, and what the person just gave a provider opens its other pages all the same: then it is any host but the site they
- * were first asked on and the ones the bot had opened.
+ * were first asked on and the address the bot had come to it by.
  */
 const outside = (ctx, host) => {
   if (ctx.approvedHost === host || hostInSite(ctx.siteLock, ctx.siteLockSubdomains, host)) return false;
   if (ctx.linkedHosts.length > 0) return true;
-  if (!ctx.signingIn || !ctx.began) return false;
-  const own = [ctx.signInHost, ...ctx.opened.map(hostOf)].filter(Boolean);
+  if (!midway(ctx) || !ctx.began) return false;
+  const { site, subdomains, by } = ctx.began;
   return (
-    !hostInSite(ctx.began.site, ctx.began.subdomains, host) &&
-    !own.some((h) => h === host || h.endsWith(`.${host}`) || host.endsWith(`.${h}`))
+    !hostInSite(site, subdomains, host) &&
+    !(by && (by === host || by.endsWith(`.${host}`) || host.endsWith(`.${by}`)))
   );
 };
+/** ADR-0188: the site the person is asked on, for good from their first answer on (`outside`). `site`: null, that host. */
+const beginsAt = (ctx, site, host) => ({
+  site: site ?? host,
+  subdomains: site !== null,
+  by: hostOf(ctx.opened[0] ?? ""),
+});
 /** What `read` found on a page that was the bot's throughout, or null: a page that moved meanwhile is read again. */
 async function readOpenPage(ctx, read) {
-  if (ctx.linkedHosts.length === 0 && !ctx.signingIn) return read();
+  if (ctx.linkedHosts.length === 0 && !midway(ctx)) return read();
   for (let attempt = 0; attempt < 4; attempt += 1) {
     const at = ctx.navCount;
     if (closedToBot(ctx)) return null;
@@ -342,7 +350,7 @@ const CLOSED_PAGE = {
 };
 
 const CLOSED_STEP =
-  'This page belongs to another company than the site they are signing in to and has no field to sign in with, so it is not shown. If the sign-in goes on there, call ocw_browser_signin with next "page": the person does that step on the page. If it is on its way back to the site, look again.';
+  'This page belongs to another company than the site they are signing in to and has no field to sign in with, so it is not shown. If the sign-in goes on there, call ocw_browser_signin with next "page": the person does that step on the page. If it is on its way back to the site, look again. If the sign-in ended here, call it with next "in": the platform checks it.';
 
 /** What a person typed that the bot must not read back; not what the bot wrote itself (`knownFrom`). */
 const hiddenFrom = (ctx) => new Set([...ctx.typed].filter((s) => !ctx.known.has(s)));
@@ -508,8 +516,9 @@ async function contextOpen(input) {
     linkedHosts,
     signInHost: siteLock,
     signingIn: false,
-    /** ADR-0188: the site the person was first asked on in this sign-in. */
+    /** ADR-0188: the site the person was first asked on in this sign-in, and the one its card waits on until then. */
     began: null,
+    waitsAt: null,
     typed: new Set(),
     typedCodes: new Set(),
     /** The fields of the last card whose answers are hidden, whatever the caller says of them. */
@@ -696,7 +705,7 @@ async function redactedSnapshot(ctx) {
     const state = await readFieldState(ctx);
     return { ...state, ...(await ctx.cdp.send("Accessibility.getFullAXTree")) };
   });
-  if (!read) return ctx.signingIn ? { ...CLOSED_PAGE, text: CLOSED_STEP } : CLOSED_PAGE;
+  if (!read) return midway(ctx) ? { ...CLOSED_PAGE, text: CLOSED_STEP } : CLOSED_PAGE;
   const { facts, marks, secrets, nodes } = read;
   // What the page keeps in a closed shadow root is in no list of its fields: asked one by one.
   for (const n of nodes) {
@@ -1572,6 +1581,7 @@ async function contextInput(input) {
     }
     if (ctx.signInWaits && events.some(isTyping)) {
       ctx.byHand = true;
+      ctx.began ??= ctx.waitsAt ?? beginsAt(ctx, null, hostOf(at));
       if (at.startsWith("http:")) ctx.byHandClear.add(new URL(at).origin);
     }
     for (const ev of events) await dispatchInput(ctx, ev);
@@ -1646,6 +1656,7 @@ async function contextLock(input) {
     ctx.signInHost = lock;
     ctx.signingIn = false;
     ctx.began = null;
+    ctx.waitsAt = null;
     // A used code is worth nothing now, and hiding every number of its length would blank the page's own.
     for (const code of ctx.typedCodes) ctx.typed.delete(code);
     ctx.typedCodes.clear();
@@ -1756,10 +1767,10 @@ async function contextSignIn(input) {
     const plan = String(input.plan ?? "");
     ctx.signingIn = true;
     const site = siteOfInput(input);
-    ctx.began ??= { site: site ?? hostOf(origin), subdomains: site !== null };
+    ctx.began ??= beginsAt(ctx, site, hostOf(origin));
     ctx.humanInput = true;
     ctx.framesMutedUntil = Date.now() + LIMITS.signInFramesMutedMs;
-    if (action === "choose") return driver.choose({ plan, origin, optionId: String(input.optionId) });
+    if (action === "choose") return driver.choose({ plan, origin, optionId: String(input.optionId), site });
     if (action !== "fill") fail("invalid_request", "describe, look, watch, prove, fill or choose");
     const values = input.values ?? {};
     // What the platform calls a code is worth nothing once used: hidden until the sign-in ends (`contextLock`).
@@ -1813,6 +1824,7 @@ async function prove(ctx, driver, input) {
       // Nothing goes along that an address carries.
       front: `${new URL(url).origin}/`,
       here: url,
+      hereSays: await driver.shape(true, true),
       opened: ctx.opened,
       placeOf,
     });
@@ -1829,6 +1841,10 @@ async function contextHold(input) {
   ctx.holdUntil = input.hold === true ? Date.now() + LIMITS.holdMs : 0;
   ctx.signInWaits = input.hold === true && input.reason === "signin";
   if (!ctx.signInWaits) ctx.typedAway = false;
+  // Where the card was made, before anybody has the page: what they type there by hand is given to that site.
+  const at = hostOf(ctx.page.url());
+  if (!ctx.signInWaits) ctx.waitsAt = null;
+  else if (!ctx.takeover && !midway(ctx) && at) ctx.waitsAt = beginsAt(ctx, siteOfInput(input), at);
   return { hold: input.hold === true };
 }
 

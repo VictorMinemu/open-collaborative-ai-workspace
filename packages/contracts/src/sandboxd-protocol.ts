@@ -889,6 +889,8 @@ export const SandboxdContextHold = z.strictObject({
   contextId: Id,
   hold: z.boolean(),
   reason: z.enum(["approval", "signin"]).nullable(),
+  /** ADR-0188: the registrable domain of the page a sign-in card waits on; without it, that host alone. */
+  site: SiteHost.optional(),
 });
 export type SandboxdContextHold = z.infer<typeof SandboxdContextHold>;
 

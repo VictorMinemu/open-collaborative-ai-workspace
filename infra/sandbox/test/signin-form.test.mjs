@@ -409,6 +409,34 @@ describe("sign-in forms", { concurrency: 6 }, () => {
     await close(e);
   });
 
+  test("a sign-in page that starts over signs nobody out when it need not be opened, and never proves a dead session", async () => {
+    const alive = async (contextId, user) => {
+      await agent.ok("contextLock", {
+        contextId,
+        memberId: randomUUID(),
+        siteLock: "shapes-login.test",
+        siteLockSubdomains: true,
+      });
+      await agent.ok("contextNavigate", { contextId, url: `${SHAPE}/settings` });
+      return (await look(contextId)).text.includes(`Hello ${user}`);
+    };
+    // They are on a page of their own: the front page is enough.
+    const c = await open(`${SHAPE}/ways`);
+    await enterAs(c, "restart");
+    await shows(c, "This is yours");
+    assert.equal((await prove(c)).state, "proved");
+    assert.equal(await alive(c, "restart"), true);
+    await close(c);
+    // Left on the front page, only the page that asked tells: it ends the session, and that is never a sign-in.
+    for (let i = 0; i < 3; i += 1) {
+      const d = await open(`${SHAPE}/ways`);
+      await enterAs(d, "restart-home");
+      await shows(d, "This is home");
+      assert.equal((await prove(d)).state, "unconfirmed");
+      await close(d);
+    }
+  });
+
   test("a notice in the place of every page, or behind the # of an address, is no way in", async () => {
     for (const [user, first] of [
       ["frozen", "/settings"],
@@ -537,6 +565,59 @@ describe("sign-in forms", { concurrency: 6 }, () => {
     const out = await answer(c, made.plan, { username: "tick", password: "Tick-Sentinel-1" }, SHAPE);
     assert.deepEqual(out, { ok: false, code: "not_sent" });
     assert.equal(site.shapes.state.pressed, before);
+    await close(c);
+  });
+
+  test("nor one drawn as a button, or as a box in a closed shadow root", async () => {
+    const fields = { username: "Email", password: "Password" };
+    const before = site.shapes.state.pressed;
+    const b = await open(`${SHAPE}/drawn?button`);
+    for (const as of [
+      { options: ["Klicken zum Bestätigen"] },
+      { fields, submit: "Klicken zum Bestätigen" },
+    ]) {
+      const refused = await card(b, as).catch((e) => e);
+      assert.equal(refused.code, "not_field");
+    }
+    await close(b);
+    const c = await open(`${SHAPE}/drawn?closed`);
+    const made = await card(c, { fields, submit: "Log in" });
+    const out = await answer(c, made.plan, { username: "drawn", password: "Drawn-Sentinel-1" }, SHAPE);
+    assert.deepEqual(out, { ok: false, code: "not_sent" });
+    assert.ok(!site.shapes.state.posts.some((p) => p.user === "drawn"));
+    assert.equal(site.shapes.state.pressed, before);
+    await close(c);
+  });
+
+  test("a button that sleeps until the robot check is answered was not pressed, and that is what it says", async () => {
+    const c = await open(`${SHAPE}/sleeps`);
+    const made = await card(c, { fields: { username: "Email", password: "Password" }, submit: "Log in" });
+    const out = await answer(c, made.plan, { username: "s", password: "Sleeps-Sentinel-1" }, SHAPE);
+    assert.deepEqual(out, { ok: false, code: "not_sent" });
+    await close(c);
+  });
+
+  test("a choice does not send what an earlier card wrote to another site", async () => {
+    const c = await open(`${SHAPE}/later-away`);
+    const made = await card(c, { fields: { username: "Email", password: "Password" }, submit: "Next" });
+    const given = { username: "later", password: "Later-Sentinel-1" };
+    assert.deepEqual(await answer(c, made.plan, given, SHAPE), { ok: true });
+    const ways = await card(c, { options: ["Send me a text"] });
+    assert.deepEqual(await choose(c, ways.plan, "o1", SHAPE), { ok: false, code: "insecure_form" });
+    assert.equal((await look(c)).host, SHAPES);
+    await close(c);
+  });
+
+  test("“remember me” beside the form's button and an empty hidden field is no robot check", async () => {
+    const c = await open(`${SHAPE}/footer`);
+    const made = await card(c, {
+      fields: { username: "Email", password: "Password" },
+      submit: "Log in",
+      remember: "Remember me",
+    });
+    const given = { username: "footer", password: SHAPES_PASSWORD };
+    assert.deepEqual(await answer(c, made.plan, given, SHAPE), { ok: true });
+    assert.equal(site.shapes.state.posts.find((p) => p.user === "footer")?.kept, "true");
     await close(c);
   });
 
@@ -1155,6 +1236,11 @@ describe("sign-in forms", { concurrency: 6 }, () => {
   });
 
   test("half way through a sign-in at the provider, its other pages stay closed to the bot", async () => {
+    const atMail = async (contextId) => {
+      for (let i = 0; i < 20 && (await look(contextId)).host !== PROVIDER_MAIL; i += 1)
+        await new Promise((r) => setTimeout(r, 200));
+      return look(contextId);
+    };
     const lock = { ...SITE, linkedHosts: [PROVIDER], memberId: randomUUID() };
     const c = await open(`https://${APP}/sso`, lock);
     // Its form is there to be read, and the person's answer goes in.
@@ -1178,6 +1264,36 @@ describe("sign-in forms", { concurrency: 6 }, () => {
     assert.deepEqual([seen.host, seen.title, seen.nodes], [PROVIDER_MAIL, "", []]);
     assert.match(seen.text, /next "page"/);
     await close(f);
+
+    // Nor because the bot had opened the provider before.
+    const g = await open(`https://${PROVIDER_MAIL}/`);
+    await agent.ok("contextNavigate", { contextId: g, url: `https://${APP}/buttons` });
+    const again = await card(g, { options: ["Continue with Other Provider"] });
+    await choose(g, again.plan, "o1", `https://${APP}`);
+    await fill(g, { username: "inbox", password: PASSWORD }, `https://${PROVIDER}`);
+    assert.deepEqual((await atMail(g)).nodes, []);
+    await close(g);
+
+    // Nor when they did it by hand, in the live view.
+    const h = await open(`https://${APP}/buttons`);
+    await agent.ok("contextHold", {
+      contextId: h,
+      hold: true,
+      reason: "signin",
+      site: siteOf(`https://${APP}`),
+    });
+    await agent.ok("contextTakeover", { contextId: h, active: true });
+    const key = (k) => ["down", "up"].map((event) => ({ type: "key", event, key: k, code: k }));
+    const input = (events) => agent.ok("contextInput", { contextId: h, events });
+    await input(key("Enter"));
+    await new Promise((r) => setTimeout(r, 1500));
+    const typed = (text) => [...key("Tab"), { type: "text", text }];
+    await input([...typed("inbox"), ...typed(PASSWORD), ...key("Enter")]);
+    await new Promise((r) => setTimeout(r, 1500));
+    await agent.ok("contextTakeover", { contextId: h, active: false });
+    const mail = await atMail(h);
+    assert.deepEqual([mail.host, mail.title, mail.nodes], [PROVIDER_MAIL, "", []]);
+    await close(h);
   });
 
   test("a page of one site where the person signs in to another by hand: it becomes that site's, and no third one's", async () => {

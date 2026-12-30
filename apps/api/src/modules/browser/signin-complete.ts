@@ -83,7 +83,7 @@ export async function releaseSignInHold(tx: Tx, contextId: string): Promise<void
 export async function holdInSandboxd(
   core: Pick<Core, "log">,
   client: SandboxdClient | null,
-  p: { orgId: string; agentId: string; contextId: string; hold: boolean },
+  p: { orgId: string; agentId: string; contextId: string; hold: boolean; site?: string },
 ): Promise<void> {
   if (!client) return;
   await client
@@ -94,6 +94,7 @@ export async function holdInSandboxd(
         contextId: p.contextId,
         hold: p.hold,
         reason: p.hold ? "signin" : null,
+        ...(p.site ? { site: p.site } : {}),
       },
       { timeoutMs: OP_TIMEOUT_MS },
     )

@@ -14,6 +14,10 @@
 // let in by the address itself. That one has to hold twice, because the first visit may have ended the session. No page
 // and no bot names an address for this, and none is opened with what followed its `?`.
 //
+// The page that asks starts over for some sites: whoever opens it is signed out. So nothing is opened beside anything else
+// in the person's browser, it stays closed when the page they are on already tells the front page from a notice shown
+// everywhere, and after it the front page has to hold once more.
+//
 // One address where the person is still asked outweighs any other, unless it asks everybody the very same: a form that is
 // shown to members too says nothing. Anything else is "unconfirmed", which is not a no: it is said as it is. Nothing is
 // typed, pressed or kept; every page closes at once.
@@ -21,7 +25,7 @@ import { createSignInDriver } from "./signin-form.mjs";
 import { hostInSite } from "./site.mjs";
 import { createWorld } from "./world.mjs";
 
-const PROOF_MS = 12_000;
+const PROOF_MS = 15_000;
 const LOAD_MS = 9_000;
 /** A page with less on it than this has not been drawn. */
 const DRAWN = 20;
@@ -65,12 +69,12 @@ async function visit(context, url, { site, door, placeOf, until, schemes }) {
 
 /**
  * `person`: the browser context of the sign-in; `stranger()`: a clean one. `front`: the site's front page; `here`: where
- * they are now; `opened`: what the bot opened by address before; `door`: the last page that asked something; `asked`:
- * every page of this sign-in (`placeOf`); `schemes`: `http:` only for a page in the clear that the person signed in on by
- * hand.
+ * they are now, and `hereSays` what it looks like; `opened`: what the bot opened by address before; `door`: the last page
+ * that asked something; `asked`: every page of this sign-in (`placeOf`); `schemes`: `http:` only for a page in the clear
+ * that the person signed in on by hand.
  */
 export async function proveSignIn(facts) {
-  const { person, stranger, site, front, here, opened, door, asked, placeOf, schemes } = facts;
+  const { person, stranger, site, front, here, hereSays, opened, door, asked, placeOf, schemes } = facts;
   const tried = [];
   for (const url of [front, ...(door ? [door.url] : []), ...opened]) {
     if (!URL.canParse(url)) continue;
@@ -112,19 +116,31 @@ export async function proveSignIn(facts) {
     !others(a).some((b) => b.mine.stayed && b.mine.says === a.mine.says);
   // One stranger for each: an address may sign its visitor in.
   const clean = await Promise.all(tried.map(() => stranger()));
+  const at = (kind) => tried.find((a) => a.kind === kind);
+  /** Opens it in the person's browser. False: they are asked to sign in. */
+  const seen = async (a) => {
+    a.mine = await visit(person, a.url, how);
+    return !refused();
+  };
   const look = async () => {
-    await Promise.all(
-      tried.map(async (a, i) => {
-        const mine = a.kind === "opened" ? null : visit(person, a.url, how);
-        [a.theirs, a.mine] = await Promise.all([visit(clean[i], a.url, how), mine]);
+    const home = at("front");
+    await Promise.all([
+      ...tried.map(async (a, i) => {
+        a.theirs = await visit(clean[i], a.url, how);
       }),
-    );
+      home && seen(home),
+    ]);
     if (refused()) return false;
-    if (tried.some(proves)) return true;
+    const isHere = placeOf(here);
+    // Their own page says something else, so what the front page shows is no notice in the place of every page.
+    if (home && proves(home) && isHere !== home.start && !asked.has(isHere) && home.mine.says !== hereSays)
+      return true;
+    const way = at("door");
+    if (way && !(await seen(way))) return false;
+    if (home && proves(home)) return (await seen(home)) && proves(home);
     for (const a of tried.filter((x) => x.kind === "opened" && strangerAsked(x))) {
       for (let times = 0; times < 2; times += 1) {
-        a.mine = await visit(person, a.url, how);
-        if (refused()) return false;
+        if (!(await seen(a))) return false;
         if (!proves(a)) break;
         if (times === 1) return true;
       }
