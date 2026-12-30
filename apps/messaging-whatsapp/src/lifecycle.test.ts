@@ -313,7 +313,7 @@ async function personalSession(
   mode: "all" | "chosen" | "none" = "chosen",
   phone?: string,
   namesAfterMs?: number,
-  extra: { holdLive?: true; live?: () => boolean; frames?: 2 | 3 | 4 } = {},
+  extra: { holdLive?: true; live?: () => boolean; frames?: 2 | 3 } = {},
 ) {
   const lib = fakePackage();
   const frames: MessagingFrame[] = [];
@@ -535,7 +535,7 @@ it("sends the counts of messages it could not decrypt before it says it drained 
 
 // ADR-0201: a message that could not be decrypted, sent again by its sender, and then decrypted. Neutral ids only.
 const RESENT_CHAT = "90061@lid";
-async function resentSession(frames: 2 | 3 | 4) {
+async function resentSession(frames: 2 | 3) {
   const session = await personalSession([RESENT_CHAT], "chosen", undefined, undefined, { frames });
   const { RELEASE_LINES } = await import("./release-log");
   const { personalRow } = await import("./testing");
@@ -571,7 +571,7 @@ async function resentSession(frames: 2 | 3 | 4) {
   return { ...session, sum };
 }
 it("counts a message it could not decrypt and later decrypted as recovered, never saying which (ADR-0201)", async () => {
-  const { frames, worker, sum } = await resentSession(4);
+  const { frames, worker, sum } = await resentSession(3);
   expect(sum("undecrypted_direct")).toBe(1);
   expect(sum("undecrypted_recovered")).toBe(1);
   // No id of it leaves the worker in any trace.
@@ -580,8 +580,8 @@ it("counts a message it could not decrypt and later decrypted as recovered, neve
   expect(traces).not.toContain(RESENT_CHAT);
   await worker.stop(false);
 });
-it.each([3, 2] as const)("an API that announced frames %i never gets the recovered word", async (version) => {
-  const { frames, worker, sum } = await resentSession(version);
+it("an API that announced frames 2 never gets the recovered word", async () => {
+  const { frames, worker, sum } = await resentSession(2);
   expect(sum("undecrypted_direct")).toBe(1);
   expect(JSON.stringify(frames)).not.toContain("undecrypted_recovered");
   await worker.stop(false);
@@ -589,7 +589,7 @@ it.each([3, 2] as const)("an API that announced frames %i never gets the recover
 it("remembers a bounded number of undecrypted ids, oldest first out (ADR-0201)", async () => {
   const { UNREADABLE_IDS } = await import("./lifecycle");
   const { lib, frames, worker, open } = await personalSession([RESENT_CHAT], "chosen", undefined, undefined, {
-    frames: 4,
+    frames: 3,
   });
   const { RELEASE_LINES } = await import("./release-log");
   const { personalRow } = await import("./testing");

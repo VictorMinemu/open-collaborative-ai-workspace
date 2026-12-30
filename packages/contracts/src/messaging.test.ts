@@ -5,7 +5,6 @@ import {
   MessagingJid,
   PAIR_CODE_WINDOW_MS,
   PERSONAL_TRACE_V2,
-  PERSONAL_TRACE_V3,
   PersonalJid,
 } from "./messaging-link";
 
@@ -77,13 +76,9 @@ it("starts an org or a personal session, and a pairing phone only for a personal
   expect(parseFrame({ ...start, holdLive: true })).toBe(false);
   expect(parseFrame({ ...start, frames: 3 })).toBe(false);
   expect(parseFrame({ ...start, mode: "personal", holdLive: false })).toBe(false);
-  // ADR-0201: frames 4 (the recovered word), personal only; nothing past it.
-  expect(parseFrame({ ...start, mode: "personal", frames: 4, holdLive: true })).toBe(true);
-  expect(parseFrame({ ...start, frames: 4 })).toBe(false);
-  expect(parseFrame({ ...start, mode: "personal", frames: 5 })).toBe(false);
+  // ADR-0201: nothing past frames 3; the recovered word is a frames-3 word, never sent to a frames-2 API.
+  expect(parseFrame({ ...start, mode: "personal", frames: 4 })).toBe(false);
   expect(parseFrame({ kind: "trace", counts: { undecrypted_recovered: 1 } })).toBe(true);
-  expect(PERSONAL_TRACE_V3).not.toContain("undecrypted_recovered");
-  expect(PERSONAL_TRACE_V3).toContain("held_live");
   expect(PERSONAL_TRACE_V2).not.toContain("undecrypted_recovered");
 });
 it("bounds personal messages, chat lists, pairing codes and the scope", () => {

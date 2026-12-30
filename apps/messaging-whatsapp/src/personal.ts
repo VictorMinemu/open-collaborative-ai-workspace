@@ -6,7 +6,6 @@ import {
   PERSONAL_KINDS_V1,
   PERSONAL_TRACE_V1,
   PERSONAL_TRACE_V2,
-  PERSONAL_TRACE_V3,
   PersonalAnchor,
   PersonalChat,
   PersonalJid,
@@ -533,12 +532,13 @@ export class PersonalFilter {
  * in its start, possible while a deploy swaps images) gets no anchors, no message kinds it does not know and only the
  * ADR-0180 trace words: everything else would make it close the link.
  */
-export function forApi(frame: MessagingFrame, frames: 2 | 3 | 4 | undefined): MessagingFrame | undefined {
-  if (frames === 4) return frame;
-  if (frames === 2 || frames === 3) {
+export function forApi(frame: MessagingFrame, frames: 2 | 3 | undefined): MessagingFrame | undefined {
+  if (frames === 3) return frame;
+  if (frames === 2) {
     if (frame.kind !== "trace") return frame;
-    const words = (frames === 3 ? PERSONAL_TRACE_V3 : PERSONAL_TRACE_V2) as readonly string[];
-    const kept = Object.entries(frame.counts).filter(([w]) => words.includes(w));
+    const kept = Object.entries(frame.counts).filter(([w]) =>
+      (PERSONAL_TRACE_V2 as readonly string[]).includes(w),
+    );
     if (kept.length === Object.keys(frame.counts).length) return frame;
     return kept.length ? { kind: "trace", counts: Object.fromEntries(kept) } : undefined;
   }

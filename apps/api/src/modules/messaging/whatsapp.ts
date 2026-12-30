@@ -38,17 +38,13 @@ type Current = Session & {
   partial?: PartialBatch;
   /** Phase 34: `already_linked` (the number is another account's) and `no_device_slot` are personal only. */
   reason?: MessagingCloseReason | "different_account" | "already_linked";
-  /** ADR-0201: when this API sent a personal start newer than `frames: 2`, and no frame came since. */
+  /** ADR-0201: when this API sent a personal start with `frames: 3` (and maybe `holdLive`), and no frame came since. */
   newStartAt?: number;
-  /** The `frames` of that start. */
-  startFrames?: StartFrames;
 };
-type StartFrames = 2 | 3 | 4;
 /**
- * ADR-0201: a worker image older than this API refuses a start with a newer `frames` or `holdLive` (its strict parse
- * closes the wire at once, with no frame). Such a close within this time of the start is read as that refusal, not as a
- * lost link; for `LEGACY_START_MS` afterwards this API starts personal workers one frame older (`4` → `3` with
- * `holdLive`, `3` → `2` without), so a worker of the previous release keeps everything it reads.
+ * ADR-0201: a worker image older than this API refuses a start with `frames: 3` or `holdLive` (its strict parse closes
+ * the wire at once, with no frame). Such a close within this time of the start is read as that refusal, not as a lost
+ * link; for `LEGACY_START_MS` afterwards this API starts personal workers with the older frame.
  */
 export const REFUSED_START_MS = 5_000;
 export const LEGACY_START_MS = 10 * 60_000;
@@ -141,9 +137,8 @@ export function createWhatsAppController(
   const { core } = d;
   const sessions = new Map<string, Current>();
   let closing = false;
-  // ADR-0201: until when personal workers get an older start frame, and which (a worker image older than this API
-  // refused a newer one).
-  let older: { frames: 2 | 3; until: number } | null = null;
+  // ADR-0201: until when personal workers get the older start frame (a worker image older than this API refused one).
+  let legacyUntil = 0;
   const windows = new PersonalWindows(
     d,
     {
@@ -281,19 +276,16 @@ export function createWhatsAppController(
           if (!s.personal) return start;
           // The pairing number crosses here, once: the pending pairing gives it up and keeps no copy.
           const phone = s.pairing ? frames.takePhone(l.id) : undefined;
-          // ADR-0201: while an older worker image is about (it refused a newer start), the frame it read.
-          const sent: StartFrames = older && Date.now() < older.until ? older.frames : 4;
-          if (sent > 2) {
-            s.newStartAt = Date.now();
-            s.startFrames = sent;
-          }
+          // ADR-0201: while an older worker image is about (it refused a newer start), the ADR-0190 frame.
+          const legacy = Date.now() < legacyUntil;
+          if (!legacy) s.newStartAt = Date.now();
           return {
             ...start,
             mode: "personal" as const,
-            frames: sent,
+            frames: legacy ? (2 as const) : (3 as const),
             scope: await loadPersonalScope(core, l),
             ...((await personalNamesMissing(core, l)) ? { names: true as const } : {}),
-            ...(sent >= 3 && (await personalHoldsLive(core, l)) ? { holdLive: true as const } : {}),
+            ...(!legacy && (await personalHoldsLive(core, l)) ? { holdLive: true as const } : {}),
             ...(phone ? { phone } : {}),
           };
         }
@@ -486,7 +478,7 @@ export function createWhatsAppController(
         // lost: its lease is released as at a window's end, the next start uses the older frame, and a read waiting
         // on this window answers "syncing" with the last finished sync.
         if (s.newStartAt !== undefined && !s.reason && Date.now() - s.newStartAt < REFUSED_START_MS) {
-          older = { frames: s.startFrames === 4 ? 3 : 2, until: Date.now() + LEGACY_START_MS };
+          legacyUntil = Date.now() + LEGACY_START_MS;
           // A pairing the member is watching ends as before (attention, so they can try again at once).
           if (!s.pairing) {
             await released(lease);

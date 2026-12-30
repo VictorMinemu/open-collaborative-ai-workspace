@@ -536,8 +536,7 @@ describe("a worker image older than the API, during a half-finished deploy (ADR-
     const lastSync = (
       await s.su.query("select last_sync_at from app.messaging_personal where link_id = $1", [link.linkId])
     ).rows[0]?.last_sync_at as Date;
-    // The previous release's image: it reads frames 3 (and holdLive), not 4.
-    worker.olderImage(3);
+    worker.olderImage(true);
     try {
       const before = worker.connects(link.linkId);
       const startsBefore = worker.starts.length;
@@ -549,7 +548,7 @@ describe("a worker image older than the API, during a half-finished deploy (ADR-
       );
       if (!first.ok) throw new Error(first.code);
       expect(worker.connects(link.linkId)).toBeGreaterThan(before);
-      expect(worker.starts[startsBefore]).toMatchObject({ kind: "start", frames: 4 });
+      expect(worker.starts[startsBefore]).toMatchObject({ kind: "start", frames: 3 });
       // Not an error, and not "attention": still syncing, complete up to the last finished sync.
       expect(first.status).toMatchObject({ syncing: true, link: "connected" });
       expect(Date.parse(first.status?.currentAt ?? "")).toBe(new Date(lastSync).getTime());
@@ -569,7 +568,7 @@ describe("a worker image older than the API, during a half-finished deploy (ADR-
         [link.linkId],
       );
       expect(closed.rows[0]?.metadata).toMatchObject({ reason: "older_worker" });
-      // The next window: one frame older (3), which that image reads.
+      // The next window: the older frame (no frames 3, no holdLive), which that image reads.
       const refused = worker.connects(link.linkId);
       const again = whatsappReadCall(
         deps(),
@@ -578,50 +577,15 @@ describe("a worker image older than the API, during a half-finished deploy (ADR-
         3,
       );
       await nextWorker(refused, [incoming(work, "canary-after-older-worker")]);
-      expect(worker.starts.at(-1)).toMatchObject({ kind: "start", frames: 3 });
+      const start = worker.starts.at(-1);
+      expect(start).toMatchObject({ kind: "start", frames: 2 });
+      expect(start).not.toHaveProperty("holdLive");
       const answer = await again;
       if (!answer.ok) throw new Error(answer.code);
       expect(answer.status).toMatchObject({ syncing: false, link: "connected" });
       expect(answer.messages.map((m) => m.text)).toContain("canary-after-older-worker");
-      await controller.windows.close(link.linkId);
-      await eventually(
-        async () =>
-          (await s.su.query("select writer from app.messaging_links where id = $1", [link.linkId])).rows[0]
-            ?.writer === null,
-      );
-      // An image older still (frames 2, no holdLive) refuses frames 3 as well: the window after that gets frames 2.
-      worker.olderImage(2);
-      await stale();
-      const third = await whatsappReadCall(
-        deps((ref) => controller.windows.ready(ref, 5_000)),
-        cell,
-        { eventId: (await storedTurn("mention")).eventId, agentId: s.botId, action: "new" },
-        3,
-      );
-      if (!third.ok) throw new Error(third.code);
-      expect(worker.starts.at(-1)).toMatchObject({ kind: "start", frames: 3 });
-      expect(third.status).toMatchObject({ syncing: true, link: "connected" });
-      await eventually(
-        async () =>
-          (await s.su.query("select writer from app.messaging_links where id = $1", [link.linkId])).rows[0]
-            ?.writer === null,
-      );
-      const oldest = worker.connects(link.linkId);
-      const fourth = whatsappReadCall(
-        deps(),
-        cell,
-        { eventId: (await storedTurn("mention")).eventId, agentId: s.botId, action: "new" },
-        3,
-      );
-      await nextWorker(oldest, [incoming(work, "canary-after-oldest-worker")]);
-      const start = worker.starts.at(-1);
-      expect(start).toMatchObject({ kind: "start", frames: 2 });
-      expect(start).not.toHaveProperty("holdLive");
-      const last = await fourth;
-      if (!last.ok) throw new Error(last.code);
-      expect(last.messages.map((m) => m.text)).toContain("canary-after-oldest-worker");
     } finally {
-      worker.olderImage(null);
+      worker.olderImage(false);
       await controller.windows.close(link.linkId);
     }
   });

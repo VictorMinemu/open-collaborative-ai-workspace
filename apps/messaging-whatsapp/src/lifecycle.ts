@@ -42,7 +42,7 @@ interface SessionOptions {
    * Phase 34: a member's own number. The org inbox omits it. `phone` asks for a pairing code instead of a QR; the
    * session takes it out of these options at once and drops it right after the one request.
    */
-  personal?: { scope: PersonalScope; phone?: string; names?: true; frames?: 2 | 3 | 4; holdLive?: true };
+  personal?: { scope: PersonalScope; phone?: string; names?: true; frames?: 2 | 3; holdLive?: true };
   /** Tests only: how long a pairing waits for the phone's history before it asks for the names. */
   namesAfterMs?: number;
 }
