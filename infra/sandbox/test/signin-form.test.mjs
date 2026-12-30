@@ -400,6 +400,8 @@ describe("sign-in forms", { concurrency: 6 }, () => {
     );
     const other = await card(c, { fields, submit: "Delete the account" });
     assert.deepEqual([other.oneForm, other.submit], [false, "Delete the account"]);
+    const boxed = async (remember) => (await card(c, { fields, submit: "Log in", remember })).oneForm;
+    assert.deepEqual([await boxed("Stay signed in"), await boxed("Share everything")], [true, false]);
     const icon = (await look(c)).nodes.find((n) => n.role === "button" && !n.name.trim());
     if (icon) assert.equal((await card(c, { fields, submit: icon.ref })).submit, "");
     await close(c);
@@ -582,6 +584,10 @@ describe("sign-in forms", { concurrency: 6 }, () => {
       await own.ok("contextTakeover", { contextId: c, active: false });
       const proof = await prove(c, {}, own);
       assert.deepEqual([proof.state, proof.secure, proof.byHand], ["proved", false, true]);
+      // What they typed on that page says nothing about another one in the clear.
+      await own.ok("contextNavigate", { contextId: c, url: "http://other.old-one.test/in" });
+      const there = await prove(c, {}, own);
+      assert.deepEqual([there.state, there.secure, there.byHand], ["unreadable", false, true]);
     } finally {
       await own.close();
       clear.close();

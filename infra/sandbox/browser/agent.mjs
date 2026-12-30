@@ -512,6 +512,8 @@ async function contextOpen(input) {
     openedUrl: null,
     /** The person typed on the page themselves while the sign-in waited: what is kept from the card may not be it. */
     byHand: false,
+    /** The pages in the clear they typed on: only there may a sign-in in the clear be proved. */
+    byHandClear: new Set(),
     /** ADR-0172: past the lock, the last host the person approved going to, and whether they typed there in a sign-in. */
     sentTo: null,
     typedAway: false,
@@ -1548,7 +1550,10 @@ async function contextInput(input) {
       // Looking around there, or a click on a banner, is not signing in there.
       if (events.some(isTyping)) ctx.typedAway = true;
     }
-    if (ctx.signInWaits && events.some(isTyping)) ctx.byHand = true;
+    if (ctx.signInWaits && events.some(isTyping)) {
+      ctx.byHand = true;
+      if (at.startsWith("http:")) ctx.byHandClear.add(new URL(at).origin);
+    }
     for (const ev of events) await dispatchInput(ctx, ev);
     // A pointer that only moved or scrolled changed no focus: no page evaluation for it (ADR-0153).
     if (events.some(mayMoveFocus)) await reportFocus(ctx).catch(() => {});
@@ -1627,6 +1632,7 @@ async function contextLock(input) {
     ctx.sentTo = null;
     ctx.typedAway = false;
     ctx.byHand = false;
+    ctx.byHandClear.clear();
     ctx.door = null;
     ctx.asked.clear();
     ctx.memberId = typeof input.memberId === "string" ? input.memberId : ctx.memberId;
@@ -1783,8 +1789,10 @@ async function prove(ctx, driver, input) {
     visited: [...ctx.visited].slice(-3),
     byHand: ctx.byHand,
   };
-  // In the clear only what the person did there by hand counts: the card writes nothing on such a page.
-  if ((!facts.secure && !facts.byHand) || ctx.pendingNav.size > 0) return { ...facts, state: "unreadable" };
+  // In the clear only the very site they typed on by hand counts: the card writes nothing on such a page, and a safe
+  // sign-in that ends in the clear is none.
+  const readable = facts.secure || ctx.byHandClear.has(new URL(url).origin);
+  if (!readable || ctx.pendingNav.size > 0) return { ...facts, state: "unreadable" };
   const door = ctx.door?.marks ?? [];
   if (await driver.asks(door)) return { ...facts, state: "asks" };
   ctx.probing = true;

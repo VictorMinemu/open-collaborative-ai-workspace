@@ -319,11 +319,11 @@ export function installSignInWorld() {
       return { ok: false, code: "gone" };
     if (submit && isTextInput(submit)) return { ok: false, code: "not_field" };
     if (submit && pays(submit)) return { ok: false, code: "not_signin" };
-    const form = fields[0]?.els[0].form ?? null;
-    const oneForm =
-      fields.every((f) => f.els.every((el) => el.form === form)) &&
-      (!submit || (!!form && contains(form, submit)) || (!!form && submit.form === form));
     const box = remember?.control ?? remember;
+    const form = fields[0]?.els[0].form ?? null;
+    const inForm = (el) => !el || (!!form && (el.form === form || contains(form, el)));
+    const oneForm =
+      fields.every((f) => f.els.every((el) => el.form === form)) && inForm(submit) && inForm(box);
     if (
       remember &&
       !(box.localName === "input" && box.type === "checkbox") &&
