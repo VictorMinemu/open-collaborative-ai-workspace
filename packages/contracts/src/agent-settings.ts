@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { PulseSettings } from "./background";
 import { Id } from "./common";
 import { UpdateMyDictationPreferencesRequest } from "./dictation";
 import {
@@ -72,6 +73,18 @@ export const SessionDefaults = z
   .partial()
   .refine(nonEmpty, NON_EMPTY);
 export type SessionDefaults = z.infer<typeof SessionDefaults>;
+
+const { days, start, end, intervalMinutes, timeZone } = PulseSettings.shape;
+/** ADR-0184: Pulse without its daily limit. What it may spend is decided on its screen only. */
+export const PulseChange = z
+  .strictObject({ enabled: z.boolean(), days, start, end, intervalMinutes, timeZone })
+  .partial()
+  .refine(nonEmpty, NON_EMPTY)
+  .refine(({ enabled, ...rest }) => enabled !== false || !nonEmpty(rest), {
+    path: ["enabled"],
+    message: "turning it off takes nothing else",
+  });
+export type PulseChange = z.infer<typeof PulseChange>;
 
 interface OperationSpec {
   area: SettingsArea;
@@ -164,6 +177,12 @@ const OPERATIONS = {
     target: false,
     values: z.strictObject({ kind: MutableNoticeKind, muted: z.boolean() }),
     help: `kind (${MUTABLE_NOTICE_KINDS.join(" | ")}), muted`,
+  },
+  "me.pulse": {
+    area: "me",
+    target: false,
+    values: PulseChange,
+    help: "enabled (true turns it on with the hours in this read, false stops it), and only what they want different: days [0-6, 0 = Sunday], start, end (HH:MM), intervalMinutes (5-1440; 1440 looks once a day, at start), timeZone (IANA). Its spending limit is changed on its page only.",
   },
   "me.time_zone": {
     area: "me",

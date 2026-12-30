@@ -13,16 +13,21 @@ import type { SettingsFact } from "./rows";
 export interface SettingsAreaHandler {
   /**
    * What the person may see and do here, for their agent. Never more than their own screens show them. `search` narrows
-   * the lists that can be long (people, channels) by name.
+   * the lists that can be long (people, channels) by name. `agentId` is the person's agent they are talking to.
    */
-  read(tx: Tx, userId: string, search?: string): Promise<Omit<SettingsReading, "area" | "operations">>;
+  read(
+    tx: Tx,
+    userId: string,
+    search: string | undefined,
+    agentId: string,
+  ): Promise<Omit<SettingsReading, "area" | "operations">>;
   /** The area's settings in words. A change is reviewed as the difference between two of these. */
-  facts(tx: Tx, userId: string): Promise<SettingsFact[]>;
+  facts(tx: Tx, userId: string, agentId: string): Promise<SettingsFact[]>;
   /** Holds the settings others also write until the transaction ends, so what is compared is what is written over. */
   lock?(tx: Tx): Promise<void>;
   /** Applies the changes in order, as the person. Runs once to review (and is undone) and once when they approve. */
-  apply(tx: Tx, userId: string, changes: readonly SettingsChange[]): Promise<void>;
-  /** Whether the difference decides who is paid or how. Such a change always shows its card. */
+  apply(tx: Tx, userId: string, changes: readonly SettingsChange[], agentId: string): Promise<void>;
+  /** Whether the difference decides who is paid or how, or lets an agent spend. Such a change always shows its card. */
   decidesPay?(
     before: readonly SettingsFact[],
     after: readonly SettingsFact[],

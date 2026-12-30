@@ -51,9 +51,12 @@ const TITLE: Readonly<Record<SettingsArea, string>> = {
   company: "Change company settings",
 };
 
+/** The person, and the agent of theirs they are talking to. */
+type Asker = Pick<Turn, "userId" | "agentId">;
+
 interface Review {
   rows: ReviewRow[];
-  /** It decides who is paid or how. */
+  /** It decides who is paid or how, or lets an agent spend. */
   pay: boolean;
 }
 interface Payload extends Review {
@@ -85,18 +88,18 @@ export function createAgentSettings(
    */
   async function review(
     tx: Tx,
-    userId: string,
+    { userId, agentId }: Asker,
     area: SettingsArea,
     changes: readonly SettingsChange[],
     keep: (review: Review) => boolean = () => false,
   ): Promise<Review> {
     const { facts, apply, decidesPay } = areas[area];
-    const before = await facts(tx, userId);
+    const before = await facts(tx, userId, agentId);
     return withSavepoint(
       tx,
       async (sp) => {
-        await apply(sp, userId, changes);
-        const after = await facts(sp, userId);
+        await apply(sp, userId, changes, agentId);
+        const after = await facts(sp, userId, agentId);
         return { rows: reviewRows(before, after), pay: decidesPay?.(before, after, changes) ?? false };
       },
       keep,
@@ -105,10 +108,10 @@ export function createAgentSettings(
 
   async function read(
     tx: Tx,
-    userId: string,
+    { userId, agentId }: Asker,
     { area, search }: Extract<AgentChannelSettings, { action: "read" }>,
   ): Promise<AgentChannelSettingsResponse> {
-    const reading = await areas[area].read(tx, userId, search);
+    const reading = await areas[area].read(tx, userId, search, agentId);
     const operations = SETTINGS_OPERATIONS.map((op) => ({ op, spec: settingsOperation(op) }))
       .filter(({ spec }) => reading.canChange && spec.area === area)
       .map(({ op, spec }) => ({ op, needsId: spec.target, values: spec.help }));
@@ -134,11 +137,11 @@ export function createAgentSettings(
 
     let reviewed: Review;
     try {
-      reviewed = await review(tx, userId, area, changes);
+      reviewed = await review(tx, turn, area, changes);
     } catch (err) {
       if (!(err instanceof HttpError) || err.statusCode >= 500) throw err;
       if (err.statusCode !== 403) return refuse(err.code, err.message);
-      const { askInstead } = await areas[area].read(tx, userId);
+      const { askInstead } = await areas[area].read(tx, userId, undefined, agentId);
       return refuse(
         "not_allowed",
         askInstead.length > 0
@@ -233,7 +236,7 @@ export function createAgentSettings(
 
   approvals.register(settingsKind(review, areas));
   return (tx, turn, input) =>
-    input.action === "read" ? read(tx, turn.userId, input) : propose(tx, turn, input.changes);
+    input.action === "read" ? read(tx, turn, input) : propose(tx, turn, input.changes);
 }
 
 const NOT_ALLOWED = { ok: false, code: "settings_not_allowed" } as const;
@@ -250,7 +253,7 @@ async function load(tx: Tx, row: ApprovalRow) {
 function settingsKind(
   review: (
     tx: Tx,
-    userId: string,
+    asker: Asker,
     area: SettingsArea,
     changes: readonly SettingsChange[],
     keep: (review: Review) => boolean,
@@ -332,8 +335,9 @@ function settingsKind(
       );
       try {
         await areas[area].lock?.(tx);
+        const asker = { userId: deciderUserId, agentId: p.agentId };
         const asShown = (now: Review) => isDeepStrictEqual(now.rows, rows);
-        if (!asShown(await review(tx, deciderUserId, area, changes, asShown))) return CHANGED;
+        if (!asShown(await review(tx, asker, area, changes, asShown))) return CHANGED;
       } catch (err) {
         if (!(err instanceof HttpError) || err.statusCode >= 500) throw err;
         // It could be applied when it was proposed, so what it rests on moved: their rights, or the settings.

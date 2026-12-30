@@ -65,6 +65,21 @@ describe("settings by chat (ADR-0161)", () => {
     expect(change(Array(11).fill(zone)).success).toBe(false);
   });
 
+  it("turns Pulse on, slows it down or stops it, and never touches its money (ADR-0184)", () => {
+    const pulse = (values: unknown) => read({ op: "me.pulse", values });
+    expect(pulse({ enabled: true })).toEqual({
+      ok: true,
+      change: { op: "me.pulse", id: null, values: { enabled: true } },
+    });
+    expect(pulse({ intervalMinutes: 180, start: "08:30" }).ok).toBe(true);
+    expect(pulse({ enabled: false }).ok).toBe(true);
+    for (const money of ["dailyMicros", "limit"])
+      expect(pulse({ enabled: true, [money]: 1_000_000 })).toEqual({ ok: false, fields: [money] });
+    expect(pulse({}).ok).toBe(false);
+    expect(pulse({ enabled: false, start: "08:00" }).ok).toBe(false);
+    expect(pulse({ intervalMinutes: 1 })).toEqual({ ok: false, fields: ["intervalMinutes"] });
+  });
+
   it("tells the agent how to write every change", () => {
     for (const op of SETTINGS_OPERATIONS) {
       const { help, area } = settingsOperation(op);

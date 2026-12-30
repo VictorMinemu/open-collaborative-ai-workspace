@@ -591,6 +591,104 @@ describe("the person's own words are the approval (ADR-0150)", () => {
     expect((await read(lee, "me")).current.summary.digestEnabled).toBe(!digestEnabled);
   });
 
+  describe("Pulse (ADR-0184)", () => {
+    const pulse = (values: Json) => ({ op: "me.pulse", values });
+    const onScreen = () => ok(lee.client.request("GET", `/api/v1/background/${lee.agentId}/pulse`));
+    const cardText = async (approvalId: string) => {
+      const [row] = await rows(
+        "select c.fields from app.approval_requests r join app.message_cards c on c.message_id = r.card_message_id where r.id = $1",
+        [approvalId],
+      );
+      return JSON.stringify(row!.fields);
+    };
+    beforeEach(() => outside(lee, false));
+
+    it("turns on with sensible hours, slows down and stops, each with one message", async () => {
+      expect((await read(lee, "me")).current.pulse).toMatchObject({
+        enabled: false,
+        everOn: false,
+        when: "Monday to Friday, 09:00–17:00, every hour (America/Lima)",
+        followUps: 0,
+        dailyLimitUsd: 0,
+      });
+      const on = await asks(lee, "activa los latidos", pulse({ enabled: true }));
+      expect(on).toMatchObject(APPLIED);
+      // The receipt says what will happen and when.
+      expect(await cardText(on.approvalId)).toContain(
+        "off → Monday to Friday, 09:00–17:00, every hour (America/Lima)",
+      );
+      expect(await onScreen()).toMatchObject({
+        enabled: true,
+        settings: { days: [1, 2, 3, 4, 5], intervalMinutes: 60, timeZone: "America/Lima" },
+        balance: { dailyMicros: 0 },
+      });
+      expect((await read(lee, "me")).current.pulse.next).toHaveLength(2);
+      expect((await audits("background.pulse_enable")).at(-1)).toMatchObject({
+        user_id: lee.userId,
+        agent_id: lee.agentId,
+      });
+
+      expect(await asks(lee, "menos veces", pulse({ intervalMinutes: 180 }))).toMatchObject(APPLIED);
+      expect(await onScreen()).toMatchObject({ enabled: true, settings: { intervalMinutes: 180 } });
+      expect(await change(lee, pulse({ intervalMinutes: 180 }))).toMatchObject({ code: "nothing_to_change" });
+
+      expect(await asks(lee, "páralos", pulse({ enabled: false }))).toMatchObject(APPLIED);
+      expect(await onScreen()).toMatchObject({ enabled: false, next: [] });
+      expect(await change(lee, pulse({ enabled: false }))).toMatchObject({ code: "nothing_to_change" });
+      // Hours alone never turn it on again.
+      expect(await change(lee, pulse({ start: "08:00" }))).toMatchObject({ ok: false, code: "pulse_off" });
+      expect(await onScreen()).toMatchObject({ enabled: false });
+    });
+
+    it("once each morning, and hours that make no sense are refused", async () => {
+      const out = await asks(
+        lee,
+        "avísame cada mañana a las 8 de lo pendiente",
+        pulse({ enabled: true, start: "08:00", intervalMinutes: 1440 }),
+      );
+      expect(out).toMatchObject(APPLIED);
+      expect(await cardText(out.approvalId)).toContain("once a day at 08:00");
+      expect(await change(lee, pulse({ start: "17:00" }))).toMatchObject({ code: "invalid_hours" });
+      expect(await change(lee, pulse({ timeZone: "Mars/Olympus" }))).toMatchObject({
+        code: "invalid_values",
+      });
+      expect(await asks(lee, "páralos", pulse({ enabled: false }))).toMatchObject(APPLIED);
+    });
+
+    it("asks where they are when it does not know, instead of guessing", async () => {
+      await su.query("delete from app.pulse_enrollments where user_id = $1", [ada.userId]);
+      await su.query("update app.person_preferences set time_zone = null where user_id = $1", [ada.userId]);
+      expect(await change(ada, pulse({ enabled: true }))).toMatchObject({
+        ok: false,
+        code: "time_zone_needed",
+      });
+      expect(
+        await asks(
+          ada,
+          "vivo en Madrid, actívalos",
+          { op: "me.time_zone", values: { timeZone: "Europe/Madrid" } },
+          pulse({ enabled: true }),
+        ),
+      ).toMatchObject(APPLIED);
+      expect(await ok(ada.client.request("GET", `/api/v1/background/${ada.agentId}/pulse`))).toMatchObject({
+        enabled: true,
+        settings: { timeZone: "Europe/Madrid" },
+      });
+    });
+
+    it("with a daily limit it may spend, so words are not enough; stopping it always is", async () => {
+      await su.query("update app.pulse_limits set daily_micros = 500000 where user_id = $1", [lee.userId]);
+      const out = await asks(lee, "activa los latidos", pulse({ enabled: true }));
+      expect(out).toMatchObject(waits("action"));
+      expect(await cardText(out.approvalId)).toContain("up to $0.50 a day");
+      expect(await onScreen()).toMatchObject({ enabled: false });
+      expect(await answers(lee, "vale")).toMatchObject({ ok: true, status: "applied" });
+      expect(await onScreen()).toMatchObject({ enabled: true, balance: { dailyMicros: 500000 } });
+      expect(await asks(lee, "páralos", pulse({ enabled: false }))).toMatchObject(APPLIED);
+      expect(await onScreen()).toMatchObject({ enabled: false, balance: { dailyMicros: 500000 } });
+    });
+  });
+
   it("Human resources: the values they wrote are applied at once, as them", async () => {
     const before = (await audits("hr.settings_updated")).length;
     expect(

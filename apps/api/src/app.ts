@@ -78,7 +78,7 @@ import {
   createAutomationModule,
   createSignInMail,
 } from "./modules/automation";
-import { createBackgroundModule, readWorkStatus } from "./modules/background";
+import { createBackgroundModule, pulseByChat, readWorkStatus } from "./modules/background";
 import {
   createBotCapabilitiesModule,
   currentTurn,
@@ -961,7 +961,7 @@ export async function buildApp(
         readWorkStatus,
         settings: createAgentSettings(core, approvals.service, {
           hr: hr.settings,
-          me: mySettings(core, perms),
+          me: mySettings(core, perms, pulseByChat({ core, perms })),
           company: companySettings(core, perms),
         }), // ADR-0161: settings by chat, each area through its own module
         apps: madeApps.tools, // ADR-0173: the owner's mini apps
