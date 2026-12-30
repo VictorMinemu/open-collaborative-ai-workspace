@@ -1,4 +1,6 @@
 import {
+  APP_FRAME_PATH,
+  APP_LIMITS,
   FILE_LIMITS,
   MINI_APP_VIEWER_PATH,
   MiniAppOrigin,
@@ -159,12 +161,14 @@ export async function createInstalledViewers(api: string, web: string, fetchFn: 
   const origins = await discover();
   const preview = origins.files && origins.files + PREVIEW_FRAME_PATH;
   const viewer = origins.viewer && origins.viewer + MINI_APP_VIEWER_PATH;
+  // ADR-0173: a made app's page comes from the workspace's own API, on every installation.
+  const apps = api + APP_FRAME_PATH;
   const grants = new Map<string, () => boolean>();
   function prune() {
     for (const [url, current] of grants) if (!current()) grants.delete(url);
   }
   return {
-    sources: () => [preview, viewer].filter((source): source is string => !!source),
+    sources: () => [preview, viewer, apps].filter((source): source is string => !!source),
     clear() {
       grants.clear();
     },
@@ -199,6 +203,23 @@ export async function createInstalledViewers(api: string, web: string, fetchFn: 
       prune();
       if (!live() || next.files !== origins.files || grants.size >= 16) return false;
       grants.set(grant.url, live);
+      return true;
+    },
+    /** One opening of one made app: the address the API just minted for this member, once and only while it is fresh. */
+    approveApp(url: string, active: () => boolean) {
+      const prefix = `${apps}?t=`;
+      const until = Date.now() + APP_LIMITS.frameTokenSeconds * 1000;
+      const live = () => active() && Date.now() < until;
+      prune();
+      if (
+        !live() ||
+        grants.size >= 16 ||
+        !url.startsWith(prefix) ||
+        url.length > prefix.length + 4096 ||
+        !/^mapp1\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]{43}$/.test(url.slice(prefix.length))
+      )
+        return false;
+      grants.set(url, live);
       return true;
     },
     claim(url: string) {

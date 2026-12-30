@@ -105,6 +105,7 @@ export const IN_APP_LINK_SEGMENTS = [
   "search",
   "skills",
   "hr",
+  "mini-apps",
 ] as const;
 
 const IN_APP_SEGMENTS: ReadonlySet<string> = new Set(IN_APP_LINK_SEGMENTS);

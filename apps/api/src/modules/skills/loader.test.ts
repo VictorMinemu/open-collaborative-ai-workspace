@@ -387,6 +387,7 @@ const APP_SEGMENTS = [
   "chat",
   "hr",
   "memory",
+  "mini-apps",
   "search",
   "settings",
   "skills",

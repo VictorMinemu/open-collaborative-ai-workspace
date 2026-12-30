@@ -30,7 +30,7 @@ import { useVerifiedViewer } from "./mini-apps";
 import { ReviewChanges } from "./release-history";
 
 const unavailable = {
-  setup: "Mini apps need a separate viewer.",
+  setup: "This app does not exist or is not shared with you.",
   unavailable: "This app is unavailable.",
   unsupported: "This mini app contains unsupported content.",
   empty: "No mini apps to show.",

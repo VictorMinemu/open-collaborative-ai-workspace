@@ -1,0 +1,138 @@
+# ADR-0173 · Mini apps made by talking
+
+**Status** Accepted. [ADR-0073](0073-mini-apps.md) keeps governing the declarative apps and public links that already
+exist. Every new app follows this record.
+
+**Date** 2026-12-29
+
+## Context
+
+ADR-0073 shipped mini apps as reviewed, declarative pages. They needed a second domain, so on a normal installation
+the screen answered with a technical notice. An app could only use a fixed vocabulary, held 1,000 rows, and each new
+version, private ones included, needed a second administrator. An agent could draft one and could not read it back or
+fix it. Nobody could build the ordinary things a team asks for: an issue list, an inspection form, a small dashboard.
+
+People want to ask for an app in a conversation, use it at once, share it, keep changing it by talking, and let their
+agent work on what others write in it.
+
+## Decision
+
+### One kind of app
+
+- An app is a name, one HTML document (markup, CSS and JavaScript) and a list of **collections** it declares. Agents
+  write it. There is no built-in issue tracker or other template: examples are only guidance for the agent.
+- Apps live in their own tables (`app.apps` and `app.app_*`) and module (`modules/apps`). The declarative pipeline ties
+  a field change to a reviewed rule program over every row. Loosening it for these apps would weaken it for the public
+  links that depend on it.
+- Every save is a new immutable version and becomes current. Going back creates a new version from an old one. Fields
+  are read tolerantly and checked on write, so a change of fields never rewrites or loses rows.
+- Existing grains decide who may do what: `mini_app.use`, `.draft` and `.share`. No new grain, so installed clients
+  keep reading permission lists.
+
+### Isolation
+
+The document runs in `<iframe sandbox="allow-scripts">` on any installation, without a second domain. It gets an opaque
+origin: no cookie, storage, parent page or session.
+
+The threat is an app whose author (a person, or an agent misled by outside content) wants to send away what the viewer
+can see. The frame has no way out:
+
+| Path | Barrier |
+| --- | --- |
+| fetch, XHR, sockets, beacons, images, fonts, media, workers, forms, popups, top navigation | the response's CSP and `sandbox` |
+| the frame navigating itself | the parent page's `frame-src` |
+| code the API has not seen (`eval`, inline handlers, injected scripts) | `script-src` lists only sha256 hashes |
+| WebRTC, which no CSP directive covers | a boot script, first in the document, removes the constructors |
+| `<link rel="preconnect">` in WebKit, nested frames, base, meta refresh | a Trusted Types default policy escapes the tags and `createElement` refuses them |
+
+The API never decides what is safe by parsing the author's HTML. It serves the lock first, then the markup as data that
+the lock filters, then the author's code as one hashed script. The page is assembled again on every opening, so an old
+version always runs behind the newest lock. The lock uses no method the app can replace. `e2e/tests/app-isolation.spec.ts` attacks it in Chromium, WebKit and
+Firefox. A browser without Trusted Types keeps every barrier but the last one, where an app could reveal text through
+the name of a host it connects to.
+
+The frame document is fetched with a 120-second token bound to one person, app and version. The route reads no cookie,
+answers only to a frame, and decides access again. The frame talks to its host page through one `MessagePort`. The host
+makes ordinary API calls as the signed-in person; the API decides each one. The app never receives a credential.
+
+**Accepted:** an app can change its own data as the person who has it open, and can show misleading text inside its
+frame. The host keeps the app's name and its owner's name outside the frame.
+
+### Data
+
+- Each collection declares who sees its rows, who changes them and who adds them: everyone, the author, or the app's
+  editors. RLS enforces it. A private collection can never be opened to more people afterwards.
+- People and agents write without a confirmation inside the app's own data. Rows carry a version, so two writers never
+  overwrite each other silently. Deleted rows can be restored for 30 days.
+- Anything that leaves the app keeps its own rule: a connector's write is confirmed by the person in the host page,
+  never by a click inside the frame.
+- Limits: 1,000 apps per organization, 50,000 rows and 256 MB of rows per app, 512 KB of source, 200 versions kept.
+- Changes are announced on the topic `app:<id>` with the names of the collections and nothing else. A collection that
+  not everyone sees is named only to its readers, on their own topic. Clients ask again and are answered by their rights.
+- **Photos and files** are a field type: 10 in a field, 25 MB each, 2 GB per app. Their bytes pass through the API both
+  ways, so the frame never holds an address. The row decides who reads them; a file no row names is removed after a day.
+  The frame shows pictures the API made from the original. An original is saved only after the person says so on the host
+  page, under the name the API stored.
+
+### Sharing
+
+| Reach | Who decides |
+| --- | --- |
+| only the owner | nobody else |
+| named people, or a team the owner belongs to | the owner |
+| the whole company | one administrator; an administrator owner needs nobody else |
+| a public link | not available for these apps |
+
+Sharing takes effect at once, and taking it back closes the app on every screen. An owner can give the app to somebody
+who has it; once an owner has left the company, an administrator can.
+
+A person can be given the right to see, to use or to edit. Editors change the app; only the owner shares it, and an
+administrator can end any sharing. An administrator who has not been given an app sees its name, owner and reach, not
+its content, and cannot give it to themselves.
+
+### Agents
+
+- A personal agent works with its owner's rights, in the owner's private chat, with two tools: `ocw_apps` for the apps
+  and `ocw_app_data` for their rows. Problems come back as sentences with a line number, and run-time errors the frame
+  reports are available to it. The API answers in text for the model, so a cell passes calls through and needs no copy
+  of the shapes. These calls have their own budget of 40 a turn.
+- The agent shares only with whom the person's own message names (ADR-0150), and only to see or use the app. A card asks
+  first when nobody or more than one person answers to that name, when somebody could change the app, when the whole
+  company would have it at once, and after outside content.
+- **What other people write in an app is outside content.** Reading it taints the turn. After that the agent changes
+  nothing in an app others use, rows included, and deletes nothing. It keeps working in an app only its owner uses. An
+  app with an open question about sharing it, to its owner or to an administrator, counts as used by others: they
+  decide on what they see.
+- The names of apps other people made (60 characters at most, shown with their owner) reach the agent in `list` without
+  tainting the turn, like the names of channels, people and projects everywhere else. What such an app holds does not.
+- The database remembers where an app's words come from, in two marks that are never cleared: one for the page, name and
+  description, one for the rows and reported problems. Anyone but the owner sets them by writing, and so does the
+  owner's agent when it saves after outside content. The page writes rows, so a marked page marks its rows. An app of
+  somebody else is always outside content. A page only its owner has written stays clean when others fill in its rows,
+  so the owner's agent can still change it on request.
+- Work Zone sessions get the same operations through the existing connector bridge (ADR-0117), as the person who wrote
+  the prompt.
+
+### Working on rows at night
+
+- An ordinary automation may be bound to one app. Its run reads the rows that changed since the last one.
+- Before proposing, it investigates in the project: a Work Zone session that is **read-only by construction**. It has
+  file reading and search tools only: no terminal, network, connectors or writing. The person authorizes it once, when
+  creating the automation, for one project and device. If the device is off, the item waits.
+- The result is an ordinary Work Zone proposal (ADR-0026, ADR-0154) with its cause, plan, files, risk, full prompt and
+  source row. It is stored as coming from outside content and starts only when the person presses Start on Tandem's own
+  screen. That press is the only confirmation, because the whole prompt can be read there. The agent has no way to
+  start one.
+- A row is proposed once. A discarded row comes back only when its text changes.
+- The state of the work (investigating, waiting, in progress, done, discarded) is written by Tandem beside the row. The
+  app shows it and cannot set it.
+
+## Consequences
+
+- Mini apps work on every installation with no configuration. `OCW_APP_VIEWER_ORIGIN` is needed only for declarative
+  apps and public links.
+- The desktop app bundles its web code, so it needs an update to open these apps. Older clients list only declarative
+  apps, through routes that do not change.
+- Agents create these apps instead of declarative ones. Existing declarative apps still open and their agent tools
+  still read and change them.
+- The host page must keep `frame-src` limited to known origins; that directive is now part of an app's isolation.

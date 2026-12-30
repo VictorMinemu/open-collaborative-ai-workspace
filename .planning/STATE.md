@@ -208,6 +208,7 @@ Recent decisions affecting current work:
 - Phase 33 added: Proactive onboarding (2026-12-28, research in research/AGENT-ONBOARDING-IDEAL.md)
 - Phase 34 added: Personal WhatsApp for Alter (2026-12-28)
 - Phase 35 added: Onboarding stage and guided tour (2026-12-28, requested after reviewing the phase 33 screens)
+- Phase 36 added: Mini apps made by talking (2026-12-29, design approved the same day)
 
 - Phase 3.1 inserted after Phase 3: Personal (owner-only) bots with an automatic private chat, and per-bot capability toggles (internet, memory, reply mode, time context, usage limit) capped by org policy — requested by the owner 2026-10-04 (URGENT)
 - Phase 03.2 inserted after Phase 03.1: Work Zone session controls

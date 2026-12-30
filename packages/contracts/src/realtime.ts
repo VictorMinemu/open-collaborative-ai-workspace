@@ -14,13 +14,13 @@ import { CommandOutput } from "./session-events";
  * `revoked` (a live subscription lost its access and was dropped by the server).
  */
 
-export const TopicPrefix = z.enum(["conv", "user", "org", "ws", "cell", "map"]);
+export const TopicPrefix = z.enum(["conv", "user", "org", "ws", "cell", "map", "app"]);
 export type TopicPrefix = z.infer<typeof TopicPrefix>;
 
 const UUID_RE = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
 export const Topic = z
   .string()
-  .regex(new RegExp(`^(conv|user|org|ws|cell|map):${UUID_RE}$`), "invalid topic");
+  .regex(new RegExp(`^(conv|user|org|ws|cell|map|app):${UUID_RE}$`), "invalid topic");
 export type Topic = z.infer<typeof Topic>;
 
 export function topic(prefix: TopicPrefix, id: string): Topic {
@@ -463,6 +463,8 @@ export const EphemeralTypes = {
   turnActivity: "turn.activity",
   /** On `conv:<id>` (07.23 D-09): a bot turn was stopped (`AgentTurnStoppedEvent`, ids only). */
   agentTurnStopped: EventTypes.agentTurnStopped,
+  /** On `app:<id>` and `user:<id>` (ADR-0173): rows or the app changed (`AppChangedEvent`, keys only). */
+  appChanged: "app.changed",
 } as const;
 
 /** Invalidate the author's private query. No labels or message contents on realtime. */

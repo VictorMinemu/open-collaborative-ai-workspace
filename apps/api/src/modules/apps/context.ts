@@ -1,0 +1,41 @@
+import type { AppRole } from "@ocw/contracts";
+import type { Core } from "../../core";
+import { HttpError, notFound } from "../../lib/errors";
+import type { ApprovalService } from "../approval";
+import type { ObjectStorage } from "../artifact";
+import type { PermissionService } from "../organization";
+
+export interface Apps {
+  core: Core;
+  perms: PermissionService;
+  approvals: ApprovalService;
+  /** Null when the installation keeps no files. */
+  storage: ObjectStorage | null;
+}
+
+/** Who acts: a person, or an agent with that person's rights. */
+export interface AppActor {
+  organizationId: string;
+  userId: string;
+  agentId?: string;
+  madeBy: "person" | "agent" | "work_zone";
+  /** An agent that has read outside content: what it writes may carry it. */
+  outside?: boolean;
+}
+
+/** Missing, archived and not shared are one answer. */
+export const noApp = () => notFound("This app does not exist or is not shared with you.", "app_not_found");
+export const noRow = () => notFound("This row does not exist any more.", "app_row_not_found");
+export const noRight = (role: AppRole | string) =>
+  new HttpError(
+    403,
+    "app_read_only",
+    role === "view" ? "You can look at this app but not change it." : "You cannot change this.",
+  );
+/** `problems` are sentences for whoever wrote the request, often an agent. */
+export const invalid = (problems: string[], code = "app_invalid") =>
+  new HttpError(422, code, problems.join("\n"), { problems });
+
+/** An agent acts, its person answers for it. */
+export const auditActor = ({ agentId, userId }: AppActor) =>
+  agentId ? { actorKind: "agent" as const, actorId: agentId, agentId, userId } : {};

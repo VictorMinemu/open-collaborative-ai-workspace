@@ -31,6 +31,7 @@ import {
   AgentChannelSettings,
   AgentChannelSettingsResponse,
 } from "../../packages/contracts/src/agent-settings";
+import { AgentChannelApps, AppToolName, AppToolReply } from "../../packages/contracts/src/app-tools";
 import {
   AgentChannelAutomationManage,
   AgentChannelAutomationManageResponse,
@@ -2680,6 +2681,11 @@ export class FakeCellPlugin {
         lines.push(`Tool ${call.tool}: ${await this.chatOpen(m, call.args)}`);
         continue;
       }
+      const appTool = AppToolName.safeParse(name);
+      if (appTool.success) {
+        lines.push(`Tool ${name}: ${await this.appCall(m, appTool.data, call.args)}`);
+        continue;
+      }
       const turnTool = TURN_TOOLS[name];
       if (turnTool) {
         lines.push(`Tool ${call.tool}: ${await this.turnToolCall(m, turnTool, call.args)}`);
@@ -3426,6 +3432,21 @@ export class FakeCellPlugin {
     if (sentence !== undefined) return sentence;
     const b = res.body;
     return `refused (${b?.code ?? b?.error?.code ?? res.status})`;
+  }
+
+  /** ADR-0173: `ocw_apps` and `ocw_app_data` pass the model's arguments whole and relay the API's text. */
+  readonly appRequests: Array<{ call: Record<string, unknown>; status: number; reply: AppToolReply | null }> =
+    [];
+  private async appCall(
+    m: MentionPayload,
+    tool: AppToolName,
+    call: Record<string, unknown>,
+  ): Promise<string> {
+    const body = AgentChannelApps.parse({ eventId: m.eventId, agentId: m.agent.id, tool, call });
+    const res = await this.request("POST", "/apps", body);
+    const reply = res.status === 200 ? AppToolReply.parse(res.body) : null;
+    this.appRequests.push({ call, status: res.status, reply });
+    return reply ? reply.text : `refused (${res.status})`;
   }
 
   /** Every item turn this cell answered (07.17-18): its thread root, the item's title and the lines its calls made. */

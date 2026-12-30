@@ -5,6 +5,7 @@ import {
   AgentCardKind,
   type AgentChannelApprovalAnswer,
   type AgentChannelApprovalAnswerResponse,
+  APP_SHARE_KIND,
   APPROVAL_ANSWER_SENTENCES,
   APPROVAL_SHOW_TEXT,
   type ApprovalAnswerRefusal,
@@ -391,6 +392,8 @@ const CONSENT_KINDS: ReadonlySet<string> = new Set([
   "memory.profile",
   // ADR-0161: the person's own settings, Human resources and the company's defaults.
   SETTINGS_CHANGE_KIND,
+  // ADR-0173: one of their own mini apps, with somebody they named.
+  APP_SHARE_KIND,
 ]);
 
 /** Their text is read again in later turns, or runs on its own. */

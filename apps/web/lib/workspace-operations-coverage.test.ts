@@ -29,6 +29,15 @@ const EXCEPTIONS: Record<string, string> = {
  * pass-through helpers whose path comes from their callers; a query value in a sample stands for a runtime value.
  */
 const UNRESOLVED: Record<string, string[]> = {
+  // ADR-0173: what an app asks through its port; `app-bridge.ts` builds every path from checked ids.
+  "components/apps/app-frame.tsx :: path": [
+    `POST /api/v1/apps/${ID}/query`,
+    `POST /api/v1/apps/${ID}/summary`,
+    `GET /api/v1/apps/${ID}/rows/issues/${ID}`,
+    `POST /api/v1/apps/${ID}/rows`,
+    `PATCH /api/v1/apps/${ID}/rows/${ID}`,
+    `POST /api/v1/apps/${ID}/rows/${ID}/remove`,
+  ],
   "components/files/server-preview.tsx :: path": [
     "GET /api/v1/files/media?ref=x",
     "GET /api/v1/files/table?ref=x",

@@ -31,7 +31,9 @@ const OURS = [
   "20270122090000_personal_whatsapp_name_source",
   "20270122091000_personal_whatsapp_previous_name",
   "20270123090000_shared_host_grants",
+  "20270124090000_mini_apps_made_by_talking",
   "20270125090000_sidebar_orders",
+  "20270126090000_mini_apps_sharing",
   "20270127090000_work_zone_continue",
   "20270130090000_start_check",
 ];

@@ -169,7 +169,8 @@ if (withDaemon) {
       }
     }
   }
-  for (const junk of ["src/claude/__fixtures__", "src/codex/__fixtures__", "scripts"]) {
+  // `dist` is what an earlier local build of the daemon left. Its helpers would be signed after the inventory below.
+  for (const junk of ["src/claude/__fixtures__", "src/codex/__fixtures__", "scripts", "dist"]) {
     rmSync(join(out, junk), { recursive: true, force: true });
   }
   // Materialize the exact release copy before electron-builder creates the

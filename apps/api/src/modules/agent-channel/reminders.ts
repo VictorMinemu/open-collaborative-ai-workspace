@@ -1,6 +1,7 @@
 import {
   AgentChannelApprovalAnswer,
   AgentChannelApprovalAnswerResponse,
+  AgentChannelApps,
   AgentChannelAutomationManage,
   AgentChannelAutomationManageResponse,
   AgentChannelReminderCancel,
@@ -17,11 +18,17 @@ import {
   AgentChannelWorkZoneControlResponse,
   AgentChannelWorkZoneSessions,
   AgentChannelWorkZoneSessionsResponse,
+  APP_LIMITS,
+  APP_TOOL_FLAGS,
+  APP_TOOL_LIMITS,
+  APP_TOOL_NAMES,
   APPROVAL_ANSWER_FLAGS,
   APPROVAL_ANSWER_SENTENCES,
+  AppToolReply,
   AUTOMATION_MANAGE_FLAGS,
   BUILTIN_TOOLS,
   changesOnlyWatch,
+  Id,
   REMINDER_CANCEL_FLAGS,
   REMINDER_CAP_PER_BOT,
   REMINDER_CREATE_FLAGS,
@@ -35,14 +42,15 @@ import {
   WORK_ZONE_CONTROL_FLAGS,
   WORK_ZONE_SESSIONS_FLAGS,
 } from "@ocw/contracts";
-import { agents, agentTurns, automations, type Tx, withSavepoint } from "@ocw/db";
-import { and, eq, inArray } from "drizzle-orm";
+import { agents, agentToolCalls, agentTurns, automations, type Tx, withSavepoint } from "@ocw/db";
+import { and, count, eq, inArray } from "drizzle-orm";
 import type { App, Core } from "../../core";
 import { HttpError, notFound } from "../../lib/errors";
 import type { AgentSettings } from "../agent-settings";
 // Types only: the automation module imports this module's index (run delivery), so a value import would be a cycle.
 import type { StartJudge } from "../ai-chat";
 import type { ApprovalService } from "../approval";
+import type { AppTools } from "../apps";
 import type {
   AutomationProposals,
   AutomationProposeInput,
@@ -62,6 +70,7 @@ import {
   claimToolCall,
   liveTurn,
   markSessionOutputRead,
+  taintReturnTurns,
 } from "./claim";
 import { isOneHumanDm } from "./memory-files";
 import { checkStart } from "./start-check";
@@ -137,6 +146,8 @@ export interface ReminderDeps {
     sessions?: WorkSessionControl | null;
     /** ADR-0161: settings by chat; absent = its route is not served. */
     settings?: AgentSettings;
+    /** ADR-0173: the owner's mini apps; absent = their route is not served. */
+    apps?: AppTools;
     create: AutomationReminders["create"];
     list: AutomationScheduled["list"];
     cancel: AutomationScheduled["cancel"];
@@ -223,6 +234,8 @@ interface OwnerTurn {
   claim(p?: {
     outsideContent?: boolean;
     sessionOutputExempt?: boolean;
+    /** The route counts these calls itself. */
+    ownTurnCap?: boolean;
     reason?: ReminderRefusal;
     /** The id the call is about (ADR-0150: the session it opened). */
     target?: string;
@@ -284,6 +297,7 @@ export function registerReminderRoutes(scope: App, core: Core, deps: ReminderDep
             metadata,
             ...(p.outsideContent ? { outsideContent: true } : {}),
             ...(p.sessionOutputExempt ? { sessionOutputExempt: true } : {}),
+            ...(p.ownTurnCap ? { ownTurnCap: true } : {}),
           });
           if (claimed.allowed) return null;
           if (p.reason) return refusal(p.reason);
@@ -340,7 +354,12 @@ export function registerReminderRoutes(scope: App, core: Core, deps: ReminderDep
 
   async function claimPrivate(
     t: OwnerTurn,
-    exempt: { outsideContent?: boolean; sessionOutputExempt?: boolean; target?: string } = {},
+    exempt: {
+      outsideContent?: boolean;
+      sessionOutputExempt?: boolean;
+      ownTurnCap?: boolean;
+      target?: string;
+    } = {},
   ) {
     const { turn, tx } = t;
     // ADR-0160: a wake reads the one session it is about.
@@ -500,6 +519,65 @@ export function registerReminderRoutes(scope: App, core: Core, deps: ReminderDep
           SETTINGS_FLAGS,
           async (t) => (await claimPrivate(t)) ?? settings(t.tx, t.turn, body),
         );
+      },
+    );
+
+  // ADR-0173: the owner's mini apps. The module decides what outside content still allows, and says when an answer
+  // carries what other people wrote: the turn is tainted from then on.
+  const apps = deps.reminders.apps;
+  if (apps)
+    scope.post(
+      "/apps",
+      {
+        config: { authz: "cell" as const },
+        bodyLimit: APP_LIMITS.sourceBytes * 2 + 256 * 1024,
+        schema: { tags, security: bearer, body: AgentChannelApps, response: { 200: AppToolReply } },
+      },
+      async (req): Promise<AppToolReply> => {
+        const { tool, call, ...ids } = req.body;
+        const cell = cellOf(req);
+        const out = await inOwnerTurn<AppToolReply>(cell, ids, tool, APP_TOOL_FLAGS, async (t) => {
+          const { tx, turn } = t;
+          const tainted = await taintedNow(t);
+          const [spent] = await tx
+            .select({ n: count() })
+            .from(agentToolCalls)
+            .where(
+              and(
+                eq(agentToolCalls.eventId, turn.eventId),
+                eq(agentToolCalls.agentId, turn.agentId),
+                inArray(agentToolCalls.tool, [...APP_TOOL_NAMES]),
+              ),
+            );
+          if ((spent?.n ?? 0) >= APP_TOOL_LIMITS.callsPerTurn)
+            return {
+              ok: false,
+              code: "too_many_calls",
+              text: "No more mini app calls on this turn. Tell the person where it stands.",
+              outside: false,
+            };
+          const target = Id.safeParse(call.appId);
+          const refused = await claimPrivate(t, {
+            outsideContent: true,
+            ownTurnCap: true,
+            ...(target.success ? { target: target.data } : {}),
+          });
+          if (refused) return refused;
+          const { organizationId, userId, agentId } = turn;
+          const reply = await apps(
+            tx,
+            { organizationId, userId, agentId, madeBy: "agent" },
+            { tainted, turn },
+            tool,
+            call,
+          );
+          if (reply.outside && !tainted) {
+            await tx.update(agentTurns).set({ tainted: true }).where(eq(agentTurns.eventId, turn.eventId));
+            await taintReturnTurns(tx, turn.eventId);
+          }
+          return reply;
+        });
+        return "text" in out ? out : { ok: false, code: out.code, text: out.sentence, outside: false };
       },
     );
 

@@ -34,6 +34,7 @@ modes and one control plane:
   (`/bots`). Agents are members of the workspace: they have an identity, permissions and an audit trail.
 - **Projects** cut across the three: a project brings together the people, the Work Zone sessions and the memory of
   one piece of work.
+- **Mini apps** (`/mini-apps`): small pages with their own data, made by asking an agent in the chat.
 - **Settings** (`/settings`) is the control plane: the organization, people and permissions, connectors, models,
   devices, policies and audit. Most of it is for admins.
 

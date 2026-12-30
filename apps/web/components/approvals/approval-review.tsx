@@ -2,6 +2,8 @@
 
 import type { ApprovalScope } from "@ocw/contracts";
 import {
+  APP_COMPANY_KIND,
+  APP_SHARE_KIND,
   APPROVAL_NOTE_MAX,
   type ApprovalDetail,
   type ApprovalOrigin,
@@ -504,6 +506,8 @@ export function ApprovalReview({ id, stacked, onBack, inboxHref, announce }: App
     detail.view.type === "fields" &&
     ((detail.kind === "automation.change" && detail.view.automationText) ||
       (detail.kind === "work_zone.change" && detail.view.sessionChange) ||
+      detail.kind === APP_SHARE_KIND ||
+      detail.kind === APP_COMPANY_KIND ||
       detail.kind === SETTINGS_CHANGE_KIND)
   ) {
     if (q.isFetching) return <ReviewSkeleton />;
@@ -520,7 +524,9 @@ export function ApprovalReview({ id, stacked, onBack, inboxHref, announce }: App
             ? "session-change-review"
             : detail.kind === SETTINGS_CHANGE_KIND
               ? "settings-change-review"
-              : "schedule-review"
+              : detail.kind === "automation.change"
+                ? "schedule-review"
+                : "app-share-review"
         }
         meta={<MetaLine detail={detail} origin={detail.headline?.origin ?? null} />}
         footer={

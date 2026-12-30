@@ -56,6 +56,8 @@ const PUBLIC_ROUTES = [
   "POST /api/v1/native-notices/retire",
   // 07.25-27 (D-14, D-35): the HTML preview frame fetch carries no session; its capability token is the credential.
   "GET /api/v1/files/preview",
+  // ADR-0173: a mini app's page asks without a session. Its token, good for 120 s, is the credential.
+  "GET /api/v1/apps/frame",
 ].sort();
 
 /** Framework documentation routes (Scalar / Swagger) carry no data and are excluded by prefix. */

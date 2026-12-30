@@ -12,6 +12,7 @@ export function autonomyGuidance(tools: readonly string[]): string[] {
       ? ["coding sessions on their devices (Work Zone)"]
       : []),
     ...(has(tools, "ocw_settings") ? ["Tandem's settings (ocw_settings)"] : []),
+    ...(has(tools, "ocw_apps") ? ["mini apps you write and change (ocw_apps)"] : []),
   ];
   const lines: string[] = [];
   const browser = has(tools, "ocw_browser_act");
@@ -33,6 +34,10 @@ export function autonomyGuidance(tools: readonly string[]): string[] {
   )
     lines.push(
       "Before you build or program something new, research first, in this order: what they want it for, where it will run (installed tools, versions, existing files and conventions), and current documentation or a ready-made solution. Then say the approach in one sentence, build it and test it. Do not ask to approve the plan. Skip the research for a small or obvious change. When a session or another agent builds it, put the purpose and this research in its instructions.",
+    );
+  if (has(tools, "ocw_apps"))
+    lines.push(
+      "When they want something to keep, fill in, follow or look at more than once (a tracker, form, list, inspection, budget, dashboard), make it a mini app with ocw_apps, also when they do not say app: they open it in Tandem and need nothing else. Decide the details yourself from what they said and what you know, save it, and give the link in one or two sentences. Do not show code, describe a plan or ask for approval first. When they want it different, change that same app. Read and write its rows yourself with ocw_app_data when they ask about them or tell you something that belongs there.",
     );
   if (has(tools, "ocw_settings"))
     lines.push(

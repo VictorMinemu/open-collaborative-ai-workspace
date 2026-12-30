@@ -18463,3 +18463,274 @@ export const apiConnectorDrafts = appSchema.table(
     index("api_connector_drafts_event_idx").on(t.organizationId, t.eventId),
   ],
 );
+
+// ---------------------------------------------------------------- mini apps made by talking (ADR-0173)
+
+export const apps = appSchema.table(
+  "apps",
+  {
+    id: id(),
+    organizationId: orgId(),
+    ownerId: uuid("owner_id").notNull(),
+    name: text("name").notNull(),
+    icon: text("icon").notNull(),
+    description: text("description").notNull().default(""),
+    /** The newest version. Null only inside the transaction that creates the app. */
+    versionId: uuid("version_id"),
+    /** What the frame reported while running, newest first; cleared by the next version. */
+    problems: jsonb("problems").notNull().default([]),
+    /**
+     * Somebody other than the owner, or something the owner's agent read elsewhere, has been written into the app's page,
+     * name or description, or into its rows and problems. An agent that reads it has read outside content. Never cleared.
+     */
+    outsideSource: boolean("outside_source").notNull().default(false),
+    outsideData: boolean("outside_data").notNull().default(false),
+    createdAt: createdAt(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+    archivedAt: ts("archived_at"),
+  },
+  (t) => [
+    unique("apps_org_uq").on(t.organizationId, t.id),
+    index("apps_owner_idx").on(t.organizationId, t.ownerId),
+    foreignKey({
+      name: "apps_owner_fk",
+      columns: [t.organizationId, t.ownerId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }),
+    check(
+      "apps_text_ck",
+      sql`char_length(${t.name}) between 1 and 60 and char_length(${t.icon}) between 1 and 16 and char_length(${t.description})<=300`,
+    ),
+    check(
+      "apps_problems_ck",
+      sql`jsonb_typeof(${t.problems})='array' and jsonb_array_length(${t.problems})<=10 and octet_length(${t.problems}::text)<=16384`,
+    ),
+  ],
+);
+const madeAppKey = () => ({ organizationId: orgId(), appId: uuid("app_id").notNull() });
+const madeAppParent = (name: string, t: { organizationId: AnyPgColumn; appId: AnyPgColumn }) =>
+  foreignKey({
+    name: `${name}_app_fk`,
+    columns: [t.organizationId, t.appId],
+    foreignColumns: [apps.organizationId, apps.id],
+  }).onDelete("cascade");
+
+/** Immutable. The source is served to the frame of whoever may open the app and to its editors. */
+export const appVersions = appSchema.table(
+  "app_versions",
+  {
+    ...madeAppKey(),
+    id: id(),
+    number: integer("number").notNull(),
+    authorId: uuid("author_id").notNull(),
+    madeBy: text("made_by", { enum: ["person", "agent", "work_zone"] }).notNull(),
+    note: text("note").notNull().default(""),
+    source: text("source").notNull(),
+    collections: jsonb("collections").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    madeAppParent("app_versions", t),
+    unique("app_versions_number_uq").on(t.organizationId, t.appId, t.number),
+    foreignKey({
+      name: "app_versions_author_fk",
+      columns: [t.organizationId, t.authorId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }),
+    check(
+      "app_versions_size_ck",
+      sql`${t.number}>0 and octet_length(${t.source}) between 1 and 524288 and char_length(${t.note})<=300 and jsonb_typeof(${t.collections})='array' and jsonb_array_length(${t.collections})<=20`,
+    ),
+    check("app_versions_made_by_ck", sql`${t.madeBy} in ('person','agent','work_zone')`),
+  ],
+);
+
+/** Who reads, changes and adds rows of one collection. It outlives the version that declared it, as its rows do. */
+export const appCollections = appSchema.table(
+  "app_collections",
+  {
+    ...madeAppKey(),
+    key: text("key").notNull(),
+    sees: text("sees", { enum: ["everyone", "author_and_editors", "author"] }).notNull(),
+    changes: text("changes", { enum: ["everyone", "author_and_editors", "author", "editors"] }).notNull(),
+    adds: text("adds", { enum: ["everyone", "editors"] }).notNull(),
+    active: boolean("active").notNull().default(true),
+  },
+  (t) => [
+    madeAppParent("app_collections", t),
+    primaryKey({ columns: [t.organizationId, t.appId, t.key] }),
+    check(
+      "app_collections_ck",
+      sql`${t.key} ~ '^[a-z][a-z0-9_]{0,39}$' and ${t.sees} in ('everyone','author_and_editors','author') and ${t.changes} in ('everyone','author_and_editors','author','editors') and ${t.adds} in ('everyone','editors')`,
+    ),
+  ],
+);
+
+export const appShares = appSchema.table(
+  "app_shares",
+  {
+    ...madeAppKey(),
+    targetKind: text("target_kind", { enum: ["person", "team", "organization"] }).notNull(),
+    targetId: uuid("target_id").notNull(),
+    role: text("role", { enum: ["view", "use", "edit"] }).notNull(),
+    grantedBy: uuid("granted_by").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    madeAppParent("app_shares", t),
+    primaryKey({ columns: [t.organizationId, t.appId, t.targetKind, t.targetId] }),
+    index("app_shares_target_idx").on(t.organizationId, t.targetKind, t.targetId),
+    foreignKey({
+      name: "app_shares_granted_by_fk",
+      columns: [t.organizationId, t.grantedBy],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }),
+    check(
+      "app_shares_ck",
+      sql`${t.targetKind} in ('person','team','organization') and ${t.role} in ('view','use','edit') and (${t.targetKind}<>'organization' or (${t.targetId}=${t.organizationId} and ${t.role}<>'edit'))`,
+    ),
+  ],
+);
+
+export const appRows = appSchema.table(
+  "app_rows",
+  {
+    ...madeAppKey(),
+    collection: text("collection").notNull(),
+    id: id(),
+    authorId: uuid("author_id").notNull(),
+    /** The agent that wrote it for its author; null when the person did. */
+    agentId: uuid("agent_id"),
+    values: jsonb("values").notNull(),
+    /** Set by the database from `values`. */
+    bytes: integer("bytes").notNull().default(0),
+    version: integer("version").notNull().default(1),
+    createdAt: createdAt(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+    updatedBy: uuid("updated_by").notNull(),
+    deletedAt: ts("deleted_at"),
+  },
+  (t) => [
+    foreignKey({
+      name: "app_rows_collection_fk",
+      columns: [t.organizationId, t.appId, t.collection],
+      foreignColumns: [appCollections.organizationId, appCollections.appId, appCollections.key],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "app_rows_author_fk",
+      columns: [t.organizationId, t.authorId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }),
+    foreignKey({
+      name: "app_rows_agent_fk",
+      columns: [t.organizationId, t.agentId],
+      foreignColumns: [agents.organizationId, agents.id],
+    }),
+    index("app_rows_page_idx").on(t.organizationId, t.appId, t.collection, t.createdAt, t.id),
+    index("app_rows_changed_idx").on(t.organizationId, t.appId, t.collection, t.updatedAt),
+    index("app_rows_deleted_idx").on(t.deletedAt).where(sql`deleted_at is not null`),
+    check(
+      "app_rows_ck",
+      sql`${t.version}>0 and ${t.bytes} between 2 and 65536 and jsonb_typeof(${t.values})='object'`,
+    ),
+  ],
+);
+
+/**
+ * A wish to share that somebody has to approve: the owner's agent proposes (the owner decides), or the owner asks for the
+ * whole company (an administrator decides). The approval carries the decision; this row is what was asked.
+ */
+export const appShareRequests = appSchema.table(
+  "app_share_requests",
+  {
+    ...madeAppKey(),
+    id: id(),
+    requestedBy: uuid("requested_by").notNull(),
+    targetKind: text("target_kind", { enum: ["person", "team", "organization"] }).notNull(),
+    targetId: uuid("target_id").notNull(),
+    role: text("role", { enum: ["view", "use", "edit"] }).notNull(),
+    /** Set on an agent's proposal, with its turn. Null on a request to an administrator. */
+    agentId: uuid("agent_id"),
+    eventId: uuid("event_id"),
+    conversationId: uuid("conversation_id"),
+    approvalId: uuid("approval_id"),
+    createdAt: createdAt(),
+    /** Applied, refused, withdrawn or overtaken. */
+    closedAt: ts("closed_at"),
+  },
+  (t) => [
+    madeAppParent("app_share_requests", t),
+    foreignKey({
+      name: "app_share_requests_owner_fk",
+      columns: [t.organizationId, t.requestedBy],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }),
+    uniqueIndex("app_share_requests_approval_uq").on(t.approvalId),
+    // One question to the administrators at a time.
+    uniqueIndex("app_share_requests_open_uq")
+      .on(t.organizationId, t.appId)
+      .where(sql`closed_at is null and agent_id is null`),
+    index("app_share_requests_event_idx").on(t.organizationId, t.eventId),
+    check(
+      "app_share_requests_ck",
+      sql`${t.targetKind} in ('person','team','organization') and ${t.role} in ('view','use','edit') and (${t.targetKind}<>'organization' or (${t.targetId}=${t.organizationId} and ${t.role}<>'edit')) and (${t.agentId} is null)=(${t.eventId} is null) and (${t.agentId} is null)=(${t.conversationId} is null) and (${t.agentId} is not null or ${t.targetKind}='organization')`,
+    ),
+  ],
+);
+
+/**
+ * A photo or file of a row. Its bytes are in object storage under ids only. Read by whoever reads its row, and before it
+ * belongs to one, by the person who added it.
+ */
+export const appFiles = appSchema.table(
+  "app_files",
+  {
+    ...madeAppKey(),
+    id: id(),
+    uploaderId: uuid("uploader_id").notNull(),
+    rowId: uuid("row_id"),
+    name: text("name").notNull(),
+    type: text("type").notNull(),
+    size: integer("size").notNull(),
+    sha256: text("sha256"),
+    image: boolean("image").notNull().default(false),
+    width: integer("width"),
+    height: integer("height"),
+    /** Null until every byte arrived and was checked. */
+    readyAt: ts("ready_at"),
+    /** Since when no row holds it. */
+    looseAt: ts("loose_at").defaultNow(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    madeAppParent("app_files", t),
+    foreignKey({
+      name: "app_files_uploader_fk",
+      columns: [t.organizationId, t.uploaderId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }),
+    index("app_files_row_idx").on(t.organizationId, t.appId, t.rowId),
+    index("app_files_loose_idx").on(t.looseAt).where(sql`loose_at is not null`),
+    check(
+      "app_files_ck",
+      sql`char_length(${t.name}) between 1 and 255 and char_length(${t.type}) between 3 and 127 and ${t.size} between 1 and 26214400 and (${t.rowId} is null)=(${t.looseAt} is not null) and (${t.rowId} is null or ${t.readyAt} is not null)`,
+    ),
+  ],
+);
+
+/** One locked counter row per app; only the database writes it. */
+export const appUsage = appSchema.table(
+  "app_usage",
+  {
+    ...madeAppKey(),
+    rows: integer("rows").notNull().default(0),
+    bytes: bigint("bytes", { mode: "number" }).notNull().default(0),
+    fileBytes: bigint("file_bytes", { mode: "number" }).notNull().default(0),
+  },
+  (t) => [
+    madeAppParent("app_usage", t),
+    primaryKey({ columns: [t.organizationId, t.appId] }),
+    check("app_usage_ck", sql`${t.rows} between 0 and 50000 and ${t.bytes} between 0 and 268435456`),
+    check("app_usage_files_ck", sql`${t.fileBytes} between 0 and 2147483648`),
+  ],
+);

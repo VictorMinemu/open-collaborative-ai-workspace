@@ -579,6 +579,7 @@ it("admits only the fixed raw uploads, with their own types, sizes, queries and 
     [`${segment}?replace=${uuid()}`, "audio/wav"],
     [preview, "application/octet-stream"],
     [confirm, "application/octet-stream"],
+    [`${v1}/apps/${uuid()}/files?name=foto%201.jpg`, "application/octet-stream"],
   ] as const) {
     const op = workspaceOperation("POST", path);
     expect(op?.raw, path).toBeDefined();
