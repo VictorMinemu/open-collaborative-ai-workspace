@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { WORK_SESSION_GRAINS as G } from "@ocw/contracts";
+import { CHECKOUT_BUSY_MESSAGE, WORK_SESSION_GRAINS as G } from "@ocw/contracts";
 import { sql } from "drizzle-orm";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -222,6 +222,51 @@ describe("late physical checkout contention", () => {
     expect(await state(other.sessionId)).toMatchObject({ status: "failed", conflict: null });
   });
 });
+
+const service = () => stack.built.deviceHub.sessionHandler as WorkSessionService;
+
+/** What a person's Start on a proposal card runs (`work_zone.start`). */
+async function propose(projectId: string, options: { firstPromptTainted?: true } = {}) {
+  const proposerId = randomUUID();
+  const { core, deviceHub: hub } = stack.built;
+  const started = await core.db.withTenant({ organizationId, userId: ownerId }, async (tx) => {
+    await tx.execute(sql`insert into app.agents (id,organization_id,name,username,instructions,model_provider,model_id,status,scope,owner_user_id)
+      values (${proposerId},${organizationId},'Proposer',${`proposer-${proposerId.slice(0, 8)}`},'','mock','mock','ready','personal',${ownerId})`);
+    return createWorkSession(
+      tx,
+      { core, perms: createPermissionService(core), svc: service(), hub },
+      { organizationId, userId: ownerId, clientKind: null },
+      { projectId, deviceId, runtime: "claude-code", prompt: "Proposed intent" },
+      { proposedByAgentId: proposerId, approvalId: randomUUID(), ...options },
+    );
+  });
+  if (!started.ok) throw new Error("Proposal setup failed");
+  return started.session.id;
+}
+/** A proposal's session as earlier versions left it: failed on the bare code, never started, its prompt queued. */
+async function stuck(projectId: string) {
+  const id = await propose(projectId);
+  peer.ack((await peer.command("session.start", id)).id, false, "checkout_busy");
+  await barrier();
+  await stack.built.core.db.withTenant({ organizationId, userId: null }, (tx) =>
+    tx.execute(sql`update app.work_sessions set last_error='checkout_busy' where id=${id}`),
+  );
+  expect(await state(id)).toMatchObject({
+    status: "failed",
+    starts: 1,
+    refused: 1,
+    queue: [{ status: "queued" }],
+  });
+  return id;
+}
+async function taints(id: string) {
+  return stack.built.core.db.withTenant({ organizationId, userId: null }, async (tx) => {
+    const { rows } = await tx.execute(
+      sql`select tainted from app.work_prompts where work_session_id=${id} order by position`,
+    );
+    return rows.map((row) => row.tainted);
+  });
+}
 
 type Offer = { attemptId: string; choices: string[] };
 async function offer(id: string, client = owner) {
@@ -459,28 +504,153 @@ describe("one checkout decision per original requester", () => {
     });
   });
 
-  it("retains a terminal refusal on a start authorized only for a bot proposal", async () => {
-    const projectId = await project();
-    const proposerId = randomUUID();
-    const { core, deviceHub: hub } = stack.built;
-    const started = await core.db.withTenant({ organizationId, userId: ownerId }, async (tx) => {
-      await tx.execute(sql`insert into app.agents (id,organization_id,name,username,instructions,model_provider,model_id,status,scope,owner_user_id)
-        values (${proposerId},${organizationId},'Proposer','proposer','','mock','mock','ready','personal',${ownerId})`);
-      return createWorkSession(
-        tx,
-        { core, perms: createPermissionService(core), svc: hub.sessionHandler as WorkSessionService, hub },
-        { organizationId, userId: ownerId, clientKind: null },
-        { projectId, deviceId, runtime: "claude-code", prompt: "Proposed intent" },
-        { proposedByAgentId: proposerId, approvalId: randomUUID() },
-      );
-    });
-    if (!started.ok) throw new Error("Proposal setup failed");
-    const id = started.session.id;
+  // ADR-0154: a person pressed Start on the proposal, so the session is theirs like any other they start.
+  it("gives a person's Start on a proposal the same choice after a late refusal, and runs its prompt once", async () => {
+    const id = await propose(await project(), { firstPromptTainted: true });
     const cmd = await peer.command("session.start", id);
     busy(cmd.id);
     await barrier();
-    expect(await state(id)).toMatchObject({ status: "failed", conflict: null, starts: 1, refused: 1 });
-    expect(await offer(id)).toBeUndefined();
+    const parked = await state(id);
+    expect(parked).toMatchObject({
+      status: "provisioning",
+      error: null,
+      starts: 1,
+      refused: 1,
+      dispatched: 0,
+    });
+    const pending = await offer(id);
+    expect(pending?.choices).toEqual(["copy", "retry", "cancel"]);
+    expect((await decide(id, pending!.attemptId, "copy")).status).toBe(200);
+    const copy = await peer.command("session.start", id);
+    expect(copy.payload).toMatchObject({ checkout: 1, worktree: true, permissionMode: "default" });
+    peer.ack(copy.id);
+    const turn = await peer.command("prompt", id);
+    const [prompt] = parked!.queue as { id: string }[];
+    expect(turn.payload).toMatchObject({ promptId: prompt!.id });
+    await barrier();
+    expect(await state(id)).toMatchObject({
+      starts: 2,
+      dispatched: 1,
+      queue: [{ id: prompt!.id, status: "dispatched" }],
+    });
+    expect(await taints(id)).toEqual([true]);
+  });
+
+  it("parks a person's Start on a proposal before dispatch while the project has a writer", async () => {
+    const active = await writer();
+    const id = await propose(active.projectId);
+    const parked = await state(id);
+    expect(parked).toMatchObject({ status: "provisioning", starts: 1, refused: 1, dispatched: 0 });
+    await barrier();
+    expect(peer.pending("session.start").filter((f) => f.sessionId === id)).toHaveLength(0);
+    const pending = await offer(id);
+    expect(pending?.choices).toEqual(["copy", "retry", "cancel"]);
+    expect((await decide(id, pending!.attemptId, "retry")).status).toBe(409);
+    peer.event(active.id, { type: "session.state", status: "completed" }, 2);
+    await barrier();
+    expect((await decide(id, pending!.attemptId, "retry")).status).toBe(200);
+    const retry = await peer.command("session.start", id);
+    expect(retry.payload.worktree).not.toBe(true);
+    peer.ack(retry.id);
+    await peer.command("prompt", id);
+    await barrier();
+    expect(await state(id)).toMatchObject({ starts: 2, dispatched: 1, queue: [{ status: "dispatched" }] });
+  });
+
+  it("rescues a proposal's session that already failed with the raw code when a person writes to it", async () => {
+    const id = await stuck(await project());
+    const detail = await owner.request("GET", `${sessions}/${id}`);
+    expect((detail.body!.session as { lastError: string }).lastError).toBe(CHECKOUT_BUSY_MESSAGE);
+    const [first] = (await state(id))!.queue as { id: string }[];
+
+    const second = await enqueue(id, true);
+    const again = await peer.command("session.start", id);
+    expect(again.payload).toMatchObject({ checkout: 1 });
+    expect(again.payload).not.toHaveProperty("checkoutProjectId");
+    busy(again.id);
+    await barrier();
+    const queue = [{ id: first!.id, status: "queued", file: null }, second];
+    expect(await state(id)).toMatchObject({
+      status: "provisioning",
+      error: null,
+      starts: 2,
+      refused: 2,
+      queue,
+    });
+    const pending = await offer(id);
+    expect(pending?.choices).toEqual(["copy", "retry", "cancel"]);
+    expect((await decide(id, pending!.attemptId, "copy")).status).toBe(200);
+    const copy = await peer.command("session.start", id);
+    peer.ack(copy.id);
+    const turn = await peer.command("prompt", id);
+    expect(turn.payload).toMatchObject({ promptId: first!.id });
+    await barrier();
+    expect(await state(id)).toMatchObject({
+      starts: 3,
+      dispatched: 1,
+      queue: [{ ...queue[0], status: "dispatched" }, second],
+    });
+  });
+
+  it("records the checkout of a session that first starts on a later message", async () => {
+    const id = await stuck(await project());
+    await enqueue(id);
+    const cmd = await peer.command("session.start", id);
+    peer.event(
+      id,
+      {
+        type: "session.started",
+        runtime: "claude-code",
+        runtimeSessionId: "late",
+        startCommandId: cmd.id,
+        checkout: { kind: "commit", baseSha: "c".repeat(40) },
+      },
+      1,
+    );
+    peer.ack(cmd.id);
+    await peer.command("prompt", id);
+    await barrier();
+    expect(await state(id)).toMatchObject({ cursor: "1", conflict: null, starts: 2, dispatched: 1 });
+  });
+
+  it("fails a session with a thread in plain words, without a choice, and lets a later message start it", async () => {
+    const { id } = await writer();
+    peer.event(id, { type: "session.state", status: "completed" }, 2);
+    await barrier();
+    const queue = [];
+    for (const starts of [2, 3]) {
+      queue.push(await enqueue(id));
+      const cmd = await peer.command("session.start", id);
+      expect(cmd.payload).not.toHaveProperty("checkout");
+      peer.ack(cmd.id, false, "checkout_busy");
+      await barrier();
+      expect(await state(id)).toMatchObject({
+        status: "failed",
+        conflict: null,
+        error: CHECKOUT_BUSY_MESSAGE,
+        worktree: false,
+        starts,
+        dispatched: 0,
+        queue,
+      });
+      expect(await offer(id)).toBeUndefined();
+    }
+  });
+
+  it.each([
+    ["a bot's own session", sql`started_by_agent_id=(select id from app.agents limit 1)`],
+    ["an explicit worktree", sql`worktree=true`],
+  ])("gives %s no recovery authority when it starts again", async (_name, change) => {
+    const id = await stuck(await project());
+    await stack.built.core.db.withTenant({ organizationId, userId: null }, async (tx) => {
+      await tx.execute(sql`update app.work_sessions set ${change} where id=${id}`);
+      const s = await service().lock(tx, id);
+      await service().restart(tx, s!, "reopen");
+      const { rows } = await tx.execute(sql`select payload from app.device_commands
+        where work_session_id=${id} and kind='session.start' and status<>'failed'`);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.payload).not.toHaveProperty("checkoutProjectId");
+    });
   });
 
   it("keeps a valid choice private across organizations even from a foreign admin", async () => {

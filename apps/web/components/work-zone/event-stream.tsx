@@ -3,6 +3,7 @@
 import {
   accountSwitchedSentence,
   type RuntimeId,
+  sessionErrorSentence,
   type WorkApproval,
   type WorkConnectorCallState,
   type WorkPauseReason,
@@ -423,7 +424,7 @@ export function buildItems(
         break;
       }
       case "session.error":
-        items.push({ kind: "error", key, at, message: e.message });
+        items.push({ kind: "error", key, at, message: sessionErrorSentence(e.message) });
         break;
       case "runtime.update": {
         // 07.17.1 (PD-18): the hold is the OCW runtime's own restart; the new daemon sends no `done` line. Review IN-04:
@@ -710,7 +711,7 @@ function HistoryRow({ row, nameOf }: { row: WorkTranscriptItem; nameOf: (id: str
     case "session.settings":
       return "Session settings applied";
     case "session.error":
-      return event.message;
+      return sessionErrorSentence(event.message);
     case "prompt.completed":
       return event.paused
         ? PAUSED_TEXT[event.paused]

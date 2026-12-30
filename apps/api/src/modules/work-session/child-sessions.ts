@@ -17,6 +17,7 @@ import {
   type SessionToolsGrant,
   type StartChildInput,
   scrubHostPaths,
+  sessionErrorSentence,
 } from "@ocw/contracts";
 import {
   auditEvents,
@@ -601,7 +602,9 @@ async function answerText(tx: Tx, child: SessionRow, p: Prompt, stays: boolean):
         : "was stopped before it finished";
   const answer = stays ? ANSWER_STAYS : await lastAnswer(tx, child, p.id);
   const error =
-    !stays && outcome === "failed" && child.lastError ? scrubHostPaths(redactSecrets(child.lastError)) : null;
+    !stays && outcome === "failed" && child.lastError
+      ? scrubHostPaths(redactSecrets(sessionErrorSentence(child.lastError)))
+      : null;
   return [
     `“${child.title}” ${outcome}.`,
     ...(child.worktree && child.branch ? [`It worked on the branch \`${child.branch}\`.`] : []),

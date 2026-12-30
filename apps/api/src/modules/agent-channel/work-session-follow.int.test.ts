@@ -304,6 +304,39 @@ describe("a session the assistant started comes back to the chat", () => {
     await deviceBarrier(device);
   });
 
+  it("says on the card that the folder is in use while the session waits for the person's choice", async () => {
+    await device.close();
+    device = await FakeDevice.openPaired(stack.baseUrl, deviceToken);
+    device.send({
+      type: "hello",
+      protocolVersion: 1,
+      sessions: [],
+      checkout: 1,
+      device: { name: "MacBook Pro", platform: "linux" },
+      runtimes: [{ id: "claude-code", installed: true, version: "2.1.287", loggedIn: true }],
+    });
+    try {
+      await device.next((f) => f.type === "welcome");
+      const t = await says("lanza una sesión para revisar los impuestos");
+      const out = await cell(t, "/work-zone/proposals", { projectId, deviceId, prompt: "Check the taxes" });
+      const id = out.consent.split("/").at(-1) as string;
+      const command = await device.command("session.start", id);
+      const checkoutConflict = { reason: "checkout_busy", committed: true };
+      device.send({ type: "ack", commandId: command.id, ok: false, checkoutConflict });
+      await deviceBarrier(device);
+      // Nothing failed and nothing ended, so the assistant is not woken. The card says whose turn it is.
+      expect(await wakes(id)).toEqual([]);
+      const card = await cardOf(((await followOf(id)) as Json).card_message_id);
+      expect(card).toMatchObject({ status: "pending", status_label: "Folder in use" });
+      expect(card.fields).toContainEqual({ label: "Step", value: "Open it to choose" });
+    } finally {
+      await device.close();
+      device = await FakeDevice.connect(stack.baseUrl, deviceToken, undefined, HELLO);
+      device.capabilities([CLAUDE_CATALOG, CODEX_CATALOG], false);
+      await deviceBarrier(device);
+    }
+  });
+
   it("is quiet about the person's own work, and about a turn they stopped", async () => {
     const { id } = await launched();
     await ends(id);

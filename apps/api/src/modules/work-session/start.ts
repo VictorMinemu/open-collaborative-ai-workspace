@@ -551,8 +551,8 @@ export async function createWorkSession(
     !input.scratch &&
     !opts.agent &&
     !opts.folder &&
-    !opts.proposedByAgentId &&
-    !opts.approvalId &&
+    // A person's Start on a proposal names both (ADR-0154), and it is as much theirs as any other start.
+    !opts.proposedByAgentId === !opts.approvalId &&
     !opts.readOnly;
   const projectQuery = tx
     .select({ p: projects, d: devices })

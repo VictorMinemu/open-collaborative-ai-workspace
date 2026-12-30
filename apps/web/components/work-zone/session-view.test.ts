@@ -1,4 +1,4 @@
-import type { WorkSession } from "@ocw/contracts";
+import { CHECKOUT_BUSY_MESSAGE, type WorkSession } from "@ocw/contracts";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -33,6 +33,10 @@ it("explains a failed Codex start without inviting a duplicate prompt", () => {
   expect(sessionErrorText(reason, 0)).not.toContain("queued");
   expect(sessionErrorText(reason, 0)).toContain("ocw-runtime doctor");
   expect(sessionErrorText("Something else", 1)).toBe("Something else");
+});
+
+it("never shows the code of a busy folder", () => {
+  expect(sessionErrorText("checkout_busy", 2)).toBe(CHECKOUT_BUSY_MESSAGE);
 });
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: () => undefined }) }));

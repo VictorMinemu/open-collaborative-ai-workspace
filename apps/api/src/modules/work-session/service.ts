@@ -6,6 +6,7 @@ import {
   ATTACHMENT_DEFAULT_MAX_BYTES,
   type Attachment,
   BOT_WORK_ZONE_LIMITS,
+  CHECKOUT_BUSY_MESSAGE,
   CONNECTOR_BRIDGE_SERVER,
   type CommandOutput,
   canonicalJson,
@@ -48,6 +49,7 @@ import {
   type SessionToolsGrant,
   type SessionVisibilityKind,
   sameFolderGeneration,
+  sessionErrorSentence,
   steerSupported,
   TERMINAL_COMMAND_BYTES,
   type TeamProjectRef,
@@ -925,7 +927,7 @@ export class WorkSessionService implements DeviceSessionHandler {
           waiting: s.status === "archived" ? null : (waiting.get(s.id) ?? null),
           queueRevision: s.queueRevision,
           pendingApprovals: p.get(s.id) ?? 0,
-          lastError: s.lastError,
+          lastError: s.lastError && sessionErrorSentence(s.lastError),
           settings: {
             requested: requestedSettings(s),
             effective: effective.success ? effective.data : null,
@@ -2354,9 +2356,10 @@ export class WorkSessionService implements DeviceSessionHandler {
     return refreshSessionSkills(tx, { ...this.skillsDeps(), ...(await this.folderFields(tx, s)) }, s, mode);
   }
 
-  /** Restrict recovery to a person's own initial start, including after assignment. */
+  /** Restrict recovery to a person's own initial start, including after assignment. A proposal's session is one too
+   * (ADR-0154): the approval its audit names is the Start its creator pressed. A proposer alone proves nothing. */
   async isPersonalCheckout(tx: Tx, s: SessionRow) {
-    if (s.worktree || s.folderPreparationId || s.startedByAgentId || s.mcpBound) return false;
+    if (s.worktree || s.readOnly || s.folderPreparationId || s.startedByAgentId || s.mcpBound) return false;
     const [original] = await tx
       .select({ id: auditEvents.id })
       .from(auditEvents)
@@ -2368,7 +2371,8 @@ export class WorkSessionService implements DeviceSessionHandler {
           eq(auditEvents.deviceId, s.deviceId),
           eq(auditEvents.userId, s.createdBy),
           sql`${auditEvents.metadata}->>'projectId'=${s.projectId}`,
-          sql`not (${auditEvents.metadata} ?| array['startedByAgentId','proposedByAgentId','approvalId'])`,
+          sql`not (${auditEvents.metadata} ? 'startedByAgentId')`,
+          sql`(${auditEvents.metadata} ? 'proposedByAgentId') = (${auditEvents.metadata} ? 'approvalId')`,
         ),
       )
       .limit(1);
@@ -2418,7 +2422,8 @@ export class WorkSessionService implements DeviceSessionHandler {
   }
 
   /** Reuse the arbiter's current author, attachment and model decisions before making a new writer.
-   * A missing link is a loss of authority too. The original audit contains the ordered attachment ids. */
+   * A missing link is a loss of authority too. The original audit contains the ordered attachment ids.
+   * A prompt an agent only proposed is its author's own: they approved that exact text (ADR-0026, ADR-0160). */
   async checkoutQueueReady(tx: Tx, s: SessionRow) {
     const queued = await tx
       .select()
@@ -2427,7 +2432,7 @@ export class WorkSessionService implements DeviceSessionHandler {
       .orderBy(...queueOrder())
       .for("update");
     for (const p of queued) {
-      if (p.authorAgentId || p.proposedByAgentId || !(await this.authorTurn(tx, s, p)).ok) return false;
+      if (p.authorAgentId || !(await this.authorTurn(tx, s, p)).ok) return false;
       const [origin] = await tx
         .select({ files: sql<unknown>`${auditEvents.metadata}->'attachmentIds'` })
         .from(auditEvents)
@@ -2602,6 +2607,13 @@ export class WorkSessionService implements DeviceSessionHandler {
     const refused =
       !!s.pendingRuntime && !s.checkoutConflict && !(await applySwitch(tx, this.deps, this, s, "ended"));
     if (s.checkoutConflict || (await reconcileAllowances(tx, this.deps, s)).pending) return;
+    // A person's session that never ran starts for the first time now, so a busy folder offers the same choice.
+    const first =
+      purpose === "reopen" &&
+      !s.runtimeSessionId &&
+      !s.checkoutAdmission &&
+      !(await this.everStarted(tx, s)) &&
+      (await this.isPersonalCheckout(tx, s));
     if ((await sessionAdmission(tx, this.deps.perms, s, s.createdBy, s.permissionMode, true)) !== "allowed") {
       if (purpose === "admit")
         throw conflict("The host must authorize this session.", "host_admission_required");
@@ -2634,7 +2646,7 @@ export class WorkSessionService implements DeviceSessionHandler {
       deviceId: s.deviceId,
       workSessionId: s.id,
       kind: "session.start",
-      payload: await this.startPayload(tx, s, grant, purpose === "admit" ? "admit" : "restart"),
+      payload: await this.startPayload(tx, s, grant, purpose === "admit" || first ? "admit" : "restart"),
     });
     await this.setStatus(tx, s, "provisioning", refused ? {} : { lastError: null }, false, source);
   }
@@ -5347,9 +5359,10 @@ export class WorkSessionService implements DeviceSessionHandler {
       if (recoverable) {
         await this.parkCheckout(tx, s, failed.id, outcome.data.committed);
         await this.setStatus(tx, s, "provisioning", { lastError: null });
+        await this.syncBotCard(tx, s);
       } else {
         await this.failInFlight(tx, s, "The session could not start");
-        await this.setStatus(tx, s, "failed", { lastError: "The checkout is in use." });
+        await this.setStatus(tx, s, "failed", { lastError: CHECKOUT_BUSY_MESSAGE });
       }
       await this.deps.audit.record(tx, {
         action: "work_session.checkout_busy",
@@ -5501,7 +5514,7 @@ export class WorkSessionService implements DeviceSessionHandler {
               ? `${NO_GIT_WORKTREE_MESSAGE}. The project is now known to have no git: a new session there runs in the project folder, without a worktree.`
               : error === PROJECT_FOLDER_UNAVAILABLE
                 ? PROJECT_FOLDER_UNAVAILABLE_MESSAGE
-                : (error ?? "The session could not start"),
+                : sessionErrorSentence(error ?? "The session could not start"),
           });
         } else {
           if (s.status === "provisioning") await this.setStatus(tx, s, "idle");
@@ -6217,7 +6230,11 @@ export class WorkSessionService implements DeviceSessionHandler {
       "resumeRuntimeSessionId" in start.payload
     )
       return false;
-    // A legacy start may have omitted its runtime id. Its null admission stays unknown.
+    return !(await this.everStarted(tx, s));
+  }
+
+  /** A legacy start may have omitted its runtime id. Its null admission stays unknown. */
+  private async everStarted(tx: Tx, s: SessionRow): Promise<boolean> {
     const [prior] = await tx
       .select({ seq: streamEvents.seq })
       .from(streamEvents)
@@ -6230,7 +6247,7 @@ export class WorkSessionService implements DeviceSessionHandler {
         ),
       )
       .limit(1);
-    return !prior;
+    return !!prior;
   }
 
   private async currentCheckoutStart(tx: Tx, s: SessionRow, device: DeviceRef) {
