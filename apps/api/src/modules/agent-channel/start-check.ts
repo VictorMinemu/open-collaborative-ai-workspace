@@ -23,7 +23,7 @@ import { type AgentTurnRow, cellAuditBase, liveTurn } from "./claim";
  * `repeated` without asking (only the card decides). An ask without a usable answer settles nothing. Work Zone starts
  * ask as ADR-0181 has them.
  *
- * ADR-0202: when other chats share a word with a send's chat, a second question asks, at the same time, which chat of
+ * ADR-0202: unless the person's words reach only the chosen chat, a second question asks, at the same time, which chat of
  * a list the words mean. Only the server knows which number is the chosen chat: any other number, unclear or no answer
  * is `chat` (or `unchecked`), stored as the first question's answer is.
  */

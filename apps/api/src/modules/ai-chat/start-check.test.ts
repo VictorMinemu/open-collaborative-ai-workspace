@@ -78,8 +78,8 @@ describe("the second question about a send (ADR-0202)", () => {
         untrusted: {
           shown_to_person: [],
           chats: [
-            { n: 1, name: "Ana" },
-            { n: 2, name: `Ana sk-${"x".repeat(20)}` },
+            { n: 1, name: "Ana", group: false },
+            { n: 2, name: `Ana sk-${"x".repeat(20)}`, group: false },
           ],
         },
       },

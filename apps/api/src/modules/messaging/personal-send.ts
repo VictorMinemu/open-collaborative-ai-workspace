@@ -384,43 +384,32 @@ async function hashTuple(tx: Tx, d: DraftRow) {
 
 /**
  * ADR-0202: the WhatsApp as the judge reads it: the chat's name, whether it is a group and the whole text. Beside it,
- * for the second question only, the other chats of the same kind whose names share a word with it (allowed or not):
- * those that hold its name or are held by it (`strong`), then the rest (`weak`). The first question never reads them,
- * and they never reach the agent, an answer or an audit.
+ * for the second question only, every other named chat of the link (people and groups, allowed or not), from which
+ * `pickOf` keeps those the person's words reach. The first question never reads them, and they never reach the agent,
+ * an answer or an audit.
  */
 async function judgedSend(tx: Tx, d: SendAction): Promise<JudgedSend | null> {
   const c = messagingPersonalChats;
   const label = await recipientOf(tx, d.chatId);
   const [chat] = await tx.select({ group: c.isGroup, linkId: c.linkId }).from(c).where(eq(c.id, d.chatId));
   if (!label || !chat || !d.body) return null;
-  const mine = new Set(words(label).trim().split(" "));
+  // Every other named chat of the link, people and groups, allowed or not: `pickOf` keeps those the words reach.
   const rows = await tx
-    .select({ name: c.name })
+    .select({ name: c.name, group: c.isGroup })
     .from(c)
-    .where(
-      and(eq(c.linkId, chat.linkId), not(eq(c.id, d.chatId)), eq(c.isGroup, chat.group), isNotNull(c.name)),
-    )
+    .where(and(eq(c.linkId, chat.linkId), not(eq(c.id, d.chatId)), isNotNull(c.name)))
+    .orderBy(c.id)
     .limit(SAME_NAME_SCAN);
-  const strong = new Set<string>();
-  const weak = new Set<string>();
-  for (const r of rows) {
-    const other = recipientLabel(r.name);
-    const shared = other
-      ? words(other)
-          .trim()
-          .split(" ")
-          .some((w) => mine.has(w))
-      : false;
-    if (other && shared) (holds(other, label) || holds(label, other) ? strong : weak).add(other);
-  }
   return {
     kind: "whatsapp",
     chat: label,
     group: chat.group,
     text: d.body,
     shownWhole: wholeOnCard(d.body),
-    strong: [...strong],
-    weak: [...weak].filter((n) => !strong.has(n)),
+    chats: rows.flatMap((r) => {
+      const name = recipientLabel(r.name);
+      return name ? [{ name, group: r.group }] : [];
+    }),
   };
 }
 

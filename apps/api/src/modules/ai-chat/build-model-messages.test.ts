@@ -1103,8 +1103,8 @@ describe("purpose start_check: a session or a WhatsApp send (ADR-0181, ADR-0202)
       untrusted: {
         shown_to_person: [],
         chats: [
-          { n: 1, name: "Ana" },
-          { n: 2, name: "Ana García" },
+          { n: 1, name: "Ana", group: false },
+          { n: 2, name: "Ana García", group: false },
         ],
       },
     };

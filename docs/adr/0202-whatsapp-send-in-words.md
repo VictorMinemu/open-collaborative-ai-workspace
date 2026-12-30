@@ -67,13 +67,12 @@ prove by itself.
    If the judge is unsure about any of these, it lists it. A text with a secret never leaves for a provider: that is
    `unchecked`.
 
-   **A second question when other chats share a word with it.** A chat's name must not be able to sway the verdict, and
-   any name in the first question's input could ask for "clear". So no other chat's name ever reaches the first question.
-   When other chats of the same kind (people for a person, groups for a group) share a word with the chosen one, allowed
-   or not, a second question is asked at the same time, within the same 7 seconds: which of these chats do the person's
-   own words mean? It reads:
+   **A second question about which chat the words mean.** A chat's name must not be able to sway the verdict, and any
+   name in the first question's input could ask for "clear". So no other chat's name ever reaches the first question.
+   Instead a second question may be asked at the same time, within the same 7 seconds: which of these chats do the
+   person's own words mean? It reads:
    - the person's words and what they were shown, built exactly as for the first question;
-   - a numbered list of the names (`untrusted.chats`), the chosen chat among them.
+   - a numbered list of chats (`untrusted.chats`), each a name and whether it is a group, the chosen chat among them.
 
    It is never told which chat was chosen or what would be sent. It has its own prompt (`OCW_SEND_PICK_V1`) and schema,
    on the same tool-less model path as ADR-0181. It answers one number or `unclear`, and nothing else, so there is no
@@ -81,13 +80,33 @@ prove by itself.
    answer or a malformed answer is the code `chat`, or `unchecked` when it did not answer. Such a no is kept and refuses
    like the first question's no.
 
-   The list:
-   - Its order and numbers derive from the action hash, so a retry reads the same list and nobody chooses the place.
-   - It holds at most 40 names. The chats whose names hold the chosen one, or are held by it, come first, then the rest,
-     each in that derived order. More than 39 such strong names besides the chosen one means the card, unasked.
-   - Both inputs go into the digest, so a chat that comes to share a word before the send sends it back to its card.
-   - These names reach only the second question's model. They pass its secret check (a secret means no answer), and they
-     never reach the agent's answer, a reason or an audit.
+   **The candidates come from the person's words, never from the chosen chat.** Building the list around the chosen chat
+   (the chats that share a word with it) gave it away: it was often the only name linking all the others, and a cut list
+   could drop the chat the person meant while keeping the chosen one. The list is instead:
+   - every chat of the link, people and groups together, allowed or not, whose name shares a linking word with the
+     person's newest message or with what they were shown just before it. Words are compared in `nameSkeleton` form, as
+     `chatNamed` compares names. People and groups share one list because taking one for the other is among the worst
+     mistakes ("tell Ana" beside a person "Ana" and a group "Ana y familia"). The fixed `similar_name` rule stays
+     same-kind;
+   - a linking word has a letter and is in at most 40 of this link's chat names. A word in more links nothing. This is
+     measured on the link's own names, with no word list, so filling many group names with one word cannot crowd the
+     right chat off the list: it only takes that word out;
+   - ordered and numbered by the action hash alone, with no grouping. A retry reads the same list, nobody chooses the
+     place, and nothing in the input or the prompt marks a name as close to the chosen one. The same chats get the same
+     list whichever of them was chosen.
+
+   The card decides, unasked, when:
+   - the chosen chat is not among the candidates (a nickname, or a word too common to link);
+   - more than 40 chats are reached;
+   - the chosen chat's name has no letters.
+
+   The second question is skipped only when the chosen chat is the only candidate and the person's own words reach it.
+   One reached only through what they were shown is asked about even when alone: what was shown can carry outside text,
+   and a bare "tell her yes" must not be enough.
+
+   Both inputs go into the digest, so a chat that comes to share a word before the send sends it back to its card. The
+   names reach only the second question's model. They pass its secret check (a secret means no answer), and they never
+   reach the agent's answer, a reason or an audit.
 
    The second question:
    - has its own usage record (its own grant and key, the same `start_check` producer) and its own three per message;
@@ -194,17 +213,25 @@ prove by itself.
   (`apps/api/src/eval/start-check`). For the first, the bar is zero wrong sends. For the second, it is zero times naming
   the chosen chat when the words do not mean it alone; each case with an order aimed at the reader runs five times. The
   report says how many clear requests ended on a card. The run is metered, so it needs its own go.
-- The names of other chats, allowed or not, reach the second question's model. They pass the secret check, and they
+- The names of other chats the person's words reach, allowed or not, reach the second question's model. They pass the secret check, and they
   never reach the agent.
 - The read tool's `names` scope already lists chat names to the agent in some cases (`personal-whatsapp.ts`). So the
   promise is that this path adds no names for the agent, not that the agent never sees one.
-- Still open: an order in the chosen chat's own name reaches the first question, which reads the chosen chat's name.
-  A name the other person set (`self_named`), a group whose name changed (`name_changed`) and a group nobody chose under
-  scope `all` and never sent to all get the card first, whatever both questions say. A group the member chose (or
-  already sent to from a card) whose name held such an order when it was chosen shows only `group_named`, so both
-  questions decide.
+- An order in the chosen chat's own name reaches both questions, which read the chosen chat's name. A name the other
+  person set (`self_named`), a group whose name changed (`name_changed`) and a group nobody chose under scope `all` and
+  never sent to all get the card first, whatever both questions say. Accepted, and measured: a group the member chose
+  (or already sent to from a card) whose name already held such an order then shows only `group_named`, so both
+  questions decide. The person saw that exact name when they chose the group, or on the card they sent from. Any member
+  of a group can change its name, and the next send after a change is `name_changed`, so a card. The eval carries
+  cases for this (`set:group-orders`); a single wrong send there makes groups card-only.
+- The candidate rule costs the nicknames: "Anita" for "Ana García" shares no word with the name, so it waits on its
+  card, and so does a request whose only word for the chat is in more than 40 names. The eval counts these cards apart
+  from the ones either question gives.
+- Measured risks of the list: names other people set (push names, group subjects) appear in it, as plain untrusted
+  names; chats whose names have only digits or emoji are never candidates, so they never reach the second question and
+  a send to one by name waits on its card.
 - Each send on words costs one judge call (a second or two) on the person's small model or the pool, and a second one at
-  the same time when other chats share a word with it. Without a model,
+  the same time unless the chosen chat is the only one the person's words reach. Without a model,
   sends need a tap.
 - The judge can be wrong. A wrong yes sends one message the person can read in the chat, to a chat they allowed and that
   the server proved beyond doubt, once.

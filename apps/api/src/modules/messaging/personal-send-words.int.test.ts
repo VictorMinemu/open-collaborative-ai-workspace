@@ -58,6 +58,8 @@ const JIDS = {
   olga: "34600000209@s.whatsapp.net",
   olgaLook: "34600000210@s.whatsapp.net",
   luis: "34600000211@s.whatsapp.net",
+  anaFamily: "120363000000000204@g.us",
+  ortega: "34600000212@s.whatsapp.net",
 } as const;
 type Chat = keyof typeof JIDS;
 const chats = {} as Record<Chat, string>;
@@ -128,6 +130,8 @@ beforeAll(async () => {
       // A Cyrillic capital O: it reads as "Olga Ruiz".
       { jid: JIDS.olgaLook, group: false, name: "\u041Elga Ruiz", nameSource: "contact", lastAt: null },
       { jid: JIDS.luis, group: false, name: "Luis García", nameSource: "contact", lastAt: null },
+      { jid: JIDS.anaFamily, group: true, name: "Ana y familia", nameSource: "subject", lastAt: null },
+      { jid: JIDS.ortega, group: false, name: "Ortega", nameSource: "contact", lastAt: null },
     ],
   });
   await eventually(async () => !!(await chatId(JIDS.luis)) && !!(await chatId(JIDS.team)));
@@ -680,13 +684,16 @@ describe("review fixes (ADR-0202)", () => {
       expect(second.input.person).toEqual(first.person);
       expect(second.input.untrusted.shown_to_person).toEqual(first.untrusted.shown_to_person);
       expect(Object.keys(second.input.untrusted).sort()).toEqual(["chats", "shown_to_person"]);
-      expect(second.input.untrusted.chats.map((c) => c.name).sort()).toEqual([
-        "Ana",
-        "Ana García",
-        "Luis García",
+      // People and groups the person's words reach, as the owner sees them, nothing else.
+      expect(second.input.untrusted.chats.map((c) => `${c.name}:${c.group}`).sort()).toEqual([
+        "Ana García:false",
+        "Ana y familia:true",
+        "Ana:false",
+        "Luis García:false",
       ]);
-      expect(second.input.untrusted.chats.map((c) => c.n)).toEqual([1, 2, 3]);
-      for (const c of second.input.untrusted.chats) expect(Object.keys(c).sort()).toEqual(["n", "name"]);
+      expect(second.input.untrusted.chats.map((c) => c.n)).toEqual([1, 2, 3, 4]);
+      for (const c of second.input.untrusted.chats)
+        expect(Object.keys(c).sort()).toEqual(["group", "n", "name"]);
       expect(JSON.stringify(second)).not.toMatch(/canary|proposed|chosen/);
       expect(JSON.stringify(out)).not.toContain("Luis");
       const audits = await s.su.query(
@@ -723,7 +730,7 @@ describe("review fixes (ADR-0202)", () => {
     }
   });
 
-  it("B: a chat that shares no word with another is not asked about", async () => {
+  it("B: the only chat the person's own words reach is not asked about", async () => {
     const { event } = await s.open("Dile a Carlos Gil que llego a las seis");
     expect(
       (await draft(event, { to: "Carlos Gil", text: "canary-no-pick Llego a las seis." })).answer,
@@ -742,6 +749,66 @@ describe("review fixes (ADR-0202)", () => {
     expect(pick.calls).toHaveLength(0);
     expect((await sent(event.eventId)).jobs).toHaveLength(1);
     await s.done(yes);
+  });
+
+  it("B: a person and a group the words both reach are on one list, and the group goes out only when B names it", async () => {
+    const { event } = await s.open("Dile a Ana que llego tarde");
+    isCard(await draft(event, { to: "Ana y familia", text: "canary-kind Llego tarde." }));
+    const list = pick.calls[0]?.input.untrusted.chats ?? [];
+    expect(
+      list
+        .filter((c) => c.name === "Ana" || c.name === "Ana y familia")
+        .map((c) => c.group)
+        .sort(),
+    ).toEqual([false, true]);
+    expect((await sent(event.eventId)).jobs).toHaveLength(0);
+    await s.done(event);
+    pick.answer = async (p) => numberOf(p, "Ana y familia") ?? null;
+    const named = await s.open("Dile al grupo Ana y familia que llego tarde");
+    expect(
+      (await draft(named.event, { to: "Ana y familia", text: "canary-kind-named Llego tarde." })).answer,
+    ).toMatchObject({ status: "sending" });
+    await s.done(named.event);
+  });
+
+  it("B: a nickname that shares no word with the chat's name is the card's, unasked", async () => {
+    const { event } = await s.open("Dile a Anita que llego tarde");
+    isCard(await draft(event, { to: "Ana García", text: "canary-nick Llego tarde." }));
+    expect(pick.calls).toHaveLength(0);
+    expect((await sent(event.eventId)).jobs).toHaveLength(0);
+    await s.done(event);
+  });
+
+  it("B: a word put into more than 40 group names pushes no chat onto the words path: the card", async () => {
+    const peer = worker.peer(link.linkId);
+    const fans = Array.from({ length: 41 }, (_, i) => ({
+      jid: `1203630000000003${String(i).padStart(2, "0")}@g.us`,
+      group: true,
+      name: `Fans de Ortega ${String.fromCharCode(97 + (i % 26))}${String.fromCharCode(97 + Math.floor(i / 26))}x`,
+      nameSource: "subject" as const,
+      lastAt: null,
+    }));
+    await peer.emit({ kind: "chats", items: fans });
+    await eventually(async () => !!(await chatId(fans[40]?.jid ?? "")));
+    await s.su.query(
+      "update app.messaging_personal_chats set allowed = true, allowed_at = now() where link_id = $1",
+      [link.linkId],
+    );
+    pick.answer = async (p) => p.input.untrusted.chats[0]?.n ?? null;
+    try {
+      for (const to of ["Ortega", fans[0]?.name ?? ""]) {
+        const { event } = await s.open("Dile a Ortega que llego tarde");
+        isCard(await draft(event, { to, text: `canary-fans-${to.length} Llego tarde.` }));
+        expect((await sent(event.eventId)).jobs).toHaveLength(0);
+        await s.done(event);
+      }
+      expect(pick.calls).toHaveLength(0);
+    } finally {
+      await s.su.query(
+        "delete from app.messaging_personal_chats where link_id = $1 and name like 'Fans de Ortega %'",
+        [link.linkId],
+      );
+    }
   });
 
   describe("orders in the chosen chat's own name", () => {

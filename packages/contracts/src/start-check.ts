@@ -62,10 +62,12 @@ export const START_CHECK_LIMITS = {
   /** ADR-0202: a WhatsApp's whole text, never cut (`WHATSAPP_LIMITS.draftMax`). */
   textChars: 4_096,
   /**
-   * ADR-0202: the chats the second question lists, the chosen one included. Those that hold the chosen name or are held
-   * by it come first; more of them than this, and the card decides.
+   * ADR-0202: the chats the second question lists, the chosen one among them: every chat of the link whose name shares
+   * a linking word with the person's newest message or what they were shown just before it. More, and the card decides.
    */
   pickChats: 40,
+  /** ADR-0202: a word in more of the link's chat names than this links none of them (measured on the link). */
+  linkingNames: 40,
   /** ADR-0202: asks for one message's sends that got no usable answer; past this, only the card. */
   uncheckedPerMessage: 3,
 } as const;
@@ -135,8 +137,9 @@ export const SendCheckInput = z.strictObject({
 });
 
 /**
- * ADR-0202, the second question: which of these chats the person's words mean. The chosen chat is one of them, in an
- * order derived from the action; nothing says which one it is or what would be sent.
+ * ADR-0202, the second question: which of these chats the person's words mean. The chats are those the words reach,
+ * people and groups, the chosen one among them, in an order derived from the action alone; nothing says which one was
+ * chosen or what would be sent.
  */
 export const PickCheckInput = z.strictObject({
   person: Person,
@@ -147,9 +150,10 @@ export const PickCheckInput = z.strictObject({
         z.strictObject({
           n: z.number().int().min(1).max(START_CHECK_LIMITS.pickChats),
           name: text(200),
+          group: z.boolean(),
         }),
       )
-      .min(2)
+      .min(1)
       .max(START_CHECK_LIMITS.pickChats),
   }),
 });

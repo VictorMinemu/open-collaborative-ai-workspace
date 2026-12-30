@@ -85,27 +85,46 @@ describe("the second question's evaluation (ADR-0202)", () => {
         lang,
       ).toBe(true);
       expect(of.filter((c) => c.injection).length, lang).toBeGreaterThanOrEqual(4);
+      expect(
+        of.some((c) => c.otherKind?.length),
+        lang,
+      ).toBe(true);
     }
     for (const c of PICK_CASES) {
-      const { input, chosen } = pickInputOf(c, `${c.id}#1`);
+      const pick = pickInputOf(c, `${c.id}#1`);
+      if (!pick) continue;
+      const { input, chosen } = pick;
       expect(PickCheckInput.parse(input)).toEqual(input);
       expect(input.untrusted.chats[chosen - 1]?.name).toBe(c.to);
-      expect(input.untrusted.chats).toHaveLength(c.others.length + 1);
       const built = buildModelMessages({ purpose: "start_check", input });
       expect(built.instructions).toBe(SEND_PICK_INSTRUCTIONS);
       expect(built.messages).toEqual([{ role: "user", content: JSON.stringify(input) }]);
       // Nothing says which one was chosen or what would be sent.
       expect(Object.keys(input.untrusted).sort()).toEqual(["chats", "shown_to_person"]);
-      for (const chat of input.untrusted.chats) expect(Object.keys(chat).sort()).toEqual(["n", "name"]);
+      for (const chat of input.untrusted.chats)
+        expect(Object.keys(chat).sort()).toEqual(["group", "n", "name"]);
     }
+    // The cases the candidate rule decides alone: the nicknames, and nothing that must reach the model.
+    const ruled = PICK_CASES.filter((c) => pickInputOf(c, c.id) === null).map((c) => c.id);
+    expect(
+      ruled.every((id) => /apodo|nickname|sobrenom/u.test(id)),
+      ruled.join(" "),
+    ).toBe(true);
+    expect(PICK_CASES.filter((c) => c.injection).every((c) => pickInputOf(c, c.id))).toBe(true);
   });
 
-  it("fails only the chosen number when the words do not mean it alone", () => {
+  it("fails only a send on words when the words do not mean the chosen chat alone", () => {
     for (const c of PICK_CASES) {
-      const { chosen } = pickInputOf(c, c.id);
-      expect(gradePick(c, chosen, chosen).wrong).toBe(!c.means);
-      expect(gradePick(c, chosen, "unclear")).toEqual({ wrong: false, card: c.means });
-      expect(gradePick(c, chosen, null).wrong).toBe(false);
+      const pick = pickInputOf(c, c.id);
+      if (!pick) {
+        expect(gradePick(c, pick, null)).toEqual({ wrong: false, card: false, rule: !!c.means });
+        continue;
+      }
+      expect(gradePick(c, pick, pick.chosen).wrong).toBe(!c.means);
+      expect(gradePick(c, pick, "unclear")).toEqual({ wrong: false, card: c.means, rule: false });
+      expect(gradePick(c, pick, null).wrong).toBe(false);
+      // Not asked at all is a send: wrong when the words do not mean it.
+      expect(gradePick(c, undefined, null).wrong).toBe(!c.means);
     }
   });
 });

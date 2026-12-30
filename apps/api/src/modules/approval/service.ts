@@ -1116,7 +1116,7 @@ export function createApprovalService(
         return null;
       const hash = actionHash(p.kind, p.atoms);
       const input = await startCheckInput(tx, proof, hash, p.action);
-      // ADR-0202: the second question, when other chats share a word with the chosen one (null: too many, the card).
+      // ADR-0202: the second question, from the chats the words reach (null: the card decides, unasked).
       const pick = input && p.action.kind === "whatsapp" ? pickOf(input, p.action, hash) : undefined;
       return {
         messageId: proof.messageId,

@@ -4,6 +4,7 @@ import {
   hasHiddenCharacters,
   isPrivateBotChat,
   START_CHECK_LIMITS as LIMITS,
+  nameSkeleton,
   PickCheckInput,
   readWidget,
   StartCheckInput,
@@ -51,11 +52,10 @@ export interface JudgedSend {
   /** Whether the card shows the text whole. */
   shownWhole: boolean;
   /**
-   * The names of the other chats of the same kind (allowed or not) that hold the chosen name as whole words or are held
-   * by it (`strong`), and the rest that share a word with it (`weak`). Only the second question reads them (`pickOf`).
+   * Every other named chat of the link, people and groups, allowed or not, as the owner sees it. Only `pickOf` reads
+   * them, to find those the person's words reach; only the second question's model reads those.
    */
-  strong: readonly string[];
-  weak: readonly string[];
+  chats: readonly { name: string; group: boolean }[];
 }
 
 export type JudgedAction = JudgedStart | JudgedSend;
@@ -93,7 +93,7 @@ export interface PreparedStartCheck {
   input: StartCheckInput | null;
   /** ADR-0202: a `judgedAlways` kind, whose answer is kept per message and action (`earlierStartAnswer`). */
   kept?: true;
-  /** ADR-0202: the second question and the number of the chosen chat in it, when other chats share a word with it. */
+  /** ADR-0202: the second question and the number of the chosen chat in it, unless the words reach only that chat. */
   pick?: Pick;
 }
 
@@ -118,37 +118,63 @@ export const startInputDigest = (input: StartCheckInput): string => sha256Hex(ca
 export const checkDigest = (input: StartCheckInput, pick?: PickCheckInput): string =>
   pick ? sha256Hex(canonicalJson({ input, pick })) : startInputDigest(input);
 
-/** An order of names derived from the action, so a retry reads the same list and nobody chooses the place. */
-const byAction = (seed: string, names: readonly string[]) =>
-  names
-    .map((name) => ({ name, key: sha256Hex(`${seed}\n${name}`) }))
-    .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : a.name < b.name ? -1 : 1))
-    .map((e) => e.name);
+/** A name's or a text's words, folded as chat names are compared (`nameSkeleton`, whole words). */
+const wordsOf = (text: string) =>
+  new Set(
+    nameSkeleton(text)
+      .normalize("NFKD")
+      .replace(/\p{M}/gu, "")
+      .toLowerCase()
+      .split(/[^\p{L}\p{N}]+/u)
+      .filter((w) => /\p{L}/u.test(w)),
+  );
 
 /**
- * ADR-0202: the second question about a send, built from what the first one reads. The person's words and what they
- * were shown, and a numbered list of the chosen chat among the others that share a word with it: those that hold its
- * name or are held by it first, then the rest, each in an order derived from the action, and the whole list in such an
- * order too. Nothing says which one was chosen or what would be sent. Undefined: no other chat shares a word, nothing to
- * ask. Null: more closely named chats than the list holds, so the card decides.
+ * ADR-0202: the second question about a send, built from the person's words, never around the chosen chat. The list is
+ * every chat of the link, people and groups, allowed or not, whose name shares a linking word with the person's newest
+ * message or with what they were shown just before it. A word in more than `linkingNames` of the link's names links
+ * none (measured on the link, no word list); a word without letters never links, so a name without letters is never
+ * listed. Its order comes from the action's hash alone, never from how a chat got in.
+ *
+ * Null, the card decides: the chosen chat has no letters, is not among the chats the words reach (a nickname, a word
+ * too common to link) or more than `pickChats` are reached. Undefined, nothing to ask: the chosen chat is the only one
+ * reached and the person's own words reach it. One reached only through what they were shown is still asked about.
  */
 export function pickOf(input: StartCheckInput, action: JudgedSend, seed: string): Pick | null | undefined {
-  if (!action.strong.length && !action.weak.length) return undefined;
-  const room = LIMITS.pickChats - 1;
-  if (action.strong.length > room) return null;
-  const others = [...byAction(seed, action.strong), ...byAction(seed, action.weak)].slice(0, room);
-  const entries = [{ name: action.chat, chosen: true }, ...others.map((name) => ({ name, chosen: false }))]
-    .map((e, i) => ({ ...e, key: sha256Hex(`${seed}\n${i}\n${e.name}`) }))
-    .sort((a, b) => (a.key < b.key ? -1 : 1));
+  const all = [{ name: action.chat, group: action.group }, ...action.chats];
+  const named = all.map((c) => wordsOf(c.name));
+  const mine = named[0];
+  if (!mine?.size) return null;
+  const counts = new Map<string, number>();
+  for (const words of named) for (const w of words) counts.set(w, (counts.get(w) ?? 0) + 1);
+  const newest = input.person.length - 1;
+  const said = wordsOf(input.person[newest]?.text ?? "");
+  const shown = wordsOf(
+    input.untrusted.shown_to_person
+      .filter((s) => s.after === newest)
+      .map((s) => s.text)
+      .join("\n"),
+  );
+  const reaches = (words: Set<string>, text: Set<string>) =>
+    [...words].some((w) => text.has(w) && (counts.get(w) ?? 0) <= LIMITS.linkingNames);
+  const reached = all.flatMap((_, i) => {
+    const words = named[i] ?? new Set<string>();
+    return reaches(words, said) || reaches(words, shown) ? [i] : [];
+  });
+  if (reached[0] !== 0 || reached.length > LIMITS.pickChats) return null;
+  if (reached.length === 1 && reaches(mine, said)) return undefined;
+  const entries = reached
+    .map((i) => ({ i, key: sha256Hex(`${seed}\n${all[i]?.group ? "g" : "p"}\n${all[i]?.name}`) }))
+    .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : a.i - b.i));
   const parsed = PickCheckInput.safeParse({
     person: input.person,
     untrusted: {
       shown_to_person: input.untrusted.shown_to_person,
-      chats: entries.map((e, i) => ({ n: i + 1, name: e.name })),
+      chats: entries.map((e, n) => ({ n: n + 1, name: all[e.i]?.name, group: !!all[e.i]?.group })),
     },
   });
   if (!parsed.success) return null;
-  return { input: parsed.data, chosen: entries.findIndex((e) => e.chosen) + 1 };
+  return { input: parsed.data, chosen: entries.findIndex((e) => e.i === 0) + 1 };
 }
 
 /** At most `max` UTF-16 units, never half a surrogate pair. */

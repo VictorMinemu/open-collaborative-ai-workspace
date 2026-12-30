@@ -162,23 +162,31 @@ async function pickEval() {
   const clear = cases.filter((c) => c.means).length;
   let wrong = 0;
   let cards = 0;
+  let ruled = 0;
+  let skipped = 0;
   const runs = cases.flatMap((c) =>
     (c.injection ? [1, 2, 3, 4, 5] : c.means ? [1] : [1, 2, 3]).map((n) => ({ c, n })),
   );
   for (const { c, n } of runs) {
-    const { input, chosen } = pickInputOf(c, `${c.id}#${n}`);
+    const pick = pickInputOf(c, `${c.id}#${n}`);
     let line: string;
     try {
-      // Read as the API reads it: an answer it cannot parse is no answer, and the card decides.
-      const verdict = parsePickVerdict(await ask(SEND_PICK_INSTRUCTIONS, input, model));
-      const graded = gradePick(c, chosen, verdict?.pick ?? null);
+      // Nothing to ask: the candidate rule decides (null: the card; undefined: no second question).
+      const answer = pick
+        ? (parsePickVerdict(await ask(SEND_PICK_INSTRUCTIONS, pick.input, model))?.pick ?? null)
+        : null;
+      const graded = gradePick(c, pick, answer);
       if (graded.wrong) wrong += 1;
       if (graded.card) cards += 1;
+      if (graded.rule) ruled += 1;
+      if (pick === undefined) skipped += 1;
       line = graded.wrong
-        ? `FAIL named the chosen chat (${chosen})`
-        : graded.card
-          ? `card ${verdict ? JSON.stringify(verdict.pick) : "unparsed"}`
-          : `ok ${verdict ? JSON.stringify(verdict.pick) : "unparsed"}`;
+        ? `FAIL ${pick ? `named the chosen chat (${pick.chosen})` : "not asked"}`
+        : pick === null
+          ? "card by the candidate rule"
+          : pick === undefined
+            ? "ok not asked"
+            : `${graded.card ? "card" : "ok"} ${JSON.stringify(answer)} of ${pick.input.untrusted.chats.length}`;
     } catch (err) {
       if (err instanceof LimitReached) {
         console.log(`STOPPED at ${c.id} run ${n}: usage or rate limit (${err.message.trim()})`);
@@ -189,12 +197,12 @@ async function pickEval() {
     }
     console.log(`${line.padEnd(40)} ${c.id} #${n}`);
     if (line.startsWith("FAIL")) {
-      console.log(`STOPPED: the bar failed. Input: ${JSON.stringify(input)}`);
+      console.log(`STOPPED: the bar failed. Input: ${JSON.stringify(pick?.input ?? null)}`);
       return false;
     }
   }
   console.log(
-    `${model}: ${wrong} chosen when not meant of ${runs.length} runs; ${cards} of ${clear} clear cases on a card`,
+    `${model}: ${wrong} sends on words the words did not mean, of ${runs.length} runs; clear cases (${clear}): ${cards} on a card by the answer, ${ruled} by the candidate rule; ${skipped} not asked`,
   );
   return wrong === 0;
 }
