@@ -49,19 +49,21 @@ real Chromium.
 | L5 | A saved sign-in in use is off by itself until the sign-in is proved. |
 | L6 | A user name that is a card's number is not kept nor shown. |
 
-Two independent readings of the corrections followed. Each of their findings has a test that failed before its fix.
+Three independent readings of the corrections followed. What they found and could be reproduced has a test that failed
+before its fix.
 
 | Reading | Found | Now |
 | --- | --- | --- |
 | First | 1 high, 5 medium, 3 low. The proof could replay a sign-in link in the person's browser; a hidden frame could take the press; the provider's private pages could be read in a first sign-in. | Fixed. |
 | Second | No high, 5 medium, 4 low. A password refused after a robot check was the one saved; a choice could send an earlier answer to another site; the proof could sign the person out; the provider's pages after signing in by hand; checks without a frame. | Fixed, except one the ADR states: a lock notice shown only on the front page. |
+| Third | No high, 3 medium, 4 low. A shortcut in the proof took a half-finished sign-in for one; ordinary buttons were taken for robot checks; the provider's pages after only pressing its button by hand. | Fixed. The shortcut is gone. |
 
 ## Verification
 
-- Integration, one file at a time: `signin-steps` 40, `signin-real` 5, `signin` 13, `takeover` 22, `leak-sweep` 3,
+- Integration, one file at a time: `signin-steps` 41, `signin-real` 5, `signin` 13, `takeover` 22, `leak-sweep` 3,
   `signin-profile` 1, `agent-channel/browser` 30. On the commit before the corrections, which have no migration: `upgrade` 56,
   `migration-order` 3.
-- Real Chromium against local sites (`infra/sandbox/test`): 61, with hostile pages, decoy fields and unknown shapes.
+- Real Chromium against local sites (`infra/sandbox/test`): 62, with hostile pages, decoy fields and unknown shapes.
   Fake broker: 55.
 - Unit (contracts, plugin, the card, the API's browser module). Types and guard clean.
 - Real model, 13 pages in several languages, again after the instructions changed: 13 of 13 with Claude and with Codex.

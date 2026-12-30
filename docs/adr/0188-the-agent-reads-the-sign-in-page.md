@@ -56,7 +56,7 @@ of page to *understand* a sign-in any more.
   visible frame, or a box nobody ticked, with an empty hidden answer next to it. Such a box is never ticked as "stay signed
   in" either. A mark that floats over the page asks nothing. A check that answers itself within two seconds lets the form
   go. Otherwise it is the person's, in the live view. So is a button that sleeps until the check is answered: it was not
-  pressed, and the card says so. A check drawn as a plain button, with an empty hidden answer of its own, is never pressed.
+  pressed, and the card says so. A check drawn as a plain button, alone with a hidden answer of its own, is never pressed.
 - **An answer that was not sent is neither accepted nor refused.** The same question again says nothing about it. When the
   person sends it themselves and the agent reads that the site refused it, that is a refusal like any other. The next
   password they type replaces it, so the one that is saved is the one that worked.
@@ -91,8 +91,8 @@ of page to *understand* a sign-in any more.
   opens the site's front page and the page that asked. Only if that settles nothing does it open one of the last two the
   agent had opened before, and only one where the clean browser was asked to sign in: a link that signs in whoever opens it
   never gets there. That page has to hold twice, so one that ends the session proves nothing. Some sites start over when their sign-in page is
-  opened, which signs the person out. It is therefore not opened when the page they are on already tells the front page from
-  a notice shown everywhere, and otherwise the front page has to hold again after it. The agent names no address
+  opened, which signs the person out: the front page has to hold again after it, so a dead session is never kept as a good
+  one. The agent names no address
   for this, and none is opened with what followed its `?`, where one-use links carry their key.
 - **A saved sign-in goes by itself only into one form that is nothing but a sign-in:** user name and password in one
   `<form>` with a single button that sends it. It ticks no box. Elsewhere, such as a page that asks only the password,
@@ -127,7 +127,7 @@ there never leaves the person without a card.
   limit is reached, the card stays and offers the page.
 - Between two steps the person waits for a turn: the model's answer took 4 to 7 seconds with one provider and 20 to 35
   with another, started from a command line, plus the write (1 to 3 seconds) and the start of the turn. The card says
-  that the agent is looking, and after a while that it is slow. The proof takes 2 to 6 seconds and at most 15.
+  that the agent is looking, and after a while that it is slow. The proof takes 2 to 6 seconds and at most 25.
 - To shorten it: carry the first snapshot in the turn that the answer starts, which saves one round of the model. Not
   built.
 
@@ -144,12 +144,12 @@ there never leaves the person without a card.
   page only, without a field, while it asks a stranger to sign in there. That includes one that sends every other address to
   its front page and shows the notice there, because many sites send members home from any address the same way. The site
   took the password in that case, so what is kept is the person's, for an account that is locked. A notice shown in place
-  of every page is told apart, because two addresses then show the same.
-- A site whose sign-in page starts over **and** that leaves the person on its front page ends unconfirmed, and they are
-  signed out there.
+  of every page is told apart when two addresses show the same words. One with other words on each page is not.
+- A site whose sign-in page signs out whoever opens it ends unconfirmed, and the person is signed out there. Leaving that
+  page closed would let a notice shown in place of every page pass for a sign-in, which is worse.
 - A robot check drawn as a plain button is not pressed, but a form that has one is sent: a passkey button looks the same.
   The site says no, and the person goes on in the live view.
-- A box to tick that is not named and lies beside an empty hidden field is taken for a robot check: the person finishes in
+- A box to tick, or a button, that is alone with an empty hidden field is taken for a robot check: the person finishes in
   the live view.
 - A sign-out link the agent had opened before may be opened again in the person's browser, when the front page settles
   nothing. The sign-in then ends unconfirmed and the person signs in again. Nobody gets in by it.
