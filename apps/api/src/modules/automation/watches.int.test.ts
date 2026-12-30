@@ -196,6 +196,7 @@ it("checks in one standing chat with tools that only read, and leaves no trace w
     "ocw_web_read",
     "ocw_ask",
     "ocw_teammate",
+    "ocw_computer",
   ])
     expect(tools).not.toContain(gone);
   const effecting = (tools as string[]).filter((t) => toolFlags[t].sideEffecting);

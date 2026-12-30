@@ -46,6 +46,8 @@ export const COMPUTER_REFUSALS = [
   "not_owner_turn",
   "not_allowed",
   "device_not_found",
+  /** They have no computer here and their role may not add one: only an administrator can change that. */
+  "pair_not_allowed",
   "cap_reached",
   "tainted",
 ] as const;

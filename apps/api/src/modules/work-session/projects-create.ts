@@ -632,6 +632,8 @@ export function registerProjectCreationRoutes(
 export interface DeviceProjectHandlerDeps {
   svc: WorkSessionService;
   afterCreation?: (tx: Tx, creation: CreationRow, unitId: string, folderId: string) => Promise<void>;
+  /** ADR-0185: a personal project a chat card asked for was added. Its failure never undoes the project. */
+  afterPersonal?: (tx: Tx, creation: CreationRow, folderId: string) => Promise<void>;
   core: Core;
   perms: PermissionService;
   /** Expiry closes the creation's command so a reconnecting device never receives it (Pitfall 1). */
@@ -1215,6 +1217,20 @@ export function createDeviceProjectHandler(deps: DeviceProjectHandlerDeps) {
         source: creation.source,
       },
     });
+    if (creation.cardMessageId && deps.afterPersonal) {
+      const { afterPersonal } = deps;
+      const added = folder.id;
+      await withSavepoint(
+        tx,
+        (sp) => afterPersonal(sp, creation, added),
+        () => true,
+      ).catch((err: unknown) =>
+        core.log.warn(
+          { creationId: creation.id, error: (err as Error | undefined)?.name },
+          "the card of a new personal project was not updated",
+        ),
+      );
+    }
     await core.realtime.appendEvent(tx, orgTopic(device.organizationId), EventTypes.projectUpdated, {
       deviceId: device.deviceId,
       count: 1,

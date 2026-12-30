@@ -260,6 +260,8 @@ const MEMORY_DM_TOOLS = [
   "ocw_app_data",
   // ADR-0151: a personal agent's turn for its owner may message their colleagues.
   "ocw_teammate",
+  // ADR-0185: and show them the card of their computers and folders.
+  "ocw_computer",
   "ocw_search",
   "ocw_recall",
   "ocw_memory_search",

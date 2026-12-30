@@ -297,7 +297,12 @@ describe("tracer: / and /name in bot conversations (D-21, D-25, D-31, D-55)", ()
     const plain = (await send(s.sam, chatId, `plain question ${randomUUID().slice(0, 6)}`)).ev!;
     expect(plain.turn.invokedSkill).toBeUndefined();
     // A skill invocation never inherits interactive-only tools, even with an unrestricted manifest.
-    const interactive = new Set<string>(["ocw_mission_propose", "ocw_teammate", ...PERSONAL_WORK_TOOL_NAMES]);
+    const interactive = new Set<string>([
+      "ocw_mission_propose",
+      "ocw_teammate",
+      "ocw_computer",
+      ...PERSONAL_WORK_TOOL_NAMES,
+    ]);
     for (const tool of interactive) expect(plain.turn.tools).toContain(tool);
     const offered = (plain.turn.tools as string[]).filter((tool) => !interactive.has(tool));
 
