@@ -8646,6 +8646,25 @@ describe("Phase 34 personal WhatsApp mirror (34-03 ↔ agent-channel.ts, bot-cap
     for (const v of [
       answer,
       { ...answer, messages: [{ ...message, sender: null, fromMe: true, kind: "photo", text: "" }] },
+      ...["audio", "sticker", "other", "voice"].map((kind) => ({
+        ...answer,
+        messages: [{ ...message, kind, text: "" }],
+      })),
+      {
+        ...answer,
+        status: {
+          historyDays: 14,
+          history: "pending",
+          oldestAt: "2026-12-28T10:00:00.000Z",
+          contactNames: true,
+        },
+      },
+      { ...answer, status: { historyDays: 14, history: "done", oldestAt: null, contactNames: false } },
+      { ...answer, status: { historyDays: 31, history: "done", oldestAt: null, contactNames: false } },
+      {
+        ...answer,
+        status: { historyDays: 14, history: "done", oldestAt: null, contactNames: false, why: "x" },
+      },
       { ...answer, action: "chats", messages: [], chats: [chat], nextCursor: 50 },
       ...NAMES.map((name) => ({ ...answer, action: "chats", messages: [], chats: [{ ...chat, name }] })),
       ...NAMES.map((sender) => ({ ...answer, messages: [{ ...message, sender }] })),

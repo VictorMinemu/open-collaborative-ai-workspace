@@ -13,6 +13,7 @@ import { fence, type Lease, type Link, liveLease, lockLease, lockLink } from "./
 import { requireRetention } from "./link-lifecycle";
 import {
   historyDone,
+  ingestAnchors,
   ingestChats,
   ingestPersonal,
   loadPersonalScope,
@@ -263,6 +264,7 @@ export function createWhatsAppController(
           return {
             ...start,
             mode: "personal" as const,
+            frames: 2 as const,
             scope: await loadPersonalScope(core, l),
             ...((await personalNamesMissing(core, l)) ? { names: true as const } : {}),
             ...(phone ? { phone } : {}),
@@ -358,6 +360,10 @@ export function createWhatsAppController(
       case "personal":
         if (!s.verified || !s.personal) throw refused();
         await ingestPersonal(core, lease, f.items);
+        break;
+      case "anchors":
+        if (!s.verified || !s.personal) throw refused();
+        await ingestAnchors(core, lease, f.items);
         break;
       case "history_done":
         if (!s.verified || !s.personal) throw refused();
