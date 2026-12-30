@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
 import {
+  ACCOUNT_LIST_LIMITS,
   AgentChannelConnect,
   AgentChannelConnectResponse,
   ApiConnectorDefinition,
   BUILTIN_TOOLS,
   CONNECT_FLAGS,
   CONNECT_LIMITS,
+  CONNECTOR_ACCOUNTS_MAX,
   CONNECTOR_DIRECTORY,
   ConnectAudienceWords,
   type ConnectChoiceQuestion,
@@ -14,10 +16,12 @@ import {
   type ConnectorAccountAudience,
   type ConnectRefusal,
   type ConnectUnreviewed,
+  type ConnectUsableAccount,
   type ConnectWidget,
   ConnectWorkspace,
   composioToolkitFor,
   connectModelSentence,
+  connectorLabelKey,
   connectText,
   directoryByAlias,
   isApiConnector,
@@ -29,12 +33,15 @@ import {
   usesOAuthSignIn,
 } from "@ocw/contracts";
 import { agentTurns, connectorAccounts, mcpServers, type Tx, tenantOf, unitMemberships } from "@ocw/db";
-import { and, eq, isNotNull, or, sql } from "drizzle-orm";
+import { and, eq, isNotNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { App, Core } from "../../core";
 import { canonicalHash } from "../../lib/canonical-json";
 import { companyServiceState } from "../bot-capabilities";
 import {
+  type AccountCandidate,
+  accountCallNames,
+  accountEntryFor,
   addressFor,
   advancedWayIn,
   apiMemberTarget,
@@ -42,11 +49,13 @@ import {
   attachAdvancedWaiter,
   botCredentialHeld,
   decideAccountAudience,
+  describeAccounts,
   installForAsker,
   isInstallableUrl,
   latestApiVersion,
   markSigninKind,
   matchToolkits,
+  memberAccounts,
   memberRegistryInstallsOn,
   nameRestricted,
   type ProviderToolkit,
@@ -56,6 +65,7 @@ import {
   type RegistryMirrorEntry,
   registryMirrorEntry,
   resolveAccount,
+  roomForOwnAccount,
   ruleRowsOf,
   sameServiceName,
   searchRegistryMirror,
@@ -64,6 +74,7 @@ import {
 } from "../connectors";
 import { usableMcpServerSql } from "../mcp";
 import { createPermissionService, orgResource, type PermissionService } from "../organization";
+import { accountsForRequest } from "./accounts-here";
 import { type CellPrincipal, cellOf } from "./auth";
 import {
   type AgentTurnRow,
@@ -185,8 +196,6 @@ import { publicListGate } from "./public-list";
 const tags = ["agent-channel"];
 const bearer = [{ cellToken: [] as string[] }];
 const TOOL = BUILTIN_TOOLS.connect;
-/** The member custody of 07.40's account model (a member's own account). */
-const MEMBER_CUSTODY = "member" as const;
 const SHARED_CUSTODY: ReadonlySet<"org"> = new Set(["org"]);
 
 /** What one run of the stations ended with. */
@@ -208,6 +217,8 @@ export type ConnectStep =
       serverId: string | null;
       service: string;
       label: string | null;
+      /** ADR-0191: with `already_connected`, the accounts this request may use and its answer may name. */
+      accounts?: ConnectUsableAccount[] | undefined;
     }
   | { kind: "refused"; code: ConnectRefusal; station: ConnectStation; sentence?: string };
 
@@ -277,7 +288,7 @@ async function catalogStation(
   draft: ConnectDraft,
   server: CatalogServer,
 ): Promise<{ server: CatalogServer } | { choice: ChoiceSpec } | { step: ConnectStep }> {
-  const found = await accountStation(tx, draft, server);
+  const found = await accountStation(tx, perms, draft, server);
   // Nothing to use yet, or not a chat with somebody's own assistant: the answer stands.
   if ("step" in found && !(found.step.kind === "outcome" && found.step.outcome === "already_connected"))
     return found;
@@ -336,15 +347,44 @@ async function useStation(
   return draft.tainted ? { step: outsideContent(CONNECT_STATION.rights) } : ask(true);
 }
 
-/** The accounts side of `catalogStation`: what is connected already, or the server to go on with. */
+/**
+ * The accounts side of `catalogStation`: what is connected already, or the server to go on with.
+ *
+ * ADR-0191: an account that serves is used, never connected again. Anything the asker may use counts, their own and the
+ * shared ones, and `already_connected` names them. An account the asker may not use is never named, nor told apart from
+ * one that does not exist.
+ */
 async function accountStation(
   tx: Tx,
+  perms: PermissionService,
   draft: ConnectDraft,
   server: CatalogServer,
 ): Promise<{ server: CatalogServer } | { step: ConnectStep }> {
   const asker = askerOf(draft.origin);
   const found = { ...draft, server };
-  if (isOrgCredentialMode(server.authMode)) {
+  const already = (accounts?: ConnectUsableAccount[]) => ({
+    step: { ...outcome(found, "already_connected", CONNECT_STATION.find), ...(accounts ? { accounts } : {}) },
+  });
+  const org = isOrgCredentialMode(server.authMode);
+  if (!org && !isPerMemberMode(server.authMode) && !isProviderHostedMode(server.authMode))
+    // A server the organization's own headers or an inventory adapter answer: nobody signs in, it is usable already.
+    return already();
+  if (!org && draft.audience.kind === "bot") {
+    // 07.41-25 (gap A): one fixed account per bot and server (07.26 D-29). One already there (connected, or waiting to
+    // be reconnected on the bot's page) answers `already_connected`: a card never replaces it (security review), so
+    // the card's hash binds "no account yet", which the tap and the seal check again.
+    return (await botCredentialHeld(tx, draft.audience.agentId, server.id)) ? already() : { server };
+  }
+  const { accounts, named } = await accountsForRequest(tx, perms, draft.origin, server);
+  const listed = async () =>
+    (await describeAccounts(tx, { userId: asker, accounts, named })).map(
+      ({ default: _default, address, ...account }): ConnectUsableAccount => ({
+        ...account,
+        // A session's answers never carry an address (`ocw-mcp/connect.ts`).
+        ...(address && draft.origin.kind === "bot_turn" ? { address } : {}),
+      }),
+    );
+  if (org) {
     const shared = await resolveAccount(tx, {
       server,
       userId: asker,
@@ -352,70 +392,103 @@ async function accountStation(
       readers: { kind: "caller" },
       surface: surfaceOf(draft.origin),
     });
+    return "account" in shared || accounts.some((a) => a.status === "connected")
+      ? already(await listed())
+      : { step: outcome(found, "not_available_here", CONNECT_STATION.find) };
+  }
+  const { labelKey } = draft.understood;
+  if (draft.audience.kind !== "owner") return sharedNameStation(tx, perms, found, { already, listed });
+
+  const names = accountCallNames(accounts);
+  const isNamed = (a: AccountCandidate) =>
+    [a.label, a.address, names.get(a.accountId)].some((n) => n && connectorLabelKey(n) === labelKey);
+  // One that must sign in again: the person's own goes on to its card; nobody else's sign-in helps a shared one.
+  const serves = labelKey
+    ? accounts.some((a) => isNamed(a) && (a.status === "connected" || a.audienceKind !== "owner"))
+    : accounts.some((a) => a.status === "connected");
+  if (serves) return already(await listed());
+  const own = await memberAccounts(tx, asker, server.id);
+  // By its name, or by the address the provider says it is (ADR-0166).
+  const isAsked = (a: (typeof own)[number]) =>
+    !labelKey ||
+    a.labelKey === labelKey ||
+    (!!a.accountLabel && connectorLabelKey(a.accountLabel) === labelKey);
+  const mine = own.some(
+    (a) =>
+      a.status === "connected" &&
+      isAsked(a) &&
+      (labelKey !== null || !isApiConnector(server.transport) || a.isDefault),
+  );
+  if (mine) return already(accounts.length ? await listed() : undefined);
+  // The person hears it here, not after signing in at the provider. Signing in again to one that stopped working takes
+  // its place, so that is still offered; saving the account checks the limit again.
+  if (
+    !roomForOwnAccount(own, { label: draft.understood.label, hosted: isProviderHostedMode(server.authMode) })
+  )
     return {
-      step: outcome(
-        found,
-        "account" in shared ? "already_connected" : "not_available_here",
-        CONNECT_STATION.find,
-      ),
+      step: {
+        kind: "refused",
+        code: "not_allowed",
+        station: CONNECT_STATION.find,
+        sentence: connectText(draft.understood.language, "model_account_cap", {
+          service: server.name.slice(0, CONNECT_LIMITS.serviceMax),
+          n: CONNECTOR_ACCOUNTS_MAX,
+        }),
+      },
     };
-  }
-  if (!isPerMemberMode(server.authMode) && !isProviderHostedMode(server.authMode)) {
-    // A server the organization's own headers or an inventory adapter answer: nobody signs in, it is usable already.
-    return { step: outcome(found, "already_connected", CONNECT_STATION.find) };
-  }
-  if (draft.audience.kind === "bot") {
-    // 07.41-25 (gap A): one fixed account per bot and server (07.26 D-29). One already there (connected, or waiting to
-    // be reconnected on the bot's page) answers `already_connected`: a card never replaces it (security review), so
-    // the card's hash binds "no account yet", which the tap and the seal check again.
-    return (await botCredentialHeld(tx, draft.audience.agentId, server.id))
-      ? { step: outcome(found, "already_connected", CONNECT_STATION.find) }
-      : { server };
-  }
-  if (draft.audience.kind !== "owner") {
-    // 07.41-18: a shared account by that name exists already on this server (names are unique among shared accounts);
-    // without a name, a new shared account gets the first free one.
-    if (!draft.understood.labelKey) return { server };
-    const [shared] = await tx
-      .select({ id: connectorAccounts.id })
-      .from(connectorAccounts)
-      .where(
-        and(
-          eq(connectorAccounts.serverId, server.id),
-          eq(connectorAccounts.custody, "org"),
-          eq(connectorAccounts.labelKey, draft.understood.labelKey),
-        ),
-      )
-      .limit(1);
-    return shared ? { step: outcome(found, "already_connected", CONNECT_STATION.find) } : { server };
-  }
-  const [own] = await tx
+  return { server };
+}
+
+/**
+ * 07.41-18: a new account for others takes a name no shared account on this server has (names are unique among them);
+ * without a name, it gets the first free one. ADR-0191: the one that has it is said only to who may use or manage it.
+ */
+async function sharedNameStation(
+  tx: Tx,
+  perms: PermissionService,
+  draft: ConnectDraft & { server: CatalogServer },
+  say: {
+    already: (accounts?: ConnectUsableAccount[]) => { step: ConnectStep };
+    listed: () => Promise<ConnectUsableAccount[]>;
+  },
+): Promise<{ server: CatalogServer } | { step: ConnectStep }> {
+  const { server, understood } = draft;
+  if (!understood.labelKey) return { server };
+  const [shared] = await tx
     .select({ id: connectorAccounts.id })
     .from(connectorAccounts)
     .where(
       and(
         eq(connectorAccounts.serverId, server.id),
-        eq(connectorAccounts.custody, MEMBER_CUSTODY),
-        eq(connectorAccounts.ownerUserId, asker),
-        eq(connectorAccounts.audienceKind, "owner"),
-        eq(connectorAccounts.status, "connected"),
-        ...(isApiConnector(server.transport) && !draft.understood.labelKey
-          ? [eq(connectorAccounts.isDefault, true)]
-          : []),
-        // By its name, or by the address the provider says it is (ADR-0166).
-        ...(draft.understood.labelKey
-          ? [
-              or(
-                eq(connectorAccounts.labelKey, draft.understood.labelKey),
-                eq(connectorAccounts.accountLabel, (draft.understood.label ?? "").trim().toLowerCase()),
-              ),
-            ]
-          : []),
+        eq(connectorAccounts.custody, "org"),
+        eq(connectorAccounts.labelKey, understood.labelKey),
       ),
     )
     .limit(1);
-  if (own) return { step: outcome(found, "already_connected", CONNECT_STATION.find) };
-  return { server };
+  if (!shared) return { server };
+  const { accounts, named } = await accountsForRequest(tx, perms, draft.origin, server);
+  if (accounts.some((a) => a.accountId === shared.id)) return say.already(await say.listed());
+  const seen = named ? await accountEntryFor(tx, perms, askerOf(draft.origin), shared.id) : null;
+  if (seen) {
+    const whose = {
+      company: "company",
+      units: "teams",
+      people: "people",
+      owner: "own",
+      bot: "people",
+    } as const;
+    return say.already([{ name: seen.label, whose: whose[seen.audience.kind], canUse: false }]);
+  }
+  return {
+    step: {
+      kind: "refused",
+      code: "not_allowed",
+      station: CONNECT_STATION.find,
+      sentence: connectText(understood.language, "model_account_name", {
+        service: server.name.slice(0, CONNECT_LIMITS.serviceMax),
+      }),
+    },
+  };
 }
 
 /** The server-held value of a choice option this station posts (plan 20 resumes from it). */
@@ -1965,6 +2038,7 @@ export type ConnectAnswer = { language: ConnectLanguage } & (
       apiRequestId?: string | undefined;
       service: string;
       label: string | null;
+      accounts?: ConnectUsableAccount[] | undefined;
     }
   | ConnectRefused
 );
@@ -2319,7 +2393,15 @@ export async function startConnect(
   const label = step.label?.slice(0, CONNECT_LIMITS.labelMax) ?? null;
   return step.kind === "card"
     ? { kind: "card", requestId: step.requestId, service, label, widget: step.widget, language }
-    : { kind: "outcome", outcome: step.outcome, apiRequestId: step.apiRequestId, service, label, language };
+    : {
+        kind: "outcome",
+        outcome: step.outcome,
+        apiRequestId: step.apiRequestId,
+        service,
+        label,
+        accounts: step.accounts,
+        language,
+      };
 }
 
 export function registerConnectRoutes(scope: App, core: Core, deps: { perms: PermissionService }): void {
@@ -2368,7 +2450,18 @@ export function registerConnectRoutes(scope: App, core: Core, deps: { perms: Per
             outcome: answer.outcome === "has_api" ? "not_available_here" : answer.outcome,
             service,
             ...label,
+            ...accountsOf(answer.accounts ?? []),
           };
     },
   );
+}
+
+/** The accounts of an answer, and how many it leaves out. */
+function accountsOf(accounts: readonly ConnectUsableAccount[]) {
+  const shown = accounts.slice(0, ACCOUNT_LIST_LIMITS.accounts + ACCOUNT_LIST_LIMITS.more);
+  const left = accounts.length - shown.length;
+  return {
+    ...(shown.length > 0 ? { accounts: shown } : {}),
+    ...(left > 0 ? { accountsNotShown: left } : {}),
+  };
 }

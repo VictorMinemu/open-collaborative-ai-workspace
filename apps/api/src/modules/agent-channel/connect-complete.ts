@@ -5,6 +5,7 @@ import type { Core } from "../../core";
 import { canonicalHash } from "../../lib/canonical-json";
 import type { ConnectCards } from "../../lib/chat-agent-bridge";
 import { randomToken } from "../../lib/crypto";
+import { HttpError } from "../../lib/errors";
 import { createConversationAccess } from "../chat";
 import { accountVersionOf } from "../connectors";
 import { isSharedAccount } from "../connectors/account-store";
@@ -52,6 +53,10 @@ export const newUndoHash = (requestId: string): string =>
 
 const lapsed = (row: AnyConnectRequestRow, now = Date.now()): boolean =>
   row.expiresAt !== null && new Date(row.expiresAt).getTime() <= now;
+
+/** What a failed start or save says on its card: a full set of accounts says so (ADR-0191), the rest can be tried again. */
+export const failureOf = (err: unknown): ConnectErrorCode =>
+  err instanceof HttpError && err.code === "connector_account_cap" ? err.code : "service_down";
 
 /**
  * Fails `row` with `code` and updates its card, in the caller's transaction (as the asker). Null when the request is

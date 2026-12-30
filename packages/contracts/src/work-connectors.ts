@@ -49,8 +49,8 @@ export const CONNECTOR_BRIDGE_LIMITS = {
   callsPerPrompt: 100,
   /** Request ids one lease remembers. */
   leaseCalls: 1024,
-  /** Account labels a tool's `ocw_account` argument or a refusal's sentence may list. */
-  labels: 5,
+  /** Account names a tool's `ocw_account` argument may list; past that it takes any name and says how many there are. */
+  labels: 50,
   approvalWaitMs: 600_000,
   executeMs: 30_000,
   /** At least the approval wait plus the execution. */

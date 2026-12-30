@@ -28,7 +28,13 @@ import { orgResource, type PermissionService } from "../../organization";
 import { decideAccountAudience } from "../account-rights";
 import { storeProviderAccount } from "../account-store";
 import { sameServerAudience, serverAudienceFit, wideningOf, widenServerAudience } from "../connect-api";
-import { accountVersionOf, revokeProviderAccount } from "../credentials";
+import {
+  accountCapReached,
+  accountVersionOf,
+  memberAccounts,
+  revokeProviderAccount,
+  roomForOwnAccount,
+} from "../credentials";
 import { FlowConnect, openInstalledFlow, settingsUrl } from "../flow";
 import { parkInstalledOutcome } from "../installed-completion";
 import { probeHostedAccount } from "../probe";
@@ -137,7 +143,19 @@ export async function startAdvancedSignIn(
   const provider = connectionProviderFor(core);
   const base = core.env.composioBaseUrl;
   if (!provider || !base || !connectorOAuthUrls(core.env.OCW_PUBLIC_API_URL).oauthAvailable) throw refused();
-  const facts = await core.db.withTenant(ctx, (tx) => eligible(tx, core, perms, input));
+  const facts = await core.db.withTenant(ctx, async (tx) => {
+    const allowed = await eligible(tx, core, perms, input);
+    // Before the provider is asked for anything: an account that could not be saved is never signed in to.
+    if (
+      input.audience.kind === "owner" &&
+      !roomForOwnAccount(await memberAccounts(tx, userId, input.serverId), {
+        label: input.label,
+        hosted: true,
+      })
+    )
+      throw accountCapReached();
+    return allowed;
+  });
   const accountId = randomUUID();
   const state = randomBytes(32).toString("base64url");
   const callbackUrl = `${core.env.OCW_PUBLIC_API_URL.replace(/\/+$/u, "")}/api/v1/connectors/advanced/callback?state=${state}`;
@@ -271,12 +289,12 @@ export function registerAdvancedSignIn(app: App, core: Core, perms: PermissionSe
   );
 }
 
-type Reason =
-  | "session_mismatch"
-  | "access_denied"
-  | "token_exchange_failed"
-  | "not_allowed"
-  | "account_label_taken";
+/** What saving the account can refuse and the card says in its own words. */
+const SAVING_REFUSALS = ["account_label_taken", "connector_account_cap"] as const;
+type SavingRefusal = (typeof SAVING_REFUSALS)[number];
+const isSavingRefusal = (code: string): code is SavingRefusal =>
+  (SAVING_REFUSALS as readonly string[]).includes(code);
+type Reason = "session_mismatch" | "access_denied" | "token_exchange_failed" | "not_allowed" | SavingRefusal;
 type Finished =
   | { ok: true; accountId: string; route: string | null }
   | { ok: false; reason: Reason; route: string | null };
@@ -300,7 +318,7 @@ async function failAdvanced(core: Core, f: Flow, reason: Reason): Promise<Extrac
         code:
           reason === "access_denied"
             ? "vendor_cancel"
-            : reason === "not_allowed" || reason === "account_label_taken"
+            : reason === "not_allowed" || isSavingRefusal(reason)
               ? reason
               : "service_down",
       })
@@ -362,7 +380,7 @@ async function finishAdvanced(
     // is ambiguous, so never delete a remote grant on an unknown storage error.
     if (!(error instanceof HttpError)) return fail("token_exchange_failed");
     await provider.revoke(ctx, ref).catch(() => undefined);
-    return fail(error.code === "account_label_taken" ? error.code : "not_allowed");
+    return fail(isSavingRefusal(error.code) ? error.code : "not_allowed");
   }
   const { row: stored, replaced } = saved;
   if (replaced?.providerExternalId)
@@ -411,6 +429,6 @@ export async function finishAdvancedSignIn(
   // The closed codes of the completion say less than the card does, which carries its own sentence.
   return {
     ok: false,
-    code: reason === "not_allowed" || reason === "account_label_taken" ? "token_exchange_failed" : reason,
+    code: reason === "not_allowed" || isSavingRefusal(reason) ? "token_exchange_failed" : reason,
   };
 }

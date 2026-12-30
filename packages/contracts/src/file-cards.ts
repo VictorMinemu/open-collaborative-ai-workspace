@@ -19,6 +19,8 @@ export const AutomationCardFile = z.strictObject({
   conversationId: Id.nullable(),
   enabled: z.boolean(),
 });
+/** The account lines of a service's card; past it, the last line counts the rest (ADR-0191). */
+export const CONNECTOR_CARD_ACCOUNTS_MAX = 50;
 export const ConnectorCardFile = z.strictObject({
   ...fields,
   kind: z.literal("connector"),
@@ -27,7 +29,9 @@ export const ConnectorCardFile = z.strictObject({
   breakdown: z.string().optional(),
   approvals: z.string().optional(),
   status: z.string(),
-  accounts: z.array(z.strictObject({ label: z.string(), isDefault: z.boolean() })).max(5),
+  accounts: z
+    .array(z.strictObject({ label: z.string(), isDefault: z.boolean() }))
+    .max(CONNECTOR_CARD_ACCOUNTS_MAX),
   tools: z.int().nonnegative(),
   asks: z.int().nonnegative(),
 });
