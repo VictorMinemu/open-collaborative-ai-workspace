@@ -11,6 +11,7 @@ import {
   PERSONAL_HISTORY_PACE_MS,
   PERSONAL_HISTORY_PAGE,
   PERSONAL_WINDOW_IDLE_MS,
+  PERSONAL_WINDOW_PROGRESS_MS,
   PersonalBusy,
   PersonalWindows,
 } from "./personal-window";
@@ -24,7 +25,8 @@ import { personalFixture } from "./testing-whatsapp";
 // for its first history (production: 5 minutes).
 const IDLE = 500,
   FIRST = 1500,
-  PACE = 150;
+  PACE = 150,
+  PROGRESS = 300;
 const f = personalFixture({
   module: true,
   windows: {
@@ -34,6 +36,7 @@ const f = personalFixture({
     paceMs: PACE,
     historyWaitMs: 1500,
     drainMs: 8000,
+    progressMs: PROGRESS,
   },
 });
 afterAll(async () => f.close());
@@ -116,6 +119,44 @@ describe("sync windows", () => {
     expect(stoppedAt - drained).toBeGreaterThanOrEqual(FIRST - 20);
     await eventually(async () => (await personalRow(link.linkId)).history_state === "unavailable");
     expect((await row(link.linkId)).status).toBe("connected");
+  });
+
+  it("says what the worker saw while the window is still open, at most once per period (ADR-0190)", async () => {
+    expect(PERSONAL_WINDOW_PROGRESS_MS).toBe(60_000);
+    const owner = await person();
+    const { ref, identity } = await idleLink(owner.userId);
+    expect(await windows().sync(ref, "follow_up")).toBe("opened");
+    const { peer } = await f.handshake(ref.linkId, identity);
+    const closed = (await windowAudits(ref.linkId)).length;
+    const progress = async () =>
+      (
+        await f
+          .get()
+          .su.query(
+            "select metadata from app.audit_events where action = 'messaging.personal_window_progress' and resource_id = $1 order by occurred_at",
+            [ref.linkId],
+          )
+      ).rows.map((r) => r.metadata as Record<string, unknown>);
+    // Too early: nothing yet.
+    await peer.emit({ kind: "trace", counts: { messages: 2, undecrypted_phone: 1 } });
+    expect(await progress()).toEqual([]);
+    // The window would idle out after IDLE: keep it open across the wait.
+    expect(windows().extend(ref.linkId)).toBe(true);
+    await new Promise((r) => setTimeout(r, PROGRESS + 50));
+    await peer.emit({ kind: "trace", counts: { no_notice: 1, messages: 1 } });
+    expect(windows().extend(ref.linkId)).toBe(true);
+    await eventually(async () => (await progress()).length === 1);
+    expect((await progress())[0]).toMatchObject({
+      trace: { messages: 3, undecrypted_phone: 1, no_notice: 1 },
+    });
+    // Within the period, another trace waits for the next one.
+    await peer.emit({ kind: "trace", counts: { kept: 1 } });
+    expect(await progress()).toHaveLength(1);
+    expect(JSON.stringify(await progress())).not.toMatch(/whatsapp\.net|g\.us/);
+    // Still open: the closing audit is not there yet.
+    expect(await windowAudits(ref.linkId)).toHaveLength(closed);
+    await windows().close(ref.linkId);
+    expect((await windowAudits(ref.linkId)).at(-1)).toMatchObject({ trace: { kept: 1, no_notice: 1 } });
   });
 
   it("a later window without history keeps what the pairing brought", async () => {
@@ -503,8 +544,16 @@ describe("scope pushes, paced history and readiness", () => {
       ],
     });
     for (const jid of [work, family, team]) await f.allow(ref.linkId, jid);
+    // ADR-0190: the worker reports each chat's newest message (no text); `work` is the most recent.
+    expect(await peer.emit({ kind: "anchors", items: anchors })).toEqual({ kind: "ack" });
     return { ref, identity, peer };
   }
+  const anchorAt = Date.now() - 600_000;
+  const anchors = [
+    { chat: work, id: "3EB0WORKNEWEST", fromMe: false, at: anchorAt },
+    { chat: family, id: "3EB0FAMILYNEWEST", fromMe: true, at: anchorAt - 60_000 },
+    { chat: team, id: "3EB0TEAMNEWEST", fromMe: false, at: anchorAt - 120_000 },
+  ];
   async function chatIds(ref: Ref) {
     const s = f.get();
     const { rows } = await s.su.query(
@@ -549,7 +598,11 @@ describe("scope pushes, paced history and readiness", () => {
       if (frame.chat === family)
         return { reply: { kind: "history_done", chats: 0, messages: 0, unavailable: true } };
       // `work`: one page inside the 14 days, then one older than them. `team`: always inside, so 10 pages.
-      const ages = frame.chat === work && frame.before ? [16 * DAY, 20 * DAY] : [1 * DAY, 2 * DAY, 3 * DAY];
+      // The first page starts below the stored newest message; the second below that page's oldest.
+      const ages =
+        frame.chat === work && frame.before?.id !== "3EB0WORKNEWEST"
+          ? [16 * DAY, 20 * DAY]
+          : [1 * DAY, 2 * DAY, 3 * DAY];
       const items = historyItems(frame.chat, ages);
       return {
         reply: { kind: "ack" },
@@ -580,7 +633,9 @@ describe("scope pushes, paced history and readiness", () => {
     }
     const of = (jid: string) => fetches.filter((x) => x.fr.chat === jid).map((x) => x.fr);
     expect(of(work)).toHaveLength(2);
-    expect(of(work)[0]?.before).toBeUndefined();
+    // The first page of each chat starts below its stored newest message.
+    expect(of(work)[0]?.before).toEqual({ id: "3EB0WORKNEWEST", fromMe: false, at: anchorAt });
+    expect(of(family)[0]?.before).toEqual({ id: "3EB0FAMILYNEWEST", fromMe: true, at: anchorAt - 60_000 });
     expect(of(work)[1]?.before).toMatchObject({ fromMe: true });
     expect(Date.now() - (of(work)[1]?.before?.at ?? 0)).toBeGreaterThan(2.9 * DAY);
     expect(of(family)).toHaveLength(1);
@@ -595,6 +650,50 @@ describe("scope pushes, paced history and readiness", () => {
     // Nothing of a chat id or a message reached the audit.
     await eventually(async () => stops(peer.received).length === 1, 10_000);
     expect(JSON.stringify(await windowAudits(ref.linkId))).not.toMatch(/whatsapp\.net|g\.us|export feature/);
+  });
+
+  it("asks only chats with a stored newest message, and none at all when no chat has one (ADR-0190)", async () => {
+    const owner = await person();
+    const { ref, identity } = await idleLink(owner.userId);
+    expect(await windows().sync(ref, "follow_up")).toBe("opened");
+    const { peer } = await f.handshake(ref.linkId, identity);
+    await peer.emit({
+      kind: "chats",
+      items: [
+        { jid: work, group: false, name: "Nacho", lastAt: null },
+        { jid: family, group: false, name: "Mamá", lastAt: null },
+        { jid: team, group: true, name: "Equipo", lastAt: null },
+      ],
+    });
+    for (const jid of [work, family, team]) await f.allow(ref.linkId, jid);
+    const ids = await chatIds(ref);
+    f.worker.answerFetch(() => ({
+      reply: { kind: "history_done", chats: 0, messages: 0, unavailable: true },
+    }));
+    try {
+      const started = Date.now();
+      expect(await windows().fetchHistory(ref, [ids.work, ids.family, ids.team])).toBe("unavailable");
+      // No request and no pacing: three chats without a known message end at once.
+      expect(peer.received.filter((fr) => fr.kind === "fetch_history")).toEqual([]);
+      expect(Date.now() - started).toBeLessThan(PACE * 3);
+      expect((await personalRow(ref.linkId)).history_state).toBe("unavailable");
+
+      expect(await peer.emit({ kind: "anchors", items: [anchors[2] as (typeof anchors)[number]] })).toEqual({
+        kind: "ack",
+      });
+      expect(await windows().fetchHistory(ref, [ids.work, ids.family, ids.team])).toBe("unavailable");
+      expect(peer.received.filter((fr) => fr.kind === "fetch_history")).toEqual([
+        {
+          kind: "fetch_history",
+          chat: team,
+          count: PERSONAL_HISTORY_PAGE,
+          before: { id: "3EB0TEAMNEWEST", fromMe: false, at: anchorAt - 120_000 },
+        },
+      ]);
+    } finally {
+      f.worker.answerFetch();
+    }
+    await windows().close(ref.linkId);
   });
 
   it("marks history unavailable when the worker can fetch none of the chats", async () => {
