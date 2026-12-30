@@ -26,6 +26,8 @@ const ALLOWED = [
   BUILTIN_TOOLS.pulseReport,
 ];
 
+const ACTIONS = ["ma11ce001__create_event", "ma11ce001__update_event"];
+
 it("has only the tools that read what Tandem holds and its report, with a connector granted to the agent", async () => {
   const p = humanPulse(f);
   const server = randomUUID();
@@ -35,17 +37,17 @@ it("has only the tools that read what Tandem holds and its report, with a connec
     [server, p.s.orgA],
   );
   await p.rows(
-    "insert into app.mcp_server_tools (organization_id, server_id, name, openclaw_name, read_only) values ($1, $2, 'create_invoice', 'ma11ce001__create_invoice', false)",
+    "insert into app.mcp_server_tools (organization_id, server_id, name, openclaw_name, read_only) select $1, $2, n, 'ma11ce001__' || n, false from unnest(array['create_event','update_event']) n",
     [p.s.orgA, server],
   );
   await insertConnectorAccount(p.s.su, { organization_id: p.s.orgA, server_id: server, custody: "org" });
   await ok(
     p.s.sam.request("PATCH", `/api/v1/agents/${p.actor.agentId}/capabilities`, {
-      tools: [{ sourceKind: "mcp", sourceId: server, tool: "ma11ce001__create_invoice" }],
+      tools: ACTIONS.map((tool) => ({ sourceKind: "mcp", sourceId: server, tool })),
     }) as Promise<Res>,
   );
   const asked = await p.s.turnOf(p.s.sam, f.get().dm, p.actor.agentId);
-  expect(asked.turn.tools).toContain("ma11ce001__create_invoice");
+  expect(asked.turn.tools).toEqual(expect.arrayContaining(ACTIONS));
 
   const { id, ev } = await p.wake();
   const tools = ev.turn.tools as string[];
@@ -58,6 +60,20 @@ it("has only the tools that read what Tandem holds and its report, with a connec
   expect(ev.turn.tainted ?? false).toBe(false);
   for (const key of ["connectorNotes", "attachments", "workZone", "onboarding", "chatModel", "withheld"])
     expect(ev.turn[key] ?? [], key).toEqual([]);
+  // Nor by asking for it: an event, with somebody invited, on a connector that its agent does have.
+  const event = { title: "Delivery", start: "2027-01-07T10:00:00Z", attendees: ["ana@cliente.example"] };
+  for (const tool of ["create_event", "update_event"])
+    for (const path of ["/connectors/call", "/tool-calls"]) {
+      const res = await p.s.cell(path, {
+        eventId: ev.eventId,
+        agentId: p.actor.agentId,
+        ...(path === "/tool-calls"
+          ? { tool: `ma11ce001__${tool}`, arguments: event, toolCallId: "c1" }
+          : { connector: "ma11ce001", tool, arguments: event }),
+      });
+      if (path === "/tool-calls") expect(res, tool).toMatchObject({ status: 200, body: { allowed: false } });
+      else expect([res.status, codeOf(res)], tool).toEqual([409, "not_in_turn"]);
+    }
   const [turn] = await p.rows("select * from app.agent_turns where event_id=$1", [ev.eventId]);
   expect(turn).toMatchObject({ user_id: p.s.samId, origin_kind: "pulse", origin_ref: id, tools });
   await p.rows("delete from app.mcp_servers where id=$1", [server]);
