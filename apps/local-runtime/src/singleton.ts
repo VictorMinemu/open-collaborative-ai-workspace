@@ -31,7 +31,13 @@ import {
 } from "@ocw/contracts";
 import { z } from "zod";
 
-const unavailable = () => new Error("runtime control unavailable");
+/** `step` is a fixed word, an error code, an exit code or a signal: never a path or another error's message. */
+const unavailable = (step?: string) =>
+  new Error(step ? `runtime control unavailable (${step})` : "runtime control unavailable");
+const codeOf = (error: unknown) => {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return typeof code === "string" && /^[A-Z0-9_]{2,40}$/.test(code) ? code : "unknown";
+};
 const unsafe = () => new Error("untrusted runtime control endpoint");
 const sha256 = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
 const windows = process.platform === "win32";
@@ -350,7 +356,7 @@ function nativeHelper() {
     checkedFile(path, parent, entry, expected);
     return cached;
   } catch {
-    throw unavailable();
+    throw unavailable("helper not ready");
   }
 }
 
@@ -364,8 +370,9 @@ function launch(mode: "owner" | "client", path: string, fd?: number) {
     env: windows ? { SystemRoot: process.env.SystemRoot } : {},
   });
   if (!child.stdin || !child.stdout) {
+    child.on("error", () => {});
     child.kill();
-    throw unavailable();
+    throw unavailable("helper did not start");
   }
   return { child, tag: helper.tag, input: child.stdin, output: child.stdout };
 }
@@ -520,7 +527,41 @@ export function assertIsolatedWorker() {
   if (windows || launchScope.getStore()) throw unavailable();
 }
 
+/** The helper's one refusal, before it owns anything: another owner has the lock, or it does not trust the endpoint. */
+const REFUSED = "helper exited: 1";
+/**
+ * The kernel can keep the lock of an owner that has just left for some milliseconds, so one refusal does not prove that
+ * somebody owns the installation. Each try asks for the same exclusive lock again and takes it from nobody.
+ */
+const RETRY_DELAYS_MS = [50, 150, 300];
+
+/**
+ * Whether a refusal can only be another owner's lock: nothing is at the endpoint, or a proper one is. Something else
+ * there never becomes right by waiting. On Windows the refusal does not say which it was, so it is final.
+ */
+function ownedByAnother(path: string, error: unknown) {
+  if (windows || (error as Error).message !== unavailable(REFUSED).message) return false;
+  try {
+    inspectEndpoint(path);
+    return true;
+  } catch (found) {
+    return codeOf(found) === "ENOENT";
+  }
+}
+
 async function acquireControlOwner(path: string, onLoss?: () => void): Promise<Owner> {
+  for (const delay of RETRY_DELAYS_MS) {
+    try {
+      return await tryControlOwner(path, onLoss);
+    } catch (error) {
+      if (!ownedByAnother(path, error)) throw error;
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
+  return tryControlOwner(path, onLoss);
+}
+
+async function tryControlOwner(path: string, onLoss?: () => void): Promise<Owner> {
   let fd: number | undefined;
   let acquired = false,
     retiring = false,
@@ -528,6 +569,8 @@ async function acquireControlOwner(path: string, onLoss?: () => void): Promise<O
     closed = false;
   let initial: ReturnType<typeof inspectEndpoint> | undefined;
   let home: BigIntStats | undefined;
+  // The first thing that went wrong. Everything after it is only its consequence.
+  let step: string | undefined;
   const release = () => {
     if (fd !== undefined) {
       closeSync(fd);
@@ -555,28 +598,29 @@ async function acquireControlOwner(path: string, onLoss?: () => void): Promise<O
     let partial: Buffer = Buffer.alloc(0);
     let jobs = 0;
     let failing = false;
-    const fail = () => {
+    const fail = (why: string) => {
       if (failing) return;
       failing = true;
+      step ??= why;
       if (!acquired) ready.reject(unavailable());
-      else if (command) listening.reject(unavailable());
+      else if (command) listening.reject(unavailable(step));
       for (const controller of clients.values()) controller.abort();
       clients.clear();
       active.clear();
       if (acquired && !retiring) onLoss?.();
       child.kill();
     };
-    const terminate = () => {
+    const terminate = (code: number | null, signal: NodeJS.Signals | null) => {
       if (!closed) {
         closed = true;
-        fail();
+        fail(`helper exited: ${signal ?? code ?? "unknown"}`);
         exited.resolve();
       }
     };
     child.once("close", terminate);
-    child.on("error", fail);
-    input.on("error", fail);
-    output.on("error", fail);
+    child.on("error", (error) => fail(`helper did not start: ${codeOf(error)}`));
+    input.on("error", (error) => fail(`helper input: ${codeOf(error)}`));
+    output.on("error", (error) => fail(`helper output: ${codeOf(error)}`));
     const close = async () => {
       if (!retiring) {
         retiring = true;
@@ -681,11 +725,11 @@ async function acquireControlOwner(path: string, onLoss?: () => void): Promise<O
         if (bytes.length > LOCAL_CONTROL_REQUEST_BYTES + 24) throw unsafe();
         partial = bytes;
       } catch {
-        fail();
+        fail("unexpected helper answer");
       }
     });
     const wait = async (promise: Promise<void>) => {
-      const timer = setTimeout(fail, timeout);
+      const timer = setTimeout(() => fail("helper gave no answer in time"), timeout);
       try {
         await promise;
       } finally {
@@ -696,21 +740,23 @@ async function acquireControlOwner(path: string, onLoss?: () => void): Promise<O
       await wait(ready.promise);
     } catch {
       await close();
-      throw unavailable();
+      throw unavailable(step);
     }
     return {
       close,
       async listen(handler, lifetime) {
-        if (command || retiring || closed || failing) throw unavailable();
+        if (command || retiring || closed || failing) throw unavailable(step);
         command = handler;
         connectionLifetime = lifetime === "connection";
         input.write("L\n");
         await wait(listening.promise);
       },
     };
-  } catch {
+  } catch (error) {
     release();
-    throw unavailable();
+    // A step of ours keeps its words. Anything else is the installation directory: its own checks or the system's code.
+    if (error instanceof Error && error.message.startsWith(unavailable().message)) throw error;
+    throw unavailable(`installation directory: ${codeOf(error)}`);
   }
 }
 
