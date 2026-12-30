@@ -382,10 +382,18 @@ describe("what the bot says is a claim (ADR-0188)", () => {
     expect((await stepAudits((await t.requestOf(a.contextId)).id)).at(-1)?.metadata).toMatchObject({
       outcome: "not_sent",
     });
+    // Handed back as it was: the same question is asked again, and it is no refusal of what the site never got.
+    const same = await t.answered(a.messageId, { action: "check", stepNo: v.stepNo });
+    expect(same).toMatchObject({ note: null, step: { kind: "credentials", refused: false } });
+    expect(await t.requestOf(a.contextId)).toMatchObject({ attempts: 0 });
+    const once = await ok(
+      t.answer(a.messageId, { action: "submit", stepNo: same.stepNo, values: ANA, save: true }),
+    );
+    expect(once).toMatchObject({ note: "not_sent" });
     // They finished there: the bot sees them in, and what they typed on the card is what worked.
     await t.control("/browser/signed-in", { contextId: a.contextId, cookieValue: `sent-${randomUUID()}` });
     expect(
-      await t.answered(a.messageId, { action: "check", stepNo: v.stepNo }, { next: "in" }),
+      await t.answered(a.messageId, { action: "check", stepNo: once.stepNo }, { next: "in" }),
     ).toMatchObject({ status: "signed_in" });
   });
 
@@ -587,6 +595,15 @@ describe("what was saved", () => {
     await t.control("/browser/expire");
     expect((await t.ask(HOST)).answer).toMatchObject({ posted: false, status: "signed_in" });
     expect([...((await auto()) as string[])].sort()).toEqual([ops.id, l.s.scoutId].sort());
+  });
+
+  it("one that never reached the page is used by itself as before", async () => {
+    await t.control("/browser/expire");
+    await t.flow(HOST, [{ kind: "credentials", insecure: true }]);
+    const a = await t.ask(HOST);
+    expect(t.fake(a.contextId)?.fills ?? 0).toBe(0);
+    const [profile] = await profilesOf(origin);
+    expect(profile?.auto_agent_ids.sort()).toEqual([ops.id, l.s.scoutId].sort());
   });
 
   it("goes in by itself, but a robot check there leaves the sending to the person", async () => {

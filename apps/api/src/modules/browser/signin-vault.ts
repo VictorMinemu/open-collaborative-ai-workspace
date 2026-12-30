@@ -5,7 +5,7 @@ import { z } from "zod";
 import type { Core } from "../../core";
 import type { SandboxdClient } from "../sandbox";
 import { openProfile, type ProfileRow } from "./profile-seal";
-import { saveTypedSignIn, signInRefused, signInWorked } from "./profiles";
+import { autoAgain, saveTypedSignIn, signInRefused, signInWorked } from "./profiles";
 
 /**
  * What a running sign-in remembers of the person's answers (ADR-0152), so that a username typed on one page and a
@@ -105,6 +105,12 @@ export async function draftSaved(core: Core, tx: Tx, r: Request, p: ProfileRow):
   const auto = again ?? p.autoAgentIds;
   await signInRefused(tx, p.id);
   return writeDraft(core, tx, r, { profileId: p.id, stepNo: r.stepNo, auto });
+}
+
+/** Nothing of the saved sign-in reached the page: it is used by itself as it was before (`draftSaved`). */
+export async function savedUnused(core: Core, tx: Tx, r: Request): Promise<void> {
+  const draft = await draftOf(core, tx, r);
+  if (draft && "profileId" in draft && draft.auto) await autoAgain(tx, draft.profileId, draft.auto);
 }
 
 /**

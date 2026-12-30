@@ -32,7 +32,7 @@ import {
   type SignInRequest,
   type SignInTenant,
 } from "./signin-complete";
-import { draftSaved, draftTyped, looksLikeCard, writeDraft } from "./signin-vault";
+import { draftSaved, draftTyped, looksLikeCard, savedUnused, writeDraft } from "./signin-vault";
 import { askedOf, stepAfter } from "./signin-words";
 import { announce } from "./takeover";
 
@@ -273,7 +273,7 @@ export async function writeAnswer(
           open: ids((f) => f.kind === "username" && !f.secret && !looksLikeCard(values[f.id] ?? "")),
           once: ids((f) => f.kind === "code"),
         }
-      : { action: "choose", plan, origin, optionId: answer.optionId },
+      : { action: "choose", plan, origin, ...siteOfOrigin(origin), optionId: answer.optionId },
     FILL_TIMEOUT_MS,
   ).catch((err: unknown) => {
     if (err instanceof SandboxdRefusedError && err.code === "no_context") throw closed();
@@ -297,6 +297,9 @@ export async function writeAnswer(
       host,
       outcome: written === "ok" ? "next" : written,
     });
+    const saved = action === "auto" || action === "saved";
+    if (saved && (written === "changed" || written === "insecure_form") && !step.given?.includes("password"))
+      await savedUnused(core, tx, now);
     if (written === "insecure_form") {
       await tx
         .update(browserSigninRequests)
@@ -311,7 +314,8 @@ export async function writeAnswer(
     const typedHosts = [...new Set([...now.typedHosts, host])].slice(-6);
     if (written === "not_sent") {
       const { secure } = step;
-      const theirs = { kind: "unknown", origin, secure, answered, given, unsent: true } as const;
+      // The site never got it: the same question again is no refusal.
+      const theirs = { kind: "unknown", origin, secure, given, unsent: true } as const;
       await moveTo(tx, core, now, stepAfter(step, theirs), { typedHosts });
       return;
     }

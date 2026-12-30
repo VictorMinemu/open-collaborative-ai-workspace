@@ -227,6 +227,17 @@ export async function signInWorked(
     .where(mine);
 }
 
+/** `agentIds` use the person's own sign-in `id` by themselves again: what took it from them came to nothing. */
+export async function autoAgain(tx: Tx, id: string, agentIds: readonly string[]) {
+  const { userId } = tenantOf(tx);
+  if (!userId) throw notFound();
+  const mine = and(eq(profiles.id, id), eq(profiles.userId, userId), eq(profiles.kind, "personal"));
+  const [p] = await tx.select().from(profiles).where(mine).for("update");
+  if (!p) return;
+  const autoAgentIds = [...new Set([...p.autoAgentIds, ...agentIds])].slice(-AUTO_AGENTS_MAX);
+  await tx.update(profiles).set({ autoAgentIds }).where(mine);
+}
+
 /** ADR-0152: the site refused a saved sign-in: the platform never tries it again by itself (a site locks accounts). */
 export async function signInRefused(tx: Tx, id: string) {
   await tx.update(profiles).set({ autoAgentIds: [] }).where(eq(profiles.id, id));
