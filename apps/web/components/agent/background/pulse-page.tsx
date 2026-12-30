@@ -14,7 +14,7 @@ import Link from "next/link";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
-import { useClock } from "@/lib/clock";
+import { useClock, wallTimeText } from "@/lib/clock";
 import {
   myPulseProblem,
   type PulsePress,
@@ -226,7 +226,9 @@ function Status({
           ) : null}
           <div className="min-w-0">
             <dt className="text-muted-foreground text-xs">Writes</dt>
-            <dd className="font-medium [overflow-wrap:anywhere]">{pulsePlanWhen(pulse.plan)}</dd>
+            <dd className="font-medium [overflow-wrap:anywhere]">
+              {pulsePlanWhen(pulse.plan, wallTimeText)}
+            </dd>
           </div>
         </dl>
       )}

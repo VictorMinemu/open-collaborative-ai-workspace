@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { MyPulse, MyPulseView } from "@ocw/contracts";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
+import { setClock } from "@/lib/clock";
 import { hasMyPulse, pulseDay } from "@/lib/my-pulse-queries";
 import { MyPulseDetail } from "./pulse-page";
 
@@ -44,6 +45,17 @@ it("says when it thinks next without promising a message, and offers less at onc
   expect(html).toContain("It writes only if something is worth it");
   expect(names(html)).toEqual(expect.arrayContaining(["Open chat", "Not today", "Pause a week", "Turn off"]));
   expect(names(html)).not.toContain("Turn on");
+});
+
+it("says its hours in the person's own clock, also when they end the next day", () => {
+  setClock("h12");
+  try {
+    expect(show()).toContain("9:00 AM–5:00 PM (Europe/Madrid)");
+    const night = { ...base().plan, start: "22:00", end: "06:00" };
+    expect(show({ plan: night })).toContain("10:00 PM–6:00 AM the next day");
+  } finally {
+    setClock("auto");
+  }
 });
 
 it("shows a pause with its day and how to end it, and an Off that only the person ends", () => {

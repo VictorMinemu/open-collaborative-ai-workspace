@@ -42,8 +42,8 @@ export const PulseState = z.enum(["waiting", "on", "off"]);
 export type PulseState = z.infer<typeof PulseState>;
 
 /** When Pulse writes and how much, in one line: the card, the receipt and what the agent reads. */
-export function pulsePlanWhen(p: PulsePlan): string {
+export function pulsePlanWhen(p: PulsePlan, time: (hhmm: string) => string = (t) => t): string {
   const next = p.end < p.start ? " the next day" : "";
   const messages = p.messagesPerDay === 1 ? "1 message" : `${p.messagesPerDay} messages`;
-  return `${pulseDays(p.days)}, ${p.start}–${p.end}${next} (${p.timeZone}), up to ${messages} a day`;
+  return `${pulseDays(p.days)}, ${time(p.start)}–${time(p.end)}${next} (${p.timeZone}), up to ${messages} a day`;
 }
