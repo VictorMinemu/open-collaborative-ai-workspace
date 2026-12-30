@@ -220,7 +220,13 @@ it("binds installed Share to the current session, viewer and exact visibility co
   expect(workspaceOperation("PUT", path)?.reply).toBe(UpdateWorkSessionVisibilityResult);
   expect(permits(read)).toBe(true);
   expect(permits({ ...read, path: `${people}?q=Pia%20G%C3%B3mez` })).toBe(true);
-  for (const audience of [body, { kind: "owner" }, { kind: "project" }, { kind: "teams", teamIds: [userId] }])
+  for (const audience of [
+    body,
+    { ...body, shareProjectWith: [userId] },
+    { kind: "owner" },
+    { kind: "project" },
+    { kind: "teams", teamIds: [userId] },
+  ])
     expect(permits(write("PUT", path, audience))).toBe(true);
   for (const invalid of [
     { ...read, viewer: undefined },
@@ -235,6 +241,8 @@ it("binds installed Share to the current session, viewer and exact visibility co
     { ...save, method: "POST" },
     { ...save, body: { ...body, viewerId: userId } },
     { ...save, body: { ...body, kind: "owner" } },
+    { ...save, body: { kind: "project", shareProjectWith: [userId] } },
+    { ...save, body: { ...body, shareProjectWith: [randomUUID()] } },
     { ...save, body: { ...body, userIds: [] } },
     { ...save, body: { ...body, userIds: [userId, userId] } },
   ])

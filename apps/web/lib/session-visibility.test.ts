@@ -408,8 +408,9 @@ const view = (over: Partial<WorkSessionVisibilityView> = {}): WorkSessionVisibil
 describe("panel words (07.9-10)", () => {
   it("words the people search for a team or a personal project", () => {
     expect(addPeopleLabel(team)).toBe("Add people in Customer portal");
-    expect(addPeopleLabel(personal)).toBe("Add people who can use scratch");
+    expect(addPeopleLabel(personal)).toBe("Add people by name or email");
     expect(noMatchLine(team, " zed ")).toBe("No one in Customer portal matches “zed”.");
+    expect(noMatchLine(personal, " zed ", true)).toBe("No one in your organization matches “zed”.");
     expect(memberCount(1)).toBe("1 person");
     expect(memberCount(8)).toBe("8 people");
     expect(andMore(3)).toBe("and 3 more");

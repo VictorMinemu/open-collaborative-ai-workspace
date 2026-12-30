@@ -1166,8 +1166,26 @@ export type WorkSessionChanges = z.infer<typeof WorkSessionChanges>;
 
 // ---------------------------------------------------------------- audience (Phase 07.9, D-04, D-11, D-12)
 
-/** `PUT /api/v1/work-sessions/:id/visibility`: the new audience (replaces the stored one). */
-export const UpdateWorkSessionVisibilityRequest = SessionAudienceInput;
+/**
+ * `PUT /api/v1/work-sessions/:id/visibility`: the new audience (replaces the stored one). `shareProjectWith` (ADR-0199):
+ * those of `userIds` the caller agreed to share the personal project's folder with, in the same change. Without it a
+ * person who can't use the project is refused (`audience_outside_project`); nothing is ever shared unasked.
+ */
+export const UpdateWorkSessionVisibilityRequest = z
+  .discriminatedUnion("kind", [
+    SessionAudienceInput.options[0],
+    SessionAudienceInput.options[1],
+    SessionAudienceInput.options[2],
+    z.strictObject({
+      kind: z.literal("people"),
+      userIds: distinctIds(WORK_PROJECT_LIMITS.userIdsMax),
+      shareProjectWith: distinctIds(WORK_PROJECT_LIMITS.userIdsMax).optional(),
+    }),
+  ])
+  .refine(
+    (v) => v.kind !== "people" || (v.shareProjectWith ?? []).every((id) => v.userIds.includes(id)),
+    "the project is shared only with people the session is for",
+  );
 export type UpdateWorkSessionVisibilityRequest = z.infer<typeof UpdateWorkSessionVisibilityRequest>;
 
 /**
@@ -1274,12 +1292,34 @@ export const UpdateWorkSessionVisibilityResult = z.object({
 });
 export type UpdateWorkSessionVisibilityResult = z.infer<typeof UpdateWorkSessionVisibilityResult>;
 
+/** A colleague without access to the project; `canOpen` = the project is all they lack to open the session. */
+export const AudienceOutsider = WorkProjectPerson.extend({ canOpen: z.boolean() });
+export type AudienceOutsider = z.infer<typeof AudienceOutsider>;
+
+/** How a colleague gets the project, for the caller (ADR-0199). The API decides it again on the change itself. */
+export const AudienceShare = z.discriminatedUnion("kind", [
+  /** A personal project on the caller's own computer: they may share its folder. */
+  z.object({ kind: z.literal("folder") }),
+  /** A personal project on someone else's computer: only that person shares it. */
+  z.object({ kind: z.literal("device_owner"), name: z.string().max(200).nullable() }),
+  /** A team project: its leads, its creator and admins add people to it. */
+  z.object({
+    kind: z.literal("team"),
+    leads: z.array(z.string().max(200)).max(WORK_PROJECT_LIMITS.leadsMax),
+    canAdd: z.boolean(),
+  }),
+]);
+export type AudienceShare = z.infer<typeof AudienceShare>;
+
 /**
  * `GET /api/v1/work-sessions/:id/visibility/people?q=` and `GET /api/v1/projects/:projectId/audience/people?q=`:
  * people with access to the project (never admins as such), for the People picker.
  */
 export const AudiencePeople = z.object({
   people: z.array(WorkProjectPerson).max(WORK_PROJECT_LIMITS.peopleSearchMax),
+  /** ADR-0199: matching colleagues who can't use the project yet, and how they get it. Absent from an older API. */
+  outside: z.array(AudienceOutsider).max(WORK_PROJECT_LIMITS.peopleSearchMax).optional(),
+  share: AudienceShare.optional(),
 });
 export type AudiencePeople = z.infer<typeof AudiencePeople>;
 

@@ -307,3 +307,99 @@ test("the Share panel of one of its sessions leads to sharing the project", asyn
     await context.close();
   }
 });
+
+/**
+ * ADR-0199: the owner types a colleague's name in the People field, exactly where people look for it. Kai has nothing of
+ * this computer until Sam confirms, and then opens the session in his own browser.
+ */
+test("typing a colleague's name in a session shares the project and the session with them", async ({
+  browser,
+}, info) => {
+  test.setTimeout(120_000);
+  await sam.delete(`/api/v1/projects/${personal.id}/grants/user/${kaiId}`);
+  const s = await post<{ id: string }>(sam, "/api/v1/work-sessions", {
+    projectId: personal.id,
+    runtime: "claude-code",
+    permissionMode: "plan",
+    title: `Compost ${tag}`,
+    visibility: { kind: "owner" },
+  });
+  sessions.push(s.id);
+  expect((await kai.get(`/api/v1/work-sessions/${s.id}`)).status()).toBe(404);
+  const mine = await openAs(browser, SAM, info.project.name);
+  const theirs = await openAs(browser, KAI, info.project.name);
+  try {
+    const { page } = mine;
+    await page.goto(`${BASE_URL}/work-zone/${s.id}`);
+    await expect(page.getByTestId("session-title").first()).toBeVisible({ timeout });
+    if (mobile) await page.getByRole("button", { name: "Session actions", exact: true }).click();
+    await page.getByTestId("visibility-chip").click();
+    const panel = page.getByTestId("visibility-panel");
+    await panel.getByTestId("visibility-option-people").click();
+    await panel.getByTestId("people-input").fill("MORÉNO");
+    const kaiOption = panel.getByTestId(`people-option-${kaiId}`);
+    await expect(kaiOption).toContainText("Can't use this project yet", { timeout });
+    await expectNoSeriousA11y(page, '[data-testid="visibility-panel"]');
+    await shot(page, `share-people-found-${tag}`);
+
+    // Choosing him asks; Cancel shares nothing.
+    await kaiOption.click();
+    const confirm = panel.getByTestId("share-project-confirm");
+    await expect(confirm).toContainText(`Share ${personal.name} with ${KAI.name}?`);
+    await confirm.getByRole("button", { name: "Cancel" }).click();
+    await expect(confirm).toBeHidden();
+    expect((await kai.get(`/api/v1/work-sessions/${s.id}`)).status()).toBe(404);
+
+    // With the keyboard: Enter picks him and never confirms by itself.
+    await panel.getByTestId("people-input").focus();
+    await panel.getByTestId("people-input").fill("moreno");
+    await expect(kaiOption).toBeVisible({ timeout });
+    await page.keyboard.press("Enter");
+    await expect(confirm).toBeVisible();
+    await page.keyboard.press("Enter");
+    await expect(confirm).toBeVisible();
+    await expectNoSeriousA11y(page, '[data-testid="visibility-panel"]');
+    await expectNoSidewaysScroll(page);
+    if (mobile) await expectTouchTargets(page, confirm);
+    await shot(page, `share-people-confirm-${tag}`);
+    await confirm.getByTestId("share-project-confirm-button").click();
+    await expect(panel.locator(`li[data-user-id="${kaiId}"]`)).toContainText(KAI.name, { timeout });
+    await expect(panel.getByTestId("who-can-see")).toContainText("2 people can see this", { timeout });
+    await shot(page, `share-people-shared-${tag}`);
+
+    await theirs.page.goto(`${BASE_URL}/work-zone/${s.id}`);
+    await expect(theirs.page.getByTestId("session-title").first()).toContainText(`Compost ${tag}`, {
+      timeout,
+    });
+    await shot(theirs.page, `share-people-kai-${tag}`);
+  } finally {
+    await theirs.context.close();
+    await mine.context.close();
+  }
+});
+
+test("New session finds a colleague too, and shares the project before it starts", async ({
+  browser,
+}, info) => {
+  test.setTimeout(90_000);
+  await sam.delete(`/api/v1/projects/${personal.id}/grants/user/${kaiId}`);
+  const { context, page } = await openAs(browser, SAM, info.project.name);
+  try {
+    await page.goto(`${BASE_URL}/work-zone`);
+    await openNewSession(page);
+    await pickFolder(page, personal.name);
+    await page.getByTestId("new-session-visibility-change").click();
+    const panel = page.getByTestId("visibility-panel");
+    await panel.getByTestId("visibility-option-people").click();
+    await panel.getByTestId("people-input").fill("kai");
+    await panel.getByTestId(`people-option-${kaiId}`).click();
+    const confirm = panel.getByTestId("share-project-confirm");
+    await expect(confirm).toContainText("The project is shared now, even if you don't start this session.");
+    await confirm.getByTestId("share-project-confirm-button").click();
+    await expect(panel.locator(`li[data-user-id="${kaiId}"]`)).toContainText(KAI.name, { timeout });
+    await expect(panel.getByTestId("who-can-see")).toContainText("2 people can see this", { timeout });
+    await shot(page, `share-people-new-session-${tag}`);
+  } finally {
+    await context.close();
+  }
+});

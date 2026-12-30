@@ -2,8 +2,10 @@ import {
   type AlwaysVisible,
   AudiencePeople,
   AudiencePreview,
+  type AudienceShare,
   type AuthzDenial,
   EventTypes,
+  type Member,
   type Permission,
   SessionAudienceInput,
   SessionVisibilityKind,
@@ -38,18 +40,30 @@ import { z } from "zod";
 import { markDecided } from "../../authz";
 import { type App, authOf, type Core, tenant } from "../../core";
 import { badRequest, conflict, forbidden, HttpError, notFound } from "../../lib/errors";
-import { deviceFacts, loadDeviceAccess } from "../device";
+import { deviceFacts, loadDeviceAccess, shareFolderWithMembers } from "../device";
 import {
   AuthzDeniedError,
   memberDirectory,
   type PermissionService,
   type ResourceFacts,
 } from "../organization";
-import { checkMcpChange, draftDeviceViewers, sessionFacts, sessionFactsForUsers } from "./facts";
+import {
+  checkMcpChange,
+  draftDeviceViewers,
+  sessionFacts,
+  sessionFactsForUsers,
+  sessionResourceOf,
+} from "./facts";
 import { sessionNotFound } from "./hidden";
 import { reviewedHandoff } from "./launch-context";
 import { narrowMcpAudience } from "./mcp-audience";
-import { assignedTeams, defaultVisibilityOf, projectFacts, subtreeMemberCounts } from "./projects";
+import {
+  assignedTeams,
+  defaultVisibilityOf,
+  projectFacts,
+  projectPeopleManagers,
+  subtreeMemberCounts,
+} from "./projects";
 import type { SessionRow, WorkSessionService } from "./service";
 import { projectNamedFor } from "./viewer-fields";
 
@@ -637,17 +651,36 @@ const fold = (v: string) =>
     .toLowerCase();
 
 /**
+ * Whether a member matches what was typed: every word in their name, in any order, or in their e-mail address. A
+ * company's addresses share their domain, so it only counts once an "@" is typed.
+ */
+function matcher(q: string | undefined): (m: Pick<Member, "displayName" | "email">) => boolean {
+  const words = fold(q ?? "")
+    .split(/\s+/u)
+    .filter(Boolean);
+  return ({ displayName, email }) => {
+    const name = fold(displayName);
+    const address = fold(email ?? "");
+    const local = address.split("@")[0] ?? "";
+    return words.every((w) => name.includes(w) || (w.includes("@") ? address : local).includes(w));
+  };
+}
+
+/**
  * People who may be chosen for a session on `target` (D-04): project access on a team project
  * (`app.work_project_people`, never admins as such), the use of the device on a personal one (the rule's `device`
- * reason, judged on a draft). Not the owner (implied) nor the device owner (always sees, D-11). Active members only,
- * matched on the display name, at most 10.
+ * reason, judged on a draft). Not the owner (implied) nor the device owner (always sees, D-11). Active members only, at
+ * most 10. ADR-0199: apart from them, the matching colleagues without that access, and how they get it. They are the
+ * members every people picker shows (`member.read`); choosing one is refused until the project is shared with them.
  */
 async function searchPeople(
+  req: FastifyRequest,
   tx: Tx,
+  perms: PermissionService,
   target: AudienceTarget,
   ownerUserId: string,
   q: string | undefined,
-): Promise<WorkProjectPerson[]> {
+): Promise<AudiencePeople> {
   let ids: string[];
   if (target.unit) {
     const res = await tx.execute(
@@ -657,17 +690,60 @@ async function searchPeople(
   } else {
     ids = await withEligibilityDraft(tx, target, ownerUserId, draftDeviceViewers);
   }
+  const eligible = new Set(ids);
   const dir = await memberDirectory(tx);
-  const needle = q ? fold(q) : "";
-  return ids
-    .filter((id) => id !== ownerUserId && id !== target.device.ownerUserId)
-    .flatMap((id) => {
-      const m = dir.get(id);
-      if (m?.status !== "active") return [];
-      return needle === "" || fold(m.displayName).includes(needle) ? [personOf(dir, id)] : [];
-    })
-    .sort((a, b) => byName(a.name, b.name) || (a.userId < b.userId ? -1 : 1))
-    .slice(0, WORK_PROJECT_LIMITS.peopleSearchMax);
+  const matches = matcher(q);
+  const found = [...dir.values()]
+    .filter(
+      (m) =>
+        m.status === "active" &&
+        m.userId !== ownerUserId &&
+        m.userId !== target.device.ownerUserId &&
+        matches(m),
+    )
+    .map((m) => personOf(dir, m.userId))
+    .sort((a, b) => byName(a.name, b.name) || (a.userId < b.userId ? -1 : 1));
+  const people = found.filter((p) => eligible.has(p.userId)).slice(0, WORK_PROJECT_LIMITS.peopleSearchMax);
+  const share = await shareOf(req, tx, perms, target, dir);
+  if (!share || !(await perms.can(req, tx, "member.read"))) return { people };
+  const outside = found.filter((p) => !eligible.has(p.userId)).slice(0, WORK_PROJECT_LIMITS.peopleSearchMax);
+  // What the resolver would say once the project lets them in: a person without the Work Zone still could not open it.
+  const reader = sessionResourceOf(
+    {
+      createdBy: null,
+      deviceOwnerUserId: target.device.ownerUserId,
+      deviceRevoked: false,
+      unitPath: target.unit?.path ?? [],
+      access: ["viewer"],
+    },
+    outside[0]?.userId ?? null,
+  );
+  const opening = new Set(
+    outside.length === 0
+      ? []
+      : await perms.usersAllowed(tx, {
+          candidates: outside.map((p) => p.userId),
+          permission: "work_session.read",
+          resourceFor: () => reader,
+        }),
+  );
+  return { people, outside: outside.map((p) => ({ ...p, canOpen: opening.has(p.userId) })), share };
+}
+
+/** How a colleague gets the project (ADR-0199); null when nobody can be let in (a temporary or removed folder). */
+async function shareOf(
+  req: FastifyRequest,
+  tx: Tx,
+  perms: PermissionService,
+  target: AudienceTarget,
+  dir: Directory,
+): Promise<AudienceShare | null> {
+  if (target.unit) return { kind: "team", ...(await projectPeopleManagers(req, tx, perms, target.unit.id)) };
+  if (target.scratch || target.removed || target.device.revokedAt !== null) return null;
+  const { userId } = authOf(req);
+  const device = deviceFacts(target.device, userId, await loadDeviceAccess(tx, userId));
+  if (await perms.can(req, tx, "device.update", device)) return { kind: "folder" };
+  return { kind: "device_owner", name: dir.get(target.device.ownerUserId)?.displayName ?? null };
 }
 
 /** A comma list or repeated key, as ids (shape only; `SessionAudienceInput` checks them). */
@@ -678,6 +754,15 @@ const idsOf = (v: string | string[] | undefined) =>
         .flatMap((x) => x.split(","))
         .map((x) => x.trim())
         .filter((x) => x !== "");
+
+/** The audience a request sets, apart from whom it also shares the project with (ADR-0199). */
+function audienceOf(body: UpdateWorkSessionVisibilityRequest): {
+  input: SessionAudienceInput;
+  shareWith: ReadonlySet<string>;
+} {
+  if (body.kind !== "people") return { input: body, shareWith: new Set() };
+  return { input: { kind: "people", userIds: body.userIds }, shareWith: new Set(body.shareProjectWith) };
+}
 
 // ---------------------------------------------------------------- routes
 
@@ -772,7 +857,7 @@ export function registerVisibilityRoutes(
     async (req) =>
       core.db.withTenant(tenant(req), async (tx) => {
         const auth = authOf(req);
-        const input = req.body;
+        const { input, shareWith } = audienceOf(req.body);
         const { s, facts } = await readable(req, tx, req.params.id, true);
         // The creator, a project lead (ADR-0024 as implemented) or an admin; a creator who left is `left_project`.
         await perms.assertCan(req, tx, "work_session.visibility", facts);
@@ -782,15 +867,43 @@ export function registerVisibilityRoutes(
         const target = await requireTarget(tx, s.projectId);
         if (target.scratch && input.kind !== "owner")
           throw conflict("Temporary folders stay private.", "scratch_private");
-        await validateAudience(tx, target, input, s.createdBy);
+        const refused = await checkAudience(tx, target, input, s.createdBy);
+        // ADR-0199: the project is shared only with the people it is missing for, and only as the request says.
+        const newcomers = refused?.code === "audience_outside_project" ? refused.ids : [];
+        if (refused && (newcomers.length === 0 || newcomers.some((id) => !shareWith.has(id))))
+          throw audienceError(refused);
+        if (newcomers.length > 0) {
+          const { deviceId } = await shareFolderWithMembers(
+            req,
+            tx,
+            core,
+            perms,
+            target.projectId,
+            newcomers,
+          );
+          const { organizationId, afterCommit } = tenantOf(tx);
+          afterCommit(() => svc.onAccessChanged({ deviceId, organizationId }, "access_changed"));
+        }
         if (s.mcpBound && !(await checkMcpChange(tx, s, input)))
           throw audienceError(refusal("audience_outside_project", []));
 
         const before = (await readers(tx, perms, s)).map((r) => r.userId);
         const { changed, from } = await applyAudience(tx, s.id, input, auth.userId);
         let removed: string[] = [];
+        if (changed && s.mcpBound) await narrowMcpAudience(tx, perms, s);
+        if (newcomers.length > 0) {
+          // Never a shared folder without the session it was shared for: the whole change is undone.
+          const opening = await stillReading(tx, perms, s, newcomers);
+          const shut = newcomers.filter((id) => !opening.has(id));
+          if (shut.length > 0)
+            throw new HttpError(
+              422,
+              "audience_cannot_open",
+              "This person can't open Work Zone sessions, so nothing was shared.",
+              { ids: shut },
+            );
+        }
         if (changed) {
-          if (s.mcpBound) await narrowMcpAudience(tx, perms, s);
           // Decide against the final audience, including retained sources and the user's own ceiling.
           const still = await stillReading(tx, perms, s, before);
           removed = before.filter((id) => !still.has(id));
@@ -855,9 +968,8 @@ export function registerVisibilityRoutes(
         const { s, facts } = await readable(req, tx, req.params.id, false);
         // Only an editor searches the people of the project (T-07.9-06-07).
         await perms.assertCan(req, tx, "work_session.visibility", facts);
-        return {
-          people: await searchPeople(tx, await requireTarget(tx, s.projectId), s.createdBy, req.query.q),
-        };
+        const target = await requireTarget(tx, s.projectId);
+        return searchPeople(req, tx, perms, target, s.createdBy, req.query.q);
       }),
   );
 
@@ -875,7 +987,7 @@ export function registerVisibilityRoutes(
     async (req) =>
       core.db.withTenant(tenant(req), async (tx) => {
         const target = await starterTarget(req, tx, req.params.projectId);
-        return { people: await searchPeople(tx, target, authOf(req).userId, req.query.q) };
+        return searchPeople(req, tx, perms, target, authOf(req).userId, req.query.q);
       }),
   );
 
