@@ -433,7 +433,7 @@ describe("what was saved", () => {
     );
     expect(stolen.status).toBe(404);
     expect(t.fake(c.contextId)?.fills ?? 0).toBe(0);
-  }, 20_000);
+  });
 
   it("goes by itself only where it can be nothing but a sign-in: a password asked alone, or another button, is the person's", async () => {
     const only = async (steps: Json[]) => {
