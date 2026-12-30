@@ -53,5 +53,9 @@ between linking and choosing chats was lost: ADR-0190 holds history of chats not
   session runs. A choice made after the window closed finds nothing held: nothing was ever stored.
 - A settings change or a relink before the first choice ends live holding for good. This is conservative, and needs no
   new column.
-- A worker image older than the API refuses the `frames: 3` and `holdLive` start until the images match, as with any
-  start field (ADR-0190's mixed-version rule covers only the other direction).
+- **Mixed versions.** A worker image older than the API refuses a start with `frames: 3` or `holdLive`: its strict parse
+  closes the wire before any frame. The worker announces no version, so the API reads such a close (within 5 s of the
+  newer start, no frame, no close reason) as that refusal and not as a lost link. The lease is released with the link
+  as it was (audit `messaging.whatsapp_closed`, reason `older_worker`), and for ten minutes the API starts personal
+  workers with the ADR-0190 frame (`frames: 2`, no `holdLive`). A read waiting on that window answers `syncing` with
+  the last finished sync, never an error or "attention", and the next window works on the older image.

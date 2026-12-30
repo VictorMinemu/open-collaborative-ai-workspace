@@ -7,7 +7,7 @@ import { PairingFrames } from "../messaging/qr";
 import type { MessagingFixture } from "../messaging/testing";
 import { eventually } from "../messaging/testing-telegram";
 import { personalWorker, seedPersonalLink } from "../messaging/testing-whatsapp";
-import { createWhatsAppController } from "../messaging/whatsapp";
+import { createWhatsAppController, LEGACY_START_MS } from "../messaging/whatsapp";
 import { createPermissionService } from "../organization";
 import type { CellPrincipal } from "./auth";
 import { FRESH_WAIT_MS, whatsappReadCall } from "./personal-whatsapp";
@@ -294,5 +294,68 @@ describe("an action this turn does not offer (report B)", () => {
       3,
     );
     expect(answer.ok).toBe(true);
+  });
+});
+
+// Last in this file: the controller then starts workers with the older frame for LEGACY_START_MS.
+describe("a worker image older than the API, during a half-finished deploy (ADR-0201)", () => {
+  it("answers syncing with the last finished sync, leaves the link as it was, and starts the next worker with the older frame", async () => {
+    expect(LEGACY_START_MS).toBeGreaterThan(FRESH_WAIT_MS);
+    await stale();
+    const lastSync = (
+      await s.su.query("select last_sync_at from app.messaging_personal where link_id = $1", [link.linkId])
+    ).rows[0]?.last_sync_at as Date;
+    worker.olderImage(true);
+    try {
+      const before = worker.connects(link.linkId);
+      const startsBefore = worker.starts.length;
+      const first = await whatsappReadCall(
+        deps((ref) => controller.windows.ready(ref, 5_000)),
+        cell,
+        { eventId: (await storedTurn("mention")).eventId, agentId: s.botId, action: "new" },
+        3,
+      );
+      if (!first.ok) throw new Error(first.code);
+      expect(worker.connects(link.linkId)).toBeGreaterThan(before);
+      expect(worker.starts[startsBefore]).toMatchObject({ kind: "start", frames: 3 });
+      // Not an error, and not "attention": still syncing, complete up to the last finished sync.
+      expect(first.status).toMatchObject({ syncing: true, link: "connected" });
+      expect(Date.parse(first.status?.currentAt ?? "")).toBe(new Date(lastSync).getTime());
+      await eventually(
+        async () =>
+          (await s.su.query("select writer from app.messaging_links where id = $1", [link.linkId])).rows[0]
+            ?.writer === null,
+      );
+      const row = (
+        await s.su.query("select status, reason from app.messaging_links where id = $1", [link.linkId])
+      ).rows[0];
+      expect(row?.status).not.toBe("attention");
+      expect(row?.reason).toBeNull();
+      const closed = await s.su.query(
+        `select metadata from app.audit_events where action = 'messaging.whatsapp_closed' and resource_id = $1
+          order by occurred_at desc limit 1`,
+        [link.linkId],
+      );
+      expect(closed.rows[0]?.metadata).toMatchObject({ reason: "older_worker" });
+      // The next window: the older frame (no frames 3, no holdLive), which that image reads.
+      const refused = worker.connects(link.linkId);
+      const again = whatsappReadCall(
+        deps(),
+        cell,
+        { eventId: (await storedTurn("mention")).eventId, agentId: s.botId, action: "new" },
+        3,
+      );
+      await nextWorker(refused, [incoming(work, "canary-after-older-worker")]);
+      const start = worker.starts.at(-1);
+      expect(start).toMatchObject({ kind: "start", frames: 2 });
+      expect(start).not.toHaveProperty("holdLive");
+      const answer = await again;
+      if (!answer.ok) throw new Error(answer.code);
+      expect(answer.status).toMatchObject({ syncing: false, link: "connected" });
+      expect(answer.messages.map((m) => m.text)).toContain("canary-after-older-worker");
+    } finally {
+      worker.olderImage(false);
+      await controller.windows.close(link.linkId);
+    }
   });
 });

@@ -74,6 +74,8 @@ Written first, **not run yet (tests paused on the dev Mac)**:
 - `personal-window.int.test.ts`: per-reason ingest counts in the window audit, with no chat ids.
 - `personal-ingest.int.test.ts`: the start frame announces `frames: 3`.
   - A Stop during the wait rejects at once, with nothing claimed.
+  - An older worker image that refuses the newer start: the read answers syncing with the last sync, the link is not
+    marked attention, the close is audited `older_worker`, and the next worker gets `frames: 2` without `holdLive`.
 - `apps/messaging-whatsapp/src/personal.test.ts`:
   - Live messages are held until the first choice: the chosen chats' are released, the others are deleted and counted.
     A later choice brings nothing back. After the first choice, nothing is held.
@@ -94,7 +96,15 @@ Written first, **not run yet (tests paused on the dev Mac)**:
 - An owner's read can take up to 20 s longer when the link is stale. It is bounded and never holds a transaction.
 - Held live messages use memory in the worker only, under the existing 20,000 messages / 8 MiB cap, and only until the
   first choice.
-- A worker image older than the API refuses a start with `frames: 3` or `holdLive` until the images match. ADR-0190's
-  mixed-version rule covers only an older API.
+- **Half-finished deploy (an older worker image):** its strict parse refuses a start with `frames: 3` or `holdLive`
+  and closes the wire before any frame. Without care that close reads as a lost link: status `attention`, reason
+  `lost`, `automatic` off, and the agent would say WhatsApp needs attention. The worker's `ready` frame carries no
+  version, and adding one would break the other direction (an older API strict-parses `ready`). So the API reads a
+  close within 5 s of a newer start, with no frame and no close reason, as that refusal:
+  - the lease is released with the link as it was (audit `messaging.whatsapp_closed`, reason `older_worker`);
+  - for 10 minutes personal workers start with the ADR-0190 frame (`frames: 2`, no `holdLive`);
+  - a read waiting on that window answers `syncing: true` with the last finished sync as `currentAt`, link
+    `connected`, and the next window (the sync it requested, or the next question) works on the older image.
+  A worker that answered any frame is judged as before, so a real loss still shows `attention`.
 - This conflicts with `feat/whatsapp-phone-retry`: both add trace words and a start-frame field. Whichever merges
   second rebases.
