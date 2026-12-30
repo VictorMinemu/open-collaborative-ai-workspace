@@ -13,6 +13,7 @@ import { startTestStack, type TestClient, type TestStack } from "../../testing";
 import { eventually, FakeDevice } from "../../testing-device";
 import { setupAdmin } from "../../testing-dictation";
 import { connectWithProject, invite, pairDevice, startSession } from "../../testing-workzone";
+import { connectOtherOrganizationDevice } from "../../testing-workzone-peer";
 import { childResultOperation } from "./child-sessions";
 
 /**
@@ -193,6 +194,7 @@ describe("child sessions (ADR-0158)", () => {
         { agent: "claude-code", models: ["opus", "sonnet"] },
         { agent: "codex", models: ["gpt-6.1-sol"] },
       ],
+      settle: true,
     });
     const requestId = randomUUID();
     const child = one(await start(parent, { agent: "codex", title: "Parser review" }, requestId));
@@ -523,6 +525,267 @@ describe("child sessions (ADR-0158)", () => {
     expect((await prompts(parent.id)).filter((p) => p.source_session_id)).toEqual([]);
     // The child is the person's own session and stays.
     expect((await row(child.id)).status).toBe("idle");
+  });
+
+  describe("settling them (ADR-0201)", () => {
+    /** As a device that reads the settled mark calls. */
+    async function modern(at: { id: string; promptId: string }, input: SessionChildCall) {
+      const requestId = randomUUID();
+      device.send({
+        type: "session.child",
+        requestId,
+        sessionId: at.id,
+        promptId: at.promptId,
+        call: input,
+        settled: true,
+      });
+      const f = await device.next(
+        (x) => x.type === "session.child.result" && x.requestId === requestId,
+        30_000,
+      );
+      return f.result as SessionChildResult;
+    }
+    const settle = (at: { id: string; promptId: string }, child_id: string) =>
+      modern(at, { tool: "settle_child", input: { child_id } });
+    const message = (at: { id: string; promptId: string }, child_id: string) =>
+      modern(at, { tool: "message_child", input: { child_id, message: "Once more" } });
+    const look = (at: { id: string; promptId: string }, child_id?: string) =>
+      modern(at, { tool: "children", input: child_id ? { child_id } : {} });
+    /** A child that did its task. */
+    async function finished(at: { id: string; promptId: string }, title: string) {
+      const { id } = one(await start(at, { title }));
+      const t = await run(id);
+      await finish(id, t.promptId, `${title} is done.`);
+      return id;
+    }
+    const refusal = async (result: Promise<SessionChildResult>) => {
+      const r = await result;
+      if (r.ok) throw new Error("it was not refused");
+      return `${r.reason}: ${r.message ?? ""}`;
+    };
+    const settledAudits = async (id: string) =>
+      (
+        await su.query(
+          "select actor_kind, user_id, metadata from app.audit_events where action='work_session.settled' and resource_id=$1",
+          [id],
+        )
+      ).rows;
+
+    it("settles a finished child with four others at work, once, and wakes nobody", async () => {
+      const parent = await working();
+      const id = await finished(parent, "Done");
+      for (let i = 0; i < 4; i++) await start(parent, { title: `Busy ${i}` });
+      expect(await message(parent, id)).toMatchObject({ ok: false, reason: "limit" });
+      const before = (await prompts(id)).length;
+      const commands = async () =>
+        (await su.query("select count(*)::int n from app.device_commands where work_session_id=$1", [id]))
+          .rows[0].n;
+      const sent = await commands();
+
+      expect(one(await settle(parent, id))).toMatchObject({ id, state: "finished", settled: true });
+      const { settled_at, status } = await row(id);
+      expect(settled_at).not.toBeNull();
+      expect(status).toBe("idle");
+      expect(await prompts(id)).toHaveLength(before);
+      expect(await commands()).toBe(sent);
+
+      // Again: the same answer, nothing written.
+      expect(one(await settle(parent, id)).settled).toBe(true);
+      expect((await row(id)).settled_at).toEqual(settled_at);
+      expect(await settledAudits(id)).toEqual([
+        {
+          actor_kind: "device",
+          user_id: ownerId,
+          metadata: { by: "agent", promptId: parent.promptId },
+        },
+      ]);
+      expect((await audits(parent.id)).filter((a) => a.action === "work_session.child_settled")).toEqual([
+        expect.objectContaining({
+          user_id: ownerId,
+          metadata: expect.objectContaining({ parentSessionId: parent.id, childSessionId: id }),
+        }),
+      ]);
+
+      // The open ones come first; its answer can still be read by id.
+      const list = await look(parent);
+      expect(list.ok && list.children.map((c) => c.settled)).toEqual([false, false, false, false, true]);
+      expect(one(await look(parent, id))).toMatchObject({ settled: true, answer: "Done is done." });
+      // A device from before this reads the answer as it always was.
+      for (const c of [
+        one(await call(parent, { tool: "children", input: { child_id: id } })),
+        one(await call(parent, { tool: "children", input: {} })),
+      ])
+        expect(c).not.toHaveProperty("settled");
+      await finish(parent.id, parent.promptId);
+    });
+
+    it("frees an open place; a message brings a child back when there is one, and settled ones hide none", async () => {
+      const parent = await working();
+      const ids: string[] = [];
+      for (let i = 0; i < 12; i++) ids.push(await finished(parent, `Child ${i}`));
+      const [first, second, third] = ids as [string, string, string];
+      expect(await start(parent, {})).toMatchObject({ ok: false, reason: "limit" });
+      expect(await settle(parent, second)).toMatchObject({ ok: true });
+      ids.push(await finished(parent, "Child 12"));
+
+      // Twelve are open again, so the settled one cannot come back yet.
+      expect(await message(parent, second)).toMatchObject({ ok: false, reason: "limit" });
+      expect((await row(second)).settled_at).not.toBeNull();
+      expect(await settle(parent, third)).toMatchObject({ ok: true });
+      expect(one(await message(parent, second))).toMatchObject({ state: "working", settled: false });
+      const again = await take(second);
+      await finish(second, again.promptId, "Back.");
+      expect((await row(second)).settled_at).toBeNull();
+      expect(one(await look(parent, second))).toMatchObject({ settled: false, answer: "Back." });
+
+      // The oldest child is the only open one among twelve newer settled ones.
+      await su.query(
+        "update app.work_sessions set settled_at=now() where parent_session_id=$1 and id<>$2 and settled_at is null",
+        [parent.id, first],
+      );
+      const list = await look(parent);
+      if (!list.ok) throw new Error(list.reason);
+      expect(list.children).toHaveLength(12);
+      expect(list.children[0]).toMatchObject({ id: first, settled: false });
+      // One is beyond the list, and is still found by its id.
+      const hidden = ids.find((id) => !list.children.some((c) => c.id === id))!;
+      expect(one(await look(parent, hidden))).toMatchObject({ id: hidden, settled: true });
+      await finish(parent.id, parent.promptId);
+    }, 180_000);
+
+    it("refuses a child with work under way or a person to wait for, and one that was archived", async () => {
+      const parent = await working();
+      const { id } = one(await start(parent, { title: "Busy" }));
+      expect(await refusal(settle(parent, id))).toMatch(/^refused: .*working or has queued work/);
+      const t = await run(id);
+      expect(await refusal(settle(parent, id))).toMatch(/working or has queued work/);
+      device.event(id, {
+        type: "approval.requested",
+        approvalId: randomUUID(),
+        tool: "Edit",
+        paths: [],
+        summary: "Edit a file",
+      });
+      device.event(id, { type: "session.state", status: "waiting_approval" });
+      await barrier();
+      expect(await refusal(settle(parent, id))).toMatch(/waiting for a person/);
+      await su.query("update app.work_approvals set status='denied' where work_session_id=$1", [id]);
+      device.event(id, { type: "session.state", status: "running" });
+      await finish(id, t.promptId, "Done.");
+      // Idle, with a prompt that has not started.
+      await su.query(
+        `insert into app.work_prompts (organization_id, work_session_id, author_user_id, body, status, position)
+         select organization_id, id, created_by, 'later', 'queued', 90 from app.work_sessions where id=$1`,
+        [id],
+      );
+      expect(await refusal(settle(parent, id))).toMatch(/working or has queued work/);
+      expect((await row(id)).settled_at).toBeNull();
+      expect(await settledAudits(id)).toEqual([]);
+      expect(await modern(parent, { tool: "stop_child", input: { child_id: id } })).toMatchObject({
+        ok: true,
+      });
+      expect(await settle(parent, id)).toMatchObject({ ok: false, reason: "not_found" });
+      await finish(parent.id, parent.promptId);
+    });
+
+    it("says a failed child has ended: already in Settled, no open place, and a message starts it again", async () => {
+      const parent = await working();
+      const { id } = one(await start(parent, { title: "Broken" }));
+      await run(id);
+      device.event(id, { type: "session.state", status: "failed" });
+      await barrier();
+      await drain();
+      expect(await refusal(settle(parent, id))).toMatch(/^refused: .*already in Settled/);
+      expect((await row(id)).settled_at).toBeNull();
+      expect(one(await look(parent))).toMatchObject({ id, state: "failed", settled: true });
+      expect(one(await message(parent, id))).toMatchObject({ settled: false });
+      await finish(parent.id, parent.promptId);
+    });
+
+    it("reaches only this person's own children of this parent, with their right to configure them", async () => {
+      const parent = await working();
+      const id = await finished(parent, "Mine");
+      const untouched = async (child = id) => {
+        expect((await row(child)).settled_at).toBeNull();
+        expect(await settledAudits(child)).toEqual([]);
+      };
+      const notFound = { ok: false, reason: "not_found" };
+      // Not a child, and somebody else's parent's.
+      const stranger = await startSession(owner, device, projectId);
+      expect(await settle(parent, stranger)).toMatchObject(notFound);
+      await untouched(stranger);
+      const other = await working();
+      expect(await settle(other, id)).toMatchObject(notFound);
+      await finish(other.id, other.promptId);
+
+      // Another person's child of the same parent.
+      const { userId: colleague } = await invite(
+        stack,
+        admin,
+        "colleague@example.test",
+        "Colleague",
+        "developer",
+      );
+      await su.query("update app.work_sessions set created_by=$2 where id=$1", [id, colleague]);
+      expect(await settle(parent, id)).toMatchObject(notFound);
+      expect(await message(parent, id)).toMatchObject(notFound);
+      expect(await look(parent, id)).toMatchObject(notFound);
+      await su.query("update app.work_sessions set created_by=$2 where id=$1", [id, ownerId]);
+
+      // Another organization: its device, and a row of it that names this very parent and person.
+      const foreign = await connectOtherOrganizationDevice(stack, su, admin);
+      const tool = { tool: "settle_child", input: { child_id: id } } as const;
+      expect(await call(parent, tool, randomUUID(), foreign)).toMatchObject({ ok: false, reason: "no_turn" });
+      await foreign.close();
+      const theirs = randomUUID();
+      await su.query("set session_replication_role=replica");
+      try {
+        await su.query(
+          `insert into app.work_sessions select (jsonb_populate_record(null::app.work_sessions,
+             to_jsonb(s) || jsonb_build_object('id', $2::text, 'conversation_id', $2::text, 'organization_id',
+               (select d.organization_id from app.devices d where d.organization_id<>s.organization_id limit 1)))).*
+             from app.work_sessions s where s.id=$1`,
+          [id, theirs],
+        );
+        expect(await settle(parent, theirs)).toMatchObject(notFound);
+        await untouched(theirs);
+      } finally {
+        await su.query("delete from app.work_sessions where id=$1", [theirs]);
+        await su.query("set session_replication_role=default");
+      }
+
+      const denied = await admin.request("POST", "/api/v1/permission-rules", {
+        subjectKind: "user",
+        subjectId: ownerId,
+        permission: "work_session.configure",
+        effect: "deny",
+      });
+      expect(denied.status).toBe(200);
+      try {
+        expect(await refusal(settle(parent, id))).toMatch(/^refused: .*may not settle/);
+      } finally {
+        await admin.request("DELETE", `/api/v1/permission-rules/${denied.body!.id}`);
+      }
+
+      // Somebody else steered this turn.
+      const [steer] = (
+        await su.query(
+          `insert into app.work_prompts (organization_id, work_session_id, author_user_id, body, status, position, steered_into)
+           select organization_id, id, $2, 'settle it', 'running', 50, $3 from app.work_sessions where id=$1 returning id`,
+          [parent.id, colleague, parent.promptId],
+        )
+      ).rows;
+      expect(await refusal(settle(parent, id))).toMatch(/Another person joined/);
+      await untouched();
+      await su.query("delete from app.work_prompts where id=$1", [steer.id]);
+      expect(await settle(parent, id)).toMatchObject({ ok: true });
+
+      // A person brings it back by hand.
+      expect((await owner.request("POST", `/api/v1/work-sessions/${id}/unsettle`)).status).toBe(200);
+      expect(one(await look(parent, id)).settled).toBe(false);
+      await finish(parent.id, parent.promptId);
+      expect(await settle(parent, id)).toMatchObject({ ok: false, reason: "no_turn" });
+    });
   });
 
   it("gives each delegated prompt one operation id", () => {

@@ -79,6 +79,7 @@ describe("ocw_session tool text (07.13.1.1 D-07, D-08, PD-13)", () => {
       "start_child",
       "children",
       "message_child",
+      "settle_child",
       "stop_child",
     ]);
     expect(WORK_SESSION_TOOL_TABLE.rename.input.safeParse({ title: "Fix login" }).success).toBe(true);

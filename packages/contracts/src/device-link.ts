@@ -1226,6 +1226,8 @@ export const SessionChildFrame = z.strictObject({
   sessionId: z.uuid(),
   promptId: z.string().min(1).max(128),
   call: SessionChildCall,
+  /** ADR-0201: this device reads `ChildSession.settled`. Sent only when the turn's grant says `children.settle`. */
+  settled: z.literal(true).optional(),
 });
 export type SessionChildFrame = z.infer<typeof SessionChildFrame>;
 
