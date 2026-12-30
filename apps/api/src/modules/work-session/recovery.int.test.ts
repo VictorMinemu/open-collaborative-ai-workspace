@@ -4,7 +4,7 @@ import { ServerToDeviceFrame } from "@ocw/protocol";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
-import { eventually, FakeDevice } from "../../testing-device";
+import { eventually, FakeDevice, sentAgain } from "../../testing-device";
 import { deviceBarrier, grantSessionActions } from "../../testing-work-session-core";
 import { connectWithProject, pairDevice } from "../../testing-workzone";
 
@@ -230,7 +230,7 @@ describe("Command outcomes", () => {
       next.ack(start.id);
       const only = await next.command("prompt", id);
       expect(only.id).not.toBe(command.id);
-      expect(only.payload.promptId).toBe(state === "pending" ? task : later);
+      expect(only.payload.promptId).toEqual(state === "pending" ? sentAgain(task) : later);
       next.ack(only.id);
       await deviceBarrier(next);
       expect(next.pending("prompt")).toHaveLength(0);
@@ -324,7 +324,7 @@ describe("Device refusals", () => {
     expect(launch.payload).not.toHaveProperty("resumeRuntimeSessionId");
     expect((await detail(id)).prompts).toMatchObject([{ id: task, status: "queued" }]);
     peer.ack(launch.id);
-    expect((await peer.command("prompt", id)).payload.promptId).toBe(task);
+    expect((await peer.command("prompt", id)).payload.promptId).toEqual(sentAgain(task));
   });
   it("never repeats a turn that started before a contradictory refusal", async () => {
     const { id, peer } = await create();

@@ -11,7 +11,7 @@ import {
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
-import { eventually, FakeDevice, selfStatus, sleep } from "../../testing-device";
+import { eventually, FakeDevice, selfStatus, sentAgain, sleep } from "../../testing-device";
 import { writeRuntimeDist } from "../../testing-runtime-dist";
 import { errorCode, invite, pairDevice, shareDevice, startSession } from "../../testing-workzone";
 import { RUN_INTERRUPTED } from "./maintenance";
@@ -669,7 +669,7 @@ describe("07.17.1-09 Task 3: a prompt held while the device restarts runs after 
     wz.ack(start.id);
     const again = await wz.command("prompt", sessionId);
     expect(again.id).not.toBe(held.id);
-    expect(again.payload).toMatchObject({ promptId, text: "held by the restart" });
+    expect(again.payload).toMatchObject({ promptId: sentAgain(promptId), text: "held by the restart" });
     wz.ack(again.id);
     wz.emitTurn(sessionId, { promptId, text: "ran after the restart" });
     await eventually(async () => (await promptOf(sessionId, promptId))?.status === "completed");

@@ -12,7 +12,7 @@ import { ServerToDeviceFrame } from "@ocw/protocol";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
-import { eventually, FakeDevice, resumeCapabilities } from "../../testing-device";
+import { eventually, FakeDevice, resumeCapabilities, sentAgain } from "../../testing-device";
 import { grantSessionActions } from "../../testing-work-session-core";
 import { invite, pairDevice, setAudience, shareDevice, startSession } from "../../testing-workzone";
 
@@ -371,7 +371,7 @@ describe("Session recovery", () => {
     peer.ack(first.id);
     const retry = await peer.command("prompt", unstarted);
     expect(retry.id).not.toBe(original.id);
-    expect(retry.payload.promptId).toBe(queued.id);
+    expect(retry.payload.promptId).toEqual(sentAgain(queued.id));
     peer.ack(retry.id);
     peer.ack(other.id);
     await barrier(peer);
