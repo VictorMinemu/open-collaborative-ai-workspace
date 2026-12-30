@@ -180,7 +180,7 @@ export function registerWorkspaceTools(api: OpenClawPluginApi, deps: Deps) {
             if (name === SETTINGS_TOOL && turn.tainted)
               return refused(
                 "tainted",
-                "Settings change only on a fresh owner turn, before reading outside content.",
+                "Settings and follow-ups are closed for this turn, because it read outside content. Say in one sentence what you would set and ask for their yes: their next message can apply it.",
               );
             const client = deps.client();
             if (!client) return refused("unreachable", "Tandem is unavailable. No request was sent.");
@@ -277,7 +277,7 @@ export function registerWorkspaceTools(api: OpenClawPluginApi, deps: Deps) {
   add(
     SETTINGS_TOOL,
     "Tandem settings",
-    "Set Tandem up for the person. read an area first (hr: Human resources, me: their own notifications, summary, Pulse, time zone and dictation, company: company defaults): it returns the current values, what is missing, who can change it and the exact op, id and values of each change; search finds a person or channel by name when a list is cut. change makes 1 to 10 changes of one area together: applied at once when the person's words allow it, else shown before and after on one card that waits for their yes. Then read again and go on with what is still missing.",
+    "Set Tandem up for the person. read an area first (hr: Human resources, me: their own notifications, summary, Pulse, time zone and dictation, company: company defaults, follow_ups: what they wait for, until it is resolved): it returns the current values, what is missing, who can change it and the exact op, id and values of each change; search finds a person or channel by name when a list is cut. change makes 1 to 10 changes of one area together: applied at once when the person's words allow it, else shown before and after on one card that waits for their yes. Then read again and go on with what is still missing.",
     settingsInput,
     async (client, origin, input, signal) => {
       const reply = await client.settings({ ...input, ...origin }, signal);
