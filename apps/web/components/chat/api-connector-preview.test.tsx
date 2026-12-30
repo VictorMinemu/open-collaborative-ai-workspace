@@ -76,7 +76,7 @@ describe("declarative actions preview", () => {
     );
     expect(confirm({ host: api.host })).toContain("items.example.org is the right address");
   });
-  it("starts an update with what is new, marked, and says how many actions there will be", () => {
+  it("starts an update with what changes and what is new, marked, and says how many actions there will be", () => {
     const old = Array.from({ length: 6 }, (_, i) => ({ ...action, title: `Old ${i}`, path: `/old/${i}` }));
     const actions = [
       ...old,
@@ -86,11 +86,21 @@ describe("declarative actions preview", () => {
     const changes = { added: ["fresh"], removed: ["gone"], changed: ["edited"] };
     const out = words(render({ actions, changes }));
     expect(out).toContain("With this update the connection has 8 actions:");
-    expect(out).toMatch(/Fresh\s*New\s*Changes data.*Edited\s*Changed.*Old 0.*Old 2/u);
+    expect(out).toMatch(/Edited\s*Changed.*Fresh\s*New\s*Changes data.*Old 0.*Old 2/u);
     expect(out).not.toContain("Old 3");
     expect(out).toContain("Removed gone");
-    // They are marked in the list: their names are not written twice.
+    // What is new is marked in the list. What stops being as it was is always named, however long the list is.
     expect(out).not.toContain("Added fresh");
+    expect(out).toContain("Changed edited");
+    const many = Array.from({ length: 9 }, (_, i) => ({
+      ...action,
+      title: `New ${i}`,
+      path: `/new/${i}`,
+      change: "added",
+    }));
+    const hidden = words(render({ actions: [...many, ...actions], changes }));
+    expect(hidden).toMatch(/Edited\s*Changed.*New 0/u);
+    expect(hidden).toContain("Changed edited");
     expect(words(render({ actions, changes }, "es"))).toContain(
       "Con este cambio la conexión tiene 8 acciones:",
     );

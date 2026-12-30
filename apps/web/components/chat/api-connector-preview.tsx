@@ -73,10 +73,10 @@ export function ApiConnectorPreview({
   const [all, setAll] = useState(false);
   const [details, setDetails] = useState(false);
   const { accounts, changes } = api;
-  // An update starts with what it brings; the rest is there already and stays as it is.
+  // An update starts with what stops being as it was, then what it brings; the rest is there already.
   const marked = api.actions.some((a) => a.change);
   const actions = marked
-    ? (["added", "changed", undefined] as const).flatMap((c) => api.actions.filter((a) => a.change === c))
+    ? (["changed", "added", undefined] as const).flatMap((c) => api.actions.filter((a) => a.change === c))
     : api.actions;
   const n = actions.length;
   const w = actions.filter((a) => a.changesData).length;
@@ -192,7 +192,7 @@ export function ApiConnectorPreview({
       {changes?.keyMoves ? <p className="font-medium">{connectText(language, "api_key_moves")}</p> : null}
       {changes
         ? (["added", "removed", "changed"] as const).map((kind) =>
-            changes[kind].length && (kind === "removed" || !marked) ? (
+            changes[kind].length && (kind !== "added" || !marked) ? (
               <p key={kind}>
                 <span className="font-medium">{connectText(language, `api_${kind}`)}</span>{" "}
                 <UntrustedText text={changes[kind].join(", ")} />
