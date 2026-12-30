@@ -97,6 +97,8 @@ it("asks which one when several match, and signs in to the one tapped", async ()
   const id = await lastCard();
   const asked = await view(id);
   expect(asked.options.map((o: Json) => o.label)).toEqual(["Zoho Books", "Zoho Mail"]);
+  // ADR-0182: said before choosing, as another company will keep the account.
+  expect(asked.options.map((o: Json) => o.detail)).toEqual(["A través de Composio", "A través de Composio"]);
   await ok(
     f.ana.request("POST", `/api/v1/connect/${asked.requestId}/choose`, {
       optionIds: [asked.options[1].id],
