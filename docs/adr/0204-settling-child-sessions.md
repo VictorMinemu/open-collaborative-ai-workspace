@@ -1,4 +1,4 @@
-# ADR-0201: Child sessions can be settled, by a person and by their parent
+# ADR-0204: Child sessions can be settled, by a person and by their parent
 
 - **Status:** Accepted
 - **Date:** 2026-12-30

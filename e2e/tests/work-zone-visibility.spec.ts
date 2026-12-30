@@ -508,7 +508,7 @@ test("the whole panel: teams, people, inactive entries, See all, read-only, pers
     expect(puts()).toBe(0);
     const input = page.getByTestId("people-input");
     await input.fill("zzz");
-    // Colleagues outside the project are searched too (ADR-0199).
+    // Colleagues outside the project are searched too (ADR-0205).
     await expect(people).toContainText("No one in your organization matches “zzz”.");
     await input.fill("Pi");
     await expect(page.getByTestId(`people-option-${piaId}`)).toBeVisible();

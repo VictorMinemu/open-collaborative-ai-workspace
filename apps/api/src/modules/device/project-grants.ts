@@ -281,7 +281,7 @@ async function grantFolder(
 }
 
 /**
- * ADR-0199: the caller shares the folder of their own computer with these members, at Ask first, inside a larger change
+ * ADR-0205: the caller shares the folder of their own computer with these members, at Ask first, inside a larger change
  * (a session's audience). Refused like the Share dialog's own route, except that whoever reads the session already knows
  * the project, so a caller who may not share it gets a 403. Returns the device, whose live sessions the caller has
  * checked again once its transaction commits.

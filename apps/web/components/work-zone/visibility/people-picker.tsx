@@ -31,7 +31,7 @@ export interface PeopleSearch {
   /** The API's matches (people with project access only); undefined while nothing was asked yet. */
   results: readonly WorkProjectPerson[] | undefined;
   searching: boolean;
-  /** ADR-0199: matching colleagues without the project, and how they get it (the API's answer for this viewer). */
+  /** ADR-0205: matching colleagues without the project, and how they get it (the API's answer for this viewer). */
   outside?: readonly AudienceOutsider[] | undefined;
   share?: AudienceShare | undefined;
 }
@@ -41,7 +41,7 @@ export interface PeopleSearch {
  * with a remove button, then one search field restricted by the API to people with project access, whose options
  * render inline (never an overlay, so nothing clips inside the popover or the sheet). Every pick and remove applies at
  * once (the panel saves it); nobody chosen yet shows the hint and saves nothing. Colleagues without the project are
- * found too (ADR-0199): on the viewer's own computer picking one asks, in place, before the project is shared with them;
+ * found too (ADR-0205): on the viewer's own computer picking one asks, in place, before the project is shared with them;
  * elsewhere the list says who can let them in. The combobox markup is the AI-chat
  * share picker's (`share-people.tsx`), without teams or "Everyone".
  */
@@ -345,7 +345,7 @@ function PersonName({ name, note, muted }: { name: string; note: string | null; 
 }
 
 /**
- * Before a project is shared from here (ADR-0199): what exactly the person gets, and one button. It takes the focus as a
+ * Before a project is shared from here (ADR-0205): what exactly the person gets, and one button. It takes the focus as a
  * group, so the Enter that picked the person never confirms too.
  */
 function ShareProjectConfirm({

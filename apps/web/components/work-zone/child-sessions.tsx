@@ -31,7 +31,7 @@ const childStatus = (s: WorkSession, now: number) => {
 
 /**
  * One line under the header: the parent of a child session, or the children of this one, settled ones last. Nothing for
- * the others. A child has the actions of its sidebar row (ADR-0201): right-click or its ⋯, always shown on touch.
+ * the others. A child has the actions of its sidebar row (ADR-0204): right-click or its ⋯, always shown on touch.
  */
 export function SessionFamily({ session }: { session: WorkSession }) {
   const { data } = useWorkSessions();

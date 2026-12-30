@@ -527,7 +527,7 @@ describe("child sessions (ADR-0158)", () => {
     expect((await row(child.id)).status).toBe("idle");
   });
 
-  describe("settling them (ADR-0201)", () => {
+  describe("settling them (ADR-0204)", () => {
     /** As a device that reads the settled mark calls. */
     async function modern(at: { id: string; promptId: string }, input: SessionChildCall) {
       const requestId = randomUUID();

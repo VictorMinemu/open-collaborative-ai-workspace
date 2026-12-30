@@ -670,7 +670,7 @@ function matcher(q: string | undefined): (m: Pick<Member, "displayName" | "email
  * People who may be chosen for a session on `target` (D-04): project access on a team project
  * (`app.work_project_people`, never admins as such), the use of the device on a personal one (the rule's `device`
  * reason, judged on a draft). Not the owner (implied) nor the device owner (always sees, D-11). Active members only, at
- * most 10. ADR-0199: apart from them, the matching colleagues without that access, and how they get it. They are the
+ * most 10. ADR-0205: apart from them, the matching colleagues without that access, and how they get it. They are the
  * members every people picker shows (`member.read`); choosing one is refused until the project is shared with them.
  */
 async function searchPeople(
@@ -730,7 +730,7 @@ async function searchPeople(
   return { people, outside: outside.map((p) => ({ ...p, canOpen: opening.has(p.userId) })), share };
 }
 
-/** How a colleague gets the project (ADR-0199); null when nobody can be let in (a temporary or removed folder). */
+/** How a colleague gets the project (ADR-0205); null when nobody can be let in (a temporary or removed folder). */
 async function shareOf(
   req: FastifyRequest,
   tx: Tx,
@@ -755,7 +755,7 @@ const idsOf = (v: string | string[] | undefined) =>
         .map((x) => x.trim())
         .filter((x) => x !== "");
 
-/** The audience a request sets, apart from whom it also shares the project with (ADR-0199). */
+/** The audience a request sets, apart from whom it also shares the project with (ADR-0205). */
 function audienceOf(body: UpdateWorkSessionVisibilityRequest): {
   input: SessionAudienceInput;
   shareWith: ReadonlySet<string>;
@@ -868,7 +868,7 @@ export function registerVisibilityRoutes(
         if (target.scratch && input.kind !== "owner")
           throw conflict("Temporary folders stay private.", "scratch_private");
         const refused = await checkAudience(tx, target, input, s.createdBy);
-        // ADR-0199: the project is shared only with the people it is missing for, and only as the request says.
+        // ADR-0205: the project is shared only with the people it is missing for, and only as the request says.
         const newcomers = refused?.code === "audience_outside_project" ? refused.ids : [];
         if (refused && (newcomers.length === 0 || newcomers.some((id) => !shareWith.has(id))))
           throw audienceError(refused);

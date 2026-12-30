@@ -168,7 +168,7 @@ export const SessionToolsGrant = z.object({
         .min(1)
         .max(4),
       /**
-       * ADR-0201: this API settles children and marks the settled ones. Missing (an older API) or unreadable = the
+       * ADR-0204: this API settles children and marks the settled ones. Missing (an older API) or unreadable = the
        * device offers no `settle_child` and sends nothing that API could not read; an older daemon strips the key.
        */
       settle: z.boolean().optional().catch(undefined),

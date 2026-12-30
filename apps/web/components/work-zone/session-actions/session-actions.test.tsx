@@ -214,7 +214,7 @@ describe("sessionMenu: a session row (D-02, D-05)", () => {
     expect(row(session({ updatedAt: "2026-11-30T06:00:00Z", canRename: true })).settle).toBeNull();
   });
 
-  it("a child session idle 30 h still offers Settle: it holds one of its parent's open places (ADR-0201)", () => {
+  it("a child session idle 30 h still offers Settle: it holds one of its parent's open places (ADR-0204)", () => {
     const parentSessionId = "01a11635-d6e7-7c87-9f17-0000000000d1";
     const old = { updatedAt: "2026-11-30T06:00:00Z", canRename: true, parentSessionId };
     expect(row(session(old)).settle).toBe("settle");

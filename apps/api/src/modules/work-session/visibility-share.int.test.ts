@@ -15,7 +15,7 @@ import {
 } from "../../testing-workzone";
 
 /**
- * ADR-0199: sharing a session with a colleague who can't use its project yet. Dee owns the laptop (never shared) with a
+ * ADR-0205: sharing a session with a colleague who can't use its project yet. Dee owns the laptop (never shared) with a
  * private folder ("garden"), a plain one ("notes") and one of the team project Campaign ("site"). Mo can use "garden"
  * and "notes"; Ígnacio López nothing; Zoe has no Work Zone. Ann is the admin. Olga is in another organization.
  */
@@ -171,7 +171,7 @@ afterAll(async () => {
   await stack?.stop();
 });
 
-describe("the people search offers colleagues without the project (ADR-0199)", () => {
+describe("the people search offers colleagues without the project (ADR-0205)", () => {
   it("keeps the people who can use it apart from the colleagues who can't yet", async () => {
     const all = await search(dee, session.garden);
     expect(names(all.people)).toEqual(["Mo"]);
@@ -230,7 +230,7 @@ describe("the people search offers colleagues without the project (ADR-0199)", (
   });
 });
 
-describe("sharing the project and the session in one confirmed change (ADR-0199)", () => {
+describe("sharing the project and the session in one confirmed change (ADR-0205)", () => {
   it("refuses a colleague without the project unless the request says so, and changes nothing", async () => {
     const before = await grants(folder.garden);
     expect(errorCode(await put(dee, session.garden, [nachoId]))).toBe("audience_outside_project");

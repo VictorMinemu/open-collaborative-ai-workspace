@@ -201,7 +201,7 @@ const hasOpenWork = sql<boolean>`(exists(select 1 from app.work_prompts p
 
 /**
  * Whether a child sits in Settled, by the sidebar's rule (ADR-0049): work in progress wins, then somebody settled it or
- * it ended by itself (failed, completed). A settled child takes none of its parent's open places (ADR-0201).
+ * it ended by itself (failed, completed). A settled child takes none of its parent's open places (ADR-0204).
  */
 const isSettled = sql<boolean>`(${notInArray(workSessions.status, AT_WORK)} and not ${hasOpenWork}
   and (${isNotNull(workSessions.settledAt)} or ${inArray(workSessions.status, HAS_ENDED)}))`;
@@ -422,7 +422,7 @@ async function start(tx: Tx, deps: WorkSessionControllerDeps, turn: Turn, input:
 }
 
 /**
- * ADR-0201: the LOCKED child moves to Settled as this turn's author asked: with their `work_session.configure` on it,
+ * ADR-0204: the LOCKED child moves to Settled as this turn's author asked: with their `work_session.configure` on it,
  * through the one writer every settle uses. Nothing is sent to the child. One already settled answers so and records
  * nothing.
  */

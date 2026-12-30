@@ -1,4 +1,4 @@
-# ADR-0199: Sharing a session with a colleague who lacks its project
+# ADR-0205: Sharing a session with a colleague who lacks its project
 
 - Status: Accepted
 - Date: 2026-12-30

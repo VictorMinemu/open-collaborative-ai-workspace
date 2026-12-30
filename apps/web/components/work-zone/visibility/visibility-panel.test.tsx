@@ -295,7 +295,7 @@ describe("pickers and entries outside the project (§1.3, §1.5)", () => {
   });
 });
 
-describe("colleagues without the project (ADR-0199)", () => {
+describe("colleagues without the project (ADR-0205)", () => {
   const personal = view({
     kind: "people",
     projectDefault: null,

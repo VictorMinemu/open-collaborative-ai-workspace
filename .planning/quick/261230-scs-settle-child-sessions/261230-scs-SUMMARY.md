@@ -3,7 +3,7 @@ status: complete
 date: 2026-12-30
 ---
 
-# Child sessions can be settled, by a person and by their parent (ADR-0201)
+# Child sessions can be settled, by a person and by their parent (ADR-0204)
 
 - `settle_child` on `ocw_session`, decided by the API as the running turn's author. It works while four others do.
 - Settled and ended children take none of the 12 open places. A message that brings one back needs a free place.

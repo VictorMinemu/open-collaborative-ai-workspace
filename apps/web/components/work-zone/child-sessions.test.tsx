@@ -69,7 +69,7 @@ describe("SessionFamily (ADR-0158)", () => {
   });
 });
 
-describe("settling a child from its parent's list (ADR-0201)", () => {
+describe("settling a child from its parent's list (ADR-0204)", () => {
   const done = { ...child, status: "idle", canRename: true } as WorkSession;
   const settled = { ...done, title: "Old review", settledAt: "2026-12-28T11:00:00.000Z" } as WorkSession;
 

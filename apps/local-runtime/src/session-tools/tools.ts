@@ -75,7 +75,7 @@ export const SESSION_CHILD_TOOLS: readonly SessionChildTool[] = [
   "settle_child",
   "stop_child",
 ];
-/** The child tools a grant offers: `settle_child` only from an API that has it (ADR-0201). */
+/** The child tools a grant offers: `settle_child` only from an API that has it (ADR-0204). */
 export const childToolsOf = (grant: SessionToolsGrant["children"]): readonly SessionChildTool[] =>
   grant ? SESSION_CHILD_TOOLS.filter((tool) => tool !== "settle_child" || grant.settle === true) : [];
 export const isChildTool = (tool: WorkSessionTool): tool is SessionChildTool =>

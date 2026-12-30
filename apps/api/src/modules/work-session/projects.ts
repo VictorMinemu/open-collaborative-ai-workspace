@@ -542,7 +542,7 @@ async function projectLeads(tx: Tx, unitId: string): Promise<WorkProjectLead[]> 
   }));
 }
 
-/** ADR-0199: who adds people to a team project (its leads by name) and whether the caller may, directly. */
+/** ADR-0205: who adds people to a team project (its leads by name) and whether the caller may, directly. */
 export async function projectPeopleManagers(
   req: FastifyRequest,
   tx: Tx,

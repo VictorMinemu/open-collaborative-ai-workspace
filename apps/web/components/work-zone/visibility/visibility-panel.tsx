@@ -294,7 +294,7 @@ export function loseAccessOnChange(
 export interface PanelBodyProps {
   model: PanelModel;
   surface: PanelSurface;
-  /** Saves (edit) or keeps (draft) a choice; `shareWith` also shares the project with that person (ADR-0199). Resolves false when it failed (the panel shows the server's state). */
+  /** Saves (edit) or keeps (draft) a choice; `shareWith` also shares the project with that person (ADR-0205). Resolves false when it failed (the panel shows the server's state). */
   apply: (input: SessionAudienceInput, shareWith?: WorkProjectPerson) => Promise<boolean>;
   /** The change would take the session away from the viewer too (07.9-06 broken-window 4): ask first. */
   wouldLoseAccess?: ((input: SessionAudienceInput) => boolean) | undefined;
@@ -998,7 +998,7 @@ function DraftPanel({
   const apply = useCallback(
     async (next: SessionAudienceInput, shareWith?: WorkProjectPerson) => {
       if (shareWith) {
-        // No session to change yet: only the project is shared now (ADR-0199), then the choice is kept as any other.
+        // No session to change yet: only the project is shared now (ADR-0205), then the choice is kept as any other.
         try {
           await grant.mutateAsync({ kind: "user", principalId: shareWith.userId, maxMode: "default" });
         } catch (err) {

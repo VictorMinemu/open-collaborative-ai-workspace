@@ -20,7 +20,7 @@
 // and no session lock per call of a looping agent); a refused or unanswered settle may be tried again.
 //
 // ADR-0158: `start_child`, `children`, `message_child` and `stop_child` while the newest grant names agents
-// (`children`), and `settle_child` while it also says `children.settle` (ADR-0201); the turn's own grant decides a call. Each is one `session.child` frame, its texts through
+// (`children`), and `settle_child` while it also says `children.settle` (ADR-0204); the turn's own grant decides a call. Each is one `session.child` frame, its texts through
 // `sanitizeString` first, answered by `session.child.result` within 12 s. No answer to a call that changes something is
 // `unknown`, never `not_available`: the API may have done it.
 //

@@ -1167,7 +1167,7 @@ export type WorkSessionChanges = z.infer<typeof WorkSessionChanges>;
 // ---------------------------------------------------------------- audience (Phase 07.9, D-04, D-11, D-12)
 
 /**
- * `PUT /api/v1/work-sessions/:id/visibility`: the new audience (replaces the stored one). `shareProjectWith` (ADR-0199):
+ * `PUT /api/v1/work-sessions/:id/visibility`: the new audience (replaces the stored one). `shareProjectWith` (ADR-0205):
  * those of `userIds` the caller agreed to share the personal project's folder with, in the same change. Without it a
  * person who can't use the project is refused (`audience_outside_project`); nothing is ever shared unasked.
  */
@@ -1296,7 +1296,7 @@ export type UpdateWorkSessionVisibilityResult = z.infer<typeof UpdateWorkSession
 export const AudienceOutsider = WorkProjectPerson.extend({ canOpen: z.boolean() });
 export type AudienceOutsider = z.infer<typeof AudienceOutsider>;
 
-/** How a colleague gets the project, for the caller (ADR-0199). The API decides it again on the change itself. */
+/** How a colleague gets the project, for the caller (ADR-0205). The API decides it again on the change itself. */
 export const AudienceShare = z.discriminatedUnion("kind", [
   /** A personal project on the caller's own computer: they may share its folder. */
   z.object({ kind: z.literal("folder") }),
@@ -1317,7 +1317,7 @@ export type AudienceShare = z.infer<typeof AudienceShare>;
  */
 export const AudiencePeople = z.object({
   people: z.array(WorkProjectPerson).max(WORK_PROJECT_LIMITS.peopleSearchMax),
-  /** ADR-0199: matching colleagues who can't use the project yet, and how they get it. Absent from an older API. */
+  /** ADR-0205: matching colleagues who can't use the project yet, and how they get it. Absent from an older API. */
   outside: z.array(AudienceOutsider).max(WORK_PROJECT_LIMITS.peopleSearchMax).optional(),
   share: AudienceShare.optional(),
 });

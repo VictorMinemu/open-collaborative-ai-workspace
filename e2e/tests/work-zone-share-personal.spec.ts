@@ -309,7 +309,7 @@ test("the Share panel of one of its sessions leads to sharing the project", asyn
 });
 
 /**
- * ADR-0199: the owner types a colleague's name in the People field, exactly where people look for it. Kai has nothing of
+ * ADR-0205: the owner types a colleague's name in the People field, exactly where people look for it. Kai has nothing of
  * this computer until Sam confirms, and then opens the session in his own browser.
  */
 test("typing a colleague's name in a session shares the project and the session with them", async ({

@@ -328,19 +328,19 @@ export const CHANGE_FAILED = "Couldn't change who can see this session. Try agai
 export const PICK_TEAM_HINT = "Pick at least one team.";
 export const PICK_PERSON_HINT = "Pick at least one person.";
 
-/** The people search field: "Add people in {project}" · "Add people by name or email" (ADR-0199: anyone is found). */
+/** The people search field: "Add people in {project}" · "Add people by name or email" (ADR-0205: anyone is found). */
 export function addPeopleLabel(place: PlaceContext): string {
   return place.personal ? "Add people by name or email" : `Add people in ${place.projectName}`;
 }
 
-/** No search result; `everyone` = colleagues without the project were searched too (ADR-0199). */
+/** No search result; `everyone` = colleagues without the project were searched too (ADR-0205). */
 export function noMatchLine(place: PlaceContext, q: string, everyone = false): string {
   if (everyone) return `No one in your organization matches “${q.trim()}”.`;
   const where = place.personal ? `who can use ${place.projectName}` : `in ${place.projectName}`;
   return `No one ${where} matches “${q.trim()}”.`;
 }
 
-/** Beside a colleague found without access to the project (ADR-0199). */
+/** Beside a colleague found without access to the project (ADR-0205). */
 export function outsiderNote(place: PlaceContext, canOpen: boolean): string {
   if (!canOpen) return "Can't use Work Zone. Ask an admin";
   return place.personal ? "Can't use this project yet" : "Not in this project yet";
@@ -361,7 +361,7 @@ export function shareBlockedLine(share: AudienceShare, place: PlaceContext): str
   return `${member} ${leads} can add them.`;
 }
 
-/** The one confirmation before a personal project is shared from a session's People field (ADR-0199). */
+/** The one confirmation before a personal project is shared from a session's People field (ADR-0205). */
 export function shareConfirm(name: string, place: PlaceContext, draft: boolean) {
   const first = firstName(name);
   return {
