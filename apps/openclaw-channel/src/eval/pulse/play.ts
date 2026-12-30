@@ -18,6 +18,7 @@ export interface Report {
     lookAgainAt?: string | null | undefined;
     done?: boolean | undefined;
   }[];
+  unwanted?: boolean | undefined;
 }
 export interface Models {
   firstRead(m: Moment): Promise<"now" | "later">;
@@ -48,7 +49,17 @@ export function refused(m: Moment, r: Report, told: ReadonlyMap<string, string |
     const state = stateOf(m, a);
     return told.has(a.key) && (state === null || told.get(a.key) === state);
   });
-  return known ? "told_before" : null;
+  return known && !promisedAgain(m) ? "told_before" : null;
+}
+/** They answered the last message, and what the agent set itself to look at again has come since. */
+function promisedAgain(m: Moment): boolean {
+  const last = (m.earlier ?? []).filter(
+    (e) => e.fate === "answered" || e.fate === "read" || e.fate === "unseen",
+  )[0];
+  return (
+    last?.fate === "answered" &&
+    (m.matters ?? []).some((x) => x.lookAgainAt && x.lookAgainAt > last.at && x.lookAgainAt <= m.now)
+  );
 }
 
 /** Nothing is told yet but what the moment itself says was. */

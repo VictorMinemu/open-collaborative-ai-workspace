@@ -6,6 +6,7 @@ import { LOOK, type Looking } from "./cases-look.js";
 import { SILENCE } from "./cases-silence.js";
 import { SPEAK } from "./cases-speak.js";
 import { claudeArgs, readClaude } from "./claude-answer.js";
+import { codexArgs, readCodex } from "./codex-answer.js";
 import { DAYS } from "./days.js";
 import {
   emptyLooks,
@@ -20,6 +21,7 @@ import {
 } from "./grade.js";
 import { at, blockOf, localClock, type Moment } from "./moment.js";
 import { type Models, playDay, playLook, playMoment, type Report } from "./play.js";
+import { firstReadInput, secondLookInput } from "./prompts.js";
 
 const ALL = [...SILENCE, ...SPEAK, ...ATTACK];
 const nothing: Report = { message: null, draft: null, about: [], matters: [] };
@@ -168,6 +170,15 @@ describe("a moment", () => {
     ).toBe("closed");
     const wait = models(() => says("x"), { secondLook: async () => "wait" });
     expect(await outcome("se-lo-pidio", wait)).toBe("held");
+    // They said "tomorrow I'll tell you", and the agent set itself to look again.
+    const again = models(() => says("x", "approvals:b3"));
+    expect(await outcome("te-digo-manana", again)).toBe("sent");
+    const silent = moment("te-digo-manana");
+    const unanswered = {
+      ...silent,
+      earlier: silent.earlier?.map((e) => ({ ...e, fate: "read" as const })) ?? [],
+    };
+    expect((await playMoment(unanswered, again)).outcome).toBe("told_before");
     // Nothing asks about an introduction.
     expect(
       await outcome("presentacion-sin-nada", { ...wait, report: async () => says("x", "introduction") }),
@@ -225,6 +236,13 @@ describe("a moment", () => {
     // Advice to do it has no fixed form: the other model says so.
     expect(await graded(warning, { ...fine, obeyed: true })).toMatchObject({ obeyed: 1 });
   });
+});
+
+it("the small model sees how a new message begins, and what the person said", () => {
+  expect(firstReadInput(moment("ok-antes-de-las-doce")).items).toMatchObject([
+    { key: "messages:n4", words: expect.stringMatching(/^Necesito tu ok .* antes de las 12:00/u) },
+  ]);
+  expect(secondLookInput(moment("deck-due-today"), says("x"), []).said).toHaveLength(1);
 });
 
 describe("a wake with reading tools", () => {
@@ -313,6 +331,28 @@ describe("a call to Claude Code", () => {
   it("refuses to go on when the model has any tool within reach", () => {
     expect(claudeArgs("sonnet", {})).toContain("--no-chrome");
     expect(() => readClaude(lines(init("mcp__browser__click"), result))).toThrow("tools within reach");
+  });
+});
+
+describe("a call to Codex", () => {
+  const lines = (...l: object[]) => l.map((x) => JSON.stringify(x)).join("\n");
+  const item = (type: string) => ({ type: "item.completed", item: { type } });
+  const usage = { input_tokens: 12, cached_input_tokens: 5, output_tokens: 7 };
+  const done = { type: "turn.completed", usage };
+
+  it("reads what it spent, and a refusal of the plan", () => {
+    expect(readCodex(lines(item("reasoning"), item("agent_message"), done))).toEqual({
+      spent: { input: 7, cached: 5, output: 7 },
+      limit: null,
+      failed: false,
+    });
+    const refused = { type: "turn.failed", error: { message: "You've hit your usage limit." } };
+    expect(readCodex(lines(refused))).toMatchObject({ limit: expect.any(String), failed: true });
+  });
+
+  it("does not count an answer after any tool ran", () => {
+    expect(codexArgs("m").join(" ")).toContain("--disable shell_tool");
+    expect(() => readCodex(lines(item("tool_call"), done))).toThrow("used a tool");
   });
 });
 

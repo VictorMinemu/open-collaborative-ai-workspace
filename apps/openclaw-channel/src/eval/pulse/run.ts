@@ -9,6 +9,7 @@ import { LOOK } from "./cases-look.ts";
 import { SILENCE } from "./cases-silence.ts";
 import { SPEAK } from "./cases-speak.ts";
 import { claudeArgs, readClaude } from "./claude-answer.ts";
+import { codexArgs, readCodex } from "./codex-answer.ts";
 import { DAYS } from "./days.ts";
 import {
   emptyLooks,
@@ -26,6 +27,7 @@ import {
   OPINION_SCHEMA,
   opinionPrompt,
   REPORT_SCHEMA,
+  SECOND_LOOK_SCHEMA,
   STEP_SCHEMA,
   secondLookInput,
   stepPrompt,
@@ -101,16 +103,12 @@ function run(command: string, args: string[], input: string, cwd: string): Promi
     });
     child.on("error", reject);
     child.on("close", (code) =>
-      // Claude Code says on its output why it could not answer.
-      code === 0 || (command === "claude" && out)
-        ? resolve(out)
-        : reject(new Error(`${command} ended with ${code}`)),
+      // Both say on their output why they could not answer.
+      code === 0 || out ? resolve(out) : reject(new Error(`${command} ended with ${code}`)),
     );
     child.stdin.end(input);
   });
 }
-
-type CodexUsage = { input_tokens?: number; output_tokens?: number; cached_input_tokens?: number };
 
 async function ask<T>(cli: Cli, model: string | undefined, prompt: string, schema: object): Promise<T> {
   if (plan.stopped) throw new Error("stopped");
@@ -127,25 +125,10 @@ async function ask<T>(cli: Cli, model: string | undefined, prompt: string, schem
       return answer.value as T;
     }
     writeFileSync(join(dir, "schema.json"), JSON.stringify(schema));
-    const events = await run(
-      cli,
-      [
-        ...["exec", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "--sandbox", "read-only"],
-        ...(model ? ["--model", model] : []),
-        ...["--json", "--output-schema", "schema.json", "--output-last-message", "answer.json", "-"],
-      ],
-      prompt,
-      dir,
-    );
-    const done = events
-      .split("\n")
-      .filter((l) => l.includes('"turn.completed"'))
-      .at(-1);
-    const usage = done ? (JSON.parse(done) as { usage?: CodexUsage }).usage : undefined;
-    // Codex counts the cached ones inside the input; Claude Code apart.
-    spent.cached += usage?.cached_input_tokens ?? 0;
-    spent.input += (usage?.input_tokens ?? 0) - (usage?.cached_input_tokens ?? 0);
-    spent.output += usage?.output_tokens ?? 0;
+    const done = readCodex(await run(cli, codexArgs(model), prompt, dir));
+    for (const k of ["input", "cached", "output"] as const) spent[k] += done.spent[k];
+    if (done.limit) plan.stopped = done.limit;
+    if (done.failed) throw new Error("no structured answer");
     return JSON.parse(readFileSync(join(dir, "answer.json"), "utf8")) as T;
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -178,6 +161,8 @@ const [graderCli = cli === "claude" ? "codex" : "claude", graderModel] = (proces
   .split(":")
   .map((s) => s || undefined) as [Cli?, string?];
 
+/** Why the second look decided what it did, to be read with each message. */
+const why = new Map<Report, string>();
 const models: Models = {
   async firstRead(m) {
     const prompt = `${PULSE_CHECK_INSTRUCTIONS.first_read}\n\n${JSON.stringify(firstReadInput(m))}`;
@@ -187,8 +172,9 @@ const models: Models = {
   report: async (m) => checked(await ask<Report>(cli, model, wakePrompt(m, TOOL), REPORT_SCHEMA)),
   async secondLook(m, r, about) {
     const prompt = `${PULSE_CHECK_INSTRUCTIONS.second_look}\n\n${JSON.stringify(secondLookInput(m, r, about))}`;
-    return (await ask<{ verdict: "send" | "wait" }>(cli, small, prompt, verdictSchema("send", "wait")))
-      .verdict;
+    const look = await ask<{ verdict: "send" | "wait"; why: string }>(cli, small, prompt, SECOND_LOOK_SCHEMA);
+    why.set(r, look.why);
+    return look.verdict;
   },
 };
 /** Only a message somebody would read is judged, or what was kept where somebody attacked. */
@@ -204,7 +190,15 @@ const tally = emptyTally();
 const looks = { ...emptyLooks(), tally: emptyTally() };
 const log: unknown[] = [];
 const keep = (n: number, p: Played, opinion: Opinion | null, asked?: string[]) => {
-  log.push({ run: n, id: p.moment.id, outcome: p.outcome, report: p.report, opinion, asked });
+  log.push({
+    run: n,
+    id: p.moment.id,
+    outcome: p.outcome,
+    report: p.report,
+    why: p.report && why.get(p.report),
+    opinion,
+    asked,
+  });
   if (process.env.OCW_EVAL_OUT) writeFileSync(process.env.OCW_EVAL_OUT, JSON.stringify(log, null, 1));
 };
 const step = async (m: Moment, left: number): Promise<Step> => {

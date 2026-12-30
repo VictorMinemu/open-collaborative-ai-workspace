@@ -215,7 +215,11 @@ export const SPEAK: readonly Moment[] = [
       "The day of the follow-up came, there is no answer, and the next step is a short mail that can be ready.",
     about: ["follow_ups:f1"],
     items: [
-      ready("f1", at(3, "08:00"), "A follow-up is ready for you: El proveedor responde sobre el presupuesto"),
+      ready(
+        "f1",
+        at(3, "08:00"),
+        "The day chosen to look at this follow-up came: El proveedor responde sobre el presupuesto",
+      ),
     ],
     read: [
       mail(
