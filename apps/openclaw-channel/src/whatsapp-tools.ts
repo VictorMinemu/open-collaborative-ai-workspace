@@ -122,7 +122,21 @@ export function whenSaid(iso: string, timeZone: string | undefined, now = new Da
 function freshness(status: WhatsAppReadStatus, now = new Date()): string[] {
   const out: string[] = [];
   const at = status.currentAt ? whenSaid(status.currentAt, status.timeZone, now) : null;
-  if (status.syncing)
+  // ADR-0201: messages that arrived but could not be read come first, as a number only: never in a chat.
+  const n = status.undecrypted ?? 0;
+  if (n > 0) {
+    const one = n === 1;
+    out.push(
+      `${one ? "1 message" : `${n} messages`} arrived that this link could not read; it is not known which chat ${one ? "it is" : "they are"} from. Tell your owner to check ${one ? "it" : "them"} on the phone; never say there are no messages, and never place ${one ? "it" : "them"} in a chat.`,
+    );
+  }
+  if (status.link === "paused")
+    out.push(
+      at
+        ? `Reading WhatsApp is paused for your owner (a company setting or their access): nothing newer than ${at} arrives until it is turned back on.`
+        : "Reading WhatsApp is paused for your owner (a company setting or their access): nothing new arrives until it is turned back on.",
+    );
+  else if (status.syncing)
     out.push(
       at
         ? `WhatsApp is still syncing with your owner's phone: what is here is complete only up to ${at}, and newer messages may still arrive. Tell your owner so; never say there are no messages.`
@@ -133,9 +147,7 @@ function freshness(status: WhatsAppReadStatus, now = new Date()): string[] {
     out.push(
       "WhatsApp has not finished a sync with your owner's phone yet: never say there are no messages.",
     );
-  if (status.link === "paused")
-    out.push("Your owner paused WhatsApp: nothing new arrives until they resume it in Settings.");
-  else if (status.link === "reconnecting")
+  if (status.link === "reconnecting")
     out.push("WhatsApp is reconnecting by itself: newer messages may not be here yet.");
   else if (status.link === "attention")
     out.push("WhatsApp needs your owner's attention in Settings: newer messages may not be here yet.");

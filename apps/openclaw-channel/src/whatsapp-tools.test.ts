@@ -260,6 +260,35 @@ describe("ocw_whatsapp_read: relays to /whatsapp/read, wraps untrusted content, 
       expect(await lineFor({ ...base, currentAt: null, syncing: false, link })).not.toMatch(
         /links WhatsApp again/u,
       );
+    // ADR-0201: 7 arrived, 4 could not be decrypted, 0 stored. Said first, as a number from no chat, even when the
+    // rest is complete up to now.
+    const unread = await lineFor({
+      ...base,
+      currentAt: "2026-06-01T19:03:00.000Z",
+      syncing: false,
+      link: "connected",
+      undecrypted: 4,
+    });
+    expect(
+      unread.startsWith(
+        "4 messages arrived that this link could not read; it is not known which chat they are from. Tell your owner to check them on the phone; never say there are no messages, and never place them in a chat.",
+      ),
+    ).toBe(true);
+    expect(unread).not.toMatch(/no new messages|complete up to now/u);
+    expect(
+      await lineFor({ ...base, currentAt: null, syncing: false, link: "connected", undecrypted: 1 }),
+    ).toMatch(/^1 message arrived that this link could not read; it is not known which chat it is from\./u);
+    // Paused: where it stands and up to when, never "still syncing, more may come".
+    const paused = await lineFor({
+      ...base,
+      currentAt: "2026-06-01T19:03:00.000Z",
+      syncing: false,
+      link: "paused",
+    });
+    expect(paused).toMatch(
+      /^Reading WhatsApp is paused for your owner .* nothing newer than 2026-06-01T19:03:00\.000Z/u,
+    );
+    expect(paused).not.toMatch(/syncing|may still arrive/u);
     expect(await lineFor({ ...base, currentAt: null, syncing: false, link: "relink" })).toMatch(
       /logged this link out: new messages arrive only after your owner links WhatsApp again/u,
     );

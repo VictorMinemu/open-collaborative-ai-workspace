@@ -869,6 +869,10 @@ describe("personal WhatsApp tools (Phase 34, D-03)", () => {
     // ADR-0201: the owner's zone, bounded.
     expect(WhatsAppReadStatus.safeParse({ ...base, timeZone: "Europe/Madrid" }).success).toBe(true);
     expect(WhatsAppReadStatus.safeParse({ ...base, timeZone: "x".repeat(65) }).success).toBe(false);
+    // ADR-0201: a count of messages that could not be read, at least 1 when present.
+    expect(WhatsAppReadStatus.safeParse({ ...base, undecrypted: 4 }).success).toBe(true);
+    for (const undecrypted of [0, -1, 1.5])
+      expect(WhatsAppReadStatus.safeParse({ ...base, undecrypted }).success).toBe(false);
   });
 
   it("a read answer carries refs, display names and text only, untrusted; never a JID or a number", () => {

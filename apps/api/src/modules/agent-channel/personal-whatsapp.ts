@@ -46,7 +46,13 @@ import {
 } from "../messaging/personal-read";
 import { proposePersonalSend } from "../messaging/personal-send";
 import { loadPersonalLink, personalAccess, requestPersonalSync } from "../messaging/personal-state";
-import { resumable, syncableLink } from "../messaging/personal-window";
+import {
+  PersonalBusy,
+  PersonalNotCaughtUp,
+  PersonalWindowEnded,
+  resumable,
+  syncableLink,
+} from "../messaging/personal-window";
 import type { PermissionService } from "../organization";
 import { type CellPrincipal, cellOf } from "./auth";
 import { type AgentTurnRow, auditUnknownTurn, cellAuditBase, claimToolCall, liveTurn } from "./claim";
@@ -66,8 +72,11 @@ const DRAFT = BUILTIN_TOOLS.whatsappDraft;
 /** Room for the answer's envelope (action, flags, sizes) inside the 32 KiB limit. */
 const ENVELOPE_BYTES = 2_048;
 const ANSWER_BUDGET = WHATSAPP_LIMITS.answerBytes - ENVELOPE_BYTES;
-/** A link last synced longer ago than this gets a sync window requested on a read. */
-const STALE_MS = 2 * 60_000;
+/**
+ * ADR-0201: a link last synced longer ago than this gets a sync window on an owner's read (the read waits for it), and
+ * one requested on any read. Two minutes: a burst of questions shares one window, a later question sees new messages.
+ */
+export const STALE_MS = 2 * 60_000;
 /**
  * How long an owner's read waits, outside any transaction, for the link's sync window to catch up before it reads.
  * The plugin gives one call 35 s; this leaves room for the window to open and for the read itself. A window that is
@@ -86,7 +95,14 @@ export type PersonalReady = (
   ref: { organizationId: string; linkId: string },
   timeoutMs: number,
 ) => Promise<void>;
-type Deps = { core: Core; perms: PermissionService; ready?: PersonalReady | undefined };
+/** ADR-0201: undecrypted incoming messages of a link not told to its owner yet (a count; see MessagingService). */
+export type PersonalUnreadable = { count(linkId: string): number; seen(linkId: string, n: number): void };
+type Deps = {
+  core: Core;
+  perms: PermissionService;
+  ready?: PersonalReady | undefined;
+  unreadable?: PersonalUnreadable | undefined;
+};
 const unknown = () => notFound("Turn not found", "unknown_turn");
 const refusal = (code: WhatsAppRefusal) => ({ ok: false as const, code, sentence: WHATSAPP_SENTENCES[code] });
 
@@ -316,6 +332,8 @@ async function catchUp(
     if (!turn?.tools.includes(READ)) return null;
     const state = await whatsappTurnState(tx, d, turn);
     if (!state.ok || !state.owner || !state.link || !syncableLink(state.link)) return null;
+    // ADR-0201: a paused link is not read ("agents stop reading"): no window, the answer says it is paused.
+    if (state.link.status === "paused") return null;
     if (!state.offer.readActions.includes(p.action)) return null;
     const lastSyncAt = await lastSyncOf(tx, state.link.id);
     return stale(lastSyncAt) ? { linkId: state.link.id, lastSyncAt } : null;
@@ -335,11 +353,17 @@ async function catchUp(
     waited.catch(() => {});
     await Promise.race([waited, gone]);
     return { currentAt: new Date().toISOString(), syncing: false };
-  } catch {
+  } catch (error) {
     // Nobody waits any more: nothing is read or claimed (the window, opened or joined, goes on by itself).
     if (signal?.aborted) throw unknown();
-    // Not caught up in time (or no free worker slot yet): the window stays open and the answer says how far it goes.
-    return { currentAt: plan.lastSyncAt, syncing: true };
+    // Not caught up in time, no free worker slot yet, or a window that ended before it caught up (another follows):
+    // still syncing, complete up to the last finished sync. Anything else (denied, skipped, no window) is no sync at
+    // all: the answer says up to when it is complete and where the link stands, never "more may come".
+    const going =
+      error instanceof PersonalNotCaughtUp ||
+      error instanceof PersonalBusy ||
+      error instanceof PersonalWindowEnded;
+    return { currentAt: plan.lastSyncAt, syncing: going };
   } finally {
     signal?.removeEventListener("abort", onAbort);
   }
@@ -352,6 +376,7 @@ async function read(
   p: WhatsAppReadRequest,
   view: View = 1,
   fresh: Fresh | null = null,
+  out?: { seen?: { linkId: string; n: number } },
 ): Promise<WhatsAppReadResponse | null> {
   const { core } = d;
   const { eventId, agentId } = p;
@@ -387,7 +412,8 @@ async function read(
   // A stale link gets a sync window before anything is read, so even a refused or empty read starts the catch-up and
   // the next question finds what WhatsApp queued (one job per link and reason at a time: `requestPersonalSync`).
   const syncIfStale = async () => {
-    if (stale(lastSyncAt))
+    // ADR-0201: a paused link is not synced by a question.
+    if (stale(lastSyncAt) && link.status !== "paused")
       await requestPersonalSync(d, tx, {
         organizationId: cell.organizationId,
         linkId: link.id,
@@ -506,15 +532,22 @@ async function read(
   const status = await readStatus(tx, link.id);
   // ADR-0201: the time is said in the owner's own zone when they set one (never a guess from the server's).
   const timeZone = view >= 3 && status ? await personTimeZone(tx, turn.userId) : null;
+  const state3 = linkState(link);
+  // ADR-0201: incoming messages its workers could not decrypt since the owner was last told, in the owner's own turns
+  // only. A number: which chat they came from is not known, so they are never placed in a chat.
+  const undecrypted = view >= 3 && owner && status ? (d.unreadable?.count(link.id) ?? 0) : 0;
+  if (undecrypted > 0 && out) out.seen = { linkId: link.id, n: undecrypted };
   const extra: Partial<WhatsAppReadStatus> =
     view >= 3
       ? {
           // Up to when what was read is complete: now when this read waited and the sync caught up, else the last
-          // finished sync. A link still syncing for the first time says so, never "no messages".
+          // finished sync. A link still syncing for the first time says so, never "no messages". Only a connected link
+          // syncs: a paused one or one in attention says where it stands, never "more may come".
           currentAt: fresh ? fresh.currentAt : lastSyncAt,
-          syncing: fresh ? fresh.syncing : link.status === "syncing",
-          link: linkState(link),
+          syncing: (fresh ? fresh.syncing : link.status === "syncing") && state3 === "connected",
+          link: state3,
           ...(timeZone && timeZone.length <= 64 ? { timeZone } : {}),
+          ...(undecrypted > 0 ? { undecrypted } : {}),
         }
       : {};
   return {
@@ -732,10 +765,13 @@ export async function whatsappReadCall(
   const userId = await turnHuman(d.core, cell, body, READ);
   if (!userId) throw unknown();
   const fresh = await catchUp(d, cell, body, userId, signal);
+  const out: { seen?: { linkId: string; n: number } } = {};
   const result = await d.core.db.withTenant({ organizationId: cell.organizationId, userId }, (tx) =>
-    read(tx, d, cell, body, view, fresh),
+    read(tx, d, cell, body, view, fresh, out),
   );
   if (!result) throw unknown();
+  // Told once the answer committed; any that came meanwhile stay counted for the next question.
+  if (result.ok && out.seen) d.unreadable?.seen(out.seen.linkId, out.seen.n);
   return result;
 }
 

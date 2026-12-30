@@ -3,6 +3,7 @@ import { type AgentMentionEvent, BUILTIN_TOOLS, type PersonalText, WHATSAPP_SENT
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type BotChatStack, startBotChatStack } from "../../testing-bot-chat";
 import { personalChatHandle } from "../messaging/personal-ingest";
+import { PersonalBusy } from "../messaging/personal-window";
 import { PairingFrames } from "../messaging/qr";
 import type { MessagingFixture } from "../messaging/testing";
 import { eventually } from "../messaging/testing-telegram";
@@ -61,7 +62,24 @@ async function storedTurn(originKind: "mention" | "automation_item", originRef: 
 }
 const deps = (
   ready = (ref: { organizationId: string; linkId: string }, ms: number) => controller.windows.ready(ref, ms),
-) => ({ core: s.core, perms: createPermissionService(s.core), ready });
+) => ({
+  core: s.core,
+  perms: createPermissionService(s.core),
+  ready,
+  unreadable: {
+    count: (linkId: string) => controller.windows.unreadable(linkId),
+    seen: (linkId: string, n: number) => controller.windows.unreadableSeen(linkId, n),
+  },
+});
+const ask = (ready?: Parameters<typeof deps>[0], since?: string) =>
+  storedTurn("mention").then((event) =>
+    whatsappReadCall(
+      deps(ready),
+      cell,
+      { eventId: event.eventId, agentId: s.botId, action: "new", ...(since ? { since } : {}) },
+      3,
+    ),
+  );
 const incoming = (chat: string, text: string, ago = 30_000): PersonalText => ({
   op: "add",
   id: `3EB0${randomUUID().replaceAll("-", "").slice(0, 16).toUpperCase()}`,
@@ -294,6 +312,103 @@ describe("an action this turn does not offer (report B)", () => {
       3,
     );
     expect(answer.ok).toBe(true);
+  });
+});
+
+describe("messages that could not be decrypted (ADR-0201)", () => {
+  it("7 arrived, 4 could not be decrypted, 0 stored: the next question says 4, from no chat, even after the window closed", async () => {
+    await stale();
+    const before = worker.connects(link.linkId);
+    expect(
+      await controller.windows.sync(
+        { organizationId: link.organizationId, linkId: link.linkId },
+        "follow_up",
+      ),
+    ).toBe("opened");
+    await eventually(async () => worker.connects(link.linkId) > before, 10_000);
+    const peer = worker.peer(link.linkId);
+    await peer.started;
+    expect((await peer.emit({ kind: "identity", identity })).kind).toBe("ack");
+    const counts = { messages: 7, undecrypted: 4, undecrypted_direct: 3, undecrypted_group: 1 };
+    expect((await peer.emit({ kind: "trace", counts })).kind).toBe("ack");
+    expect((await peer.emit({ kind: "drained" })).kind).toBe("ack");
+    // The window closes before anyone asks.
+    await controller.windows.close(link.linkId);
+    // Nothing was stored from this window: asking for what came since now shows no message at all.
+    const since = new Date().toISOString();
+    const first = await ask(async () => {
+      throw new Error("A recent sync needs no wait");
+    }, since);
+    if (!first.ok) throw new Error(first.code);
+    expect(first.messages).toEqual([]);
+    expect(first.status).toMatchObject({ undecrypted: 4, syncing: false, link: "connected" });
+    // Told once: the next question no longer carries them.
+    const second = await ask(undefined, since);
+    if (!second.ok) throw new Error(second.code);
+    expect(second.status).not.toHaveProperty("undecrypted");
+    // The window's own record: counts only, nothing stored from it.
+    const audit = (
+      await s.su.query(
+        `select metadata from app.audit_events where action = 'messaging.personal_window' and resource_id = $1
+          order by occurred_at desc limit 1`,
+        [link.linkId],
+      )
+    ).rows[0]?.metadata as { trace?: Record<string, number>; ingest?: Record<string, number> };
+    expect(audit.trace).toMatchObject(counts);
+    expect(audit.ingest?.stored ?? 0).toBe(0);
+  });
+});
+
+describe("what a failed wait says (ADR-0201)", () => {
+  it("no free worker slot: still syncing, up to the last sync", async () => {
+    await stale();
+    const answer = await ask(async () => {
+      throw new PersonalBusy();
+    });
+    if (!answer.ok) throw new Error(answer.code);
+    expect(answer.status).toMatchObject({ syncing: true, link: "connected" });
+  });
+
+  it("a window that could not open (denied, skipped, none): not syncing, up to the last sync", async () => {
+    await stale();
+    const answer = await ask(async () => {
+      throw new Error("WhatsApp is not available right now.");
+    });
+    if (!answer.ok) throw new Error(answer.code);
+    expect(answer.status).toMatchObject({ syncing: false, link: "connected" });
+    expect(Date.parse(answer.status?.currentAt ?? "")).toBeLessThan(Date.now() - 5 * 60_000);
+  });
+
+  it("a paused link opens no window and is not synced by a question: paused, not syncing, up to its last sync", async () => {
+    await stale();
+    await s.su.query("update app.messaging_links set status = 'paused' where id = $1", [link.linkId]);
+    try {
+      const before = worker.connects(link.linkId);
+      let waited = false;
+      const jobsBefore = (
+        await s.su.query(
+          "select count(*)::int as n from pgboss.job where name = 'messaging.personal.sync' and data->>'linkId' = $1",
+          [link.linkId],
+        )
+      ).rows[0]?.n as number;
+      const answer = await ask(async () => {
+        waited = true;
+      });
+      if (!answer.ok) throw new Error(answer.code);
+      expect(waited).toBe(false);
+      expect(worker.connects(link.linkId)).toBe(before);
+      expect(answer.status).toMatchObject({ syncing: false, link: "paused" });
+      expect(Date.parse(answer.status?.currentAt ?? "")).toBeLessThan(Date.now() - 5 * 60_000);
+      const jobsAfter = (
+        await s.su.query(
+          "select count(*)::int as n from pgboss.job where name = 'messaging.personal.sync' and data->>'linkId' = $1",
+          [link.linkId],
+        )
+      ).rows[0]?.n as number;
+      expect(jobsAfter).toBe(jobsBefore);
+    } finally {
+      await s.su.query("update app.messaging_links set status = 'connected' where id = $1", [link.linkId]);
+    }
   });
 });
 

@@ -171,7 +171,7 @@ export async function startSession(opts: SessionOptions) {
   function trace(event: PersonalTrace, n = 1) {
     if (!filter || stopped || n < 1) return;
     traced.set(event, Math.min(1_000_000, (traced.get(event) ?? 0) + n));
-    traceTimer ??= setTimeout(sendTrace, TRACE_EVERY_MS).unref();
+    traceTimer ??= setTimeout(() => void sendTrace(), TRACE_EVERY_MS).unref();
   }
   /** ADR-0190: the newest message of each chat, without text, a moment after it moved. */
   function moved() {
@@ -189,14 +189,15 @@ export async function startSession(opts: SessionOptions) {
       frames.push({ kind: "anchors", items: items.slice(i, i + 100) });
     queue(() => emitPersonal(frames));
   }
-  function sendTrace() {
+  /** Sends the counts so far; resolves once the API took them (a failed send is only a lost count). */
+  async function sendTrace() {
     clearTimeout(traceTimer);
     traceTimer = undefined;
     if (!verified || !active() || !traced.size) return;
     const counts = Object.fromEntries(traced);
     traced.clear();
     const frame = forApi({ kind: "trace", counts }, opts.personal?.frames);
-    if (frame) void opts.emit(frame).catch(() => {});
+    if (frame) await opts.emit(frame).catch(() => {});
   }
   /** A history with chats was refused, or could not be downloaded or read. WhatsApp does not send it again. */
   function historyLost() {
@@ -314,6 +315,9 @@ export async function startSession(opts: SessionOptions) {
         await auth.flush();
         if (!active() || before !== version || processing.waiting()) return;
         if (peer.ev.isBuffering?.()) continue;
+        // ADR-0201: the counts (messages that could not be decrypted among them) reach the API before `drained`, so
+        // an answer that waited for the drain knows them.
+        if (filter) await sendTrace();
         await opts.emit({ kind: "drained" });
         if (verified && barrier && active()) {
           drained = true;
@@ -576,7 +580,7 @@ export async function startSession(opts: SessionOptions) {
           const sent = forApi(frame, opts.personal?.frames);
           if (sent) await opts.emit(sent);
         }
-        sendTrace();
+        void sendTrace();
         if (namesDue) fillNames();
       }
       if (event.receivedPendingNotifications === true) barrier = true;

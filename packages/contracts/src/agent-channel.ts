@@ -509,6 +509,11 @@ export const WhatsAppReadStatus = z.strictObject({
    * the agent is given the full date-time with its zone to convert.
    */
   timeZone: z.string().min(1).max(64).optional(),
+  /**
+   * View 3 (ADR-0201): incoming messages that arrived but this link could not decrypt, since the owner was last told.
+   * Which chat they came from is not known: never placed in a chat, and never "no messages" while this is above 0.
+   */
+  undecrypted: z.int().min(1).max(1_000_000).optional(),
 });
 export type WhatsAppReadStatus = z.infer<typeof WhatsAppReadStatus>;
 export const WhatsAppMessageView = z.strictObject({

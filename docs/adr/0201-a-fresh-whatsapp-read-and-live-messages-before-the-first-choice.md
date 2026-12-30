@@ -20,18 +20,29 @@ between linking and choosing chats was lost: ADR-0190 holds history of chats not
    cursors. An action the turn does not offer answers `action_unavailable`, which names the actions that work there, to
    a plugin that sends `x-ocw-whatsapp-view: 3`. Older plugins still get `not_owner_turn`. The tool description says
    which action works in which turn.
-2. **A fresh read.** Before an owner's read on a link whose last finished sync is older than five minutes, the API opens
+2. **A fresh read.** Before an owner's read on a link whose last finished sync is older than two minutes (`STALE_MS`), the API opens
    the link's sync window, or joins one that is already open, and waits for the worker to drain. The wait lasts at most
    20 seconds, holds no transaction or turn lock, and is then checked again under the read's own lock. A burst of
    questions shares one window (the window's single key and the worker cap are unchanged). The plugin's HTTP timeout
    for this call is 35 seconds. The cell already allows longer tool calls: the browser call takes 65 seconds and the
    sandbox call 85. A Stop aborts the cell's request. The closed socket ends the wait at once, and nothing is read or
-   claimed. The sync is also requested before every read and every refusal.
+   claimed. The sync is also requested before every read and every refusal. A paused link (the company switch, or the
+   owner's access) is never synced by a question: the screens promise that agents stop reading it.
 3. **The answer says how current it is.** View 3 adds `currentAt` (now, when the wait caught up, otherwise the last
    finished sync), `syncing`, `link` and the owner's `timeZone` when they set one. The plugin says the time in the
    owner's zone, and adds the date when it is not today there. Without a zone, it gives the full date-time with its
    zone for the agent to convert. While syncing, the agent is told never to say there are no messages. Linking again
    is advised only when the phone logged the link out or the link needs pairing again (ADR-0196).
+   `syncing` is true only when a sync is really going on a connected link: the wait ran out, no worker slot was free,
+   or the window ended before it caught up (another one follows). A denied or skipped window, or a link paused or in
+   attention, answers `syncing: false` with the last finished sync and where the link stands. A paused link says that
+   nothing newer than its last sync arrives until reading is turned back on.
+   `undecrypted` counts incoming messages (direct or group, never the member's own phone) that the link's workers could
+   not decrypt since the owner was last told. The worker sends its counts before `drained`, so a wait that caught up
+   knows them. The plugin says, as a fixed sentence, that N messages arrived that this link could not read, from an
+   unknown chat, to check on the phone; never "no messages", and never placed in an allowed chat. The count is kept in
+   the API's memory across windows and is cleared by the owner's answer that carried it. It does not survive an API
+   restart: a durable count needs its own column.
 4. **Live messages before the first choice.** The API starts a worker with `holdLive` only for a link whose chats were
    never chosen: first settings revision, scope `chosen`, no allowed chat. That worker holds the live messages of every
    chat in memory, as their sender left them. A delete or edit seen earlier is applied first, and a deleted one is never

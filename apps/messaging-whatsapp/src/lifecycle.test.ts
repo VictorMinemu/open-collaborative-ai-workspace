@@ -507,6 +507,32 @@ it("personal live traffic goes through the filter: own and group messages in sco
   await worker.stop(false);
 });
 
+it("sends the counts of messages it could not decrypt before it says it drained (ADR-0201)", async () => {
+  const { lib, frames, worker } = await personalSession(["90051@lid"]);
+  const { RELEASE_LINES } = await import("./release-log");
+  lib.ev.emit("connection.update", { connection: "open" });
+  await worker.flush();
+  const logger = lib.config()?.logger as { error(o: unknown, m: string): void } | undefined;
+  if (!logger) throw Error("No logger");
+  // Seven arrive while offline: four cannot be decrypted (three direct, one group), none is stored.
+  for (const [author, messageType] of [
+    ["90052@lid", "pkmsg"],
+    ["90053@lid", "msg"],
+    ["90054@lid", "pkmsg"],
+    ["90055@lid", "skmsg"],
+  ])
+    logger.error({ author, messageType }, RELEASE_LINES.decrypting);
+  lib.ev.emit("connection.update", { receivedPendingNotifications: true });
+  await worker.flush();
+  const drainedAt = frames.findIndex((f) => f.kind === "drained");
+  expect(drainedAt).toBeGreaterThan(-1);
+  const before = frames.slice(0, drainedAt).filter((f) => f.kind === "trace");
+  const sum = (w: string) =>
+    before.reduce((n, f) => n + (f.kind === "trace" ? ((f.counts as Record<string, number>)[w] ?? 0) : 0), 0);
+  expect(sum("undecrypted_direct") + sum("undecrypted_group")).toBe(4);
+  await worker.stop(false);
+});
+
 // ADR-0201: live messages of a never-chosen link wait in memory only, and only as long as the session. Neutral ids.
 const HELD_CHAT = "90041@lid";
 it.each([

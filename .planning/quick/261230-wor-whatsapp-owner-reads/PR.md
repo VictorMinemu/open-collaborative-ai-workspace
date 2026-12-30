@@ -29,6 +29,20 @@ Two production reports on v0.8.2, both in an owner's private chat with their per
 - A Stop aborts the cell's request. The route ties the closed socket to an `AbortSignal` that ends the wait at once,
   so nothing is read or claimed. Before this, the wait ran its full 20 s and the stopped turn was refused afterwards.
 - When the window doesn't catch up in time, the answer says it is still syncing and up to when it is complete.
+  `syncing: true` only for a real sync on a connected link: the wait ran out, no free worker slot (`PersonalBusy`), or
+  the window ended before it caught up (another follows). A denied, skipped or missing window, or a link paused or in
+  attention, answers `syncing: false` with the last sync and where the link stands.
+- A paused link (company switch or access) is never synced by a question, as the screens promise ("Agents stop reading").
+  The answer says reading is paused and nothing newer than the last sync arrives.
+- Stale means last synced more than two minutes ago (`STALE_MS`); the ADR says the same.
+- **Messages that could not be decrypted (the 7 / 4 / 0 case).** The view-3 status carries `undecrypted`: incoming
+  messages (direct or group, never the member's own phone) the link's workers could not decrypt since the owner was
+  last told. The worker now sends its counts before `drained`, so a wait that caught up knows them. The plugin says
+  first, as a fixed sentence: "N messages arrived that this link could not read; it is not known which chat they are
+  from. Tell your owner to check them on the phone; never say there are no messages, and never place them in a chat."
+  The count lives in the API's memory across windows (it survives a window closing between two questions) and is
+  cleared by the owner's answer that carried it. It does not survive an API restart; that needs a column (not in this
+  PR: proposed separately).
 - A stale link asks for a sync before anything is read. An `action_unavailable` refusal asks too.
 
 **Refusals and status (plugin view 3)**
@@ -74,6 +88,10 @@ Written first, **not run yet (tests paused on the dev Mac)**:
 - `personal-window.int.test.ts`: per-reason ingest counts in the window audit, with no chat ids.
 - `personal-ingest.int.test.ts`: the start frame announces `frames: 3`.
   - A Stop during the wait rejects at once, with nothing claimed.
+  - 7 arrived, 4 undecrypted, 0 stored, window closed before the question: the answer carries `undecrypted: 4`, no
+    message, not syncing; the next answer no longer carries it; the window audit has the same counts.
+  - No free slot → syncing; a window that could not open → not syncing; a paused link → no window, no sync job, paused,
+    not syncing, up to its last sync.
   - An older worker image that refuses the newer start: the read answers syncing with the last sync, the link is not
     marked attention, the close is audited `older_worker`, and the next worker gets `frames: 2` without `holdLive`.
 - `apps/messaging-whatsapp/src/personal.test.ts`:
@@ -101,6 +119,9 @@ Written first, **not run yet (tests paused on the dev Mac)**:
 - Integration, one file at a time:
   - personal-whatsapp-fresh 8, personal-whatsapp 15, personal-window 20, personal-ingest 20;
   - controller callers: personal-pair-code 18, personal-send 19, personal-retention 6.
+- After the review fixes (undecrypted count, what a failed wait says, paused links, `STALE_MS`), tsc again clean and:
+  - unit: lifecycle 27, personal-history 24, whatsapp-tools 16, plugin-contract 183, contracts agent-channel 41;
+  - integration: personal-whatsapp-fresh 12, personal-window 20, personal-whatsapp 15, personal-send 19.
 - No migration.
 
 ## Risk
