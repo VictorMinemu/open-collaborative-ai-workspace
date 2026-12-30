@@ -9,7 +9,6 @@ const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const options: ExecFileSyncOptionsWithStringEncoding = {
   encoding: "utf8",
   timeout: 3000,
-  windowsHide: true,
   stdio: ["ignore", "pipe", "ignore"],
 };
 
@@ -18,6 +17,7 @@ function read(): string | null {
     if (process.platform === "darwin") {
       const id = execFileSync("/usr/sbin/sysctl", ["-n", "kern.bootsessionuuid"], {
         ...options,
+        windowsHide: true,
         env: {},
       }).trim();
       return uuid.test(id) ? id.toLowerCase() : null;
@@ -37,7 +37,7 @@ function read(): string | null {
           "/v",
           "BootId",
         ],
-        { ...options, env: { SystemRoot: root } },
+        { ...options, windowsHide: true, env: { SystemRoot: root } },
       );
       const count = /\bBootId\s+REG_DWORD\s+0x([0-9a-f]{1,8})\b/i.exec(out)?.[1];
       return count ? `windows-${count.toLowerCase()}` : null;
