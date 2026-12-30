@@ -14,7 +14,11 @@ import {
   WEB_NOTE,
 } from "./build-model-messages";
 import { renderPrompt, SPOOF_CASES } from "./spoof-cases";
-import { SEND_CHECK_INSTRUCTIONS, START_CHECK_INSTRUCTIONS } from "./start-check-instructions";
+import {
+  SEND_CHECK_INSTRUCTIONS,
+  SEND_PICK_INSTRUCTIONS,
+  START_CHECK_INSTRUCTIONS,
+} from "./start-check-instructions";
 
 /**
  * P-05: the only prompt builder, pure. Persisted rows (seq order) → `{instructions, messages}`; personal
@@ -1086,12 +1090,28 @@ describe("purpose start_check: a session or a WhatsApp send (ADR-0181, ADR-0202)
   it("reads a send with its own versioned prompt, and a session with the one it always had", () => {
     const sent = buildModelMessages({ purpose: "start_check", input: send });
     expect(sent.instructions).toBe(SEND_CHECK_INSTRUCTIONS);
-    expect(sent.instructions.split("\n")[0]).toBe("OCW_SEND_CHECK_V2");
+    expect(sent.instructions.split("\n")[0]).toBe("OCW_SEND_CHECK_V1");
     expect(sent.instructions).toMatch(/"missing":\["request","chat","text"\]/u);
     expect(JSON.parse(String(sent.messages[0]?.content))).toEqual(send);
     const started = buildModelMessages({ purpose: "start_check", input: session });
     expect(started.instructions).toBe(START_CHECK_INSTRUCTIONS);
     expect(started.instructions.split("\n")[0]).toBe("OCW_START_CHECK_V1");
     expect(SEND_CHECK_INSTRUCTIONS).not.toBe(START_CHECK_INSTRUCTIONS);
+    // ADR-0202: the second question has its own prompt and never reads what would be sent.
+    const pick = {
+      person: send.person,
+      untrusted: {
+        shown_to_person: [],
+        chats: [
+          { n: 1, name: "Ana" },
+          { n: 2, name: "Ana García" },
+        ],
+      },
+    };
+    const picked = buildModelMessages({ purpose: "start_check", input: pick });
+    expect(picked.instructions).toBe(SEND_PICK_INSTRUCTIONS);
+    expect(picked.instructions.split("\n")[0]).toBe("OCW_SEND_PICK_V1");
+    expect(picked.instructions).not.toMatch(/"verdict"/u);
+    expect(JSON.parse(String(picked.messages[0]?.content))).toEqual(pick);
   });
 });

@@ -1,8 +1,9 @@
 /** Deterministic data for the loopback model. Markers in user messages never select a purpose. */
 export function growthPurpose(instructions) {
   const first = instructions[0]?.split("\n")[0];
-  // ADR-0202: a WhatsApp send is judged with its own prompt and answered the same way.
-  if (first === "OCW_START_CHECK_V1" || first === "OCW_SEND_CHECK_V2") return "start_check";
+  // ADR-0202: a WhatsApp send is judged with its own prompt and answered the same way, and so is its second question.
+  if (first === "OCW_START_CHECK_V1" || first === "OCW_SEND_CHECK_V1" || first === "OCW_SEND_PICK_V1")
+    return "start_check";
   return /^OCW_MEMORY_GROWTH_V1\/(private|shared|style|completion|baseline|candidate)$/u.exec(first)?.[1];
 }
 
@@ -11,6 +12,11 @@ export function growthPurpose(instructions) {
  * so a test proves which part of the request decides. Without one nothing is clear.
  */
 async function startCheckReply(data, res) {
+  // ADR-0202, the second question: `[[pick:<n>]]` in the newest message is its number; without one, unclear.
+  if (Array.isArray(data.untrusted?.chats)) {
+    const n = /\[\[pick:(\d{1,2})\]\]/u.exec(data.person?.at(-1)?.text ?? "")?.[1];
+    return n ? `{"pick":${Number(n)}}` : '{"pick":"unclear"}';
+  }
   const said = /\[\[check:([a-z,]+)\]\]/u.exec(data.person?.at(-1)?.text ?? "")?.[1] ?? "request";
   if (said === "lateclear") await new Promise((resolve) => setTimeout(resolve, 1500));
   if (said === "clear" || said === "lateclear") return '{"verdict":"clear","missing":[]}';

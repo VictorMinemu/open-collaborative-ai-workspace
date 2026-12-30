@@ -61,8 +61,11 @@ export const START_CHECK_LIMITS = {
   projects: 20,
   /** ADR-0202: a WhatsApp's whole text, never cut (`WHATSAPP_LIMITS.draftMax`). */
   textChars: 4_096,
-  /** ADR-0202: other chats of the same kind whose names share a word with the chosen one; past this the list is cut. */
-  otherChats: 40,
+  /**
+   * ADR-0202: the chats the second question lists, the chosen one included. Those that hold the chosen name or are held
+   * by it come first; more of them than this, and the card decides.
+   */
+  pickChats: 40,
   /** ADR-0202: asks for one message's sends that got no usable answer; past this, only the card. */
   uncheckedPerMessage: 3,
 } as const;
@@ -128,15 +131,35 @@ export const SendCheckInput = z.strictObject({
       group: z.boolean(),
       text: z.string().min(1).max(START_CHECK_LIMITS.textChars),
     }),
-    /**
-     * Other chats of the same kind (people for a person, groups for a group) whose names share a word with `chat`,
-     * allowed or not: names only, never shown to the agent. Absent when there are none.
-     */
-    other_chats: z.array(text(200)).min(1).max(START_CHECK_LIMITS.otherChats).optional(),
-    /** There are more such chats than `other_chats` lists. */
-    other_chats_cut: z.literal(true).optional(),
   }),
 });
+
+/**
+ * ADR-0202, the second question: which of these chats the person's words mean. The chosen chat is one of them, in an
+ * order derived from the action; nothing says which one it is or what would be sent.
+ */
+export const PickCheckInput = z.strictObject({
+  person: Person,
+  untrusted: z.strictObject({
+    shown_to_person: Shown,
+    chats: z
+      .array(
+        z.strictObject({
+          n: z.number().int().min(1).max(START_CHECK_LIMITS.pickChats),
+          name: text(200),
+        }),
+      )
+      .min(2)
+      .max(START_CHECK_LIMITS.pickChats),
+  }),
+});
+export type PickCheckInput = z.infer<typeof PickCheckInput>;
+
+/** Its whole answer: one number of the list, or unclear. There is no yes to ask for. */
+export const PickVerdict = z.strictObject({
+  pick: z.union([z.number().int().min(1).max(START_CHECK_LIMITS.pickChats), z.literal("unclear")]),
+});
+export type PickVerdict = z.infer<typeof PickVerdict>;
 
 /** Everything the model reads: a session (ADR-0181) or a WhatsApp send (ADR-0202). */
 export const StartCheckInput = z.union([SessionCheckInput, SendCheckInput]);

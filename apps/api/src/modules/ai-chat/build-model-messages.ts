@@ -11,6 +11,7 @@ import {
   isSendCheck,
   type MeetingRange,
   MeetingRanges,
+  PickCheckInput,
   type PrivateEntry,
   SkillPath,
   StartCheckInput,
@@ -18,7 +19,11 @@ import {
 } from "@ocw/contracts";
 import type { FilePart, ModelMessage, TextPart } from "ai";
 import { z } from "zod";
-import { SEND_CHECK_INSTRUCTIONS, START_CHECK_INSTRUCTIONS } from "./start-check-instructions";
+import {
+  SEND_CHECK_INSTRUCTIONS,
+  SEND_PICK_INSTRUCTIONS,
+  START_CHECK_INSTRUCTIONS,
+} from "./start-check-instructions";
 
 /**
  * THE prompt builder (P-05, AGENTS.md): persisted rows or ADR-0075's bounded transient inputs. Nothing else may assemble model input:
@@ -677,9 +682,17 @@ export function buildModelMessages(
 }
 
 /** ADR-0181: whether a person's own words ask for one exact Work Zone session. Built by the API from its own records. */
-export type StartCheckBuildInput = { purpose: "start_check"; input: StartCheckInput };
+export type StartCheckBuildInput = { purpose: "start_check"; input: StartCheckInput | PickCheckInput };
 
 function buildStartCheck({ input }: StartCheckBuildInput): BuiltPrompt {
+  // ADR-0202: the second question about a send has its own prompt and its own closed answer.
+  const pick = PickCheckInput.safeParse(input);
+  if (pick.success)
+    return {
+      instructions: SEND_PICK_INSTRUCTIONS,
+      messages: [{ role: "user", content: JSON.stringify(pick.data) }],
+      truncated: false,
+    };
   const parsed = StartCheckInput.safeParse(input);
   if (!parsed.success) throw new Error("Invalid check input");
   return {

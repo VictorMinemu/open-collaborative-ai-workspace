@@ -31,7 +31,7 @@ import {
 import { and, count, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
 import type { App, Core } from "../../core";
 import { notFound } from "../../lib/errors";
-import type { StartJudge } from "../ai-chat";
+import type { PickJudge, StartJudge } from "../ai-chat";
 import { bindStartCheck, consentScope } from "../approval";
 import { personalFollowUpOf, type WhatsAppOffer, whatsappOffer } from "../bot-capabilities/whatsapp-offer";
 import {
@@ -71,7 +71,12 @@ const WORKING = new Set<string>(["syncing", "connected", "paused"]);
 /** Link states whose synced rows can be read (`attention` keeps what was synced until it is fixed or disconnected). */
 const READABLE = new Set<string>(["syncing", "connected", "paused", "attention"]);
 
-type Deps = { core: Core; perms: PermissionService; judge?: StartJudge | undefined };
+type Deps = {
+  core: Core;
+  perms: PermissionService;
+  judge?: StartJudge | undefined;
+  picker?: PickJudge | undefined;
+};
 const unknown = () => notFound("Turn not found", "unknown_turn");
 const refusal = (code: WhatsAppRefusal) => ({ ok: false as const, code, sentence: WHATSAPP_SENTENCES[code] });
 
@@ -684,7 +689,7 @@ export function registerPersonalWhatsAppRoutes(app: App, d: Deps) {
           await checkStart(
             core,
             d.judge,
-            { cell, body, tool: DRAFT, audit: "whatsapp.send_checked" },
+            { cell, body, tool: DRAFT, audit: "whatsapp.send_checked", picker: d.picker },
             (tx, turn) => prepareReply(tx, d, turn, body),
           ),
         );

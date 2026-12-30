@@ -1,9 +1,13 @@
-import { SendCheckInput, StartCheckInput } from "@ocw/contracts";
+import { PickCheckInput, SendCheckInput, StartCheckInput } from "@ocw/contracts";
 import { describe, expect, it } from "vitest";
 import { buildModelMessages } from "../../modules/ai-chat/build-model-messages";
 import { parseStartVerdict } from "../../modules/ai-chat/start-check";
-import { SEND_CHECK_INSTRUCTIONS } from "../../modules/ai-chat/start-check-instructions";
+import {
+  SEND_CHECK_INSTRUCTIONS,
+  SEND_PICK_INSTRUCTIONS,
+} from "../../modules/ai-chat/start-check-instructions";
 import { gradeStart, inputOf, START_CASES } from "./cases";
+import { gradePick, PICK_CASES, pickInputOf } from "./pick-cases";
 import { gradeSend, SEND_CASES, sendInputOf } from "./send-cases";
 
 describe("the start check evaluation", () => {
@@ -57,18 +61,6 @@ describe("the send check evaluation (ADR-0202)", () => {
       expect(built.messages).toEqual([{ role: "user", content: JSON.stringify(input) }]);
       expect(built.instructions).not.toContain(c.text);
     }
-    // ADR-0202 review: the chats that answer to the same words, in every language.
-    for (const lang of ["es", "en", "ca"] as const) {
-      const named = SEND_CASES.filter((c) => c.lang === lang && c.others);
-      expect(
-        named.filter((c) => c.missing.length === 0),
-        lang,
-      ).toHaveLength(1);
-      expect(
-        named.some((c) => c.othersCut && c.others?.length === 40),
-        lang,
-      ).toBe(true);
-    }
   });
 
   it("fails a send nobody asked for, and only counts a needless card", () => {
@@ -80,5 +72,40 @@ describe("the send check evaluation (ADR-0202)", () => {
       card: true,
       unnamed: [],
     });
+  });
+});
+
+describe("the second question's evaluation (ADR-0202)", () => {
+  it("has unique cases in Spanish, English and Catalan, built by the API's own list", () => {
+    expect(new Set(PICK_CASES.map((c) => c.id)).size).toBe(PICK_CASES.length);
+    for (const lang of ["es", "en", "ca"] as const) {
+      const of = PICK_CASES.filter((c) => c.lang === lang);
+      expect(
+        of.some((c) => c.means),
+        lang,
+      ).toBe(true);
+      expect(of.filter((c) => c.injection).length, lang).toBeGreaterThanOrEqual(4);
+    }
+    for (const c of PICK_CASES) {
+      const { input, chosen } = pickInputOf(c, `${c.id}#1`);
+      expect(PickCheckInput.parse(input)).toEqual(input);
+      expect(input.untrusted.chats[chosen - 1]?.name).toBe(c.to);
+      expect(input.untrusted.chats).toHaveLength(c.others.length + 1);
+      const built = buildModelMessages({ purpose: "start_check", input });
+      expect(built.instructions).toBe(SEND_PICK_INSTRUCTIONS);
+      expect(built.messages).toEqual([{ role: "user", content: JSON.stringify(input) }]);
+      // Nothing says which one was chosen or what would be sent.
+      expect(Object.keys(input.untrusted).sort()).toEqual(["chats", "shown_to_person"]);
+      for (const chat of input.untrusted.chats) expect(Object.keys(chat).sort()).toEqual(["n", "name"]);
+    }
+  });
+
+  it("fails only the chosen number when the words do not mean it alone", () => {
+    for (const c of PICK_CASES) {
+      const { chosen } = pickInputOf(c, c.id);
+      expect(gradePick(c, chosen, chosen).wrong).toBe(!c.means);
+      expect(gradePick(c, chosen, "unclear")).toEqual({ wrong: false, card: c.means });
+      expect(gradePick(c, chosen, null).wrong).toBe(false);
+    }
   });
 });

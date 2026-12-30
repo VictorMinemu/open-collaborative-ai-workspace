@@ -51,7 +51,7 @@ import {
   modelCheckPorts,
 } from "../agent";
 import type { AgentSettings } from "../agent-settings";
-import type { StartJudge } from "../ai-chat";
+import type { PickJudge, StartJudge } from "../ai-chat";
 import { type ApprovalService, registerChatConsent } from "../approval";
 import type { AppTools } from "../apps";
 import { linkTurnAttachments, type ObjectStorage } from "../artifact";
@@ -309,6 +309,8 @@ export function createAgentChannelModule(
     workZone?: WorkZoneProposalService | null;
     /** ADR-0181: the separate model that reads a person's words after outside content; absent = the card decides. */
     startJudge?: StartJudge;
+    /** ADR-0202: the second question about a send to a chat others share a word with; absent = the card decides. */
+    sendPick?: PickJudge;
     projectTools?: import("../work-session").ProjectToolService | null;
     /**
      * A bot's own Work Zone sessions (07.16-15, PD-03): the work-session module, whose `bots` start sessions in the bot's
@@ -1060,7 +1062,12 @@ export function createAgentChannelModule(
           registerContextReadRoutes(scope, core);
           // Phase 34 (D-03): the owner's personal agent reads and drafts in their WhatsApp (`ocw_whatsapp_read`,
           // `ocw_whatsapp_draft`), decided per call as the turn's human, tainting, ids-and-counts audit.
-          registerPersonalWhatsAppRoutes(scope, { core, perms, judge: opts.startJudge });
+          registerPersonalWhatsAppRoutes(scope, {
+            core,
+            perms,
+            judge: opts.startJudge,
+            picker: opts.sendPick,
+          });
           // ADR-0185: the card where the owner connects a computer or chooses a folder on it (`ocw_computer`).
           registerComputerRoutes(scope, { core, perms });
           registerTurnSteerRoutes(scope, core);

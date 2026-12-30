@@ -71,12 +71,13 @@ import {
   createApprovalRegistry,
 } from "./registry";
 import {
+  checkDigest,
   earlierStartAnswer,
   type JudgedAction,
   type PreparedStartCheck,
+  pickOf,
   type StartChecked,
   startCheckInput,
-  startInputDigest,
 } from "./start-check";
 
 /**
@@ -810,6 +811,8 @@ export function createApprovalService(
     args: unknown,
     session?: ConsentSession,
     checked?: StartChecked | null,
+    /** A yes under a waiting card, whose chat the person had in front of them: no second question (ADR-0202). */
+    answering = false,
   ): Promise<ChatConsentRefusal | null> {
     if (proof.turn.agentId !== row.requestedByAgentId || proof.turn.userId !== row.requestedForUserId)
       return "turn";
@@ -817,7 +820,7 @@ export function createApprovalService(
     // ADR-0202: only the words this turn received, once, and the model reads them in every chat.
     if (kind?.judgedAlways && (!proof.current || proof.scope !== "once")) return "message";
     if (kind?.judged && (proof.outside !== "never" || kind.judgedAlways))
-      return startUnproved(tx, row, proof, await kind.judged(tx, row), checked);
+      return startUnproved(tx, row, proof, await kind.judged(tx, row), checked, answering);
     const sessionId = session?.id ?? undefined;
     if (
       proof.outside === "turn" &&
@@ -859,6 +862,7 @@ export function createApprovalService(
     proof: ConsentProof,
     action: JudgedAction | null,
     checked: StartChecked | null | undefined,
+    answering: boolean,
   ): Promise<ChatConsentRefusal | null> {
     if (readHere(proof)) return "outside_content";
     if (!action || checked?.messageId !== proof.messageId) return "start_unchecked";
@@ -872,7 +876,12 @@ export function createApprovalService(
     const [missing] = checked.reasons;
     if (missing) return `start_${missing}`;
     const input = await startCheckInput(tx, proof, row.actionHash, action);
-    return input && startInputDigest(input) === checked.inputSha256 ? null : "start_unchecked";
+    if (!input) return "start_unchecked";
+    // ADR-0202: on words alone, a send to a chat others share a word with needed the second question too.
+    const pick =
+      !answering && action.kind === "whatsapp" ? pickOf(input, action, checked.actionHash) : undefined;
+    if (pick === null) return "start_chat";
+    return checkDigest(input, pick?.input) === checked.inputSha256 ? null : "start_unchecked";
   }
 
   /** The cards of this chat that waited when the person wrote, newest first. */
@@ -1106,11 +1115,15 @@ export function createApprovalService(
       if (proof.turn.agentId !== p.agentId || (proof.outside === "never" && !always) || readHere(proof))
         return null;
       const hash = actionHash(p.kind, p.atoms);
+      const input = await startCheckInput(tx, proof, hash, p.action);
+      // ADR-0202: the second question, when other chats share a word with the chosen one (null: too many, the card).
+      const pick = input && p.action.kind === "whatsapp" ? pickOf(input, p.action, hash) : undefined;
       return {
         messageId: proof.messageId,
         actionHash: hash,
-        input: await startCheckInput(tx, proof, hash, p.action),
+        input: pick === null ? null : input,
         ...(always ? { kept: true as const } : {}),
+        ...(pick ? { pick } : {}),
       };
     },
 
@@ -1185,7 +1198,7 @@ export function createApprovalService(
           // ADR-0202 §5: never weaker than the card alone. The model's no or doubt, or a second ask, leaves only the
           // tap; no usable answer leaves what a yes under the card always needed (ADR-0189), and a clear one needs that
           // too. Once outside content reached the chat (a mark the turn inherited), no answer leaves only the tap.
-          const missing = await unproved(tx, row, proof, {}, undefined, checked);
+          const missing = await unproved(tx, row, proof, {}, undefined, checked, true);
           const open = START_CHECK_REASONS.find((r) => r !== "unchecked" && missing === `start_${r}`);
           if (open || (missing && missing !== "start_unchecked"))
             return refuse("review_needed", undefined, START_ANSWER_SENTENCES[open ?? "unchecked"]);
@@ -1208,7 +1221,7 @@ export function createApprovalService(
         } else if (outside && kind.judged) {
           // ADR-0181: whether this is the card they answered stays a fact; what they meant is the model's to read.
           if (!(await answersOnly(tx, proof, row.id))) return refuse("review_needed");
-          const missing = await unproved(tx, row, proof, {}, undefined, checked);
+          const missing = await unproved(tx, row, proof, {}, undefined, checked, true);
           const open = START_CHECK_REASONS.find((r) => missing === `start_${r}`);
           if (missing) return refuse("review_needed", undefined, START_ANSWER_SENTENCES[open ?? "unchecked"]);
         } else {

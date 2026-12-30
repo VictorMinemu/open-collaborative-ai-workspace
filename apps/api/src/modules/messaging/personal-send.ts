@@ -10,7 +10,6 @@ import {
   PersonalSendDetail,
   type PersonalSendView,
   WHATSAPP_SEND_KIND as SEND_KIND,
-  START_CHECK_LIMITS,
   WHATSAPP_LIMITS,
   WHATSAPP_RISK_SENTENCE,
   WhatsAppChatName,
@@ -176,7 +175,7 @@ const SAME_NAME_SCAN = 20_000;
  * - `similar_name` (ADR-0202): another chat of the same kind (a person, or a group) holds this name as whole words
  *   ("Ana García" beside "Ana"), allowed or not, compared in `nameSkeleton` form: "send it to Ana" may mean either. A
  *   group named after someone is not a person of that name. Only this direction is fixed: "Ana García" beside "Ana" is
- *   the judge's to read (`other_chats`), or every full name would need the card. It leaves the words nothing to settle
+ *   the second question's to read (`pickOf`), or every full name would need the card. It leaves the words nothing to settle
  *   (`needsCard`) and is only shown on the card.
  * All of them are bound into the approval hash with the label, so a card can never be decided on a view without them.
  */
@@ -384,9 +383,10 @@ async function hashTuple(tx: Tx, d: DraftRow) {
 }
 
 /**
- * ADR-0202: the WhatsApp as the judge reads it: the chat's name, whether it is a group, the whole text, and the other
- * chats of the same kind whose names share a word with it (allowed or not, so the judge can tell whether "Ana" could be
- * another one). Those names go only to the judge: never to the agent, an answer or an audit.
+ * ADR-0202: the WhatsApp as the judge reads it: the chat's name, whether it is a group and the whole text. Beside it,
+ * for the second question only, the other chats of the same kind whose names share a word with it (allowed or not):
+ * those that hold its name or are held by it (`strong`), then the rest (`weak`). The first question never reads them,
+ * and they never reach the agent, an answer or an audit.
  */
 async function judgedSend(tx: Tx, d: SendAction): Promise<JudgedSend | null> {
   const c = messagingPersonalChats;
@@ -401,28 +401,26 @@ async function judgedSend(tx: Tx, d: SendAction): Promise<JudgedSend | null> {
       and(eq(c.linkId, chat.linkId), not(eq(c.id, d.chatId)), eq(c.isGroup, chat.group), isNotNull(c.name)),
     )
     .limit(SAME_NAME_SCAN);
-  const others = [
-    ...new Set(
-      rows.flatMap((r) => {
-        const other = recipientLabel(r.name);
-        return other &&
-          words(other)
-            .trim()
-            .split(" ")
-            .some((w) => mine.has(w))
-          ? [other]
-          : [];
-      }),
-    ),
-  ].sort();
+  const strong = new Set<string>();
+  const weak = new Set<string>();
+  for (const r of rows) {
+    const other = recipientLabel(r.name);
+    const shared = other
+      ? words(other)
+          .trim()
+          .split(" ")
+          .some((w) => mine.has(w))
+      : false;
+    if (other && shared) (holds(other, label) || holds(label, other) ? strong : weak).add(other);
+  }
   return {
     kind: "whatsapp",
     chat: label,
     group: chat.group,
     text: d.body,
     shownWhole: wholeOnCard(d.body),
-    others: others.slice(0, START_CHECK_LIMITS.otherChats),
-    othersCut: others.length > START_CHECK_LIMITS.otherChats,
+    strong: [...strong],
+    weak: [...weak].filter((n) => !strong.has(n)),
   };
 }
 

@@ -2,6 +2,8 @@ import {
   hasChatSecret,
   isSendCheck,
   START_CHECK_LIMITS as LIMITS,
+  type PickCheckInput,
+  PickVerdict,
   SendCheckVerdict,
   type StartCheckInput,
   type StartCheckReason,
@@ -124,11 +126,98 @@ export async function judgeStart(
   }
 }
 
+const PICK_NS = "8c0e5d6a-41b7-4f2e-9d3a-7b5c2e9f1a64";
+
+export interface PickCheckRequest {
+  organizationId: string;
+  userId: string;
+  messageId: string;
+  actionHash: string;
+  input: PickCheckInput;
+}
+/** ADR-0202: the second question's answer, a number of its list or `unclear`; null when no usable answer came. */
+export type PickJudge = (p: PickCheckRequest) => Promise<number | "unclear" | null>;
+
+/** The strict answer to the second question, with at most one code fence. */
+export function parsePickVerdict(text: string): PickVerdict | null {
+  const body = /^\s*```(?:json)?\s*\n([\s\S]*?)\n\s*```\s*$/u.exec(text)?.[1] ?? text;
+  try {
+    return PickVerdict.safeParse(JSON.parse(body)).data ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * ADR-0202, the second question: which chat of the list the person's words mean. The same separate, tool-less model
+ * as `judgeStart`, asked once per message and action with its own usage record (its own grant, so it never uses up the
+ * first question's three), at most three per message. It never throws: no answer is null, and the card decides.
+ */
+export async function judgePick(
+  core: Core,
+  gateway: ModelGateway,
+  p: PickCheckRequest,
+  timeoutMs: number = LIMITS.timeoutMs,
+): Promise<number | "unclear" | null> {
+  const { input } = p;
+  const words = [
+    ...input.person.map((m) => m.text),
+    ...input.untrusted.shown_to_person.map((m) => m.text),
+    ...input.untrusted.chats.map((c) => c.name),
+  ].join("\n");
+  if (hasChatSecret(words)) return null;
+  const until = Date.now() + timeoutMs;
+  const signal = AbortSignal.timeout(timeoutMs);
+  const grantId = derivedId(PICK_NS, p.messageId);
+  try {
+    const resolved = await beforeAbort(resolve(core, gateway, p, signal), signal);
+    if (!resolved) return null;
+    const out = await runOneShot(
+      resolved,
+      { purpose: "start_check", input },
+      {
+        billing: {
+          core,
+          organizationId: p.organizationId,
+          userId: p.userId,
+          producer: "start_check",
+          executionKey: derivedId(PICK_NS, p.messageId, p.actionHash),
+          grantId,
+          authorize: async (tx) => {
+            await tx.execute(
+              sql`select pg_advisory_xact_lock(hashtextextended(${`send_pick:${p.organizationId}:${p.messageId}`}, 0))`,
+            );
+            const [used] = await tx
+              .select({ n: count() })
+              .from(usageAttempts)
+              .where(
+                and(
+                  eq(usageAttempts.producer, "start_check"),
+                  eq(usageAttempts.grantId, grantId),
+                  ne(usageAttempts.state, "cancelled"),
+                ),
+              );
+            if ((used?.n ?? 0) >= LIMITS.perMessage)
+              throw conflict("Too many checks for one message", "check_limit");
+          },
+        },
+        timeoutMs: Math.max(1, until - Date.now()),
+        signal,
+      },
+    );
+    const verdict = out.incomplete ? null : parsePickVerdict(out.text);
+    return verdict ? verdict.pick : null;
+  } catch (err) {
+    core.log.warn({ code: gateway.classify(err).code, userId: p.userId }, "send pick fallback");
+    return null;
+  }
+}
+
 /** The person's small model, else the pool's. Null when there is none. */
 async function resolve(
   core: Core,
   gateway: ModelGateway,
-  p: StartCheckRequest,
+  p: { organizationId: string; userId: string },
   signal: AbortSignal,
 ): Promise<ResolvedModel | null> {
   const { organizationId, userId } = p;
@@ -156,7 +245,7 @@ function beforeAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
 function textOf(input: StartCheckInput): string {
   const { person, untrusted } = input;
   const proposed = isSendCheck(input)
-    ? [input.untrusted.proposed.chat, input.untrusted.proposed.text, ...(input.untrusted.other_chats ?? [])]
+    ? [input.untrusted.proposed.chat, input.untrusted.proposed.text]
     : [input.untrusted.proposed.order];
   return [...person.map((m) => m.text), ...untrusted.shown_to_person.map((m) => m.text), ...proposed].join(
     "\n",

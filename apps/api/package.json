@@ -10,7 +10,8 @@
     "start": "node --import tsx --import ./src/telemetry.ts src/main.ts",
     "eval:multiplayer": "node --import tsx src/eval/multiplayer/run.ts",
     "eval:start-check": "node --import tsx src/eval/start-check/run.ts",
-    "eval:send-check": "node --import tsx src/eval/start-check/run.ts send"
+    "eval:send-check": "node --import tsx src/eval/start-check/run.ts send",
+    "eval:send-pick": "node --import tsx src/eval/start-check/run.ts pick"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "4.0.68",

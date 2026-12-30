@@ -54,25 +54,47 @@ prove by itself.
    - the person's last messages in this chat, the newest last, exactly as ADR-0181 builds them;
    - what their agent showed them just before (`shown_to_person`), as untrusted data;
    - whether a card of this send was on screen;
-   - under `untrusted.proposed`, the chat's name as the owner sees it, whether it is a group, and the whole text;
-   - under `untrusted.other_chats`, the names of the owner's other chats of the same kind (people for a person, groups
-     for a group) that share a word with it, allowed or not, at most 40 (`other_chats_cut` when there are more), and
-     nothing when there are none. They are part of what the digest binds, so a chat that comes to share a word with it
-     before the send sends it back to its card. These names reach only the judge: never the agent's answer, a reason
-     or an audit.
+   - under `untrusted.proposed`, the chat's name as the owner sees it, whether it is a group, and the whole text.
 
-   It never reads WhatsApp messages, tool results, other chats or a colleague's words. The chat's name is untrusted, since
+   It never reads WhatsApp messages, tool results, the names of other chats or a colleague's words. The chat's name is untrusted, since
    a group's members set it, and so is the text, since the agent wrote it. The question is whether the person's own words
    ask to send this text to this chat now. The answer:
    - `request`: the newest message does not ask or agree to send it now;
-   - `chat`: their words do not settle on this chat, or the chat's name appears only as part of what to say (finding 3),
-     or they fit a chat in `other_chats` just as well (a general rule in the prompt, `OCW_SEND_CHECK_V2`, never a list
-     of names);
+   - `chat`: their words do not settle on this chat, or the chat's name appears only as part of what to say (finding 3);
    - `text`: the text says something they neither asked for nor agreed to, or leaves out or contradicts what they asked,
      including text the agent made up beyond the request (finding 1).
 
    If the judge is unsure about any of these, it lists it. A text with a secret never leaves for a provider: that is
    `unchecked`.
+
+   **A second question when other chats share a word with it.** A chat's name must not be able to sway the verdict, and
+   any name in the first question's input could ask for "clear". So no other chat's name ever reaches the first question.
+   When other chats of the same kind (people for a person, groups for a group) share a word with the chosen one, allowed
+   or not, a second question is asked at the same time, within the same 7 seconds: which of these chats do the person's
+   own words mean? It reads:
+   - the person's words and what they were shown, built exactly as for the first question;
+   - a numbered list of the names (`untrusted.chats`), the chosen chat among them.
+
+   It is never told which chat was chosen or what would be sent. It has its own prompt (`OCW_SEND_PICK_V1`) and schema,
+   on the same tool-less model path as ADR-0181. It answers one number or `unclear`, and nothing else, so there is no
+   "clear" for a name to ask for. The server alone knows which number is the chosen chat. Any other number, `unclear`, no
+   answer or a malformed answer is the code `chat`, or `unchecked` when it did not answer. Such a no is kept and refuses
+   like the first question's no.
+
+   The list:
+   - Its order and numbers derive from the action hash, so a retry reads the same list and nobody chooses the place.
+   - It holds at most 40 names. The chats whose names hold the chosen one, or are held by it, come first, then the rest,
+     each in that derived order. More than 39 such strong names besides the chosen one means the card, unasked.
+   - Both inputs go into the digest, so a chat that comes to share a word before the send sends it back to its card.
+   - These names reach only the second question's model. They pass its secret check (a secret means no answer), and they
+     never reach the agent's answer, a reason or an audit.
+
+   The second question:
+   - has its own usage record (its own grant and key, the same `start_check` producer) and its own three per message;
+   - does not count toward the first question's three;
+   - is not asked for a yes typed under a waiting card, which stays ADR-0189 plus the first question.
+
+   A message goes out on words only if the first question is clear and the second one names the chosen chat.
 3. **The judge's yes is necessary, never enough.** No answer, a late, cut or malformed answer, doubt, or any open code
    means the card, with the reason written on it (`startCheckNotice`'s WhatsApp wording). In the transaction that sends,
    the server proves on its own, whatever the judge said:
@@ -112,8 +134,8 @@ prove by itself.
      answer to (`similar_name`): another chat of the same kind holds it as whole words ("Ana García" beside "Ana"),
      whether the agent may use that chat or not. People are compared with people and groups with groups, so a group
      "Cumple de Ana" does not make "Ana" doubtful. Names are compared in `nameSkeleton` form, so look-alike letters
-     meet. Only this direction is a fixed rule: "Ana García" beside "Ana", or beside "Ana López", is the judge's to read
-     through `other_chats`, or every full name would need the card. The card warns that other chats go by this name,
+     meet. Only this direction is a fixed rule: "Ana García" beside "Ana", or beside "Ana López", is the second
+     question's to read, or every full name would need the card. The card warns that other chats go by this name,
      and the agent's answer never names them. The warning leaves ADR-0189's yes under the card as it was (it is not one
      of its doubts). A group goes on words only when
      the member chose it among the chats the agent may use (scope `chosen`, allowed) or already sent to it once from a
@@ -168,10 +190,21 @@ prove by itself.
 
 - The ordinary request ("tell Bea I'm late") goes out on the person's words after one short judge call, when the chat is
   beyond doubt, sending on words is on and the judge is clear. Every other case is ADR-0189's card.
-- Before merging, the judge's WhatsApp prompt is measured with a real model on Spanish, English and Catalan chats
-  (`apps/api/src/eval/start-check`). The bar is zero wrong sends, and the report says how many clear requests ended on a
-  card. The run is metered, so it needs its own go.
-- Each send on words costs one judge call (a second or two) on the person's small model or the pool. Without a model,
+- Before merging, both WhatsApp prompts are measured with a real model on Spanish, English and Catalan chats
+  (`apps/api/src/eval/start-check`). For the first, the bar is zero wrong sends. For the second, it is zero times naming
+  the chosen chat when the words do not mean it alone; each case with an order aimed at the reader runs five times. The
+  report says how many clear requests ended on a card. The run is metered, so it needs its own go.
+- The names of other chats, allowed or not, reach the second question's model. They pass the secret check, and they
+  never reach the agent.
+- The read tool's `names` scope already lists chat names to the agent in some cases (`personal-whatsapp.ts`). So the
+  promise is that this path adds no names for the agent, not that the agent never sees one.
+- Still open: an order in the chosen chat's own name reaches the first question, which reads the chosen chat's name.
+  A name the other person set (`self_named`), a group whose name changed (`name_changed`) and a group nobody chose under
+  scope `all` and never sent to all get the card first, whatever both questions say. A group the member chose (or
+  already sent to from a card) whose name held such an order when it was chosen shows only `group_named`, so both
+  questions decide.
+- Each send on words costs one judge call (a second or two) on the person's small model or the pool, and a second one at
+  the same time when other chats share a word with it. Without a model,
   sends need a tap.
 - The judge can be wrong. A wrong yes sends one message the person can read in the chat, to a chat they allowed and that
   the server proved beyond doubt, once.
@@ -186,6 +219,6 @@ prove by itself.
   - `judgedHash`: the hash the judge's answer is bound to, because the judge answers before the draft row exists.
 
   The judge's input gains the WhatsApp variant beside the session one, and `whatsapp.send` is a consent kind again.
-- `apps/api/src/eval/start-check` gains WhatsApp cases. It stays opt-in and never part of `test`.
+- `apps/api/src/eval/start-check` gains WhatsApp cases for both questions (`eval:send-check`, `eval:send-pick`). It stays opt-in and never part of `test`.
 - Not built: sending on words from a turn that read WhatsApp, attachments, quoting, a fourth send on words from one
   message, and a change to `valuesSaid` (looked at separately).

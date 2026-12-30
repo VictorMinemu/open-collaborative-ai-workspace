@@ -4,6 +4,7 @@ import {
   hasHiddenCharacters,
   isPrivateBotChat,
   START_CHECK_LIMITS as LIMITS,
+  PickCheckInput,
   readWidget,
   StartCheckInput,
   type StartCheckReason,
@@ -49,10 +50,12 @@ export interface JudgedSend {
   text: string;
   /** Whether the card shows the text whole. */
   shownWhole: boolean;
-  /** Other chats of the same kind whose names share a word with `chat` (allowed or not), at most the limit. */
-  others: readonly string[];
-  /** There were more of them. */
-  othersCut: boolean;
+  /**
+   * The names of the other chats of the same kind (allowed or not) that hold the chosen name as whole words or are held
+   * by it (`strong`), and the rest that share a word with it (`weak`). Only the second question reads them (`pickOf`).
+   */
+  strong: readonly string[];
+  weak: readonly string[];
 }
 
 export type JudgedAction = JudgedStart | JudgedSend;
@@ -71,10 +74,6 @@ function proposedOf(action: JudgedAction) {
         group: action.group,
         text: action.text,
       },
-      ...(action.others.length ? { other_chats: action.others.slice(0, LIMITS.otherChats) } : {}),
-      ...(action.othersCut || action.others.length > LIMITS.otherChats
-        ? { other_chats_cut: true as const }
-        : {}),
     };
   return {
     proposed: {
@@ -94,6 +93,14 @@ export interface PreparedStartCheck {
   input: StartCheckInput | null;
   /** ADR-0202: a `judgedAlways` kind, whose answer is kept per message and action (`earlierStartAnswer`). */
   kept?: true;
+  /** ADR-0202: the second question and the number of the chosen chat in it, when other chats share a word with it. */
+  pick?: Pick;
+}
+
+/** The second question about a send (ADR-0202), and the number only the server knows. */
+export interface Pick {
+  input: PickCheckInput;
+  chosen: number;
 }
 
 /** The answer, bound to one message, one action and exactly what the model read. */
@@ -106,6 +113,43 @@ export interface StartChecked {
 }
 
 export const startInputDigest = (input: StartCheckInput): string => sha256Hex(canonicalJson(input));
+
+/** ADR-0202: what binds an answer to both questions when the second one was asked; else exactly as before. */
+export const checkDigest = (input: StartCheckInput, pick?: PickCheckInput): string =>
+  pick ? sha256Hex(canonicalJson({ input, pick })) : startInputDigest(input);
+
+/** An order of names derived from the action, so a retry reads the same list and nobody chooses the place. */
+const byAction = (seed: string, names: readonly string[]) =>
+  names
+    .map((name) => ({ name, key: sha256Hex(`${seed}\n${name}`) }))
+    .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : a.name < b.name ? -1 : 1))
+    .map((e) => e.name);
+
+/**
+ * ADR-0202: the second question about a send, built from what the first one reads. The person's words and what they
+ * were shown, and a numbered list of the chosen chat among the others that share a word with it: those that hold its
+ * name or are held by it first, then the rest, each in an order derived from the action, and the whole list in such an
+ * order too. Nothing says which one was chosen or what would be sent. Undefined: no other chat shares a word, nothing to
+ * ask. Null: more closely named chats than the list holds, so the card decides.
+ */
+export function pickOf(input: StartCheckInput, action: JudgedSend, seed: string): Pick | null | undefined {
+  if (!action.strong.length && !action.weak.length) return undefined;
+  const room = LIMITS.pickChats - 1;
+  if (action.strong.length > room) return null;
+  const others = [...byAction(seed, action.strong), ...byAction(seed, action.weak)].slice(0, room);
+  const entries = [{ name: action.chat, chosen: true }, ...others.map((name) => ({ name, chosen: false }))]
+    .map((e, i) => ({ ...e, key: sha256Hex(`${seed}\n${i}\n${e.name}`) }))
+    .sort((a, b) => (a.key < b.key ? -1 : 1));
+  const parsed = PickCheckInput.safeParse({
+    person: input.person,
+    untrusted: {
+      shown_to_person: input.untrusted.shown_to_person,
+      chats: entries.map((e, i) => ({ n: i + 1, name: e.name })),
+    },
+  });
+  if (!parsed.success) return null;
+  return { input: parsed.data, chosen: entries.findIndex((e) => e.chosen) + 1 };
+}
 
 /** At most `max` UTF-16 units, never half a surrogate pair. */
 function cut(text: string, max: number): { text: string; cut?: true } {

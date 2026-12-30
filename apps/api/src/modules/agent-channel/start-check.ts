@@ -1,12 +1,14 @@
+import type { StartCheckReason } from "@ocw/contracts";
 import { agentTurns, type Tx } from "@ocw/db";
 import { eq } from "drizzle-orm";
 import type { Core } from "../../core";
-import type { StartJudge } from "../ai-chat";
+import type { PickJudge, StartJudge } from "../ai-chat";
 import {
+  checkDigest,
   earlierStartAnswer,
+  type Pick,
   type PreparedStartCheck,
   type StartChecked,
-  startInputDigest,
 } from "../approval";
 import type { CellPrincipal } from "./auth";
 import { type AgentTurnRow, cellAuditBase, liveTurn } from "./claim";
@@ -20,6 +22,10 @@ import { type AgentTurnRow, cellAuditBase, liveTurn } from "./claim";
  * every retry, on a twin card and after a restart, and a second ask after a clear one, or past the message's limits, is
  * `repeated` without asking (only the card decides). An ask without a usable answer settles nothing. Work Zone starts
  * ask as ADR-0181 has them.
+ *
+ * ADR-0202: when other chats share a word with a send's chat, a second question asks, at the same time, which chat of
+ * a list the words mean. Only the server knows which number is the chosen chat: any other number, unclear or no answer
+ * is `chat` (or `unchecked`), stored as the first question's answer is.
  */
 export async function checkStart(
   core: Core,
@@ -30,6 +36,8 @@ export async function checkStart(
     tool: string;
     /** ADR-0202: the audit action (a WhatsApp send has its own). */
     audit?: "work_zone.start_checked" | "whatsapp.send_checked";
+    /** ADR-0202: who answers the second question about a send. */
+    picker?: PickJudge | undefined;
   },
   prepare: (tx: Tx, turn: AgentTurnRow) => Promise<PreparedStartCheck | null>,
 ): Promise<StartChecked | null> {
@@ -54,11 +62,15 @@ export async function checkStart(
         earlierStartAnswer(tx, messageId, actionHash),
       )
     : null;
-  const reasons =
-    earlier ??
-    (judge
-      ? await judge({ organizationId, userId, messageId, actionHash, input })
-      : (["unchecked"] as const));
+  const ask = { organizationId, userId, messageId, actionHash };
+  const answers = async (): Promise<readonly StartCheckReason[]> => {
+    const [first, second] = await Promise.all([
+      judge ? judge({ ...ask, input }) : UNCHECKED,
+      prepared.pick ? picked(prepared.pick, p.picker, ask) : NONE,
+    ]);
+    return joined(first, second);
+  };
+  const reasons: readonly StartCheckReason[] = earlier ?? (await answers());
   // Ids, the answer and its reason codes only: never the words, the order or a name.
   await core.db.withTenant({ organizationId, userId }, (tx) =>
     core.audit.record(tx, {
@@ -87,5 +99,34 @@ export async function checkStart(
       },
     }),
   );
-  return { messageId, actionHash, inputSha256: input ? startInputDigest(input) : "", reasons };
+  return {
+    messageId,
+    actionHash,
+    inputSha256: input ? checkDigest(input, prepared.pick?.input) : "",
+    reasons,
+  };
+}
+
+const UNCHECKED: readonly StartCheckReason[] = ["unchecked"];
+const NONE: readonly StartCheckReason[] = [];
+
+/** The second question's answer as codes: nothing when it named the chosen chat, else `chat`, or `unchecked`. */
+async function picked(
+  pick: Pick,
+  picker: PickJudge | undefined,
+  ask: { organizationId: string; userId: string; messageId: string; actionHash: string },
+): Promise<readonly StartCheckReason[]> {
+  const answer = picker ? await picker({ ...ask, input: pick.input }) : null;
+  if (answer === null) return ["unchecked"];
+  return answer === pick.chosen ? [] : ["chat"];
+}
+
+/** Both answers as one: what either leaves open; `unchecked` only when nothing else is. */
+function joined(
+  first: readonly StartCheckReason[],
+  second: readonly StartCheckReason[],
+): readonly StartCheckReason[] {
+  const open = [...new Set([...first, ...second])];
+  const definite = open.filter((r) => r !== "unchecked");
+  return definite.length ? definite : open;
 }

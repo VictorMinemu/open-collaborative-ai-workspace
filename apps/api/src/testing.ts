@@ -16,7 +16,7 @@ import { type BuiltApp, buildApp } from "./app";
 import { type Env, loadEnv } from "./config/env";
 import { createEnvFileSecretStore } from "./lib/secret-store";
 import type { BrowserBudgets, SandboxBudgets } from "./modules/agent-channel";
-import type { StartJudge } from "./modules/ai-chat";
+import type { PickJudge, StartJudge } from "./modules/ai-chat";
 import type { ConnectWorker } from "./modules/messaging";
 import type { CloneLookup } from "./modules/work-session";
 import { leaseTestRedis, newTestRedis, type TestRedis } from "./testing-redis";
@@ -88,6 +88,8 @@ export interface TestStackOptions {
   cloneLookup?: CloneLookup;
   /** A fake separate judge (ADR-0181, ADR-0202): each test sets its answer. */
   startJudge?: StartJudge;
+  /** A fake second question about a send (ADR-0202). */
+  sendPick?: PickJudge;
 }
 
 // Testcontainers 12.1 inspects host port bindings for 10 s *before* applying
@@ -237,6 +239,7 @@ async function buildStack(
     ...(opts.botFileTransferIdleMs ? { botFileTransferIdleMs: opts.botFileTransferIdleMs } : {}),
     ...(opts.cloneLookup ? { cloneLookup: opts.cloneLookup } : {}),
     ...(opts.startJudge ? { startJudge: opts.startJudge } : {}),
+    ...(opts.sendPick ? { sendPick: opts.sendPick } : {}),
   });
   try {
     await built.app.listen({ host: "127.0.0.1", port: listenPort });
