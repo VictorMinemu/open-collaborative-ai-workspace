@@ -367,7 +367,13 @@ describe("sign-in forms", { concurrency: 6 }, () => {
         { username: user, password: on.startsWith(SHAPE) ? SHAPES_PASSWORD : PASSWORD },
         new URL(on).origin,
       );
-      assert.equal((await prove(c)).state, "unconfirmed", first);
+      // On a busy machine the site is still taking them there.
+      let { state } = await prove(c);
+      for (let i = 0; i < 10 && state === "unreadable"; i += 1) {
+        await new Promise((r) => setTimeout(r, 300));
+        ({ state } = await prove(c));
+      }
+      assert.equal(state, "unconfirmed", first);
       await close(c);
     }
     // The page the bot wanted before it was asked to sign in is the best proof there is.
@@ -409,29 +415,11 @@ describe("sign-in forms", { concurrency: 6 }, () => {
     await close(e);
   });
 
-  test("a sign-in page that starts over signs nobody out when it need not be opened, and never proves a dead session", async () => {
-    const alive = async (contextId, user) => {
-      await agent.ok("contextLock", {
-        contextId,
-        memberId: randomUUID(),
-        siteLock: "shapes-login.test",
-        siteLockSubdomains: true,
-      });
-      await agent.ok("contextNavigate", { contextId, url: `${SHAPE}/settings` });
-      return (await look(contextId)).text.includes(`Hello ${user}`);
-    };
-    // They are on a page of their own: the front page is enough.
-    const c = await open(`${SHAPE}/ways`);
-    await enterAs(c, "restart");
-    await shows(c, "This is yours");
-    assert.equal((await prove(c)).state, "proved");
-    assert.equal(await alive(c, "restart"), true);
-    await close(c);
-    // Left on the front page, only the page that asked tells: it ends the session, and that is never a sign-in.
+  test("a sign-in page that starts over never proves the session it ended", async () => {
     for (let i = 0; i < 3; i += 1) {
       const d = await open(`${SHAPE}/ways`);
-      await enterAs(d, "restart-home");
-      await shows(d, "This is home");
+      await enterAs(d, "restart");
+      await shows(d, "Hello restart");
       assert.equal((await prove(d)).state, "unconfirmed");
       await close(d);
     }
@@ -441,6 +429,8 @@ describe("sign-in forms", { concurrency: 6 }, () => {
     for (const [user, first] of [
       ["frozen", "/settings"],
       ["frozen", "/ways"],
+      // The page they are on says one line more than the others.
+      ["frozen-spin", "/ways"],
       ["routed", "/ways"],
     ]) {
       const c = await openBefore(`${SHAPE}${first}`, `${SHAPE}/ways`);
@@ -534,14 +524,18 @@ describe("sign-in forms", { concurrency: 6 }, () => {
   });
 
   test("a window nobody sees, over the form from a closed shadow root, is not pressed", async () => {
-    const c = await open(`${SHAPE}/veiled`);
+    // Nor when the page calls it a box to tick.
+    for (const how of ["", "?box"]) await veiled(how);
+  });
+  async function veiled(how) {
+    const c = await open(`${SHAPE}/veiled${how}`);
     const made = await card(c, { fields: { username: "Email", password: "Password" }, submit: "Log in" });
     const before = site.shapes.state.pressed;
     const out = await answer(c, made.plan, { username: "veil", password: "Veil-Sentinel-1" }, SHAPE);
     assert.deepEqual(out, { ok: false, code: "not_sent" });
     assert.equal(site.shapes.state.pressed, before);
     await close(c);
-  });
+  }
 
   test("without a button described, the card names the one an Enter presses, and it is checked the same", async () => {
     const c = await open(`${SHAPE}/turns?unnamed`);
@@ -571,15 +565,17 @@ describe("sign-in forms", { concurrency: 6 }, () => {
   test("nor one drawn as a button, or as a box in a closed shadow root", async () => {
     const fields = { username: "Email", password: "Password" };
     const before = site.shapes.state.pressed;
-    const b = await open(`${SHAPE}/drawn?button`);
-    for (const as of [
-      { options: ["Klicken zum Bestätigen"] },
-      { fields, submit: "Klicken zum Bestätigen" },
-    ]) {
-      const refused = await card(b, as).catch((e) => e);
-      assert.equal(refused.code, "not_field");
+    for (const how of ["?button", "?started"]) {
+      const b = await open(`${SHAPE}/drawn${how}`);
+      for (const as of [
+        { options: ["Klicken zum Bestätigen"] },
+        { fields, submit: "Klicken zum Bestätigen" },
+      ]) {
+        const refused = await card(b, as).catch((e) => e);
+        assert.equal(refused.code, "not_field");
+      }
+      await close(b);
     }
-    await close(b);
     const c = await open(`${SHAPE}/drawn?closed`);
     const made = await card(c, { fields, submit: "Log in" });
     const out = await answer(c, made.plan, { username: "drawn", password: "Drawn-Sentinel-1" }, SHAPE);
@@ -598,14 +594,34 @@ describe("sign-in forms", { concurrency: 6 }, () => {
   });
 
   test("a choice does not send what an earlier card wrote to another site", async () => {
-    const c = await open(`${SHAPE}/later-away`);
-    const made = await card(c, { fields: { username: "Email", password: "Password" }, submit: "Next" });
-    const given = { username: "later", password: "Later-Sentinel-1" };
-    assert.deepEqual(await answer(c, made.plan, given, SHAPE), { ok: true });
-    const ways = await card(c, { options: ["Send me a text"] });
-    assert.deepEqual(await choose(c, ways.plan, "o1", SHAPE), { ok: false, code: "insecure_form" });
-    assert.equal((await look(c)).host, SHAPES);
-    await close(c);
+    for (const how of ["", "?div", "?radio"]) {
+      const c = await open(`${SHAPE}/later-away${how}`);
+      const made = await card(c, { fields: { username: "Email", password: "Password" }, submit: "Next" });
+      const given = { username: "later", password: "Later-Sentinel-1" };
+      assert.deepEqual(await answer(c, made.plan, given, SHAPE), { ok: true });
+      const ways = await card(c, { options: ["Send me a text"] });
+      const out = await choose(c, ways.plan, "o1", SHAPE);
+      assert.deepEqual(out, { ok: false, code: "insecure_form" }, how);
+      assert.equal((await look(c)).host, SHAPES);
+      await close(c);
+    }
+  });
+
+  test("a hidden field of the page makes no robot check of its buttons", async () => {
+    for (const [how, asked] of [
+      ["?list", { options: ["Continue with email", "Continue with phone"] }],
+      ["?badge", { fields: { username: "Email", password: "Password" }, submit: "Log in" }],
+      ["?row", { fields: { username: "Email", password: "Password" }, submit: "Log in", remember: "Stay" }],
+    ]) {
+      const c = await open(`${SHAPE}/hidden${how}`);
+      const made = await card(c, asked);
+      const out = asked.fields
+        ? await answer(c, made.plan, { username: "hidden", password: "Hidden-Sentinel-1" }, SHAPE)
+        : await choose(c, made.plan, "o1", SHAPE);
+      assert.deepEqual(out, { ok: true }, how);
+      await shows(c, "On we go");
+      await close(c);
+    }
   });
 
   test("“remember me” beside the form's button and an empty hidden field is no robot check", async () => {
@@ -1274,7 +1290,33 @@ describe("sign-in forms", { concurrency: 6 }, () => {
     assert.deepEqual((await atMail(g)).nodes, []);
     await close(g);
 
-    // Nor when they did it by hand, in the live view.
+    // Nor when they only pressed the button by hand, and the next card is the provider's.
+    const m = await open(`https://${APP}/buttons`);
+    const held = (at) =>
+      agent.ok("contextHold", { contextId: m, hold: true, reason: "signin", site: siteOf(`https://${at}`) });
+    await held(APP);
+    await agent.ok("contextTakeover", { contextId: m, active: true });
+    for (let y = 20; y < 420; y += 12) {
+      const press = ["move", "down", "up"].map((event) => ({
+        type: "mouse",
+        event,
+        x: 120,
+        y,
+        button: "left",
+      }));
+      await agent.ok("contextInput", { contextId: m, events: press });
+      if (agent.events.some((e) => e.contextId === m && e.host === PROVIDER)) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    await agent.ok("contextTakeover", { contextId: m, active: false });
+    await shows(m, "Password");
+    assert.equal((await look(m)).host, PROVIDER);
+    await held(PROVIDER);
+    await fill(m, { username: "inbox", password: PASSWORD }, `https://${PROVIDER}`);
+    assert.deepEqual((await atMail(m)).nodes, []);
+    await close(m);
+
+    // Nor when they did it all by hand, in the live view.
     const h = await open(`https://${APP}/buttons`);
     await agent.ok("contextHold", {
       contextId: h,

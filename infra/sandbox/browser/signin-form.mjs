@@ -296,24 +296,25 @@ export function installSignInWorld() {
    * `frames`: every element of the page that shows another document, closed shadow roots included, and the boxes to tick
    * in such a root (the agent finds them: from here a closed root cannot be entered).
    */
+  const isFrame = (el) => /^(iframe|frame|fencedframe|object|embed|portal)$/.test(el.localName);
   const holdsFrame = (el, frames) =>
-    [el, ...all(el)].some((x) => /^(iframe|frame|fencedframe|object|embed|portal)$/.test(x.localName)) ||
-    frames.some((f) => !isBox(f) && contains(el, f));
+    [el, ...all(el)].some(isFrame) || frames.some((f) => !isBox(f) && contains(el, f));
   const isSubmitter = (el) =>
     (el.localName === "button" && el.type === "submit") ||
     (el.localName === "input" && /^(submit|image)$/.test(el.type));
   /**
-   * A robot check drawn as a button or a box: it has an empty hidden answer of its own, and it is not what sends the form
-   * (there is another button for that).
+   * A robot check drawn as a button or a box: it has an empty hidden answer of its own. A button only when it is alone with
+   * that answer and is not what sends the form (there is another button for that): the hidden fields of a page belong to
+   * no button of a list.
    */
   const isCheck = (el) => {
     if (!isBox(el) && (roleOf(el) !== "button" || isSubmitter(el))) return false;
     const group = groupOf(el);
-    if (emptyAnswer(el, group) !== true) return false;
-    const rest = group === document ? all() : all(group);
-    return (
-      isBox(el) || rest.some((x) => x !== el && !contains(el, x) && roleOf(x) === "button" && visible(x))
-    );
+    const found = answerOf(el, group);
+    if (!found || isBox(el)) return found?.empty === true;
+    if (!found.empty && !found.answers.some((x) => CAPTCHA.test(x.name))) return false;
+    const other = (x) => x !== el && !contains(el, x) && roleOf(x) === "button" && visible(x);
+    return !all(found.at).some(other) && (group === document ? all() : all(group)).some(other);
   };
   const mayPress = (el, frames) =>
     !holdsFrame(el, frames) && !CAPTCHA.test(`${wordsNow(el)} ${labelOf(el)}`) && !isCheck(el);
@@ -325,13 +326,19 @@ export function installSignInWorld() {
     while (el && !roles.has(roleOf(el))) el = el.parentElement ?? el.getRootNode()?.host ?? null;
     return el && mayPress(el, frames) ? el : null;
   };
+  /** `el` lies in something that floats over the page (`fixed`) and does not hold `mark`: a badge, a chat. */
+  const floatsApart = (el, mark) => {
+    for (let n = el; n && !contains(n, mark); n = n.parentElement ?? n.getRootNode()?.host)
+      if (styleOf(n).position === "fixed") return true;
+    return false;
+  };
   /**
-   * The hidden answer that belongs to `mark` (a frame, a box to tick) in `group`: true when there is one and it is empty,
-   * false when it is filled, null when there is none. It is looked for around the mark, up to the form itself.
+   * The hidden answer that belongs to `mark` (a frame, a box to tick, a button) in `group`, where it lies (`at`) and
+   * whether it is `empty`; null when there is none. It is looked for around the mark, up to the form itself.
    */
-  const emptyAnswer = (mark, group) => {
+  const answerOf = (mark, group) => {
     // A box with a name of its own is an answer itself ("remember=on"): what lies beside the form's button is the form's.
-    const named = isBox(mark) && !!mark.getAttribute("name");
+    const name = isBox(mark) ? mark.getAttribute("name") : null;
     for (
       let n = mark;
       n && n !== group && n !== document.body;
@@ -340,17 +347,22 @@ export function installSignInWorld() {
       const inside = all(n);
       // This is the form itself, not the check in it.
       if (inside.some((x) => isTextInput(x) && visible(x))) return null;
-      if (named && inside.some(isSubmitter)) return null;
+      if (name && inside.some((x) => roleOf(x) === "button")) return null;
       const answers = inside.filter(
         (x) =>
-          (x.localName === "textarea" && !visible(x)) || (x.localName === "input" && x.type === "hidden"),
+          ((x.localName === "textarea" && !visible(x)) || (x.localName === "input" && x.type === "hidden")) &&
+          !(name && x.name === name) &&
+          !floatsApart(x, mark),
       );
-      if (answers.length > 0) return answers.every((x) => !x.value);
+      if (answers.length > 0) return { at: n, answers, empty: answers.every((x) => !x.value) };
     }
     return null;
   };
+  const emptyAnswer = (mark, group) => answerOf(mark, group)?.empty ?? null;
   const isBox = (el) =>
-    (el.localName === "input" && el.type === "checkbox") || el.getAttribute("role") === "checkbox";
+    // By what it is first: a page can call its frame a box.
+    !isFrame(el) &&
+    ((el.localName === "input" && el.type === "checkbox") || el.getAttribute("role") === "checkbox");
   const ticked = (el) => el.checked === true || el.getAttribute("aria-checked") === "true";
   /** A mark that floats over the page (`fixed`) asks nothing. */
   const floats = (el, group) => {
@@ -608,7 +620,9 @@ export function installSignInWorld() {
     if (!found || !sameButton(found.el, found.label, frames)) return { ok: false, code: "changed" };
     const radio = roleOf(found.el) === "radio";
     const [el, words] = radio ? [plan.submit, plan.words] : [found.el, found.label];
-    const fields = [...written].filter((x) => x.isConnected && x.value && x.form && x.form === el?.form);
+    // Its own script may send the form it lies in, whatever it is.
+    const forms = [found.el.form, found.el.closest("form"), el?.form].filter(Boolean);
+    const fields = [...written].filter((x) => x.isConnected && x.value && forms.includes(x.form));
     Object.assign(press, { el, words, last: null, fields, site });
     if (!sameForm(el)) return { ok: false, code: "insecure_form" };
     if (radio) found.el.click();

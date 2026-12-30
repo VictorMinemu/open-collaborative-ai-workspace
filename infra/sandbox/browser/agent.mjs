@@ -682,6 +682,8 @@ async function contextNavigate(input) {
       // X-OCW-Egress (07.8-12): the same refusal, never a page the bot "reached" (07.8-13).
       if (refusedByProxy(response)) fail("navigation_refused", "the page could not be loaded");
       ctx.signInHost ??= hostOf(ctx.page.url());
+      // Opened by address, with no answer in the page: another sign-in may begin here.
+      if (!midway(ctx)) ctx.waitsAt = null;
       const { origin, pathname } = new URL(url);
       ctx.opened = [origin + pathname, ...ctx.opened.filter((o) => o !== origin + pathname)].slice(0, 2);
       const state = await pageState(ctx);
@@ -1767,7 +1769,7 @@ async function contextSignIn(input) {
     const plan = String(input.plan ?? "");
     ctx.signingIn = true;
     const site = siteOfInput(input);
-    ctx.began ??= beginsAt(ctx, site, hostOf(origin));
+    ctx.began ??= ctx.waitsAt ?? beginsAt(ctx, site, hostOf(origin));
     ctx.humanInput = true;
     ctx.framesMutedUntil = Date.now() + LIMITS.signInFramesMutedMs;
     if (action === "choose") return driver.choose({ plan, origin, optionId: String(input.optionId), site });
@@ -1824,7 +1826,6 @@ async function prove(ctx, driver, input) {
       // Nothing goes along that an address carries.
       front: `${new URL(url).origin}/`,
       here: url,
-      hereSays: await driver.shape(true, true),
       opened: ctx.opened,
       placeOf,
     });
@@ -1844,7 +1845,8 @@ async function contextHold(input) {
   // Where the card was made, before anybody has the page: what they type there by hand is given to that site.
   const at = hostOf(ctx.page.url());
   if (!ctx.signInWaits) ctx.waitsAt = null;
-  else if (!ctx.takeover && !midway(ctx) && at) ctx.waitsAt = beginsAt(ctx, siteOfInput(input), at);
+  // The first one of the sign-in: a person can go on to their provider without typing, and hand that page back.
+  else if (!ctx.takeover && !midway(ctx) && at) ctx.waitsAt ??= beginsAt(ctx, siteOfInput(input), at);
   return { hold: input.hold === true };
 }
 

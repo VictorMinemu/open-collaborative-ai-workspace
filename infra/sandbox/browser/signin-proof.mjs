@@ -15,8 +15,8 @@
 // and no bot names an address for this, and none is opened with what followed its `?`.
 //
 // The page that asks starts over for some sites: whoever opens it is signed out. So nothing is opened beside anything else
-// in the person's browser, it stays closed when the page they are on already tells the front page from a notice shown
-// everywhere, and after it the front page has to hold once more.
+// in the person's browser, and after that page the front page has to hold once more. It is opened all the same: without it a
+// notice shown in the place of every page would pass for the front page.
 //
 // One address where the person is still asked outweighs any other, unless it asks everybody the very same: a form that is
 // shown to members too says nothing. Anything else is "unconfirmed", which is not a no: it is said as it is. Nothing is
@@ -25,7 +25,7 @@ import { createSignInDriver } from "./signin-form.mjs";
 import { hostInSite } from "./site.mjs";
 import { createWorld } from "./world.mjs";
 
-const PROOF_MS = 15_000;
+const PROOF_MS = 25_000;
 const LOAD_MS = 9_000;
 /** A page with less on it than this has not been drawn. */
 const DRAWN = 20;
@@ -69,12 +69,12 @@ async function visit(context, url, { site, door, placeOf, until, schemes }) {
 
 /**
  * `person`: the browser context of the sign-in; `stranger()`: a clean one. `front`: the site's front page; `here`: where
- * they are now, and `hereSays` what it looks like; `opened`: what the bot opened by address before; `door`: the last page
+ * they are now; `opened`: what the bot opened by address before; `door`: the last page
  * that asked something; `asked`: every page of this sign-in (`placeOf`); `schemes`: `http:` only for a page in the clear
  * that the person signed in on by hand.
  */
 export async function proveSignIn(facts) {
-  const { person, stranger, site, front, here, hereSays, opened, door, asked, placeOf, schemes } = facts;
+  const { person, stranger, site, front, here, opened, door, asked, placeOf, schemes } = facts;
   const tried = [];
   for (const url of [front, ...(door ? [door.url] : []), ...opened]) {
     if (!URL.canParse(url)) continue;
@@ -131,10 +131,6 @@ export async function proveSignIn(facts) {
       home && seen(home),
     ]);
     if (refused()) return false;
-    const isHere = placeOf(here);
-    // Their own page says something else, so what the front page shows is no notice in the place of every page.
-    if (home && proves(home) && isHere !== home.start && !asked.has(isHere) && home.mine.says !== hereSays)
-      return true;
     const way = at("door");
     if (way && !(await seen(way))) return false;
     if (home && proves(home)) return (await seen(home)) && proves(home);
