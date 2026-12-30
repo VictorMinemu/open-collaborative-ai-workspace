@@ -81,7 +81,7 @@ const FLAGS: Array<{ key: Flag; label: string; hint: string }> = [
   {
     key: "personalAllowed",
     label: "Allow personal agents",
-    hint: "Members can enable these tools for their own agent.",
+    hint: "Works in each person's own agent, for the people who may use the service.",
   },
   {
     key: "trustedChaining",

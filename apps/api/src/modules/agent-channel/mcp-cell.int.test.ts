@@ -250,8 +250,9 @@ describe("GET /cell mcpServers and POST /mcp/probe-results (Task 1, D-13)", () =
     expect((await ok(admin.request("GET", `/api/v1/mcp-servers/${server.id}`))).tools).toHaveLength(2);
   });
 
-  it("after a grant, /cell lists exactly the granted tool (raw MCP name) for toolFilter.include", async () => {
-    expect((await cellServer())?.tools).toEqual([]);
+  it("once its owner chose, /cell lists exactly the granted tool (raw MCP name) for toolFilter.include", async () => {
+    // ADR-0182: Sam's own agent may use a company service by default, so the cell already lists its tools.
+    expect((await cellServer())?.tools).toEqual(["echo", "write_note"]);
     await ok(
       sam.request("PATCH", `/api/v1/agents/${samBotId}/capabilities`, {
         tools: [{ sourceKind: "mcp", sourceId: server.id, tool: echoName }],

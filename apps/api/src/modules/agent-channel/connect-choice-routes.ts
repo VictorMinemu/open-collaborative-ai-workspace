@@ -48,6 +48,7 @@ import {
   transition,
   transitionConnectRequest,
 } from "./connect-requests";
+import { resumeUseService } from "./connect-use";
 import { updateConnectCard } from "./connect-view";
 import { type ConnectionsStep, resumeConnectionsChoice } from "./connections";
 
@@ -80,6 +81,8 @@ import { type ConnectionsStep, resumeConnectionsChoice } from "./connections";
  *    - "Ask an admin": the kept member proposal (`createConnectorProposal` as the caller, with the request's chat and
  *      agent); the card becomes the "I asked your admins" receipt, or the fixed failed line when it is refused;
  *    - an `ocw_connections` account or name: `resumeConnectionsChoice`, and the same card becomes the confirmation;
+ *    - ADR-0182: "Turn on here" / "Allow in personal assistants" (`resumeUseService`): the service starts working in
+ *      this assistant and the bot goes on by itself, or the same card becomes the person's own sign-in;
  *    - 07.41-22 (R-06): a mailbox on an account-choice card (`resumeAccountChoice`): the account must still be one of the
  *      asker's candidates (else the card fails, 403 `not_allowed`); the card becomes the done choice and the bot's call
  *      runs again. Its audit says `decision: "account_chosen"`.
@@ -125,7 +128,8 @@ type Classified =
   | { kind: "ask_admin" }
   | { kind: "targets"; audience: Extract<ConnectorAccountAudience, { kind: "units" | "people" }> }
   | { kind: "connections" }
-  | { kind: "account_choice" };
+  | { kind: "account_choice" }
+  | { kind: "use_service" };
 
 const TargetValue = z.strictObject({ kind: z.enum(["unit", "user"]), id: Id });
 
@@ -160,6 +164,10 @@ function classify(
     case "pick_audience":
       return choice.question === "who_for" && (value.pick === "teams" || value.pick === "people")
         ? { kind: "pick_audience", pick: value.pick }
+        : null;
+    case "use_service":
+      return choice.question === "use_service" || choice.question === "allow_service"
+        ? { kind: "use_service" }
         : null;
     case "ask_admin":
       return choice.question === "over_reach" || choice.question === "registry_off_ask_admin"
@@ -652,6 +660,14 @@ export function registerConnectChoiceRoutes(
             if (resumed === "not_allowed") throw forbidden(NOT_ALLOWED, "not_allowed");
             if (resumed === "moved") throw notDecidable();
             return { next: "card" };
+          }
+          case "use_service": {
+            const used = await resumeUseService(core, perms, ctx, requestId, optionIds[0] as string);
+            if (used === "not_allowed") throw forbidden(NOT_ALLOWED, "not_allowed");
+            if (used === "moved") throw notDecidable();
+            if (used === "done") return { next: "card" };
+            step = await advanceConnect(core, ctx, requestId, { optionId: optionIds[0] as string });
+            break;
           }
           case "connections": {
             const optionId = optionIds[0] as string;

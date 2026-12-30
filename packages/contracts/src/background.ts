@@ -67,6 +67,27 @@ export const PULSE_DEFAULTS = {
   intervalMinutes: 60,
   dailyMicros: 0,
 };
+const PULSE_DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+/** When Pulse looks, in one line, for the screen and for the receipt in the chat. */
+export function pulseWhen(s: Omit<PulseSettings, "dailyMicros">): string {
+  const week = [...s.days].sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7));
+  const days =
+    week.length === 7
+      ? "Every day"
+      : week.join() === "1,2,3,4,5"
+        ? "Monday to Friday"
+        : week.map((day) => PULSE_DAYS[day]).join(", ");
+  const minutes = (clock: string) => Number(clock.slice(0, 2)) * 60 + Number(clock.slice(3));
+  const length = (minutes(s.end) - minutes(s.start) + 1440) % 1440;
+  const hours = s.intervalMinutes / 60;
+  const every =
+    hours === 1 ? "hour" : Number.isInteger(hours) ? `${hours} hours` : `${s.intervalMinutes} minutes`;
+  const when =
+    s.intervalMinutes >= length
+      ? `once a day at ${s.start}`
+      : `${s.start}–${s.end}${s.end < s.start ? " the next day" : ""}, every ${every}`;
+  return `${days}, ${when} (${s.timeZone})`;
+}
 export const PulseOutcome = z.enum([
   "checked",
   "no_change",

@@ -1,5 +1,6 @@
 "use client";
 import {
+  PULSE_DEFAULTS,
   PulseConfirmation,
   PulsePreview,
   PulseReview,
@@ -33,6 +34,12 @@ export function pulseDraft(settings: PulseSettings, limit: string, view: PulseVi
     },
   });
   return result.success ? result.data : null;
+}
+/** One tap: the last hours, else the usual ones. Null when it could spend, which is reviewed first. */
+export function usualPulse(view: PulseView, timeZone: string): PulseReview | null {
+  if (view.balance.dailyMicros > 0) return null;
+  const settings = view.settings ?? { ...PULSE_DEFAULTS, timeZone };
+  return pulseDraft(settings, "0", view, true);
 }
 export function pulseConfirm(preview: PulsePreview, draft: PulseReview, previous?: PulseConfirmation) {
   const { settings, expectedVersion, expectedLimitVersion, actionHash } = PulsePreview.parse(preview);

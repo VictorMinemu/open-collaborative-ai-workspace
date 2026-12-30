@@ -65,6 +65,54 @@ describe("settings by chat (ADR-0161)", () => {
     expect(change(Array(11).fill(zone)).success).toBe(false);
   });
 
+  it("turns Pulse on, slows it down or stops it, and never touches its money (ADR-0184)", () => {
+    const pulse = (values: unknown) => read({ op: "me.pulse", values });
+    expect(pulse({ enabled: true })).toEqual({
+      ok: true,
+      change: { op: "me.pulse", id: null, values: { enabled: true } },
+    });
+    expect(pulse({ intervalMinutes: 180, start: "08:30" }).ok).toBe(true);
+    expect(pulse({ enabled: false }).ok).toBe(true);
+    for (const money of ["dailyMicros", "limit"])
+      expect(pulse({ enabled: true, [money]: 1_000_000 })).toEqual({ ok: false, fields: [money] });
+    expect(pulse({}).ok).toBe(false);
+    expect(pulse({ enabled: false, start: "08:00" }).ok).toBe(false);
+    expect(pulse({ intervalMinutes: 1 })).toEqual({ ok: false, fields: ["intervalMinutes"] });
+  });
+
+  it("starts, moves and finishes a follow-up by a day, and nothing that needs its page (ADR-0184)", () => {
+    const id = "0190a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b";
+    const create = (values: unknown) => read({ op: "follow_ups.create", values });
+    expect(create({ what: "The supplier answers about the quote", date: "2031-01-09" })).toEqual({
+      ok: true,
+      change: {
+        op: "follow_ups.create",
+        id: null,
+        values: { what: "The supplier answers about the quote", date: "2031-01-09" },
+      },
+    });
+    expect(create({ what: "The supplier answers" })).toEqual({ ok: false, fields: ["date"] });
+    expect(create({ what: "See https://example.test", date: "2031-01-09" })).toEqual({
+      ok: false,
+      fields: ["what"],
+    });
+    // A source, a check by a model and closing on its own are decided on the page.
+    for (const field of ["source", "assessment", "requiresApproval", "criteria"])
+      expect(create({ what: "The supplier answers", date: "2031-01-09", [field]: "private" })).toEqual({
+        ok: false,
+        fields: [field],
+      });
+    expect(read({ op: "follow_ups.change", id, values: { date: "2031-01-12" } }).ok).toBe(true);
+    expect(read({ op: "follow_ups.change", id, values: { remindEveryDays: null } }).ok).toBe(true);
+    expect(read({ op: "follow_ups.change", id, values: {} }).ok).toBe(false);
+    expect(read({ op: "follow_ups.change", values: { date: "2031-01-12" } })).toEqual({
+      ok: false,
+      fields: ["id"],
+    });
+    expect(read({ op: "follow_ups.finish", id }).ok).toBe(true);
+    expect(read({ op: "follow_ups.finish", id, values: { met: true } }).ok).toBe(false);
+  });
+
   it("tells the agent how to write every change", () => {
     for (const op of SETTINGS_OPERATIONS) {
       const { help, area } = settingsOperation(op);

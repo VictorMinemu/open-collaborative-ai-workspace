@@ -475,6 +475,19 @@ export const ApprovePairingRequest = z.strictObject({
 });
 export type ApprovePairingRequest = z.infer<typeof ApprovePairingRequest>;
 
+/**
+ * ADR-0185: the installed app approves the pairing it started itself, after the person confirmed it in a native window.
+ * Only the desktop's main process asks: the path is closed to its page (`WORKSPACE_GENERIC_DENYLIST`), and the page never
+ * sees a code. Only a new computer whose exact key the app holds; a changed key or an upgrade keeps its own review.
+ */
+export const OWN_PAIRING_ROUTE = "/api/v1/devices/pairings/own";
+export const OwnPairingRequest = z.strictObject({
+  userCode: UserCodeInput,
+  fingerprint: DeviceFingerprint,
+  name: DeviceName,
+});
+export type OwnPairingRequest = z.infer<typeof OwnPairingRequest>;
+
 /** `POST /api/v1/devices/pairings/deny`: audited; the polling runtime gets `access_denied`. */
 export const DenyPairingRequest = z.strictObject({
   userCode: UserCodeInput,

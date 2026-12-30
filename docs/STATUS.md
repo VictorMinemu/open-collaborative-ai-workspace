@@ -1224,3 +1224,7 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
   company after one administrator approves, from its page or from the chat. Everybody sees each other's changes live, and
   rows hold photos and files. Work Zone (part 3), the nightly loop (part 4) and connectors (part 5) follow. Installed desktop apps
   need an update to show the new page. The older reviewed apps and public links work as before.
+- **From the chat, without Settings (v0.8.x):** company services work in personal agents and the connect card says where
+  each one comes from (ADR-0182); the agent tries other ways before it reports a failure and works on whole connector
+  answers with code (ADR-0183); Pulse and follow-ups are kept by talking (ADR-0184); a card connects a computer or
+  chooses a folder on it (ADR-0185). Not yet checked with a real model, real accounts or a real Windows computer.

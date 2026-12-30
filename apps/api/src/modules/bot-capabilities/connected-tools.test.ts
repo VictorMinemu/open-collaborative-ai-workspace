@@ -24,6 +24,21 @@ describe("private tools in the tool editor", () => {
     });
     expect(editConnectedTools(bot, [], [read], [read, { ...write, sourceId: "two" }]).overrides).toBeNull();
   });
+  it("turning on a company tool that was off stores a grant, and the defaults left on stay defaults", () => {
+    const company = new Set(["one"]);
+    expect(editConnectedTools(bot, [], [read], [read, write], [read, write], company)).toEqual({
+      grants: [write],
+      added: [],
+      removed: [],
+      overrides: { connectorReadSelections: { one: ["read"] } },
+    });
+    expect(editConnectedTools(bot, [], [read, write], [read], [read, write], company)).toEqual({
+      grants: [],
+      added: [],
+      removed: ["write"],
+      overrides: { connectorReadSelections: { one: ["read"] } },
+    });
+  });
   it("removing the last explicit grant keeps the source off", () => {
     expect(editConnectedTools(bot, [write], [], []).overrides).toEqual({
       connectorReadSelections: { one: [] },

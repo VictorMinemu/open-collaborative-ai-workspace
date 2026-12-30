@@ -344,6 +344,16 @@ const FOR = {
   },
   required: ["kind"],
 } as const;
+/** ADR-0182: `ocw_connect` alone may leave the choice to the person. */
+const WHO_FOR = {
+  ...FOR,
+  description:
+    "Leave it out when it is for the person themselves or they did not say: that means just them. Otherwise who they said: the whole company, teams or people by the names they said, or one bot by its name (that bot's own account, whoever asks it). Use ask only when they said it is for others without saying whom: the card then asks them. Never ask this in the chat.",
+  properties: {
+    ...FOR.properties,
+    kind: { type: "string", enum: ["me", "company", "teams", "people", "bot", "ask"] },
+  },
+} as const;
 const LANGUAGE = {
   type: "string",
   enum: ["es", "en"],
@@ -356,7 +366,7 @@ const CONNECT_PARAMETERS = {
   properties: {
     service: SERVICE,
     account: ACCOUNT,
-    for: FOR,
+    for: WHO_FOR,
     language: LANGUAGE,
     workspace: {
       type: "string",

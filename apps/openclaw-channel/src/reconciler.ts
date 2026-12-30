@@ -9,7 +9,7 @@ import type {
 import { BACKGROUND_TOOLS, CONFINED_TOOL_NAMES, FILE_SEND_TOOL } from "./agent-channel-protocol.js";
 import { planCellAccountPool } from "./cell-account-pool.js";
 import { openClawAgentIdFor, sanitizeName } from "./mention-mapper.js";
-import { withTurnScopedTools } from "./turn-scoped-tools.js";
+import { COMPUTER_TOOL, withTurnScopedTools } from "./turn-scoped-tools.js";
 
 /** Prefix that marks agent entries owned by this plugin. Entries without it are never touched. */
 export const OWNED_AGENT_PREFIX = "ocw-";
@@ -70,7 +70,12 @@ const IN_CELL_SESSION_TOOL = /^(?:sessions?_|conversations_|agents_)|^subagents$
 // Mirror the cell host's word rules from isDangerousToolName. The exceptions
 // are exact platform tools whose names include a protected word, never prefixes.
 // No shared package can be loaded from an installed OpenClaw plugin.
-const DECIDED_TOOLS = new Set<string>([...CONFINED_TOOL_NAMES, ...BACKGROUND_TOOLS, FILE_SEND_TOOL]);
+const DECIDED_TOOLS = new Set<string>([
+  ...CONFINED_TOOL_NAMES,
+  ...BACKGROUND_TOOLS,
+  FILE_SEND_TOOL,
+  COMPUTER_TOOL,
+]);
 function refusedCellWords(name: string) {
   if (DECIDED_TOOLS.has(name.trim().toLowerCase())) return false;
   const words = new Set(

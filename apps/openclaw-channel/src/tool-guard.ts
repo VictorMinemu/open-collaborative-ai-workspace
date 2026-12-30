@@ -49,6 +49,7 @@ import {
   AUTOMATION_MANAGE_TOOL,
   BOARD_TOOL_NAME,
   CHAT_OPEN_TOOL,
+  COMPUTER_TOOL,
   CONNECT_TOOL_NAME,
   CONNECTIONS_TOOL_NAME,
   CONNECTOR_FIND_TOOL_NAME,
@@ -345,6 +346,8 @@ const SELF_VALIDATED_TOOLS: ReadonlySet<string> = new Set([
   // ADR-0151: `/teammate` re-decides the turn, the tool on it, the agent's owner, the people and what the person said,
   // claims the call and audits it; never `/tool-calls`.
   TEAMMATE_TOOL,
+  // ADR-0185: `/computers` re-decides the turn, the tool on it and whose computers they are, claims and audits it.
+  COMPUTER_TOOL,
   // 07.17.1.1.2 (PD-08): `/tasks/start|continue|finish` re-decide the turn, the tool on it, the task, the requester,
   // the policy and the budgets, claim the call (not counted) and audit it; never `/tool-calls`.
   ...TASK_TOOL_NAMES,
@@ -393,6 +396,8 @@ const ROUTE_DECIDES_TAINT: ReadonlySet<string> = new Set([
   // ADR-0151: after a colleague's text the route acts only on the person's own stored message, or on the one request the
   // turn is about.
   TEAMMATE_TOOL,
+  // ADR-0185: it only shows the turn's own person a card they act on; the turn after it keeps this one's marks.
+  COMPUTER_TOOL,
   // ADR-0129: after outside content the route answers every change, the stop included, with a proposal that says so.
   WORK_ZONE_CONTROL_TOOL,
   // ADR-0173: after outside content the route still changes what only the person uses, and says when it will not.
@@ -472,6 +477,8 @@ const SESSION_OUTPUT_EXEMPT: ReadonlySet<string> = new Set([
   WORK_SESSION_DOWNLOAD_TOOL,
   // ADR-0129: a change the owner approves on a card; only the stop of their own turn is immediate.
   WORK_ZONE_CONTROL_TOOL,
+  // ADR-0185: a card the person acts on, never a write.
+  COMPUTER_TOOL,
 ]);
 /**
  * 07.17 (D-12, PD-11): side-effecting calls that, after a session read, still reach their route, which decides the
@@ -518,6 +525,8 @@ const REMINDER_FLAGS: Readonly<Record<string, TurnToolFlags>> = {
   [WORK_STATUS_TOOL]: { untrustedOutput: false, sideEffecting: false },
   // Contracts `TEAMMATE_FLAGS`: a list taints the turn when it returns (teammate-tool.ts).
   [TEAMMATE_TOOL]: { untrustedOutput: false, sideEffecting: true },
+  // Contracts `COMPUTER_FLAGS` (ADR-0185).
+  [COMPUTER_TOOL]: { untrustedOutput: false, sideEffecting: true },
   [WORK_ZONE_SESSIONS_TOOL]: { untrustedOutput: false, sideEffecting: false },
   [WORK_ZONE_CONTROL_TOOL]: { untrustedOutput: false, sideEffecting: true },
   ocw_start_work_zone: { untrustedOutput: false, sideEffecting: true },

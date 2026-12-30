@@ -36,6 +36,7 @@ import {
   joinNames,
   localErrorOf,
   Monogram,
+  SourceLine,
   UnreviewedLine,
   type Vars,
 } from "./connect-parts";
@@ -230,6 +231,7 @@ function SignInBody({
   const accountId = `${id}-account`;
   const sameId = `${id}-same`;
   const audienceId = `${id}-audience`;
+  const sourceId = `${id}-source`;
   const unreviewedId = `${id}-unreviewed`;
   const opensId = `${id}-opens`;
   const workOnlyId = `${id}-work-only`;
@@ -248,6 +250,7 @@ function SignInBody({
   const failed = shown === "failed" && !busy;
   const canRetry = !failed || serverError === null || serverError.retryable;
   const describedBy = [
+    view.source ? sourceId : null,
     view.unreviewed ? unreviewedId : null,
     view.workAccountsOnly ? workOnlyId : null,
     view.label ? accountId : null,
@@ -275,6 +278,7 @@ function SignInBody({
           {copyNodes(language, errorKey(local), { service: view.service })}
         </p>
       ) : null}
+      {view.source ? <SourceLine id={sourceId} language={language} source={view.source} /> : null}
       {view.unreviewed ? (
         <UnreviewedLine id={unreviewedId} language={language} unreviewed={view.unreviewed} />
       ) : null}

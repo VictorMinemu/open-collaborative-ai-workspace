@@ -3402,6 +3402,50 @@ it("admits scoped file search and exact validation only on the checked primary w
   }
 });
 
+describe("this computer's own pairing (ADR-0185)", () => {
+  const own = { userCode: "ABCD-1234", fingerprint: "a".repeat(64), name: "Laptop" };
+  it("is approved by the main process alone, on one exact route as the signed-in member", async () => {
+    const main = fixture();
+    const event = main.event as unknown as IpcMainInvokeEvent;
+    const { signal } = new AbortController();
+    expect(await main.transport.approveOwnPairing(event, own, signal)).toBe(false);
+    main.readCookie.mockResolvedValue([cookie()]);
+    main.send.mockResolvedValueOnce(Response.json(profile));
+    expect((await main.request(me)).status).toBe(200);
+    main.send.mockClear();
+    main.send.mockResolvedValueOnce(Response.json({ ok: true }));
+    expect(await main.transport.approveOwnPairing(event, own, signal)).toBe(true);
+    const [url, init] = main.send.mock.calls[0]!;
+    expect(url).toBe(`${base}/api/v1/devices/pairings/own`);
+    expect(JSON.parse(init.body)).toEqual(own);
+    expect(new Headers(init.headers).get("x-ocw-viewer")).toBe(
+      workspaceViewerKey({
+        userId: profile.user.id,
+        organizationId: profile.organization.id,
+        sessionId: profile.sessionId,
+      }),
+    );
+    expect(main.transport.attach()?.pending.size).toBe(0);
+
+    main.send.mockClear();
+    main.send.mockResolvedValueOnce(Response.json({ error: {} }, { status: 403 }));
+    expect(await main.transport.approveOwnPairing(event, own, signal)).toBe(false);
+    // The page can never name the route itself.
+    main.send.mockClear();
+    const viewer = main.transport.attach()!.viewer;
+    const asked = await main.request({
+      method: "POST",
+      path: "/api/v1/devices/pairings/own",
+      viewer,
+      contentType: "application/json",
+      body: own,
+    });
+    expect(asked.status).toBe(400);
+    expect(main.send).not.toHaveBeenCalled();
+    main.transport.close();
+  });
+});
+
 describe("protected session editor transport", () => {
   const viewer = {
     userId: profile.user.id,

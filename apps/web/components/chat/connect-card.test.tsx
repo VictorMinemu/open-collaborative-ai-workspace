@@ -774,6 +774,36 @@ describe("connect card: no technical words (D-05, R-07)", () => {
   });
 });
 
+describe("connect card: where the service comes from (ADR-0182)", () => {
+  const cases = [
+    [
+      "official",
+      "Official connection, straight to the service.",
+      "Conexión oficial, directa con el servicio.",
+    ],
+    ["composio", "Through Composio", "A través de Composio"],
+    ["company", "Added by your company.", "Lo añadió tu empresa."],
+    ["public_list", "From the public list, not reviewed.", "De la lista pública, sin revisar."],
+  ] as const;
+
+  it("one line before the button, read with it, in both languages", () => {
+    for (const [source, en, es] of cases) {
+      const out = render(signIn({ source }));
+      expect(text(out), source).toContain(en);
+      expect(out.indexOf('data-testid="connect-source"')).toBeLessThan(
+        out.indexOf('data-testid="connect-sign-in"'),
+      );
+      const described = String(control("connect-sign-in")["aria-describedby"]).split(" ");
+      expect(described.map((id) => textById(out, id)).join(" "), source).toContain(en);
+      expect(text(render(signIn({ source }, "es"))), source).toContain(es);
+    }
+  });
+
+  it("says nothing when the server claims nothing", () => {
+    expect(tagsOf(render(signIn()), "connect-source")).toEqual([]);
+  });
+});
+
 describe("connect card: an unreviewed public-list service (07.41-15 review)", () => {
   const unreviewed = { host: "acme.tpl.test", publisher: "io.github.fake" };
 

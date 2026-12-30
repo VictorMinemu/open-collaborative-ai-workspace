@@ -7,6 +7,7 @@ import {
   AgentChannelPostCard,
   AgentChannelPostCardResponse,
   BUILTIN_TOOLS,
+  type CardActionComputer,
   cellTopic,
   connectModelSentence,
   connectText,
@@ -407,13 +408,15 @@ export async function emitCardAction(
         ? `${connectModelSentence(a.apiDraft.language, "has_api")} (request: ${a.apiDraft.requestId})`
         : a.connected && card.kind === "connect"
           ? connectedSentence(a.connected, name)
-          : !a.signIn && !a.decidedBy && a.turnUserId
-            ? "The action review is complete."
-            : a.signIn
-              ? a.signIn.status === "signed_in"
-                ? `${name} signed in to ${a.signIn.host}.`
-                : `${name} chose not to sign in to ${a.signIn.host}.`
-              : `${name} ${a.outcome} “${card.title}”${a.note ? `: “${a.note}”` : ""}`,
+          : a.computer && card.kind === "computer"
+            ? computerSentence(a.computer, name)
+            : !a.signIn && !a.decidedBy && a.turnUserId
+              ? "The action review is complete."
+              : a.signIn
+                ? a.signIn.status === "signed_in"
+                  ? `${name} signed in to ${a.signIn.host}.`
+                  : `${name} chose not to sign in to ${a.signIn.host}.`
+                : `${name} ${a.outcome} “${card.title}”${a.note ? `: “${a.note}”` : ""}`,
     createdAt: new Date().toISOString(),
     delivery: flat ? "dm" : "thread",
   };
@@ -468,6 +471,7 @@ export async function emitCardAction(
         ...(a.connected && card.kind === "connect"
           ? { connected: { service: a.connected.service, label: a.connected.label } }
           : {}),
+        ...(a.computer && card.kind === "computer" ? { computer: a.computer } : {}),
       },
     };
     await core.realtime.appendEvent(
@@ -481,6 +485,12 @@ export async function emitCardAction(
     );
   }
 }
+
+/** ADR-0185: what the person did on the `computer` card, in words. */
+const computerSentence = (c: CardActionComputer, name: string): string =>
+  c.project
+    ? `${name} chose a folder on “${c.deviceName}”. It is now their project “${c.project.name}”.`
+    : `${name} connected the computer “${c.deviceName}”.`;
 
 /** The colleague's request whose run asked for this approval, or null for any other card (ADR-0151). */
 async function personRequestOf(tx: Tx, cardMessageId: string): Promise<string | null> {

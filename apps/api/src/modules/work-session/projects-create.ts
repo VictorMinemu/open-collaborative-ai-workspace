@@ -632,6 +632,10 @@ export function registerProjectCreationRoutes(
 export interface DeviceProjectHandlerDeps {
   svc: WorkSessionService;
   afterCreation?: (tx: Tx, creation: CreationRow, unitId: string, folderId: string) => Promise<void>;
+  /** ADR-0185: a personal project a chat card asked for was added. Its failure never undoes the project. */
+  afterPersonal?: (tx: Tx, creation: CreationRow, folderId: string) => Promise<void>;
+  /** ADR-0185: one a chat card asked for was not added. Its failure never undoes the settled creation. */
+  afterFailure?: (tx: Tx, creation: CreationRow) => Promise<void>;
   core: Core;
   perms: PermissionService;
   /** Expiry closes the creation's command so a reconnecting device never receives it (Pitfall 1). */
@@ -703,6 +707,19 @@ export async function leadNoticeRecipients(
 export function createDeviceProjectHandler(deps: DeviceProjectHandlerDeps) {
   const { core, perms, hub } = deps;
 
+  /** ADR-0185: the chat card that asked hears the outcome; its failure is logged and undoes nothing else. */
+  const tellCard = (tx: Tx, creation: CreationRow, tell: (tx: Tx, creation: CreationRow) => Promise<void>) =>
+    withSavepoint(
+      tx,
+      (sp) => tell(sp, creation),
+      () => true,
+    ).catch((err: unknown) =>
+      core.log.warn(
+        { creationId: creation.id, error: (err as Error | undefined)?.name },
+        "the card of a personal project was not updated",
+      ),
+    );
+
   /** Mark a pending creation of `device` failed (user-less: the requester-only policy lets it through). */
   async function fail(
     device: VerifiedDeviceSocket,
@@ -737,6 +754,7 @@ export function createDeviceProjectHandler(deps: DeviceProjectHandlerDeps) {
       .returning();
     if (!row) return false;
     await updateWorkProjectCard(tx, core, row.cardMessageId);
+    if (row.cardMessageId && deps.afterFailure) await tellCard(tx, row, deps.afterFailure);
     await core.audit.record(tx, {
       action: "work_project.creation_failed",
       resourceType: "work_project_creation",
@@ -1215,6 +1233,11 @@ export function createDeviceProjectHandler(deps: DeviceProjectHandlerDeps) {
         source: creation.source,
       },
     });
+    if (creation.cardMessageId && deps.afterPersonal) {
+      const { afterPersonal } = deps;
+      const added = folder.id;
+      await tellCard(tx, creation, (sp) => afterPersonal(sp, creation, added));
+    }
     await core.realtime.appendEvent(tx, orgTopic(device.organizationId), EventTypes.projectUpdated, {
       deviceId: device.deviceId,
       count: 1,

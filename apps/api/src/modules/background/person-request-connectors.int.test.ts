@@ -99,6 +99,8 @@ beforeAll(async () => {
   const shared = await registerOrgConnector(f.s, { name: "Company Drive", personalAllowed: true });
   drive = shared.safeName;
   expect((await connectOrgOAuth(f.s, f.s.victor, shared.id)).status).toBe(302);
+  // ADR-0182: the default of a company service covers only Ana's own chat. Turning it on herself covers requests too.
+  await ok(f.ana.request("PATCH", `/api/v1/agents/${f.novaId}/capabilities`, { tools: [] }));
   await ok(
     f.ana.request("PATCH", `/api/v1/agents/${f.novaId}/capabilities`, {
       internet: true,

@@ -6,6 +6,7 @@ import {
   type ConnectCopyKey,
   type ConnectErrorCode,
   type ConnectLanguage,
+  type ConnectSource,
   connectText,
 } from "@ocw/contracts";
 import { createElement, Fragment, type ReactNode } from "react";
@@ -131,6 +132,23 @@ export function Monogram({ service }: { service: string }) {
     >
       {letter}
     </span>
+  );
+}
+
+/** ADR-0182: where the service comes from (official, Composio, the company or the public list), before the person acts. */
+export function SourceLine({
+  id,
+  language,
+  source,
+}: {
+  id?: string;
+  language: ConnectLanguage;
+  source: ConnectSource;
+}) {
+  return (
+    <p id={id} data-testid="connect-source" className={HINT}>
+      {connectText(language, `source_${source}`)}
+    </p>
   );
 }
 

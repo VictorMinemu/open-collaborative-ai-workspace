@@ -84,6 +84,9 @@ it("limits answers, declines redirects and stops after one refused credential", 
     const big = await ok(read());
     expect(big.truncated).toBe(true);
     expect(Buffer.byteLength(big.content)).toBe(CONNECTOR_TOOL_LIMITS.contentBytes);
+    // Its body was not read whole, so no size is claimed and nothing could be saved (ADR-0183).
+    expect(big).not.toHaveProperty("totalBytes");
+    expect(big).not.toHaveProperty("savedAs");
     configureFake(s, { mode: "htmlError" });
     expect(await ok(read())).toMatchObject({
       isError: true,

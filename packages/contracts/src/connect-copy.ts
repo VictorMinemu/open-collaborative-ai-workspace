@@ -145,6 +145,12 @@ const EN = {
   which_service: "Which one do you mean?",
   // A public-list option: the whole host, the publisher's verified namespace, and that nobody reviewed it (07.41-15).
   registry_option_detail: "{host} · {publisher} · not reviewed",
+  // Where a service comes from (ADR-0182).
+  source_official: "Official connection, straight to the service.",
+  source_composio: "Through Composio, another company that keeps this account.",
+  source_company: "Added by your company.",
+  source_public_list: "From the public list, not reviewed.",
+  source_option_composio: "Through Composio",
   which_workspace: "Which {service} workspace?",
   which_named: "Which {name}?",
   account_yours: "Yours",
@@ -156,6 +162,12 @@ const EN = {
   // 07.41-25 (gap B): a lead opening their own install only to teams they are not in would lose it themselves.
   keeps_own_use:
     "If only those teams can use {service}, you'd lose it yourself. An admin can share it with them and keep you in. Keep it just for you?",
+  // ADR-0182: a company service that is installed and only needs a yes.
+  use_service: "{service} is ready in your company, but it's off in this assistant. Turn it on here?",
+  use_service_option: "Turn on here",
+  allow_service:
+    "{service} is installed, but personal assistants can't use it yet. Allow it for everyone who can already use {service}?",
+  allow_service_option: "Allow in personal assistants",
   search_teams: "Search teams",
   search_people: "Search people",
   showing_of: "Showing {n} of {total}. Type to narrow.",
@@ -285,6 +297,8 @@ const EN = {
   model_private_turn: "Connecting isn't available in a private conversation.",
   model_limit_reached: "You reached the limit for connecting for now. Try again later.",
   model_not_allowed: "You can't do this. Ask an admin if you need it.",
+  model_service_kept_out:
+    "The company has {service}, but not for personal assistants yet. An admin allows it by asking their own assistant to connect it. Say that; don't send the person to Settings.",
   model_outside_content:
     "After reading outside content, I can only connect things just for you or narrow who has access.",
   // 07.41-21: a key typed in chat as a service or account name (never stored, never echoed).
@@ -510,6 +524,11 @@ const ES: Readonly<Record<ConnectCopyKey, string>> = {
   which_bot: "¿Qué bot?",
   which_service: "¿Cuál de ellos quieres decir?",
   registry_option_detail: "{host} · {publisher} · sin revisar",
+  source_official: "Conexión oficial, directa con el servicio.",
+  source_composio: "A través de Composio, otra empresa que guarda esta cuenta.",
+  source_company: "Lo añadió tu empresa.",
+  source_public_list: "De la lista pública, sin revisar.",
+  source_option_composio: "A través de Composio",
   which_workspace: "¿Qué espacio de {service}?",
   which_named: "¿Qué {name}?",
   account_yours: "La tuya",
@@ -519,6 +538,11 @@ const ES: Readonly<Record<ConnectCopyKey, string>> = {
   ask_admin: "Pedírselo a un administrador",
   asked_admin: "Se lo he pedido a tus administradores. Te aviso aquí cuando esté listo.",
   registry_off_ask_admin: "Tu empresa pide que un administrador añada servicios nuevos. ¿Se lo pido?",
+  use_service: "{service} está listo en tu empresa, pero apagado en este asistente. ¿Lo enciendo aquí?",
+  use_service_option: "Encender aquí",
+  allow_service:
+    "{service} está instalado, pero los asistentes personales aún no pueden usarlo. ¿Lo permites a quienes ya pueden usar {service}?",
+  allow_service_option: "Permitir en asistentes personales",
   keeps_own_use:
     "Si solo esos equipos pueden usar {service}, tú lo perderías. Un administrador puede compartirlo con ellos sin dejarte fuera. ¿Lo dejo solo para ti?",
   search_teams: "Buscar equipos",
@@ -637,6 +661,8 @@ const ES: Readonly<Record<ConnectCopyKey, string>> = {
   model_private_turn: "Conectar no está disponible en una conversación privada.",
   model_limit_reached: "Llegaste al límite para conectar por ahora. Inténtalo más tarde.",
   model_not_allowed: "No puedes hacer esto. Pídeselo a un administrador si lo necesitas.",
+  model_service_kept_out:
+    "La empresa tiene {service}, pero aún no para los asistentes personales. Lo permite un administrador pidiéndole a su propio asistente que lo conecte. Dilo así; no mandes a la persona a Ajustes.",
   model_outside_content:
     "Después de leer contenido externo, solo puedo conectar cosas para ti o reducir quién tiene acceso.",
   model_key_in_chat:

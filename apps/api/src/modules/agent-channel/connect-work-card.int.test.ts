@@ -677,7 +677,7 @@ describe("a choice", () => {
     const { victor } = f.s;
     const row = await connectCard(
       await promptOf(f.s.victorId),
-      { service: "Asana", account: "team@" },
+      { service: "Asana", account: "team@", for: { kind: "ask" } },
       "choice",
     );
     expect(await ok(choose(victor, row, [optionWith(row, { pick: "teams" })]))).toEqual({ next: "card" });

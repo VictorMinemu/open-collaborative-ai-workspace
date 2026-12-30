@@ -45,13 +45,16 @@ import {
   WORK_ZONE_WAITING_CODE,
   type WorkSessionTransition,
 } from "./agent-channel-protocol.js";
+import { computerDoneInstruction, computerGuidance } from "./computer-guidance.js";
 import { permissionGuidance } from "./permission-guidance.js";
+import { pulseGuidance } from "./pulse-guidance.js";
 import { SIGNIN_SENTENCES } from "./signin-sentences.js";
 import { TEAMMATE_GUIDANCE } from "./teammate-guidance.js";
 import { personRequestGuidance } from "./teammate-tool.js";
 import {
   ATTACHMENT_TOOL_NAME,
   BOARD_TOOL_NAME,
+  COMPUTER_TOOL,
   CONSULT_TOOL_NAME,
   CONTEXT_READ_TOOL_NAME,
   TASK_CONTINUE_TOOL,
@@ -1514,11 +1517,15 @@ export function mapMention(
               promptTools.includes("ocw_automation_manage")
             ? WATCH_CHAT_GUIDANCE
             : null,
+      privateChat && ordinaryTurn && !event.caseBrief ? pulseGuidance(promptTools) : null,
       turn.personRequest
         ? personRequestGuidance(sanitizeName(turn.personRequest.from))
         : direct && promptTools.includes(TEAMMATE_TOOL)
           ? TEAMMATE_GUIDANCE
           : null,
+      privateChat && turn.computers && promptTools.includes(COMPUTER_TOOL)
+        ? computerGuidance(turn.computers, sanitizeName)
+        : null,
     ]
       .filter(Boolean)
       .join("\n\n"),
@@ -1715,6 +1722,15 @@ export function mapCardAction(event: AgentCardActionEvent, bot: CellAgent | unde
     instruction = SIGNIN_SENTENCES[cardAction.signIn.status === "signed_in" ? "signedIn" : "skipped"]
       .replaceAll("{requester}", requester)
       .replaceAll("{host}", host);
+  } else if (cardAction.computer) {
+    // ADR-0185: they connected their computer or chose the folder; the request that needed it goes on.
+    label = "Computer";
+    const { deviceName, project } = cardAction.computer;
+    instruction = computerDoneInstruction(
+      requester,
+      sanitizeName(deviceName),
+      project && sanitizeName(project.name),
+    );
   } else if (cardAction.outcome === "denied" && decider) {
     const what = grant ? sanitizeToolName(grant.tool) : `“${sanitizeCardTitle(cardAction.title)}”`;
     const note = decisionNote(cardAction.note);
@@ -1735,6 +1751,18 @@ export function mapCardAction(event: AgentCardActionEvent, bot: CellAgent | unde
       ...(resultCode && cardAction.outcome === "approved" ? { resultCode } : {}),
       ...(cardAction.signIn
         ? { signIn: { status: cardAction.signIn.status, host: signInHost(cardAction.signIn.host) } }
+        : {}),
+      ...(cardAction.computer
+        ? {
+            computer: {
+              deviceId: cardAction.computer.deviceId,
+              deviceName: sanitizeName(cardAction.computer.deviceName),
+              project: cardAction.computer.project && {
+                id: cardAction.computer.project.id,
+                name: sanitizeName(cardAction.computer.project.name),
+              },
+            },
+          }
         : {}),
       ...(instruction ? { instruction } : {}),
     },

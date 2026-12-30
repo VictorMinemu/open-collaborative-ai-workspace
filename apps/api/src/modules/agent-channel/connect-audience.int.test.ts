@@ -190,8 +190,8 @@ describe("a lead connects for the teams she leads", () => {
     expect(row.change).toMatchObject({ question: "over_reach" });
   });
 
-  it("Alex without saying who: Who is it for? with Just me and A team only", async () => {
-    const row = await cardOf(await alexTurn(), { service: "Notion" }, "choice");
+  it("Alex, for others without saying whom: Who is it for? with Just me and A team only", async () => {
+    const row = await cardOf(await alexTurn(), { service: "Notion", for: { kind: "ask" } }, "choice");
     expect(row).toMatchObject({ station: 2, audience: null });
     expect(row.change).toMatchObject({ question: "who_for" });
     expect(row.options.map((o: Json) => o.value)).toEqual([
@@ -202,8 +202,12 @@ describe("a lead connects for the teams she leads", () => {
 });
 
 describe("an admin connects for anyone", () => {
-  it("Víctor without saying who: Who is it for? with every audience, in his language", async () => {
-    const row = await cardOf(await victorTurn(), { service: "Notion", language: "es" }, "choice");
+  it("Víctor, for others without saying whom: Who is it for? with every audience, in his language", async () => {
+    const row = await cardOf(
+      await victorTurn(),
+      { service: "Notion", language: "es", for: { kind: "ask" } },
+      "choice",
+    );
     expect(row.change).toMatchObject({ question: "who_for", multi: false });
     expect(row.options.map((o: Json) => o.label)).toEqual([
       connectText("es", "who_me"),
@@ -217,6 +221,9 @@ describe("an admin connects for anyone", () => {
       { kind: "pick_audience", pick: "teams" },
       { kind: "pick_audience", pick: "people" },
     ]);
+    // ADR-0182: saying nothing is an answer too: just him, and the sign-in card states it.
+    const mine = await cardOf(await victorTurn(), { service: "Notion", account: "mia@" }, "sign_in");
+    expect(mine.audience).toEqual({ kind: "owner" });
     // Saying "me" is an answer.
     await cardOf(await victorTurn(), { service: "Notion", for: { kind: "me" } }, "sign_in");
   });
