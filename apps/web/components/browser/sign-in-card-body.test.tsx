@@ -61,6 +61,23 @@ function card(l: AgentCardBrowserSignInLink, viewerCan: AgentCard["viewerCan"] =
   };
 }
 
+type StepField = BrowserSignInStep["fields"][number];
+const USER: StepField = {
+  id: "username",
+  kind: "username",
+  label: "Work email",
+  page: "Work email",
+  secret: false,
+};
+const PASSWORD: StepField = {
+  id: "password",
+  kind: "password",
+  label: "Password",
+  page: "Password",
+  secret: true,
+};
+const CODE: StepField = { id: "code", kind: "code", label: "Code", page: "Code", secret: false };
+
 const view = (step: Partial<BrowserSignInStep> | null, over: Partial<BrowserSignInView> = {}) =>
   ({
     status: "waiting",
@@ -69,16 +86,13 @@ const view = (step: Partial<BrowserSignInStep> | null, over: Partial<BrowserSign
       kind: "credentials",
       origin: `https://${HOST}`,
       secure: true,
-      fields: [
-        { id: "username", kind: "username", label: "Work email" },
-        { id: "password", kind: "password", label: "" },
-      ],
+      fields: [USER, PASSWORD],
       options: [],
-      error: null,
-      hint: null,
+      submit: null,
+      remember: null,
+      message: null,
+      refused: false,
       number: null,
-      captcha: false,
-      confirm: false,
       ...step,
     },
     expiresAt: new Date(Date.now() + 15 * MIN).toISOString(),
@@ -86,6 +100,7 @@ const view = (step: Partial<BrowserSignInStep> | null, over: Partial<BrowserSign
     busy: false,
     note: null,
     saved: [],
+    since: null,
     ...over,
   }) satisfies BrowserSignInView;
 
@@ -169,7 +184,7 @@ describe("SignInCardBody: the step the page is at (ADR-0152)", () => {
   const mine = (v: BrowserSignInView) => render(card(link(), ["sign_in"]), SAM, v);
   const inputs = (html: string) => [...html.matchAll(/<input\b[^>]*>/g)].map((m) => m[0]);
 
-  it("asks the page's own fields, with the platform's label where the site gave none", () => {
+  it("asks what the bot described: the fields, masked where the page hides them", () => {
     const html = mine(view({}));
     expect(text(html)).toContain("Enter your account");
     expect(text(html)).toContain("Work email");
@@ -183,34 +198,99 @@ describe("SignInCardBody: the step the page is at (ADR-0152)", () => {
     expect(text(html)).toContain("Scout then signs in here by itself, for you only. Codes are never saved.");
   });
 
-  it("a code is one field: no save choice, a number pad only when the site says digits", () => {
-    const code = { kind: "code", fields: [{ id: "code", kind: "code", label: "" }] } as const;
-    const html = mine(
-      view({ ...code, fields: [...code.fields], hint: "We sent a 6-digit code to s•••@x.test" }),
-    );
+  it("a code is one field: no save choice, and never a number pad a backup code can't be typed on", () => {
+    const html = mine(view({ kind: "code", fields: [CODE] }));
     expect(text(html)).toContain("Enter the code");
-    expect(text(html)).toContain("“We sent a 6-digit code to s•••@x.test”");
     expect(inputs(html)).toHaveLength(1);
     expect(inputs(html)[0]).toContain('autoComplete="one-time-code"');
-    expect(inputs(html)[0]).toContain('inputMode="numeric"');
+    expect(inputs(html)[0]).toContain('inputMode="text"');
     expect(text(html)).not.toContain("Save it");
-    const backup = mine(view({ ...code, fields: [{ id: "code", kind: "code", label: "Backup code" }] }));
-    expect(inputs(backup)[0]).toContain('inputMode="text"');
   });
 
-  it("a wrong password comes back with the site's own reason, quoted and as text", () => {
+  it("what the bot says is said to be the bot's, as text", () => {
     const html = mine(
-      view({ error: 'Wrong password <a href="https://evil.example">reset</a>' }, { stepNo: 2 }),
+      view({
+        kind: "code",
+        fields: [CODE],
+        message: 'Sent to s•••@x.test <a href="https://evil.example">x</a>',
+      }),
     );
-    expect(html).toContain('role="alert"');
-    expect(text(html)).toContain(`${HOST} didn’t accept it`);
+    expect(text(html)).toContain("Scout: “Sent to s•••@x.test");
     expect(html).not.toContain('href="https://evil.example"');
+  });
+
+  it("the site's own words stand next to the bot's when they differ, and only then", () => {
+    const user = { ...USER, label: "Phone number", page: "Telefoonnummer" };
+    const html = mine(view({ fields: [user, PASSWORD] }));
+    expect(text(html)).toContain("Phone number");
+    expect(text(html)).toContain("On the page: “Telefoonnummer”");
+    expect(testIds(mine(view({})))).not.toContain("signin-on-page");
+    const ways = mine(
+      view({ kind: "choice", fields: [], options: [{ id: "o1", label: "Text me", page: "Stuur een sms" }] }),
+    );
+    expect(text(ways)).toContain("On the page: “Stuur een sms”");
+    // Only the bot's word for it: said, so nobody takes it for the site's.
+    const icon = mine(
+      view({ kind: "choice", fields: [], options: [{ id: "o1", label: "Text me", page: "" }] }),
+    );
+    expect(text(icon)).toContain("The page gives it no name.");
+  });
+
+  it("a field the page hides is hidden here too, whatever the bot took it for", () => {
+    const html = mine(view({ fields: [{ ...USER, secret: true }] }));
+    expect(inputs(html).find((i) => i.includes('name="username"'))).toContain('type="password"');
+  });
+
+  it("a field that is no account, password or code says who is asking and what never to answer", () => {
+    const where: StepField = {
+      id: "f1",
+      kind: "text",
+      label: "Workspace address",
+      page: "Workspace address",
+      secret: false,
+    };
+    const html = mine(view({ kind: "identifier", fields: [where] }));
+    expect(text(html)).toContain(`Answer only if you expect ${HOST} to ask you this.`);
+    expect(text(html)).toContain("Never a card or an identity document.");
+    expect(text(mine(view({})))).not.toContain("Answer only if you expect");
+  });
+
+  it("says which button it presses and which box it ticks there", () => {
+    const html = mine(view({ submit: "Log in", remember: "Keep me signed in" }));
+    expect(text(html)).toContain("Continue presses “Log in” there and ticks “Keep me signed in”.");
+    expect(text(mine(view({ submit: "Log in" }, { save: false })))).toContain(
+      "Continue presses “Log in” there.",
+    );
+  });
+
+  it("a refused answer says so, and nothing typed comes back in the markup", () => {
+    const html = mine(view({ refused: true }, { stepNo: 2 }));
+    expect(html).toContain('role="alert"');
+    expect(text(html)).toContain(`${HOST} didn’t accept it. Check it and try again.`);
     expect(html).not.toMatch(/value="[^"]+"/);
+    expect(mine(view({}))).not.toContain('role="alert"');
+  });
+
+  it("while the bot reads the page nothing is asked; a slow one can be asked again", () => {
+    const none = { kind: "none", fields: [] } as Partial<BrowserSignInStep>;
+    const l = link({ step: { no: 1, kind: "none" } });
+    const at = (ms: number) =>
+      render(card(l, ["sign_in"]), SAM, view(none, { since: new Date(Date.now() - ms).toISOString() }));
+    const html = at(1_000);
+    expect(text(html)).toContain("Scout is reading what the page asks now.");
+    expect(html).toMatch(/data-testid="agent-card-status"[^>]*>[\s\S]*?Checking…/);
+    expect(html).not.toContain("<input");
+    expect(testIds(html)).not.toContain("signin-look-again");
+    const slow = at(60_000);
+    expect(text(slow)).toContain("Scout is taking longer than usual to read the page.");
+    expect(buttons(slow)).toEqual(
+      expect.arrayContaining(["Look again", "Do it on the page instead", "Not now"]),
+    );
   });
 
   it("names the exact address the answer goes to, and says so when it is not the card's site", () => {
     expect(mine(view({}))).not.toContain('data-testid="signin-elsewhere"');
-    const html = mine(view({ origin: "https://login.provider.test", error: "Wrong password" }));
+    const html = mine(view({ origin: "https://login.provider.test", refused: true }));
     expect(text(html)).toContain(`${HOST} sent the sign-in to another address. Check that you know it:`);
     expect(html).toMatch(/data-testid="signin-at[^"]*"[^>]*>[\s\S]*?login\.provider\.test/);
     expect(text(html)).toContain("It goes encrypted to login.provider.test and nowhere else.");
@@ -226,8 +306,8 @@ describe("SignInCardBody: the step the page is at (ADR-0152)", () => {
         kind: "choice",
         fields: [],
         options: [
-          { id: "o1", label: "Text me at •••12" },
-          { id: "o2", label: "Use my authenticator app" },
+          { id: "o1", label: "Text me at •••12", page: "Text me at •••12" },
+          { id: "o2", label: "Use my authenticator app", page: "Use my authenticator app" },
         ],
       }),
     );
@@ -251,16 +331,28 @@ describe("SignInCardBody: the step the page is at (ADR-0152)", () => {
     expect(text(html)).toContain("Signing in…");
   });
 
-  it("a page the card can't ask about (a captcha) goes to the live view", () => {
-    const html = mine(view(null));
-    expect(buttons(html)).toEqual(expect.arrayContaining(["Open and sign in", "Not now"]));
-    expect(html).not.toContain("<input");
+  it("a page the card can't ask about goes to the live view, with the bot's why when it gave one", () => {
+    for (const v of [
+      view(null),
+      view({ kind: "captcha", fields: [] }),
+      view({ kind: "unknown", fields: [] }),
+    ]) {
+      const html = mine(v);
+      expect(buttons(html)).toEqual(expect.arrayContaining(["Open and sign in", "Not now"]));
+      expect(html).not.toContain("<input");
+    }
+    const why = mine(view({ kind: "captcha", fields: [], message: "It asks you to turn a puzzle piece." }));
+    expect(text(why)).toContain("Do this step on the page");
+    expect(text(why)).toContain("Scout: “It asks you to turn a puzzle piece.”");
+    expect(buttons(why)).toContain("Open and sign in");
+    const again = mine(view({ kind: "unknown", fields: [], refused: true }));
+    expect(text(again)).toContain("After a few tries a site may lock the account");
   });
 
   it("the site's other ways stay under a code, a password or a phone approval", () => {
-    const options = [{ id: "o1", label: "Use another way" }];
+    const options = [{ id: "o1", label: "Use another way", page: "Use another way" }];
     for (const step of [
-      { kind: "code", fields: [{ id: "code", kind: "code", label: "" }] },
+      { kind: "code", fields: [CODE] },
       { kind: "approval", fields: [], number: "42" },
     ] as Partial<BrowserSignInStep>[]) {
       const html = mine(view({ ...step, options }));
@@ -271,13 +363,12 @@ describe("SignInCardBody: the step the page is at (ADR-0152)", () => {
   });
 
   it("says why it is asked again, and when the sign-in ended somewhere else", () => {
-    expect(text(mine(view({}, { note: "rejected", stepNo: 2 })))).toContain(
-      "The site didn’t accept it and gave no reason.",
+    expect(text(mine(view({}, { note: "changed", stepNo: 2 })))).toContain(
+      "The page changed before the answer went in.",
     );
     const away = mine(view(null, { note: "elsewhere" }));
     expect(text(away)).toContain("The sign-in ended on another site.");
     expect(buttons(away)).toContain("Open and sign in");
-    expect(text(mine(view(null, { note: "rejected" })))).toContain("Open the page to see what it says");
     // Signed in: nothing is asked any more, whatever the card still reads.
     expect(testIds(mine(view(null, { status: "signed_in" })))).not.toContain("signin-manual");
   });
@@ -320,6 +411,22 @@ describe("SignInCardBody: every other state of the states table", () => {
     const theirs = render(card(l, []), ALEX);
     expect(text(theirs)).toContain("Sam Lee signed in. Scout continues.");
     expect(theirs).not.toContain("/settings/keychain");
+  });
+
+  it("not confirmed: nobody reads that they are in", () => {
+    const l = link({ status: "signed_in", note: "unconfirmed", decidedAt: "2026-10-22T10:05:00.000Z" });
+    const mine = render(card(l, []), SAM);
+    expect(mine).toMatch(/data-testid="agent-card-status"[^>]*>[\s\S]*?Not confirmed/);
+    expect(text(mine)).toContain(`Scout couldn’t confirm that ${HOST} let you in`);
+    expect(text(mine)).not.toContain("Signed in");
+    expect(text(render(card(l, []), ALEX))).toContain(`${HOST} let Sam Lee in`);
+  });
+
+  it("refused by the site: said as such, with no button to try again", () => {
+    const html = render(card(link({ status: "stopped", note: "blocked" }), []), SAM);
+    expect(html).toMatch(/data-testid="agent-card-status"[^>]*>[\s\S]*?Refused by the site/);
+    expect(text(html)).toContain(`${HOST} doesn’t let Scout’s browser in.`);
+    expect(testIds(html)).not.toContain("signin-open");
   });
 
   it("skipped, expired (also before the sweep wrote it) and stopped", () => {

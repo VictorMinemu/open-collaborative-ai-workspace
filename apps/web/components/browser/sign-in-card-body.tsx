@@ -4,6 +4,7 @@ import type { AgentCard, AgentCardBrowserSignInLink, BrowserSignInStatus } from 
 import { useQueryClient } from "@tanstack/react-query";
 import {
   CircleCheck,
+  CircleHelp,
   CircleSlash,
   Hourglass,
   KeyRound,
@@ -11,9 +12,10 @@ import {
   LogIn,
   type LucideIcon,
   MonitorOff,
+  ShieldX,
 } from "lucide-react";
 import Link from "next/link";
-import { type MouseEvent, type ReactNode, useEffect, useState } from "react";
+import { type MouseEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { UntrustedText } from "@/components/approvals/untrusted-text";
 import { CARD_ACTIONS } from "@/components/chat/agent-card-styles";
@@ -37,15 +39,14 @@ import { SignInSteps } from "./sign-in-steps";
  * - The site is the page's host from the server's sign-in link (never the bot's words); the bot's reason is quoted
  *   plain text under "Why" (T-07.8-26-02).
  * - Waiting: the countdown (every minute, every second under one; announced at 5 and 1 min). Only the requester
- *   (`viewerCan.sign_in`) gets the step the page is at (ADR-0152, `SignInSteps`: its own fields, code, choice or phone
- *   approval) and Not now; anyone else reads "Only {person} can sign in here."
- * - The live view stays for what the card can't ask (a captcha, an unknown page) and as the quiet other way.
+ *   (`viewerCan.sign_in`) gets the step the bot described (ADR-0188, `SignInSteps`: fields, ways, a phone approval, or
+ *   what has to be done on the page) and Not now; anyone else reads "Only {person} can sign in here."
+ * - The live view stays for what a card can't ask (a robot check, a passkey) and as the quiet other way.
  * - Open and sign in / Return to sign-in open the live view on the card's page and take control in one step (large view
- *   on desktop, full sheet on phones). Not now is the card's denied decision. After the hand back the card reads Signed
- *   in, links to Keychain, and the toast says "Signed in to {host}. {bot} continues."
+ *   on desktop, full sheet on phones). Not now is the card's denied decision. After the hand back the bot looks at the
+ *   page; the card then asks for the rest or reads Signed in, with the toast "Signed in to {host}. {bot} continues."
+ * - It says so when nothing proved that they are in, and when the site refused the browser (`link.note`).
  */
-
-const SIGNIN_TOAST = (host: string, bot: string) => `Signed in to ${host}. ${bot} continues.`;
 
 /** The status the card shows now: a waiting sign-in past its expiry reads Expired before the sweep writes it. */
 export function signInStatusOf(link: AgentCardBrowserSignInLink, now: number): BrowserSignInStatus {
@@ -98,8 +99,24 @@ const PILL: Record<
   stopped: { label: "Stopped", tone: "bg-muted text-muted-foreground", icon: MonitorOff },
 };
 
-export function SignInPill({ status }: { status: BrowserSignInStatus }) {
-  const p = PILL[status];
+/** What the note or the step says better than the status alone. */
+function pillOf(status: BrowserSignInStatus, link: Pick<AgentCardBrowserSignInLink, "note" | "step">) {
+  if (status === "signed_in" && link.note === "unconfirmed")
+    return { ...PILL.waiting, label: "Not confirmed", icon: CircleHelp };
+  if (status === "stopped" && link.note === "blocked")
+    return { ...PILL.stopped, label: "Refused by the site", icon: ShieldX };
+  if (status === "waiting" && link.step?.kind === "none") return { ...PILL.signing_in, label: "Checking…" };
+  return PILL[status];
+}
+
+export function SignInPill({
+  status,
+  link,
+}: {
+  status: BrowserSignInStatus;
+  link: Pick<AgentCardBrowserSignInLink, "note" | "step">;
+}) {
+  const p = pillOf(status, link);
   const Icon = p.icon === "dot" ? null : p.icon;
   return (
     <span
@@ -196,16 +213,15 @@ export function SignInCardBody({
     if (opening && !openingNow) setOpening(false);
   }, [opening, openingNow]);
 
-  // The hand back from this card's view: the toast once the card says "Signed in".
-  const handBack = useLiveStore((s) => s.signInHandBack);
+  // The person who was signing in here hears that it is done, wherever they did it.
+  const unconfirmed = link.note === "unconfirmed";
+  const was = useRef(status);
   useEffect(() => {
-    if (!handBack || handBack.messageId !== messageId) return;
-    // The page still asks for something: the card shows it, and nobody is told the bot goes on.
-    if (status === "waiting") useLiveStore.getState().setSignInHandBack(null);
-    if (status !== "signed_in") return;
-    useLiveStore.getState().setSignInHandBack(null);
-    toast(SIGNIN_TOAST(handBack.host, handBack.bot));
-  }, [handBack, messageId, status]);
+    const before = was.current;
+    was.current = status;
+    if (!requester || status !== "signed_in" || (before !== "waiting" && before !== "signing_in")) return;
+    toast(unconfirmed ? `${bot.name} continues.` : `Signed in to ${link.host}. ${bot.name} continues.`);
+  }, [status, requester, unconfirmed, link.host, bot.name]);
 
   const openAndSignIn = (e: MouseEvent<HTMLButtonElement>) => {
     if (!live) return;
@@ -276,6 +292,11 @@ export function SignInCardBody({
           <Line testId="signin-state-line" icon={LogIn}>
             {requester ? "You're signing in." : `${person} is signing in.`}
           </Line>
+        ) : status === "signed_in" && unconfirmed ? (
+          <p data-testid="signin-state-line" className="text-[13px] leading-5">
+            {bot.name} couldn’t confirm that <span className="break-all">{link.host}</span> let{" "}
+            {requester ? "you" : person} in, and checks it before going on.
+          </p>
         ) : status === "signed_in" ? (
           requester ? (
             <p
@@ -311,10 +332,17 @@ export function SignInCardBody({
             No one signed in within 15 minutes. Ask {bot.name} again.
           </Line>
         ) : (
-          <Line testId="signin-state-line" icon={MonitorOff}>
-            {link.stopReason
-              ? endedSentence(link.stopReason, bot.name)
-              : `${bot.name} asked again. Answer the newer card below.`}
+          <Line testId="signin-state-line" icon={link.note === "blocked" ? ShieldX : MonitorOff}>
+            {link.note === "blocked" ? (
+              <>
+                <span className="break-all">{link.host}</span> doesn’t let {bot.name}’s browser in. It won’t
+                try again and tells {requester ? "you" : person} another way.
+              </>
+            ) : link.stopReason ? (
+              endedSentence(link.stopReason, bot.name)
+            ) : (
+              `${bot.name} asked again. Answer the newer card below.`
+            )}
           </Line>
         )}
       </div>
@@ -379,7 +407,7 @@ export function SignInCardBody({
             {openingNow ? "Opening…" : "Return to sign-in"}
           </Button>
         </div>
-      ) : status === "signed_in" && decidedAt ? (
+      ) : status === "signed_in" && decidedAt && !unconfirmed ? (
         <div data-testid="agent-card-actions" className={CARD_ACTIONS}>
           <p
             data-testid="agent-card-decision"
@@ -418,10 +446,6 @@ function CardSteps({
   openPage: (quiet: boolean) => ReactNode;
 }) {
   const state = useSignInStep(messageId, link, true);
-  const done = state.view?.status === "signed_in";
-  useEffect(() => {
-    if (done) toast(SIGNIN_TOAST(link.host, bot.name));
-  }, [done, link.host, bot.name]);
   return (
     <SignInSteps state={state} host={link.host} botName={bot.name} disabled={disabled} openPage={openPage} />
   );

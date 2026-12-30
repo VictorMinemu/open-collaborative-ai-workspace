@@ -17,8 +17,10 @@ import { Spinner } from "@/components/ui/spinner";
 import type { SignInStepState } from "@/lib/browser-signin";
 
 /**
- * The step of a sign-in the card asks for (ADR-0152): the page's own fields, choices or phone approval, filled in by the
- * platform. Everything the site wrote (labels, hints, errors, options) is quoted untrusted text.
+ * The step of a sign-in the card asks for (ADR-0152, ADR-0188): what the bot understood the page to ask, filled in by the
+ * platform. Three voices, never mixed: the workspace's own sentences (the address, where the answer goes, what happens
+ * with it) are plain; the bot's words are said to be the bot's; the site's own words for the same thing are quoted next to
+ * them. So neither a wrong bot nor a page that talks it into something can speak as the workspace.
  *
  * What is typed lives only in the DOM: the fields are uncontrolled, submit reads them, clears the passwords and codes at
  * once and hands them to one direct request. No React state, cache, log, toast or error line ever holds a value.
@@ -26,14 +28,9 @@ import type { SignInStepState } from "@/lib/browser-signin";
 
 type Field = BrowserSignInStep["fields"][number];
 
-const FALLBACK: Record<Field["kind"], string> = {
-  username: "Email or username",
-  password: "Password",
-  code: "Code",
-  text: "Answer",
-};
-/** Digits only by what the site says: a phone then shows its number pad. A backup code has letters. */
-const DIGITS = /digit|d[ií]gito|cifras|chiffres|\b[4-8][- ]?(stellig|number)/i;
+const TARGET = "max-lg:h-11";
+/** A bot that has looked at the page for longer than this can be asked again. */
+const SLOW_MS = 45_000;
 
 /**
  * The address an answer goes to: the step's own, which the server checks again right before it writes. Never the card's
@@ -53,9 +50,14 @@ export function stepTitle(step: BrowserSignInStep): string {
     case "password":
       return "Enter the password";
     case "choice":
-      return step.confirm ? "The site asks a question" : "Choose how to verify it’s you";
+      return "Choose how to go on";
     case "approval":
       return "Approve it on your phone";
+    case "none":
+      return "Checking the page";
+    case "unknown":
+    case "captcha":
+      return "Do this step on the page";
     default:
       return "Enter your account";
   }
@@ -66,7 +68,6 @@ const NOTES: Record<NonNullable<BrowserSignInView["note"]>, string> = {
   insecure_form:
     "This page would send your answer without encryption or to another site, so nothing was written.",
   unavailable: "The page didn’t answer in time. Check what it asks now.",
-  rejected: "The site didn’t accept it and gave no reason. Check it and try again.",
   elsewhere:
     "The sign-in ended on another site. Open the page and check where it is before you hand it back.",
 };
@@ -109,7 +110,23 @@ export function SignInSteps({
   const { step } = view;
   const at = step ? hostOf(step.origin) : null;
   if (view.status !== "waiting" && view.status !== "signing_in") return null;
-  if (!step || !at) return <Unread note={view.note} openPage={openPage} />;
+  const byHand = !step || !at || step.kind === "unknown" || step.kind === "captcha";
+  if (byHand && view.note !== "elsewhere" && !step?.message && !step?.refused && at === host)
+    return <Unread openPage={openPage} />;
+  if (!step || !at) return <Unread note={view.note} insecure={!!step} openPage={openPage} />;
+  if (step.kind === "none")
+    return (
+      <Looking
+        key={view.stepNo}
+        view={view}
+        botName={botName}
+        disabled={disabled || answering}
+        error={error}
+        note={view.note}
+        again={() => send({ action: "check", stepNo: view.stepNo })}
+        openPage={openPage}
+      />
+    );
   const busy = answering || view.busy;
   const props = { view, step, busy, disabled: disabled || busy, answer: send };
   const focus = answeredAt.current !== null && answeredAt.current !== view.stepNo;
@@ -123,14 +140,7 @@ export function SignInSteps({
     >
       <div className="grid min-w-0 gap-1">
         <h4 className="font-semibold text-[13.5px] leading-5">{stepTitle(step)}</h4>
-        {step.hint ? (
-          <UntrustedText
-            text={`“${step.hint}”`}
-            clampLines={3}
-            className="text-[13px] text-muted-foreground leading-5"
-            data-testid="signin-hint"
-          />
-        ) : null}
+        <Said by={botName} text={step.message} />
       </div>
       {at !== host ? (
         <div
@@ -148,7 +158,7 @@ export function SignInSteps({
           </span>
         </div>
       ) : null}
-      {step.error || view.note || error ? (
+      {step.refused || view.note || error ? (
         <div
           role="alert"
           data-testid="signin-error"
@@ -159,23 +169,25 @@ export function SignInSteps({
           ) : view.note ? (
             NOTES[view.note]
           ) : (
-            <>
-              <span className="break-words font-medium">{at} didn’t accept it</span>
-              <UntrustedText text={`“${step.error}”`} clampLines={3} />
-            </>
+            <span className="break-words">
+              <span className="break-all font-medium">{at}</span> didn’t accept it.
+              {byHand
+                ? " After a few tries a site may lock the account, so this step is on the page now."
+                : " Check it and try again."}
+            </span>
           )}
         </div>
       ) : null}
-      {step.kind === "choice" ? (
+      {byHand ? null : step.kind === "choice" ? (
         <Choice {...props} />
       ) : step.kind === "approval" ? (
         <Approval {...props} />
       ) : (
         <Fields key={view.stepNo} {...props} username={username} botName={botName} host={at} focus={focus} />
       )}
-      {step.kind !== "choice" && step.options.length > 0 ? <Choice {...props} quiet /> : null}
+      {!byHand && step.kind !== "choice" && step.options.length > 0 ? <Choice {...props} quiet /> : null}
       <div className="flex min-w-0 flex-wrap items-center gap-x-2 text-muted-foreground text-xs">
-        {openPage(true)}
+        {openPage(!byHand)}
       </div>
       <p className="sr-only" aria-live="polite">
         {busy ? "Signing in" : ""}
@@ -184,11 +196,86 @@ export function SignInSteps({
   );
 }
 
+/** What the bot says, as the bot's. */
+function Said({ by, text }: { by: string; text: string | null }) {
+  if (!text) return null;
+  return (
+    <div className="grid min-w-0 text-[13px] text-muted-foreground leading-5" data-testid="signin-said">
+      <span className="sr-only">{by} says</span>
+      <UntrustedText text={`${by}: “${text}”`} clampLines={3} />
+    </div>
+  );
+}
+
+/** The bot is reading what the page asks now. Nothing to answer, unless it takes too long. */
+function Looking({
+  view,
+  botName,
+  disabled,
+  error,
+  note,
+  again,
+  openPage,
+}: {
+  view: BrowserSignInView;
+  botName: string;
+  disabled: boolean;
+  error: string | null;
+  note: BrowserSignInView["note"];
+  again: () => void;
+  openPage: (quiet: boolean) => ReactNode;
+}) {
+  const since = view.since ? Date.parse(view.since) : Date.now();
+  const [slow, setSlow] = useState(() => Date.now() - since >= SLOW_MS);
+  useEffect(() => {
+    if (slow) return;
+    const t = setTimeout(() => setSlow(true), Math.max(0, since + SLOW_MS - Date.now()));
+    return () => clearTimeout(t);
+  }, [slow, since]);
+  return (
+    <section data-testid="signin-looking" className="grid min-w-0 gap-3 px-3.5 pb-3.5">
+      <p className="flex min-w-0 items-start gap-2 text-[13.5px] leading-5" aria-live="polite">
+        <Spinner aria-hidden className="mt-0.5 shrink-0 motion-reduce:animate-none" />
+        <span className="min-w-0">
+          {note ? `${NOTES[note]} ` : ""}
+          {slow
+            ? `${botName} is taking longer than usual to read the page.`
+            : `${botName} is reading what the page asks now.`}
+        </span>
+      </p>
+      {error ? (
+        <p role="alert" className="text-[13px] text-destructive leading-5">
+          {error}
+        </p>
+      ) : null}
+      {slow ? (
+        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={disabled}
+            data-testid="signin-look-again"
+            onClick={again}
+            className={TARGET}
+          >
+            Look again
+          </Button>
+          {openPage(true)}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
 function Unread({
   note = null,
+  insecure = false,
   openPage,
 }: {
   note?: BrowserSignInView["note"];
+  /** The page is in the clear: nothing typed in a card may go there. */
+  insecure?: boolean;
   openPage: (quiet: boolean) => ReactNode;
 }) {
   return (
@@ -196,9 +283,9 @@ function Unread({
       <p className="text-[13.5px] leading-5">
         {note === "elsewhere"
           ? NOTES.elsewhere
-          : note === "rejected"
-            ? "The site didn’t accept it. Open the page to see what it says, finish the sign-in and hand it back."
-            : "This page needs you there, for example for a security check. Open it, finish the sign-in and hand it back."}
+          : insecure
+            ? "This page is not encrypted, so the card asks for nothing. Open it to see it, and sign in there only if you trust it."
+            : "This page needs you there, for example for a security check. Open it, do that step and hand it back."}
       </p>
       <div className="flex">{openPage(false)}</div>
     </section>
@@ -212,8 +299,6 @@ interface StepProps {
   disabled: boolean;
   answer: (body: BrowserSignInAnswer) => Promise<void>;
 }
-
-const TARGET = "max-lg:h-11";
 
 function Fields({
   view,
@@ -236,13 +321,16 @@ function Fields({
   const form = useRef<HTMLFormElement>(null);
   const [save, setSave] = useState(view.save);
   const keeps = step.fields.some((f) => f.kind === "username" || f.kind === "password");
-  const refused = Boolean(step.error);
+  const { refused } = step;
 
   // What the page asks next takes the focus from the answer before it. A card that only appears (the chat was opened, or
   // the first step went by itself) never takes it from the composer.
   const [takesFocus] = useState(focus);
   useEffect(() => {
     if (!takesFocus) return;
+    // The bot looked in between: by now they may be writing somewhere else.
+    const at = document.activeElement;
+    if (at && at !== document.body && !at.closest('[data-testid="agent-card"]')) return;
     const empty = [...(form.current?.querySelectorAll<HTMLInputElement>("input[data-field]") ?? [])];
     (empty.find((i) => i.value === "") ?? empty[0])?.focus({ preventScroll: true });
   }, [takesFocus]);
@@ -254,9 +342,9 @@ function Fields({
     for (const f of step.fields) {
       const input = e.currentTarget.elements.namedItem(f.id);
       if (!(input instanceof HTMLInputElement)) continue;
-      const value = f.kind === "password" ? input.value : input.value.trim();
+      const value = f.secret && f.kind !== "code" ? input.value : input.value.trim();
       if (value) values[f.id] = value;
-      if (f.kind === "username") username.current = value;
+      if (f.kind === "username" && !f.secret) username.current = value;
       else input.value = "";
     }
     void answer({ action: "submit", stepNo: view.stepNo, values, save });
@@ -293,8 +381,8 @@ function Fields({
           key={f.id}
           id={`${id}-${f.id}`}
           field={f}
-          hint={step.hint}
-          initial={f.kind === "username" ? username.current : ""}
+          initial={f.kind === "username" && !f.secret ? username.current : ""}
+          host={host}
           invalid={refused && f.kind !== "username"}
           readOnly={busy}
         />
@@ -322,6 +410,9 @@ function Fields({
       <p data-testid="signin-assurance" className="text-muted-foreground text-xs leading-4">
         It goes encrypted to <span className="break-all">{host}</span> and nowhere else. {botName} never sees
         it.
+        {step.submit === null
+          ? ""
+          : ` Continue presses ${step.submit ? `“${step.submit}”` : "a button without a name"} there${keeps && save && step.remember ? ` and ticks “${step.remember}”` : ""}.`}
       </p>
       <Button
         type="submit"
@@ -339,29 +430,32 @@ function Fields({
 function StepField({
   id,
   field,
-  hint,
   initial,
   invalid,
   readOnly,
+  host,
 }: {
   id: string;
   field: Field;
-  hint: string | null;
   initial: string;
   invalid: boolean;
   readOnly: boolean;
+  host: string;
 }) {
   const [shown, setShown] = useState(false);
-  const password = field.kind === "password";
   const code = field.kind === "code";
-  const digits = code && DIGITS.test(`${field.label} ${hint ?? ""}`);
+  // A field the page hides is hidden here, whatever the bot took it for.
+  const password = !code && (field.secret || field.kind === "password");
+  // The site's own word for it, when the bot calls it something else.
+  const own = field.page && field.page.toLowerCase() !== field.label.toLowerCase() ? field.page : null;
   // Never `current-password` or `username`: the browser would offer the workspace's own account to somebody else's site.
   const autoComplete = code ? "one-time-code" : password ? "new-password" : "off";
   return (
     <div className="grid min-w-0 gap-1.5">
       <Label htmlFor={id} className="min-w-0 break-words">
-        {field.label || FALLBACK[field.kind]}
+        {field.label}
       </Label>
+      {own ? <OnPage id={`${id}-own`} text={own} /> : null}
       <div className="flex min-w-0 items-center gap-2">
         <Input
           id={id}
@@ -370,11 +464,14 @@ function StepField({
           data-testid={`signin-field-${field.id}`}
           type={password && !shown ? "password" : "text"}
           defaultValue={initial}
-          required={field.kind !== "text"}
+          required
+          aria-describedby={
+            [own && `${id}-own`, field.kind === "text" && `${id}-care`].filter(Boolean).join(" ") || undefined
+          }
           readOnly={readOnly}
           aria-invalid={invalid || undefined}
           autoComplete={autoComplete}
-          inputMode={digits ? "numeric" : field.kind === "username" ? "email" : "text"}
+          inputMode={field.kind === "username" ? "email" : "text"}
           autoCapitalize="none"
           autoCorrect="off"
           spellCheck={false}
@@ -395,11 +492,30 @@ function StepField({
           </Button>
         ) : null}
       </div>
+      {field.kind === "text" ? (
+        <p id={`${id}-care`} className="text-muted-foreground text-xs leading-4">
+          Answer only if you expect <span className="break-all">{host}</span> to ask you this. Never a card or
+          an identity document.
+        </p>
+      ) : null}
     </div>
   );
 }
 
-/** The site's own options: the step itself, or the quiet ways out of a field or a phone approval ("Send it again"). */
+/** The site's own words for what the bot named, quoted: the person can check one against the other. None: said too. */
+function OnPage({ id, text }: { id?: string; text: string }) {
+  return (
+    <span
+      id={id}
+      data-testid="signin-on-page"
+      className="min-w-0 break-words font-normal text-muted-foreground text-xs leading-4"
+    >
+      {text ? `On the page: “${text}”` : "The page gives it no name."}
+    </span>
+  );
+}
+
+/** The page's ways on: the step itself, or the quiet ways out of a field or a phone approval ("Send it again"). */
 function Choice({ view, step, disabled, answer, quiet = false }: StepProps & { quiet?: boolean }) {
   return (
     <ul
@@ -421,7 +537,10 @@ function Choice({ view, step, disabled, answer, quiet = false }: StepProps & { q
                 : "h-auto min-h-9 w-full justify-start whitespace-normal py-2 text-left max-lg:min-h-11"
             }
           >
-            <span className="min-w-0 break-words">{o.label}</span>
+            <span className="grid min-w-0">
+              <span className="min-w-0 break-words">{o.label}</span>
+              {o.page.toLowerCase() !== o.label.toLowerCase() ? <OnPage text={o.page} /> : null}
+            </span>
           </Button>
         </li>
       ))}

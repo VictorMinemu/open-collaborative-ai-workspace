@@ -7,9 +7,9 @@ import { api, errorMessage, isApiError } from "./api";
 import { refreshCard } from "./card-queries";
 
 /**
- * The sign-in step of a card (ADR-0152), for the person it asks only: what the page asks now, never a value. It is read
+ * The sign-in step of a card (ADR-0152), for the person it asks only: what is asked now, never a value. It is read
  * apart from the card because every reader of the chat gets the card. An answer is one direct request whose body is in no
- * query, mutation, cache or retry; its reply is the next step.
+ * query, mutation, cache or retry; its reply says that the bot is reading what the page asks next.
  */
 const keyOf = (messageId: string) => ["browser-signin", messageId] as const;
 const path = (messageId: string) => `/api/v1/browser/sign-in-requests/${messageId}`;
@@ -37,7 +37,7 @@ export function shownStep(
   return answered.stepNo === read.stepNo ? { ...read, note: answered.note } : read;
 }
 
-/** Another device is answering, or the phone approval moves on by itself: look again without a realtime event. */
+/** Another device is answering, the bot is reading the page, or a phone approval moves on by itself: look again. */
 const POLL_MS = 5_000;
 
 export function useSignInStep(
@@ -59,7 +59,7 @@ export function useSignInStep(
     retry: (count, err) => count < 2 && !(isApiError(err) && err.status >= 400 && err.status < 500),
     placeholderData: (previous) => previous,
     refetchInterval: ({ state }) =>
-      state.data?.busy || state.data?.step?.kind === "approval" ? POLL_MS : false,
+      state.data?.busy || ["approval", "none"].includes(state.data?.step?.kind ?? "") ? POLL_MS : false,
   });
   const [answered, setAnswered] = useState<BrowserSignInView | null>(null);
   const view = shownStep(query.data ?? null, answered, query.isPlaceholderData);
