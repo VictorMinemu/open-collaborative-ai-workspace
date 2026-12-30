@@ -88,6 +88,15 @@ const choose = (contextId, plan, optionId, origin) =>
   agent.ok("contextSignIn", { contextId, action: "choose", plan, origin, site: siteOf(origin), optionId });
 const prove = (contextId, extra = {}, on = agent) =>
   on.ok("contextSignIn", { contextId, action: "prove", ...extra });
+/** On a busy machine the site is still taking them on, and there is nothing to read yet. */
+async function proven(contextId) {
+  let { state } = await prove(contextId);
+  for (let i = 0; i < 10 && state === "unreadable"; i += 1) {
+    await new Promise((r) => setTimeout(r, 300));
+    ({ state } = await prove(contextId));
+  }
+  return state;
+}
 const shows = async (contextId, text) => {
   for (let i = 0; i < 25; i += 1) {
     const snap = await look(contextId);
@@ -367,13 +376,7 @@ describe("sign-in forms", { concurrency: 6 }, () => {
         { username: user, password: on.startsWith(SHAPE) ? SHAPES_PASSWORD : PASSWORD },
         new URL(on).origin,
       );
-      // On a busy machine the site is still taking them there.
-      let { state } = await prove(c);
-      for (let i = 0; i < 10 && state === "unreadable"; i += 1) {
-        await new Promise((r) => setTimeout(r, 300));
-        ({ state } = await prove(c));
-      }
-      assert.equal(state, "unconfirmed", first);
+      assert.equal(await proven(c), "unconfirmed", first);
       await close(c);
     }
     // The page the bot wanted before it was asked to sign in is the best proof there is.
@@ -432,10 +435,12 @@ describe("sign-in forms", { concurrency: 6 }, () => {
       // The page they are on says one line more than the others.
       ["frozen-spin", "/ways"],
       ["routed", "/ways"],
+      // The page to sign in on still shows everybody its form.
+      ["frozen-form", "/ways"],
     ]) {
       const c = await openBefore(`${SHAPE}${first}`, `${SHAPE}/ways`);
       await enterAs(c, user);
-      assert.equal((await prove(c)).state, "unconfirmed", `${user} ${first}`);
+      assert.equal(await proven(c), "unconfirmed", `${user} ${first}`);
       await close(c);
     }
   });
@@ -1312,22 +1317,22 @@ describe("sign-in forms", { concurrency: 6 }, () => {
     await close(g);
 
     // Nor when they only pressed the button by hand, and the next card is the provider's; nor when the bot opened the page
-    // again while the first one waited.
+    // again while the first one waited, nor when they touched it on a phone.
     const held = (contextId, at) =>
       agent.ok("contextHold", { contextId, hold: true, reason: "signin", site: siteOf(`https://${at}`) });
-    for (const reopened of [false, true]) {
-      const m = await open(`https://${APP}/buttons`);
+    for (const how of ["click", "reopened", "touch"]) {
+      const viewport = how === "touch" ? { width: 390, height: 700, mode: "phone" } : undefined;
+      const m = await open(`https://${APP}/buttons`, viewport ? { viewport } : {});
       await held(m, APP);
-      if (reopened) await agent.ok("contextNavigate", { contextId: m, url: `https://${APP}/buttons` });
+      if (how === "reopened")
+        await agent.ok("contextNavigate", { contextId: m, url: `https://${APP}/buttons` });
       await agent.ok("contextTakeover", { contextId: m, active: true });
       for (let y = 20; y < 420; y += 12) {
-        const press = ["move", "down", "up"].map((event) => ({
-          type: "mouse",
-          event,
-          x: 120,
-          y,
-          button: "left",
-        }));
+        const at = { x: 120, y };
+        const press =
+          how === "touch"
+            ? ["start", "end"].map((event) => ({ type: "touch", event, ...at }))
+            : ["move", "down", "up"].map((event) => ({ type: "mouse", event, button: "left", ...at }));
         await agent.ok("contextInput", { contextId: m, events: press });
         if (agent.events.some((e) => e.contextId === m && e.host === PROVIDER)) break;
         await new Promise((r) => setTimeout(r, 100));
@@ -1337,7 +1342,7 @@ describe("sign-in forms", { concurrency: 6 }, () => {
       assert.equal((await look(m)).host, PROVIDER);
       await held(m, PROVIDER);
       await fill(m, { username: "inbox", password: PASSWORD }, `https://${PROVIDER}`);
-      assert.deepEqual((await atMail(m)).nodes, [], `reopened: ${reopened}`);
+      assert.deepEqual((await atMail(m)).nodes, [], how);
       await close(m);
     }
 

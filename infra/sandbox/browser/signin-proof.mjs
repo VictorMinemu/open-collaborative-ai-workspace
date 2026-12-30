@@ -133,8 +133,10 @@ export async function proveSignIn(facts) {
     if (refused()) return false;
     const way = at("door");
     if (way && !(await seen(way))) return false;
-    // Signed in at another company, or a page that opens for no member: nothing yet tells the front page from a notice.
-    if (!way?.mine && placeOf(here) !== home?.start && home?.mine?.says === hereSays) return false;
+    // Signed in at another company, or a page that opens for no member or still asks them: nothing yet tells the front page
+    // from a notice.
+    if ((!way?.mine || way.mine.asks) && placeOf(here) !== home?.start && home?.mine?.says === hereSays)
+      return false;
     if (home && proves(home)) return (await seen(home)) && proves(home);
     for (const a of tried.filter((x) => x.kind === "opened" && strangerAsked(x))) {
       for (let times = 0; times < 2; times += 1) {

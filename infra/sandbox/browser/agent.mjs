@@ -1590,14 +1590,14 @@ async function contextInput(input) {
       // Looking around there, or a click on a banner, is not signing in there.
       if (events.some(isTyping)) ctx.typedAway = true;
     }
-    // Before their hands move the page anywhere: a click takes them to their provider too.
-    if (ctx.signInWaits && hostOf(at) && events.some((e) => isTyping(e) || e?.event === "down")) {
+    // Before their hands move the page anywhere: a click or a touch takes them to their provider too.
+    if (ctx.signInWaits && hostOf(at) && events.some((e) => e && mayMoveFocus(e))) {
       if (ctx.waitsAt.length === 0) ctx.waitsAt = [beginsAt(ctx, null, hostOf(at))];
       ctx.touched = true;
     }
     if (ctx.signInWaits && events.some(isTyping)) {
       ctx.byHand = true;
-      ctx.began ??= ctx.waitsAt;
+      if (ctx.waitsAt.length > 0) ctx.began ??= ctx.waitsAt;
       if (at.startsWith("http:")) ctx.byHandClear.add(new URL(at).origin);
     }
     for (const ev of events) await dispatchInput(ctx, ev);

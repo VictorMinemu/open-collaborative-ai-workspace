@@ -320,7 +320,7 @@ f.onsubmit = (e) => { e.preventDefault(); send({ user: f.user.value, pass: f.pas
         return html(page("Shapes", "<h1>See you soon</h1><p>You are signed out of Shapes now.</p>"));
       }
       // Locked out, and told so in place wherever they go; or by an app, behind the # of its address.
-      if (user?.startsWith("frozen")) {
+      if (user?.startsWith("frozen") && !(user === "frozen-form" && PAGES[url.pathname])) {
         const more =
           user === "frozen-spin" && url.pathname === "/feed" ? "<p>Still waiting for your phone</p>" : "";
         return html(page("Shapes", `<h1>Not now</h1><p>Your account is locked. Write to us.</p>${more}`));
@@ -341,6 +341,8 @@ f.onsubmit = (e) => { e.preventDefault(); send({ user: f.user.value, pass: f.pas
             ),
           );
       }
+      if (user === "header" && url.pathname === "/")
+        return html(page("Shapes", `<h1>Hello ${user}</h1><p>This is home.</p>`));
       if (/^\/(feed|settings)?$/.test(url.pathname))
         return user
           ? html(page("Shapes", `<h1>Hello ${user}</h1><p>Here is what is new for you today.</p>`))
@@ -351,8 +353,7 @@ f.onsubmit = (e) => { e.preventDefault(); send({ user: f.user.value, pass: f.pas
       if (
         sessions.has(jar.who) &&
         /^\/(ways|password|phone|shadow|plain)$/.test(url.pathname) &&
-        user !== "always" &&
-        user !== "header"
+        !/^(always|header|frozen-form)$/.test(user)
       )
         return html(page("Shapes", `<p>One second…</p>`, `setTimeout(() => location.replace("/feed"), 300)`));
       // Its form is still there for a member, under a header that knows them.
