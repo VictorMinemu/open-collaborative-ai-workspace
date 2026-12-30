@@ -382,9 +382,10 @@ async function place(
   // What the sign-in keeps is the row's as it is now, not what it was when the page was read.
   let step = stepAfter(before, withoutState(described));
   // One that was not sent counts only when the bot says that the site refused it: the person may have sent it since. The
-  // same question again says nothing then, and a code refused after it is no word about the password.
+  // same question again says nothing then, and a code, a choice or an approval refused after it is no word about it.
   const { held } = before ?? {};
-  const sentSince = ask.refused && (step.kind !== "code" || held?.kind === "code");
+  const later = ["code", "choice", "approval"].includes(step.kind) && step.kind !== held?.kind;
+  const sentSince = ask.refused && !later;
   const answered = before?.answered ?? (sentSince ? held : undefined);
   if (
     before &&

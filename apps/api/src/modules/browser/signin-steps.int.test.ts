@@ -451,6 +451,27 @@ describe("what the bot says is a claim (ADR-0188)", () => {
     expect((await t.ask(HOST)).answer).toMatchObject({ status: "signed_in" });
   });
 
+  it("nor does a choice or an approval refused after it", async () => {
+    for (const kind of ["approval", "choice"]) {
+      const HOST = `app.steps-robot-${kind}.test`;
+      await t.flow(HOST, [{ kind: "credentials", accept: ANA, robot: true }]);
+      const a = await t.ask(HOST);
+      const { stepNo } = await card(a.messageId);
+      const held = await ok(t.answer(a.messageId, { action: "submit", stepNo, values: ANA, save: true }));
+      await t.flow(HOST, [
+        { kind, options: ["Try another way"] },
+        { kind: "code", accept: { code: CODE } },
+      ]);
+      const more = kind === "approval" ? { next: "approve", refused: true } : { refused: true };
+      const step = await t.answered(a.messageId, { action: "check", stepNo: held.stepNo }, more);
+      expect(step, kind).toMatchObject({ step: { kind, refused: true } });
+      expect(await t.requestOf(a.contextId), kind).toMatchObject({ attempts: 0 });
+      const code = await t.answered(a.messageId, { action: "choose", stepNo: step.stepNo, optionId: "o1" });
+      expect(await t.submit(a.messageId, code.stepNo, { code: CODE })).toMatchObject({ status: "signed_in" });
+      expect(await profilesOf(`https://${HOST}`), kind).toHaveLength(1);
+    }
+  });
+
   it("where nothing tells a member from a stranger it ends as “not confirmed”, and never over a session that works", async () => {
     const HOST = "app.steps-unproved.test";
     await t.flow(HOST, [{ kind: "credentials", accept: ANA }], { unproved: true });
