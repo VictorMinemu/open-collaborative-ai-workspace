@@ -17,6 +17,7 @@ import { self, sendDirectText } from "./outgoing";
 import { trackDirect } from "./pending-direct";
 import {
   chatFrames,
+  forApi,
   historyFrames,
   PersonalFilter,
   pairingCode,
@@ -41,7 +42,7 @@ interface SessionOptions {
    * Phase 34: a member's own number. The org inbox omits it. `phone` asks for a pairing code instead of a QR; the
    * session takes it out of these options at once and drops it right after the one request.
    */
-  personal?: { scope: PersonalScope; phone?: string; names?: true };
+  personal?: { scope: PersonalScope; phone?: string; names?: true; frames?: 2 };
   /** Tests only: how long a pairing waits for the phone's history before it asks for the names. */
   namesAfterMs?: number;
 }
@@ -190,7 +191,8 @@ export async function startSession(opts: SessionOptions) {
     if (!verified || !active() || !traced.size) return;
     const counts = Object.fromEntries(traced);
     traced.clear();
-    void opts.emit({ kind: "trace", counts }).catch(() => {});
+    const frame = forApi({ kind: "trace", counts }, opts.personal?.frames);
+    if (frame) void opts.emit(frame).catch(() => {});
   }
   /** A history with chats was refused, or could not be downloaded or read. WhatsApp does not send it again. */
   function historyLost() {
@@ -389,7 +391,10 @@ export async function startSession(opts: SessionOptions) {
       earlyPersonal.push(...frames);
       return;
     }
-    for (const frame of frames) await opts.emit(frame);
+    for (const frame of frames) {
+      const sent = forApi(frame, opts.personal?.frames);
+      if (sent) await opts.emit(sent);
+    }
   }
   listen("messaging-history.set", (data) => {
     // Org mode ignores every contact, conversation and message in history. Protocol mappings
@@ -563,7 +568,10 @@ export async function startSession(opts: SessionOptions) {
         verified = true;
         if (early.length) await publish(early.splice(0));
         for (const item of earlyMappings.splice(0)) await opts.emit(item);
-        for (const frame of earlyPersonal.splice(0)) await opts.emit(frame);
+        for (const frame of earlyPersonal.splice(0)) {
+          const sent = forApi(frame, opts.personal?.frames);
+          if (sent) await opts.emit(sent);
+        }
         sendTrace();
         if (namesDue) fillNames();
       }

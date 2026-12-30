@@ -52,6 +52,8 @@ const PersonalBody = z
 /** What one personal message is. The last three carry no text (at most a caption). */
 export const PersonalMessageKind = z.enum(["text", "photo", "video", "file", "audio", "sticker", "other"]);
 export type PersonalMessageKind = z.infer<typeof PersonalMessageKind>;
+/** ADR-0190: the kinds an API from before ADR-0190 accepts; a newer worker keeps to them when the start says so. */
+export const PERSONAL_KINDS_V1: readonly PersonalMessageKind[] = ["text", "photo", "video", "file"];
 /**
  * ADR-0190: the newest message of a chat, without its text. The phone sends older messages of a chat only when asked
  * from one of its messages, so the API keeps this (sealed) for chats the member allows later.
@@ -190,6 +192,29 @@ export const PersonalTrace = z.enum([
   "released",
 ]);
 export type PersonalTrace = z.infer<typeof PersonalTrace>;
+/** ADR-0190: the trace words of ADR-0180, all an API from before ADR-0190 accepts. */
+export const PERSONAL_TRACE_V1: readonly PersonalTrace[] = [
+  "notice_bootstrap",
+  "notice_recent",
+  "notice_full",
+  "notice_on_demand",
+  "notice_other",
+  "refused_type",
+  "refused_size",
+  "refused_path",
+  "history_set",
+  "failed_http",
+  "failed_network",
+  "failed_refused",
+  "failed_content",
+  "no_notice",
+  "messages",
+  "undecrypted",
+  "contacts",
+  "groups",
+  "contacts_failed",
+  "groups_failed",
+];
 export const MessagingCloseReason = z.enum([
   "logout",
   "replaced",
@@ -214,6 +239,11 @@ export const MessagingFrameSchema = z.discriminatedUnion("kind", [
       scope: PersonalScope.optional(),
       /** ADR-0180: this link knows no contact or group name yet, so the worker asks WhatsApp for them. */
       names: z.literal(true).optional(),
+      /**
+       * ADR-0190: this API takes `anchors` frames, the kinds audio, sticker and other, and the ADR-0190 trace words.
+       * An older API never sends it, so a newer worker started by it during a deploy keeps to what that API reads.
+       */
+      frames: z.literal(2).optional(),
       phone: z
         .string()
         .regex(/^\d{7,15}$/)
@@ -221,7 +251,8 @@ export const MessagingFrameSchema = z.discriminatedUnion("kind", [
     })
     .refine(
       (f) =>
-        (f.phone === undefined && f.scope === undefined && f.names === undefined) || f.mode === "personal",
+        (f.phone === undefined && f.scope === undefined && f.names === undefined && f.frames === undefined) ||
+        f.mode === "personal",
     ),
   z.strictObject({ kind: z.literal("scope"), scope: PersonalScope }),
   z.strictObject({

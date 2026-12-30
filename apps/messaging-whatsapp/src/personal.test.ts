@@ -1,6 +1,6 @@
 import type { MessagingFrame, PersonalScope, PersonalTrace } from "@ocw/contracts";
 import { describe, expect, it } from "vitest";
-import { historyFrames, PersonalFilter, personalFrames } from "./personal";
+import { forApi, historyFrames, PersonalFilter, personalFrames } from "./personal";
 import { historySet, personalRow } from "./testing";
 
 const DAY = 86_400_000;
@@ -381,6 +381,34 @@ describe("personal filter", () => {
     );
     f.setScope(scope("all"));
     expect(f.release()).toEqual([]);
+  });
+
+  it("keeps to what an API from before ADR-0190 reads, and sends a current API everything (ADR-0190)", () => {
+    const item = (kind: "text" | "audio" | "sticker" | "other") => ({
+      op: "add" as const,
+      chat: A,
+      id: `3EB0${kind.toUpperCase()}`,
+      fromMe: false,
+      at: Date.now(),
+      source: "live" as const,
+      kind,
+      text: kind === "text" ? "Hola" : "",
+    });
+    const personal: MessagingFrame = {
+      kind: "personal",
+      items: [item("text"), item("audio"), item("sticker")],
+    };
+    const anchors: MessagingFrame = {
+      kind: "anchors",
+      items: [{ chat: A, id: "3EB0A", fromMe: false, at: 1 }],
+    };
+    const trace: MessagingFrame = { kind: "trace", counts: { messages: 2, held: 1, undecrypted_phone: 1 } };
+    expect(forApi(personal, undefined)).toEqual({ kind: "personal", items: [item("text")] });
+    expect(forApi({ kind: "personal", items: [item("other")] }, undefined)).toBeUndefined();
+    expect(forApi(anchors, undefined)).toBeUndefined();
+    expect(forApi(trace, undefined)).toEqual({ kind: "trace", counts: { messages: 2 } });
+    expect(forApi({ kind: "trace", counts: { held: 1 } }, undefined)).toBeUndefined();
+    for (const f of [personal, anchors, trace]) expect(forApi(f, 2)).toBe(f);
   });
 
   it("reports each chat's newest message once it moves, without any text (ADR-0190)", () => {

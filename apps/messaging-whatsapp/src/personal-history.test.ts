@@ -6,7 +6,7 @@ import { createRequire } from "node:module";
 import net from "node:net";
 import { dirname, join } from "node:path";
 import { deflateSync } from "node:zlib";
-import { type MessagingFrame, MessagingKeyBatch } from "@ocw/contracts";
+import { type MessagingFrame, MessagingKeyBatch, PERSONAL_TRACE_V1 } from "@ocw/contracts";
 import { expect, it } from "vitest";
 import { ephemeralCertificate, listenLocal } from "../../../infra/messaging/tls-fixture";
 import { startSession } from "./lifecycle";
@@ -43,7 +43,15 @@ function sealed(plain: Uint8Array, mediaKey: Buffer, kind: "History" | "App Stat
 
 const CONTACTS_PATH = "/v/t62.36161-24/98765_43210_n.enc?ccb=11-4&oh=01_Q5&oe=6789ABCD&_nc_sid=5e03e0";
 type Served = "ok" | "gone" | "corrupt" | "cut" | "closed";
-type Setup = { history?: Served; contacts?: number; relink?: false; namesAfterMs?: number; lateKey?: true };
+type Setup = {
+  history?: Served;
+  contacts?: number;
+  relink?: false;
+  namesAfterMs?: number;
+  lateKey?: true;
+  /** An API from before ADR-0190: its start frame carries no `frames`. */
+  olderApi?: true;
+};
 async function linked(chats: number, setup: Setup = {}) {
   const served = setup.history ?? "ok";
   const pairing = setup.relink !== false;
@@ -205,6 +213,7 @@ async function linked(chats: number, setup: Setup = {}) {
     personal: {
       scope: { mode: "chosen", chats: [], since: Date.now() - 14 * 86_400_000 },
       ...(pairing ? {} : { names: true as const }),
+      ...(setup.olderApi ? {} : { frames: 2 as const }),
     },
     store: {
       read: async (keys) => keys.map((k) => stored.get(`${k.kind}/${k.id}`) ?? null),
@@ -431,6 +440,33 @@ it("keeps the first history of a chat the member allows after linking, and says 
     ).toBe(true);
     await expect.poll(texts, { timeout: 8000 }).toEqual(["Earlier 1", "Earlier 2", "Earlier 3"]);
     await expect.poll(() => words(s.frames), { timeout: 4000 }).toMatchObject({ held: 3, released: 3 });
+  } finally {
+    await s.end();
+  }
+});
+
+it("sends an API from before ADR-0190 only what it reads: no anchors and no newer trace words", async () => {
+  const s = await linked(3, { olderApi: true });
+  const texts = () => s.frames.flatMap((f) => (f.kind === "personal" ? f.items.map((m) => m.text) : []));
+  try {
+    void s.notify(undefined, {
+      syncType: 0,
+      initialHistBootstrapInlinePayload: s.inline,
+      mediaKey: undefined,
+      fileLength: undefined,
+    });
+    await expect.poll(() => names(s.frames).length, { timeout: 8000 }).toBe(1);
+    s.worker.setScope({
+      mode: "chosen",
+      chats: ["34610000001@s.whatsapp.net"],
+      since: Date.now() - 86_400_000,
+    });
+    await expect.poll(texts, { timeout: 8000 }).toEqual(["Earlier 1", "Earlier 2", "Earlier 3"]);
+    await new Promise((r) => setTimeout(r, 2500));
+    expect(s.frames.some((f) => f.kind === "anchors")).toBe(false);
+    const said = Object.keys(words(s.frames));
+    expect(said.length).toBeGreaterThan(0);
+    expect(said.every((w) => (PERSONAL_TRACE_V1 as readonly string[]).includes(w))).toBe(true);
   } finally {
     await s.end();
   }

@@ -3,6 +3,8 @@ import {
   type MessagingFrame,
   MessagingJid,
   type MessagingLease,
+  PERSONAL_KINDS_V1,
+  PERSONAL_TRACE_V1,
   PersonalAnchor,
   PersonalChat,
   PersonalJid,
@@ -470,6 +472,27 @@ export class PersonalFilter {
     });
     return { chats, items: kept.slice(0, PER_SET), syncType };
   }
+}
+
+/**
+ * ADR-0190: a personal frame as the API that started this worker reads it. An API from before ADR-0190 (no `frames`
+ * in its start, possible while a deploy swaps images) gets no anchors, no message kinds it does not know and only the
+ * ADR-0180 trace words: everything else would make it close the link.
+ */
+export function forApi(frame: MessagingFrame, frames: 2 | undefined): MessagingFrame | undefined {
+  if (frames === 2) return frame;
+  if (frame.kind === "anchors") return;
+  if (frame.kind === "personal") {
+    const items = frame.items.filter((i) => PERSONAL_KINDS_V1.includes(i.kind));
+    return items.length ? { ...frame, items } : undefined;
+  }
+  if (frame.kind === "trace") {
+    const counts = Object.fromEntries(
+      Object.entries(frame.counts).filter(([w]) => (PERSONAL_TRACE_V1 as readonly string[]).includes(w)),
+    );
+    return Object.keys(counts).length ? { kind: "trace", counts } : undefined;
+  }
+  return frame;
 }
 
 // Baileys' own pairing alphabet without L: the contract's code frame accepts Crockford characters only.
