@@ -6427,7 +6427,6 @@ export type AgentChannelBrowserSignIn = TurnRef & {
   message?: string;
   refused?: boolean;
   number?: string;
-  check?: string;
 };
 
 export const AgentChannelBrowserOpenResponse = z.object({

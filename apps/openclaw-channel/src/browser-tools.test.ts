@@ -451,7 +451,6 @@ describe("ocw_browser_signin says what happened (ADR-0188)", () => {
       message: " ",
       refused: false,
       number: "42",
-      check: "https://a.test/settings",
       manual: true,
     };
     const sent = async (next: string) => {
@@ -475,7 +474,7 @@ describe("ocw_browser_signin says what happened (ADR-0188)", () => {
       options: [{ ref: "r2", label: "Send it again" }],
       number: "42",
     });
-    expect(await sent("in")).toEqual({ next: "in", check: "https://a.test/settings" });
+    expect(await sent("in")).toEqual({ next: "in" });
     for (const next of ["page", "blocked", "look"]) expect(await sent(next)).toEqual({ next });
   });
 

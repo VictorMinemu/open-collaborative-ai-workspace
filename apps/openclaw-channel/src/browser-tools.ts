@@ -84,7 +84,7 @@ export const BROWSER_REFUSAL_SENTENCE: Record<BrowserRefusal, string> = {
   signin_pending:
     "A sign-in is under way on this page: {requester} has to answer the card first, and you get a turn when they do. If they can't find the card, call ocw_browser_signin with what the page asks and it comes again at the end of the chat. Never insist that a card is waiting.",
   signin_field:
-    "One of those refs is not a visible field or button of the page, or not of the kind you said. Take a new ocw_browser_snapshot and use its refs. If you still can't point at it, call ocw_browser_signin with next page: {requester} does that step on the page.",
+    "One of those refs is not a visible field, button or link, not of the kind you said, or a robot check or another page inside this one. Take a new ocw_browser_snapshot and use its refs. If that does not help, call ocw_browser_signin with next page: {requester} does that step there.",
   signin_other_data:
     "That form asks for more than signing in (a new account, a payment, a document), so no card can ask for it. If you are on the wrong page, open the site's own sign-in page. If this is the only way, call ocw_browser_signin with next page and say why in message.",
   signin_text:
@@ -92,7 +92,7 @@ export const BROWSER_REFUSAL_SENTENCE: Record<BrowserRefusal, string> = {
   signin_none:
     "No sign-in is running here. If the page asks for one, call ocw_browser_signin with what it asks. If you can see that you are in, just continue.",
   signin_not_in:
-    "The workspace checked the page and {requester} is not in: nothing was saved. Take a new ocw_browser_snapshot. If it still asks for something, call ocw_browser_signin with it. If it is still loading, wait and look again. If you can't tell, open a page only a member sees and give it in check.",
+    "The workspace checked: {requester} is not in, or never answered anything here, so nothing was saved. Take a new ocw_browser_snapshot. If it asks for something, call ocw_browser_signin with it. If it is still loading, look again later. If only they can go on, call it with next page.",
   signin_kept:
     "{requester} already has a session here that works, and nothing here proves a new one, so the old one stays. Close the page and open the site again: it loads that session.",
   element_gone: "That element is gone. Take a new snapshot with ocw_browser_snapshot and use its refs.",
@@ -191,8 +191,9 @@ const WAIT_DESCRIPTION =
   "(for time, at most 30000).";
 const SIGNIN_DESCRIPTION =
   "Sign the person you are talking to in to the open page. You read the page, whatever its language or design, and say " +
-  "what it asks; the workspace asks them on a card, puts the answer in the page and never shows it to you. First take an " +
-  "ocw_browser_snapshot of the site's own sign-in page. Then say what comes next. ask: point at the fields to fill and " +
+  "what it asks; the workspace asks them on a card, puts the answer in the page and never shows it to you. Open the page you need " +
+  "first, not the sign-in page: the workspace opens it again to prove that they are in. When the site asks for an account, " +
+  "take an ocw_browser_snapshot of its own sign-in page and say what comes next. ask: point at the fields to fill and " +
   "their submit button, or at the ways to sign in as options, or both. Ask everything the page needs now, the password " +
   "too when it is there ([redacted] hides a field, it does not mean it is filled); leave out what an earlier answer " +
   "already gave, hidden or odd fields, creating an account and forgotten passwords. A code the site has not sent yet comes " +
@@ -360,7 +361,6 @@ function signInBody(p: Record<string, unknown>): { body: Record<string, unknown>
   if (message) body.message = message;
   if (p.refused === true) body.refused = true;
   if (next === "approve" && /^\d{1,3}$/.test(String(p.number ?? ""))) body.number = String(p.number);
-  if (next === "in" && typeof p.check === "string" && isBrowserUrl(p.check)) body.check = p.check;
   return { body };
 }
 
@@ -540,11 +540,6 @@ export const BROWSER_SPECS = [
           type: "string",
           pattern: "^\\d{1,3}$",
           description: "The number to pick on the phone (approve).",
-        },
-        check: {
-          type: "string",
-          maxLength: BROWSER_LIMITS.urlMaxChars,
-          description: "An address of this site that only a member sees, such as their settings (in).",
         },
       },
       required: ["reason", "next"],
