@@ -13,6 +13,7 @@ import {
   ApiOperation,
   ApiTool,
   jsonBytes,
+  scanApiConnectorDefinition,
 } from "@ocw/contracts";
 import { z } from "zod";
 import { createBoundedReader } from "../../../lib/bounded-child";
@@ -122,6 +123,25 @@ function relaxed(value: unknown): unknown {
   );
 }
 
+/** Without any wording of the document. */
+function bare(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(bare);
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(
+    Object.entries(value).flatMap(([key, item]) =>
+      key === "description" && typeof item === "string" ? [] : [[key, bare(item)]],
+    ),
+  );
+}
+
+/** What the version gate would refuse in this one action: it would take the rest with it. */
+const isUnsafe = (auth: ApiAuth, baseUrl: string, tool: ApiTool) => {
+  const alone = { format: API_CONNECTOR_FORMAT, name: "x", baseUrl, auth, tools: [tool] };
+  return scanApiConnectorDefinition({ ...alone, fixedHeaders: [], fixedQuery: [] }).some(
+    (f) => f.tool === 0 && f.severity === "block",
+  );
+};
+
 /**
  * The connection a document gives (ADR-0194). Each operation stands or falls alone: what this workspace cannot run is
  * left out and named, so the agent and the person know the connection is not the whole service.
@@ -166,10 +186,16 @@ export async function openApiCandidate(bytes: Uint8Array, options: Selection) {
       name: names?.[key] ?? tool.name,
       ...(descriptions?.[key] !== undefined ? { description: descriptions[key] } : {}),
     };
-    const checked = [draft, relaxed(draft)].map((v) => ApiTool.safeParse(v)).find((c) => c.success);
-    if (checked?.data) {
-      tools.push(checked.data);
+    // Documentation often shows a call with a key in it. Such wording is shortened, then left out; the action stays.
+    const wordless = { ...Object(bare(draft)), description: draft.name };
+    const fits = [draft, relaxed(draft), wordless].flatMap((v) => ApiTool.safeParse(v).data ?? []);
+    const { baseUrl } = result;
+    const safe = fits.find((v) => !isUnsafe(auth, baseUrl, v));
+    if (safe) {
+      tools.push(safe);
       keys.push(key);
+    } else if (fits.length > 0) {
+      drop(key, "unsafe_text");
     } else {
       const error = ApiTool.safeParse(draft).error;
       // The agent's own wording is its to correct; the document's shape is not.

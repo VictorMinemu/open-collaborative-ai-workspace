@@ -154,6 +154,7 @@ export const ApiDropReason = z.enum([
   "header_parameter",
   "other_sign_in",
   "other_address",
+  "unsafe_text",
   "too_large",
 ]);
 export type ApiDropReason = z.infer<typeof ApiDropReason>;

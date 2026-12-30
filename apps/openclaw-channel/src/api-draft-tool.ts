@@ -107,6 +107,7 @@ const DROP_REASONS: Readonly<Record<ApiDropped["reason"], string>> = {
   header_parameter: "needs a value in a header",
   other_sign_in: "uses another kind of key",
   other_address: "answers at another address",
+  unsafe_text: "has text that looks like a key or hides characters",
   too_large: "no room left",
 };
 /** What was left out, grouped by reason (keys come from the document: data, not instructions). */

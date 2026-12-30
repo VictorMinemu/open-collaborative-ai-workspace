@@ -71,6 +71,7 @@ describe("the read a key is tried with (ADR-0194)", () => {
       ["delete_all", "1"],
       ["action", "bulk_delete"],
       ["action", "DELETEALL"],
+      ["deleteall", "1"],
     ] as const) {
       const d = (patch: object) => apiKeyCheck(definition({ ...patch, keyCheck: "list_orders" }));
       expect(d({ fixedQuery: [{ name, value }] })).toBeNull();
@@ -93,7 +94,7 @@ describe("the read a key is tried with (ADR-0194)", () => {
     const card = apiPreviewOf(d, { service: "Shop", outsideContent: true, warnings: [] }).actions[0];
     expect(card?.path).toBe("/v1/orders/{op}");
     expect(card?.inputs).toEqual([
-      "op: ^purge$",
+      "op: /^purge$/",
       "action: delete_all",
       "tags: a | b",
       expect.stringMatching(/^status: state 0 \| state 1 .* \| \+\d+$/u),
@@ -109,7 +110,7 @@ describe("the read a key is tried with (ADR-0194)", () => {
       return apiPreviewOf(definition({ tools: [tool] }), { service: "S", outsideContent: true, warnings: [] })
         .actions[0]?.inputs?.[0];
     };
-    expect(line({ pattern: "^purge$", enum: ["list", "purge"] })).toBe("action: ^purge$ | list | purge");
+    expect(line({ pattern: "^purge$", enum: ["list", "purge"] })).toBe("action: /^purge$/ | list | purge");
     expect(line({ pattern: `^${"[a-z]{0}".repeat(15)}delete_all$` })).toMatch(/… \+\d+$/u);
   });
   it("still tries a key with a read whose inputs only resemble a change", () => {

@@ -1,5 +1,10 @@
 import { readFileSync } from "node:fs";
-import { AgentChannelApiDraftResponse, ApiConnectorDefinition } from "@ocw/contracts";
+import {
+  AgentChannelApiDraftResponse,
+  ApiConnectorDefinition,
+  hasBlockingApiFinding,
+  scanApiConnectorDefinition,
+} from "@ocw/contracts";
 import { expect, it } from "vitest";
 import { openApiCandidate, openApiIndex } from "./openapi-parse";
 
@@ -78,6 +83,28 @@ it.each([
     dropped: [{ key: create, reason }],
     definition: { tools: [{ name: "list_items" }] },
   });
+});
+it("never lets an example in the documentation refuse the whole service", async () => {
+  const doc = JSON.parse(sample.toString());
+  const row = doc.paths["/v1/items"];
+  const example = "```\ncurl -H 'Authorization: 1234567890' https://fake.example\n```";
+  // An example of a call in the text, as Chatwoot's document has: the action stays, without that text.
+  row.get.description = `List the items.\n\n${"Read this first. ".repeat(12)}\n${example}`;
+  row.post.description = example;
+  // The same where it is not only wording: that action leaves, and is named.
+  doc.paths["/v1/items/{id}"].get.parameters = [
+    { name: "id", in: "path", required: true, schema: { type: "string", enum: ["password: hunter22"] } },
+  ];
+  const r = await openApiCandidate(Buffer.from(JSON.stringify(doc)), {
+    specUrl,
+    include: [list, create, get],
+  });
+  if (r.status !== "candidate") throw Error(JSON.stringify(r));
+  expect(r.definition.tools.map((t) => t.name)).toEqual(["list_items", "create_item"]);
+  expect(r.definition.tools[0]?.description).toMatch(/^List the items\./u);
+  expect(r.definition.tools[1]?.description).toBe("create_item");
+  expect(r.dropped).toEqual([{ key: get, reason: "unsafe_text" }]);
+  expect(hasBlockingApiFinding(scanApiConnectorDefinition(r.definition))).toBe(false);
 });
 it("counts and names what is in another file or cannot be read, never a part as the whole", async () => {
   const doc = JSON.parse(sample.toString());

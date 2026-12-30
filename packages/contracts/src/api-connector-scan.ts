@@ -91,12 +91,12 @@ const WRITE_WORD = /(?:^|[^a-z])(?:send|delete|remove|publish|pay|transfer|cance
 /** The word anywhere in it ("bulk_delete", "chat.delete", "deleteAll"), never a longer one ("sender", "payment_id"). */
 const hasWriteWord = (text: string) => WRITE_WORD.test(text.replace(/([a-z])([A-Z])/gu, "$1_$2"));
 const saysWrite = (text: string) => WRITE_VERB.test(text) || hasWriteWord(text);
-/** What limits an input (or each item of a list): its pattern first, then its one number or its only values. */
+/** What limits an input (or each item of a list): its pattern first ("/^a+$/", never like a plain value), then its one number or its only values. */
 export function apiInputLimits(field: ApiSchemaField | undefined): string[] {
   const one = field && "items" in field ? field.items : field;
   if (!one) return [];
   return [
-    ...("pattern" in one && one.pattern ? [one.pattern] : []),
+    ...("pattern" in one && one.pattern ? [`/${one.pattern}/`] : []),
     ...("minimum" in one && one.minimum !== undefined && one.minimum === one.maximum
       ? [String(one.minimum)]
       : []),
@@ -144,7 +144,7 @@ export function scanApiConnectorDefinition(definition: ApiConnectorDefinition): 
   for (const pair of definition.fixedHeaders) if (refusedFixed(pair)) add("header_forbidden");
   // A fixed query or header may choose what an action does (`?action=delete_all`).
   const pairWrites = ({ name, value }: { name: string; value: string }) =>
-    hasWriteWord(name) || saysWrite(value);
+    saysWrite(name) || saysWrite(value);
   const allWrite = [...definition.fixedQuery, ...definition.fixedHeaders].some(pairWrites);
   tools.forEach((tool, index) => {
     walk(tool, index);
@@ -154,7 +154,9 @@ export function scanApiConnectorDefinition(definition: ApiConnectorDefinition): 
       (allWrite ||
         (tool.headers ?? []).some(pairWrites) ||
         Object.entries(tool.inputSchema.properties).some(
-          ([name, field]) => hasWriteWord(name) || apiInputLimits(field).some(saysWrite),
+          ([name, field]) =>
+            hasWriteWord(name) ||
+            apiInputLimits(field).some((limit) => saysWrite(limit.replace(/^\/\^?/u, ""))),
         ) ||
         saysWrite(tool.name) ||
         tool.pathTemplate.split("/").some(saysWrite))

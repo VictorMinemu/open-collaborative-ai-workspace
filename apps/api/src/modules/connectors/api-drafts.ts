@@ -74,7 +74,7 @@ function shown(text: string): string {
   return `${all.slice(0, 100)}… +${all.length - 100}`.toWellFormed();
 }
 
-/** What a call may put in the address, with what limits it: "status: open | closed", "op: ^purge$", "page". */
+/** What a call may put in the address, with what limits it: "status: open | closed", "op: /^purge$/", "page". */
 function inputLine(name: string, field: ApiSchemaField | undefined): string {
   const limits = apiInputLimits(field).map(shown);
   let line = name;
