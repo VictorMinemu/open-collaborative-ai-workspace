@@ -52,8 +52,25 @@ const pulse = async (words: string, text: string | null = null, gaps: string[] =
   return posted.messageId;
 };
 
+/** The same, with the wake that wrote it: how the server knows which draft it showed and what it lacked. */
+async function woke(words: string, text: string, gaps: string[]): Promise<void> {
+  const messageId = await pulse(words, text, gaps);
+  await f.su.query(
+    `insert into app.pulse_wakes (organization_id, user_id, agent_id, pulse_id, cause, state, reason, event_id, tainted,
+       pending, message_id, day, lease_until, finished_at)
+     select organization_id, user_id, agent_id, id, 'planned', 'done', 'sent', $2, false, $3, $4, current_date, now(), now()
+       from app.pulse_people where user_id = $1`,
+    [
+      f.samId,
+      randomUUID(),
+      JSON.stringify({ message: words, draft: text, gaps, about: [{ key: "own" }] }),
+      messageId,
+    ],
+  );
+}
+
 /** The person answers, and their turn starts with the marks of the chat. */
-async function says(body: string): Promise<SeededTurn> {
+async function says(body: string, tainted = true): Promise<SeededTurn> {
   await finishFixtureTurns(f.stack, f.su, dm);
   const { id } = await ok(f.sam.request("POST", `/api/v1/conversations/${dm}/messages`, { body }));
   await finishFixtureTurns(f.stack, f.su, dm);
@@ -67,8 +84,8 @@ async function says(body: string): Promise<SeededTurn> {
   };
   await f.su.query(
     `insert into app.agent_turns (event_id, organization_id, agent_id, user_id, conversation_id, conversation_kind,
-       message_id, tools, tainted, origin_kind) values ($1,$2,$3,$4,$5,'dm',$6,$7,true,'mention')`,
-    [turn.eventId, f.orgA, botId, f.samId, dm, turn.messageId, [SEND]],
+       message_id, tools, tainted, origin_kind) values ($1,$2,$3,$4,$5,'dm',$6,$7,$8,'mention')`,
+    [turn.eventId, f.orgA, botId, f.samId, dm, turn.messageId, [SEND], tainted],
   );
   return turn;
 }
@@ -93,12 +110,23 @@ beforeAll(async () => {
      values ($1,$2,'send_email',$3,false)`,
     [f.orgA, f.notesId, SEND],
   );
+  await f.su.query(
+    `insert into app.pulse_people (organization_id, user_id, agent_id, state, decided_by, plan, look_at)
+     values ($1,$2,$3,'on','default',$4,now())`,
+    [
+      f.orgA,
+      f.samId,
+      botId,
+      { days: [1], start: "09:00", end: "17:00", timeZone: "UTC", messagesPerDay: 5, wakesPerDay: 8 },
+    ],
+  );
 }, 180_000);
 afterAll(() => stopToolApprovalFixture(f));
 beforeEach(async () => {
   await clearRequests(f);
   await clearRules(f);
   await f.su.query("delete from app.agent_turns where organization_id = $1", [f.orgA]);
+  await f.su.query("delete from app.pulse_wakes where organization_id = $1", [f.orgA]);
   await f.su.query("delete from app.stream_events where type like 'agent.%' and organization_id = $1", [
     f.orgA,
   ]);
@@ -159,6 +187,51 @@ it("a yes never sends a draft with a gap, as it stands or filled in: it is shown
   }
   await pulse("Queda así. ¿Se lo mando?", draft(ANA, body("jueves")));
   expect(await sends(await says("sí"), mail(ANA, body("jueves")))).toBe("applied;");
+});
+
+it("nor in a chat where nothing came from outside, where ADR-0150 compares no text", async () => {
+  const gap = "[día]";
+  const body = (day: string) => `Hola Ana:\n\nTe confirmo la entrega del ${day}.\n\nUn saludo`;
+  // Without a gap nothing changes: there the agent may even word it again.
+  await woke(ASKS, draft(ANA), []);
+  expect(await sends(await says("sí", false), mail(ANA, "Hola Ana: el jueves la tienes."))).toBe("applied;");
+  await clearRequests(f);
+
+  await woke("¿Qué día le digo a Ana?", draft(ANA, body(gap)), [gap]);
+  const yes = await says("sí, mándaselo", false);
+  for (const day of [gap, "jueves"]) {
+    expect(await sends(yes, mail(ANA, body(day))), day).toBe("card;outside_content");
+    await clearRequests(f);
+  }
+  // Nor where outside content came in an earlier turn only.
+  await says("léeme el correo");
+  await pulse(`Hecho. ¿Mando ya lo de ${ANA}?`);
+  expect(await sends(await says("sí, mándaselo", false), mail(ANA, body("jueves")))).toBe(
+    "card;outside_content",
+  );
+  await clearRequests(f);
+  // Nor later, when something else was said in between.
+  await pulse(`Vale. ¿Mando ya lo de ${ANA}?`);
+  expect(await sends(await says("venga, mándalo", false), mail(ANA, body("jueves")))).toBe(
+    "card;outside_content",
+  );
+  await clearRequests(f);
+  // Their own words, or the whole text shown, are enough again.
+  await pulse("Queda así. ¿Se lo mando?", draft(ANA, body("jueves")));
+  expect(await sends(await says("sí", false), mail(ANA, body("jueves")))).toBe("applied;");
+});
+
+it("and a gap in this chat changes nothing in another one", async () => {
+  await woke("¿Qué día le digo a Ana?", draft(ANA, "Te confirmo la entrega del [día]."), ["[día]"]);
+  const made = await ok(f.sam.request("POST", `/api/v1/agents/${botId}/chats`, { body: "Otra cosa" }));
+  const here = dm;
+  dm = made.chat.id;
+  try {
+    const own = await says(`dile a ${ANA} que la entrega es el jueves`, false);
+    expect(await sends(own, mail(ANA, "Hola Ana: el jueves la tienes."))).toBe("applied;");
+  } finally {
+    dm = here;
+  }
 });
 
 it("a yes with a change covers only what the person wrote themselves", async () => {

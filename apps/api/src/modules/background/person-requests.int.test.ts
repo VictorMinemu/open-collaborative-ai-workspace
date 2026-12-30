@@ -929,6 +929,40 @@ describe("who is who", () => {
     });
   });
 
+  it("shows first what Pulse left with a gap in this chat, clean or not (ADR-0198)", async () => {
+    const send = (ev: Json, message: string) =>
+      tool(alex, ev, { action: "send", person: "Sam", kind: "question", message });
+    const asks = await say(alex, "¿qué hay de lo de sam?");
+    await write(alex, asks, "Para Sam Lee: ¿Vienes el [día]?");
+    await done(alex, asks);
+    const [written] = await su("select id from app.messages where turn_event_id=$1", [asks.eventId]);
+    await su(
+      `with p as (insert into app.pulse_people (organization_id,user_id,agent_id,state,decided_by,plan,look_at)
+         values ($1,$2,$3,'on','default',$4,now()) returning *)
+       insert into app.pulse_wakes (organization_id,user_id,agent_id,pulse_id,cause,state,reason,event_id,tainted,pending,
+         message_id,day,lease_until,finished_at)
+       select organization_id,user_id,agent_id,id,'planned','done','sent',$5,false,$6,$7,current_date,now(),now() from p`,
+      [
+        s().orgA,
+        alex.id,
+        alex.agent,
+        { days: [1], start: "09:00", end: "17:00", timeZone: "UTC", messagesPerDay: 5, wakesPerDay: 8 },
+        randomUUID(),
+        { message: "m", draft: "¿Vienes el [día]?", gaps: ["[día]"], about: [{ key: "own" }] },
+        written?.id,
+      ],
+    );
+    try {
+      const yes = await say(alex, "sí, envíaselo a sam");
+      expect(await send(yes, "¿Vienes el jueves?")).toMatchObject({ status: "refused" });
+      await write(alex, yes, "Para Sam Lee: ¿Vienes el jueves?\n\n¿Lo envío?");
+      await done(alex, yes);
+      expect(await send(await say(alex, "sí"), "¿Vienes el jueves?")).toMatchObject({ status: "sent" });
+    } finally {
+      await su("delete from app.pulse_people where user_id=$1", [alex.id]);
+    }
+  });
+
   it("sends in a clean chat what the agent wrote, at once, and shows a draft first in any other", async () => {
     const clean = await say(alex, "oye pregúntale a sam lo del viernes que no me acuerdo de si venía");
     expect(

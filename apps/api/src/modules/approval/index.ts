@@ -57,6 +57,7 @@ export type {
   ProvedConsent,
   RequestApprovalInput,
 } from "./service";
+export { finishedTextShown, unfinishedDraft } from "./unfinished-draft";
 
 export function createApprovalModule(core: Core): { module: ApiModule; service: ApprovalService } {
   const service = createApprovalService(core);
