@@ -78,7 +78,7 @@ export interface ApprovalKind {
    * were shown, else the card waits. For kinds where the agent could fill in a value they never saw; an empty list means
    * that the rest of the request is choices the API knows (it carries no address or free text of the agent).
    */
-  said?(tx: Tx, row: ApprovalRow): Promise<Said>;
+  said?(tx: Tx, row: ApprovalRow, proof?: { readonly messageId: string }): Promise<Said>;
   /**
    * ADR-0189: `said` must stand in the message that gives permission itself, or in what the agent showed just before
    * it, not in anything else the person wrote that day (a chat they asked about is not one they asked to write to).

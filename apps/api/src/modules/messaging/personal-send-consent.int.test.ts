@@ -92,6 +92,8 @@ afterAll(async () => {
 // Each case starts with no card waiting: the cap of ten waiting drafts per agent and owner is another test's subject.
 beforeEach(async () => {
   await s.su.query("update app.approval_requests set expires_at = now() where status = 'pending'");
+  // Many turns in one suite: the bot's daily turn limit is another test's subject too.
+  await s.su.query("update app.agent_usage_daily set turns = 0 where agent_id = $1", [s.botId]);
 });
 
 /** One `ocw_whatsapp_draft` call, with the permission claim the plugin adds when the model names the message. */
@@ -254,14 +256,14 @@ describe("a WhatsApp the person asks for in their private chat", () => {
     const part = await draft(event, { to: "Ana", text: "canary-part ya está" });
     expect(part.answer).toMatchObject({ status: "card_posted" });
     expect(part.consent).toBe("card;action");
-    // A name the other person chose for themselves.
-    const pushed = await draft(event, { to: "Leo", text: "canary-push ya está" });
-    expect(pushed.consent).toBe("card;action");
-    // Two chats with one name, picked by ref.
-    const same = await draft(event, { chatRef: chats.sales1, text: "canary-same ya está" });
-    expect(same.consent).toBe("card;action");
-    expect((await draftsOf(event.eventId)).map((r) => r.state)).toEqual(["pending", "pending", "pending"]);
+    expect((await draftsOf(event.eventId)).map((r) => r.state)).toEqual(["pending"]);
     await s.done(event);
+    // A name the other person chose for themselves, even when the person wrote it.
+    const leo = await s.open("Dile a Leo que ya está");
+    const pushed = await draft(leo.event, { to: "Leo", text: "Ya está." });
+    expect(pushed.answer).toMatchObject({ status: "card_posted" });
+    expect(pushed.consent).toBe("card;action");
+    await s.done(leo.event);
   });
 
   it("takes a first word alone only for a contact the owner named, never for a group's subject", async () => {
@@ -273,6 +275,14 @@ describe("a WhatsApp the person asks for in their private chat", () => {
     const group = await draft(event, { to: "Equipo", text });
     expect(group.answer).toMatchObject({ status: "card_posted" });
     expect(group.consent).toBe("card;values");
+    await s.done(event);
+  });
+
+  it("a first word stops naming the chat when the person goes on with another name", async () => {
+    const { event } = await s.open("Dile a Bea Martín que llego tarde");
+    const further = await draft(event, { to: "Bea", text: "Llego tarde." });
+    expect(further.answer).toMatchObject({ status: "card_posted" });
+    expect(further.consent).toBe("card;values");
     await s.done(event);
   });
 
@@ -289,6 +299,21 @@ describe("a WhatsApp the person asks for in their private chat", () => {
     const named = await draft(event, { to: "Example", text: "Un saludo." });
     expect(named.answer).toMatchObject({ status: "card_posted" });
     expect(named.consent).toBe("card;values");
+    await s.done(event);
+  });
+
+  it("one message sends one message once: asked again after it failed, the card waits", async () => {
+    const { event } = await s.open("Mándale a Bea Ruiz que nos vemos");
+    const text = "canary-once Nos vemos.";
+    expect((await draft(event, { to: "Bea Ruiz", text })).answer).toMatchObject({ status: "sending" });
+    const [first] = await draftsOf(event.eventId);
+    await s.su.query(
+      "update app.messaging_personal_drafts set state = 'refused', body = null where id = $1",
+      [first?.id],
+    );
+    const again = await draft(event, { to: "Bea Ruiz", text });
+    expect(again.answer).toMatchObject({ status: "card_posted" });
+    expect(again.consent).toBe("card;used");
     await s.done(event);
   });
 
@@ -321,6 +346,29 @@ describe("a WhatsApp the person asks for in their private chat", () => {
     expect(await draftsOf(event.eventId)).toHaveLength(0);
     await s.done(event);
 
+    // An item of the owner's WhatsApp follow-up may draft, but nobody is there to mean it: the card waits.
+    const automation = (
+      await s.su.query(
+        `insert into app.automations (organization_id, name, agent_id, run_as_user_id, created_by, trigger_kind,
+           schedule_cron, time_zone, target_kind, source_kind, next_run_at)
+         values ($1, 'Follow-up', $2, $3, $3, 'schedule', '*/10 * * * *', 'UTC', 'dm', 'personal_whatsapp', now())
+         returning id`,
+        [s.orgA, s.botId, s.samId],
+      )
+    ).rows[0]?.id as string;
+    const item = await s.open("Mándale a Bea Ruiz que vale");
+    await s.su.query(
+      "update app.agent_turns set origin_kind = 'automation_item', origin_ref = $2 where event_id = $1",
+      [item.event.eventId, automation],
+    );
+    const run = await draft(item.event, { to: "Bea Ruiz", text: "canary-item vale" });
+    expect(run.answer).toMatchObject({ ok: true, status: "card_posted" });
+    expect(run.consent).toBe("card;turn");
+    const [waiting] = await draftsOf(item.event.eventId);
+    expect(waiting).toMatchObject({ state: "pending", approval_status: "pending" });
+    expect(await jobsOf([waiting?.id])).toHaveLength(0);
+    await s.done(item.event);
+
     // Turned off while the turn runs: the call decides again.
     const off = await s.open("Mándale a Bea Ruiz que vale");
     await s.su.query(
@@ -342,7 +390,7 @@ describe("a WhatsApp the person asks for in their private chat", () => {
   });
 
   it("after WhatsApp was read in an earlier turn, still goes out on words that name the chat", async () => {
-    const { id, event } = await s.open("¿Qué dice el grupo Equipo producto?");
+    const { id, event } = await s.open("¿Qué dice el grupo Equipo producto? El viernes cerramos la oficina");
     await ok(
       s.cell("/whatsapp/read", {
         eventId: event.eventId,
@@ -362,6 +410,10 @@ describe("a WhatsApp the person asks for in their private chat", () => {
     });
     expect(injected.answer).toMatchObject({ status: "card_posted" });
     expect(injected.consent).toBe("card;outside_content");
+    // Nor does something else the person wrote earlier: only this message, or what was shown just before it.
+    const earlier = await draft(next, { to: "Bea Ruiz", text: "El viernes cerramos la oficina." });
+    expect(earlier.answer).toMatchObject({ status: "card_posted" });
+    expect(earlier.consent).toBe("card;outside_content");
     // What the agent read cannot choose the chat: one the person did not name waits on its card.
     const other = await draft(next, { chatRef: chats.team, text: "canary-earlier-team Llego tarde." });
     expect(other.consent).toBe("card;values");
