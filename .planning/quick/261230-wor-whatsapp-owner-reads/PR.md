@@ -2,6 +2,9 @@
 
 ## Why
 
+Decision record: [ADR-0201](../../../docs/adr/0201-a-fresh-whatsapp-read-and-live-messages-before-the-first-choice.md).
+
+
 Two production reports on v0.8.2, both in an owner's private chat with their personal agent:
 
 - **B:** "any new message?" became one `ocw_whatsapp_read` call with `action: "new"`. Owner turns did not offer `new`,
@@ -22,16 +25,20 @@ Two production reports on v0.8.2, both in an owner's private chat with their per
 - When the last sync is stale, an owner's read joins the link's one sync window and waits for the worker to drain. The
   wait (`FRESH_WAIT_MS`, 20 s) sits inside the plugin's 35 s call limit, runs outside any transaction and holds no turn
   lock. Questions in a burst share one window (`PersonalWindows.ready`, `MAX_LIVE`). Nothing opens a window per
-  question.
+  question. The cell allows longer tool calls (browser 65 s, sandbox 85 s).
+- A Stop aborts the cell's request. The route ties the closed socket to an `AbortSignal` that ends the wait at once,
+  so nothing is read or claimed. Before this, the wait ran its full 20 s and the stopped turn was refused afterwards.
 - When the window doesn't catch up in time, the answer says it is still syncing and up to when it is complete.
 - A stale link asks for a sync before anything is read. An `action_unavailable` refusal asks too.
 
 **Refusals and status (plugin view 3)**
 - A plugin that sends `x-ocw-whatsapp-view: 3` (on reads and drafts) gets the new `action_unavailable` code. Its
   sentence lists the actions that do work in this turn.
-- The view-3 status also carries `currentAt`, `syncing` and `link`
-  (`connected | paused | reconnecting | attention | relink`).
-- The plugin opens every read with "complete up to HH:MM UTC" or "still syncing … never say there are no messages".
+- The view-3 status also carries `currentAt`, `syncing`, `link`
+  (`connected | paused | reconnecting | attention | relink`) and the owner's `timeZone` when they set one.
+- The plugin opens every read with "complete up to …" or "still syncing … never say there are no messages". The time is
+  in the owner's zone, with the date when it is not today there. Without a zone, it is the full date-time with its zone
+  for the agent to convert.
 - It advises linking again only in the `relink` state (logout, replaced, no device slot), per ADR-0196.
 - `not_owner_turn` is kept only when the turn offers no WhatsApp action at all.
 - Older plugins (v0.8.2/v0.8.3, view 1–2) get the same sentence under `not_owner_turn` and a status without the new
@@ -39,13 +46,18 @@ Two production reports on v0.8.2, both in an owner's private chat with their per
 - The tool description says which action works in which turn.
 
 **Nothing dropped silently**
-- The worker holds live messages of chats not chosen yet in memory, under the same caps as held history
-  (`held_live`). It releases them when the member chooses the chat. Deletes and edits apply to them as to held history.
+- ADR-0201: live messages are held in memory only until a never-chosen link's **first** choice of chats. The API sends
+  `holdLive` only for the first settings revision, scope `chosen` and no allowed chat. At that choice, the chosen chats'
+  messages are released and the rest are deleted (`discarded_live`, a count). After it, a live message from a chat that
+  is not allowed is dropped and counted (`out_of_scope`), as before.
+- Held live messages are wiped when the session ends: window close, disconnect, or new owner. They are never written to
+  disk, logs, audit or trace (counts only). A delete or edit seen before its message applies first (`#settle`, the gate
+  history uses), so a deleted message is never held and an edited one is held as edited.
 - A direct-chat message that is out of scope and whose other id (phone number ↔ lid) is unknown is counted as
   `unpaired`.
 - The API's drops are counted per reason in the window and progress audits, as counts only: `scope_none`, `no_chat`,
   `not_allowed`, `no_author`, `before_window`, `expired`, `revoked`.
-- The start frame announces `frames: 3`. A worker started by an API that announced `frames: 2` leaves out the two new
+- The start frame announces `frames: 3`. A worker started by an API that announced `frames: 2` leaves out the three new
   trace words.
 - A refused read already audited its fixed action word (`bot.tool_call.metadata.action`); a test now pins it.
 
@@ -61,17 +73,28 @@ Written first, **not run yet (tests paused on the dev Mac)**:
 - `personal-whatsapp.int.test.ts`: the owner's `new` is allowed, incoming only, newest first, never from a hidden chat.
 - `personal-window.int.test.ts`: per-reason ingest counts in the window audit, with no chat ids.
 - `personal-ingest.int.test.ts`: the start frame announces `frames: 3`.
+  - A Stop during the wait rejects at once, with nothing claimed.
 - `apps/messaging-whatsapp/src/personal.test.ts`:
-  - Live messages written before the member chose the chat are held, then released once the member chooses it.
+  - Live messages are held until the first choice: the chosen chats' are released, the others are deleted and counted.
+    A later choice brings nothing back. After the first choice, nothing is held.
+  - A link whose chats were chosen already holds no live message.
   - A live message deleted before the member chose its chat is never released.
+  - A delete or edit seen before its live message: nothing for the delete, the edited text for the edit.
+  - `wipe` forgets held history and held live messages alike.
   - `unpaired` is counted.
   - `forApi` for frames 2 and 3.
-- `whatsapp-offer.test.ts`; `agent-channel.test.ts` (contracts); `api-client.test.ts` and `whatsapp-tools.test.ts`
-  (plugin): the view-3 header on reads and drafts, the freshness lines, `since`, and `action_unavailable`.
+- `apps/messaging-whatsapp/src/lifecycle.test.ts`: one test per wipe case (window close, phone disconnect, lease to
+  another owner), plus the first-choice release and delete through a real session.
+- `whatsapp-offer.test.ts`; `agent-channel.test.ts` and `messaging.test.ts` (contracts: `timeZone`, `holdLive`); `api-client.test.ts` and `whatsapp-tools.test.ts`
+  (plugin): the view-3 header on reads and drafts, the freshness lines in the owner's zone or as full ISO, `since`, and
+  `action_unavailable`.
 
 ## Risk
 
 - An owner's read can take up to 20 s longer when the link is stale. It is bounded and never holds a transaction.
-- Held live messages use memory in the worker only, under the existing 20,000 messages / 8 MiB cap.
+- Held live messages use memory in the worker only, under the existing 20,000 messages / 8 MiB cap, and only until the
+  first choice.
+- A worker image older than the API refuses a start with `frames: 3` or `holdLive` until the images match. ADR-0190's
+  mixed-version rule covers only an older API.
 - This conflicts with `feat/whatsapp-phone-retry`: both add trace words and a start-frame field. Whichever merges
   second rebases.

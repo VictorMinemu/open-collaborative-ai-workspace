@@ -191,6 +191,29 @@ describe("an owner's read on a stale link", () => {
     await controller.windows.close(link.linkId);
   });
 
+  it("a Stop ends the wait at once: the aborted read answers nothing and claims nothing", async () => {
+    await stale();
+    const event = await storedTurn("mention");
+    const stopped = new AbortController();
+    const started = Date.now();
+    const asked = whatsappReadCall(
+      // A wait that would never end by itself.
+      deps(() => new Promise(() => {})),
+      cell,
+      { eventId: event.eventId, agentId: s.botId, action: "new" },
+      3,
+      stopped.signal,
+    );
+    setTimeout(() => stopped.abort(), 100);
+    await expect(asked).rejects.toMatchObject({ statusCode: 404 });
+    expect(Date.now() - started).toBeLessThan(FRESH_WAIT_MS / 2);
+    const claims = await s.su.query(
+      "select 1 from app.audit_events where action = 'bot.tool_call' and metadata->>'eventId' = $1",
+      [event.eventId],
+    );
+    expect(claims.rowCount).toBe(0);
+  });
+
   it("an older plugin gets the same messages without the view-3 fields", async () => {
     const event = await storedTurn("mention");
     const answer = await whatsappReadCall(

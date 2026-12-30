@@ -34,6 +34,7 @@ import { and, count, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
 import type { App, Core } from "../../core";
 import { notFound } from "../../lib/errors";
 import { personalFollowUpOf, type WhatsAppOffer, whatsappOffer } from "../bot-capabilities/whatsapp-offer";
+import { personTimeZone } from "../identity";
 import {
   listAllowedChats,
   listChatNames,
@@ -306,6 +307,7 @@ async function catchUp(
   cell: CellPrincipal,
   p: WhatsAppReadRequest,
   userId: string,
+  signal?: AbortSignal,
 ): Promise<Fresh | null> {
   const { core, ready } = d;
   if (!ready) return null;
@@ -319,12 +321,27 @@ async function catchUp(
     return stale(lastSyncAt) ? { linkId: state.link.id, lastSyncAt } : null;
   });
   if (!plan) return null;
+  // A Stop (or any caller that hangs up) ends the wait at once: the cell aborts its request, the socket closes.
+  let fail: (e: Error) => void = () => {};
+  const gone = new Promise<never>((_, reject) => {
+    fail = reject;
+  });
+  gone.catch(() => {});
+  const onAbort = () => fail(new Error("aborted"));
+  if (signal?.aborted) onAbort();
+  else signal?.addEventListener("abort", onAbort, { once: true });
   try {
-    await ready({ organizationId: cell.organizationId, linkId: plan.linkId }, FRESH_WAIT_MS);
+    const waited = ready({ organizationId: cell.organizationId, linkId: plan.linkId }, FRESH_WAIT_MS);
+    waited.catch(() => {});
+    await Promise.race([waited, gone]);
     return { currentAt: new Date().toISOString(), syncing: false };
   } catch {
+    // Nobody waits any more: nothing is read or claimed (the window, opened or joined, goes on by itself).
+    if (signal?.aborted) throw unknown();
     // Not caught up in time (or no free worker slot yet): the window stays open and the answer says how far it goes.
     return { currentAt: plan.lastSyncAt, syncing: true };
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
   }
 }
 
@@ -487,6 +504,8 @@ async function read(
       untrusted: true,
     };
   const status = await readStatus(tx, link.id);
+  // ADR-0201: the time is said in the owner's own zone when they set one (never a guess from the server's).
+  const timeZone = view >= 3 && status ? await personTimeZone(tx, turn.userId) : null;
   const extra: Partial<WhatsAppReadStatus> =
     view >= 3
       ? {
@@ -495,6 +514,7 @@ async function read(
           currentAt: fresh ? fresh.currentAt : lastSyncAt,
           syncing: fresh ? fresh.syncing : link.status === "syncing",
           link: linkState(link),
+          ...(timeZone && timeZone.length <= 64 ? { timeZone } : {}),
         }
       : {};
   return {
@@ -707,10 +727,11 @@ export async function whatsappReadCall(
   cell: CellPrincipal,
   body: WhatsAppReadRequest,
   view: View,
+  signal?: AbortSignal,
 ): Promise<WhatsAppReadResponse> {
   const userId = await turnHuman(d.core, cell, body, READ);
   if (!userId) throw unknown();
-  const fresh = await catchUp(d, cell, body, userId);
+  const fresh = await catchUp(d, cell, body, userId, signal);
   const result = await d.core.db.withTenant({ organizationId: cell.organizationId, userId }, (tx) =>
     read(tx, d, cell, body, view, fresh),
   );
@@ -731,7 +752,23 @@ export function registerPersonalWhatsAppRoutes(app: App, d: Deps) {
         response: { 200: WhatsAppReadResponse },
       },
     },
-    async (req) => whatsappReadCall(d, cellOf(req), req.body, viewOf(req.headers[WHATSAPP_VIEW_HEADER])),
+    async (req, reply) => {
+      // ADR-0201: the cell aborts its request on a Stop; the closed socket ends a fresh read's wait at once.
+      const gone = new AbortController();
+      const abort = () => gone.abort();
+      reply.raw.once("close", abort);
+      try {
+        return await whatsappReadCall(
+          d,
+          cellOf(req),
+          req.body,
+          viewOf(req.headers[WHATSAPP_VIEW_HEADER]),
+          gone.signal,
+        );
+      } finally {
+        reply.raw.off("close", abort);
+      }
+    },
   );
   app.post(
     "/whatsapp/draft",

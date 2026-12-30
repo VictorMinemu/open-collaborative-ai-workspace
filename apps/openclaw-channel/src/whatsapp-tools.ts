@@ -94,12 +94,34 @@ function withTurn(params: unknown, t: { eventId: string; agentId: string }): Rec
 }
 
 /**
+ * ADR-0201: a time as the owner reads it. With their zone: the local time, and the date when it is not today there. Without
+ * it (or with a zone this runtime does not know): the full date-time with its zone, for the agent to convert.
+ */
+export function whenSaid(iso: string, timeZone: string | undefined, now = new Date()): string {
+  const at = new Date(iso);
+  if (Number.isNaN(at.getTime())) return iso;
+  if (timeZone) {
+    try {
+      const part = (d: Date, o: Intl.DateTimeFormatOptions) =>
+        new Intl.DateTimeFormat("en-CA", { timeZone, ...o }).format(d);
+      const day = (d: Date) => part(d, { year: "numeric", month: "2-digit", day: "2-digit" });
+      const time = part(at, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+      const date = day(at) === day(now) ? "" : ` on ${day(at)}`;
+      return `${time}${date} your owner's time (${timeZone})`;
+    } catch {
+      /* An unknown zone: the full date-time below. */
+    }
+  }
+  return `${at.toISOString()} (UTC: say it in your owner's own time zone)`;
+}
+
+/**
  * View 3: up to when the answer is complete and where the link stands, first, so an empty answer is never read as "no
  * messages" while WhatsApp is still catching up. Linking again is advised only in the `relink` state (ADR-0196).
  */
-function freshness(status: WhatsAppReadStatus): string[] {
+function freshness(status: WhatsAppReadStatus, now = new Date()): string[] {
   const out: string[] = [];
-  const at = status.currentAt ? `${status.currentAt.slice(0, 16).replace("T", " ")} UTC` : null;
+  const at = status.currentAt ? whenSaid(status.currentAt, status.timeZone, now) : null;
   if (status.syncing)
     out.push(
       at

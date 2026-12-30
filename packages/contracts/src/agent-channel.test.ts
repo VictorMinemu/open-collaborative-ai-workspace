@@ -866,6 +866,9 @@ describe("personal WhatsApp tools (Phase 34, D-03)", () => {
       WhatsAppReadStatus.safeParse({ ...base, currentAt: null, syncing: false, link: "relink" }).success,
     ).toBe(true);
     expect(WhatsAppReadStatus.safeParse({ ...base, link: "logged_out" }).success).toBe(false);
+    // ADR-0201: the owner's zone, bounded.
+    expect(WhatsAppReadStatus.safeParse({ ...base, timeZone: "Europe/Madrid" }).success).toBe(true);
+    expect(WhatsAppReadStatus.safeParse({ ...base, timeZone: "x".repeat(65) }).success).toBe(false);
   });
 
   it("a read answer carries refs, display names and text only, untrusted; never a JID or a number", () => {

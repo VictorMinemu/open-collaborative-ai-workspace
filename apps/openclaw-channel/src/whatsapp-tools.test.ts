@@ -25,7 +25,7 @@ import {
   WHATSAPP_READ_TOOL_NAME,
   withTurnScopedTools,
 } from "./turn-scoped-tools.js";
-import { registerWhatsAppTools, type WhatsAppToolContext } from "./whatsapp-tools.js";
+import { registerWhatsAppTools, type WhatsAppToolContext, whenSaid } from "./whatsapp-tools.js";
 
 const ALTER = "0199a6f0-0000-7000-8000-00000000a034";
 const DM = "0199a6f0-0000-7000-8000-00000000c034";
@@ -227,7 +227,10 @@ describe("ocw_whatsapp_read: relays to /whatsapp/read, wraps untrusted content, 
       syncing: true,
       link: "connected",
     });
-    expect(syncing).toMatch(/^WhatsApp is still syncing .* complete only up to 2026-12-30 17:06 UTC/u);
+    // No zone set: the full date-time with its zone, for the agent to convert.
+    expect(syncing).toMatch(
+      /^WhatsApp is still syncing .* complete only up to 2026-12-30T17:06:05\.000Z \(UTC: say it in your owner's own time zone\)/u,
+    );
     expect(syncing).toMatch(/never say there are no messages/u);
     expect(syncing).not.toMatch(/link(ing)? WhatsApp again in Settings/u);
     const current = await lineFor({
@@ -236,7 +239,18 @@ describe("ocw_whatsapp_read: relays to /whatsapp/read, wraps untrusted content, 
       syncing: false,
       link: "connected",
     });
-    expect(current).toMatch(/^What is here is complete up to 2026-12-30 19:03 UTC/u);
+    expect(current).toMatch(/^What is here is complete up to 2026-12-30T19:03:00\.000Z \(UTC/u);
+    // The owner's zone: their local time, with the date (not today).
+    const local = await lineFor({
+      ...base,
+      currentAt: "2026-06-01T19:03:00.000Z",
+      syncing: false,
+      link: "connected",
+      timeZone: "Europe/Madrid",
+    });
+    expect(local).toMatch(
+      /^What is here is complete up to 21:03 on 2026-06-01 your owner's time \(Europe\/Madrid\)/u,
+    );
     const never = await lineFor({ ...base, currentAt: null, syncing: false, link: "connected" });
     expect(never).toMatch(/has not finished a sync .* never say there are no messages/u);
     expect(await lineFor({ ...base, currentAt: null, syncing: false, link: "reconnecting" })).toMatch(
@@ -249,6 +263,25 @@ describe("ocw_whatsapp_read: relays to /whatsapp/read, wraps untrusted content, 
     expect(await lineFor({ ...base, currentAt: null, syncing: false, link: "relink" })).toMatch(
       /logged this link out: new messages arrive only after your owner links WhatsApp again/u,
     );
+  });
+
+  it("says a time in the owner's zone, with the date only when it is not today there (ADR-0201)", () => {
+    const now = new Date("2026-12-30T23:30:00.000Z");
+    // 23:30 UTC is already the 31st in Madrid: a time of the 30th there carries its date, one of the 31st does not.
+    expect(whenSaid("2026-12-30T22:59:00.000Z", "Europe/Madrid", now)).toBe(
+      "23:59 on 2026-12-30 your owner's time (Europe/Madrid)",
+    );
+    expect(whenSaid("2026-12-30T23:05:00.000Z", "Europe/Madrid", now)).toBe(
+      "00:05 your owner's time (Europe/Madrid)",
+    );
+    expect(whenSaid("2026-12-30T23:05:00.000Z", "America/Mexico_City", now)).toBe(
+      "17:05 your owner's time (America/Mexico_City)",
+    );
+    // No zone, or one this runtime does not know: the full date-time with its zone.
+    for (const zone of [undefined, "Not/AZone"])
+      expect(whenSaid("2026-12-30T23:05:00.000Z", zone, now)).toBe(
+        "2026-12-30T23:05:00.000Z (UTC: say it in your owner's own time zone)",
+      );
   });
 
   it("an owner's new may carry since, sent as given", async () => {

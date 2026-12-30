@@ -2174,6 +2174,11 @@ export const WhatsAppReadStatus = z.strictObject({
    * WhatsApp in Settings.
    */
   link: z.enum(["connected", "paused", "reconnecting", "attention", "relink"]).optional(),
+  /**
+   * View 3 (ADR-0201): the owner's IANA time zone, when they set one, so `currentAt` is said in their local time. Absent:
+   * the agent is given the full date-time with its zone to convert.
+   */
+  timeZone: z.string().min(1).max(64).optional(),
 });
 export type WhatsAppReadStatus = z.infer<typeof WhatsAppReadStatus>;
 /** One message as the model reads it. `sender` is null for the owner's own messages and unnamed senders. */
