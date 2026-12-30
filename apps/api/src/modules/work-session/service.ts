@@ -2637,6 +2637,7 @@ export class WorkSessionService implements DeviceSessionHandler {
     if (grant && (!account.ok || account.account?.kind !== "proxy")) throw folderClosed();
     if (purpose === "admit" && !account.ok)
       throw conflict("The checkout is unavailable.", "checkout_unavailable");
+    if (first) purpose = "admit";
     // Every start mints a new credential, so nothing is left to replace.
     if (s.relaunch) {
       await tx.update(workSessions).set({ relaunch: null }).where(eq(workSessions.id, s.id));
@@ -2646,7 +2647,7 @@ export class WorkSessionService implements DeviceSessionHandler {
       deviceId: s.deviceId,
       workSessionId: s.id,
       kind: "session.start",
-      payload: await this.startPayload(tx, s, grant, purpose === "admit" || first ? "admit" : "restart"),
+      payload: await this.startPayload(tx, s, grant, purpose === "admit" ? "admit" : "restart"),
     });
     await this.setStatus(tx, s, "provisioning", refused ? {} : { lastError: null }, false, source);
   }
@@ -5493,6 +5494,7 @@ export class WorkSessionService implements DeviceSessionHandler {
           return;
         }
         if (!ok) {
+          if (error) error = sessionErrorSentence(error);
           // Quick 261119-ngw: a worktree the device refused because the project has no git teaches the API that it
           // has none (an older daemon may never have said so), so the next bot start there runs in place.
           const noGit = cmd.payload.worktree === true && (error ?? "").includes(NO_GIT_WORKTREE_MESSAGE);
@@ -5514,7 +5516,7 @@ export class WorkSessionService implements DeviceSessionHandler {
               ? `${NO_GIT_WORKTREE_MESSAGE}. The project is now known to have no git: a new session there runs in the project folder, without a worktree.`
               : error === PROJECT_FOLDER_UNAVAILABLE
                 ? PROJECT_FOLDER_UNAVAILABLE_MESSAGE
-                : sessionErrorSentence(error ?? "The session could not start"),
+                : (error ?? "The session could not start"),
           });
         } else {
           if (s.status === "provisioning") await this.setStatus(tx, s, "idle");

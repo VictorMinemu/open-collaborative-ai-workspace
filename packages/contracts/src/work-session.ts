@@ -1120,6 +1120,15 @@ export const WorkSessionDiff = z
   .refine(matchingCheckoutProjection);
 export type WorkSessionDiff = z.infer<typeof WorkSessionDiff>;
 
+/** The code a device gives when another session holds the project's working tree (ADR-0080). People read the sentence. */
+export const CHECKOUT_BUSY = "checkout_busy";
+export const CHECKOUT_BUSY_MESSAGE =
+  "Another session is using this folder. Your messages are kept: write again once it is free.";
+
+/** What a person reads for a session's stored error. Sessions that failed before the sentence existed kept the code. */
+export const sessionErrorSentence = (error: string): string =>
+  error === CHECKOUT_BUSY ? CHECKOUT_BUSY_MESSAGE : error;
+
 /**
  * The error a device gives when a session asks for an isolated worktree in a project with no git repository. The API
  * reads it to learn that the project has no git (quick 261119-ngw), so the next bot start there runs in place.
@@ -1134,15 +1143,6 @@ export const NO_GIT_WORKTREE_MESSAGE = "this project has no git repository; isol
 export const PROJECT_FOLDER_UNAVAILABLE = "project_folder_unavailable";
 export const PROJECT_FOLDER_UNAVAILABLE_MESSAGE =
   "The project folder isn’t available on the device (it may be on a disk that isn’t mounted yet). Start the session again once the folder is back.";
-
-/** The code a device gives when another session holds the project's working tree (ADR-0080). People read the sentence. */
-export const CHECKOUT_BUSY = "checkout_busy";
-export const CHECKOUT_BUSY_MESSAGE =
-  "Another session is using this folder. Your messages are kept: write again once it is free.";
-
-/** What a person reads for a session's stored error. Sessions that failed before the sentence existed kept the code. */
-export const sessionErrorSentence = (error: string): string =>
-  error === CHECKOUT_BUSY ? CHECKOUT_BUSY_MESSAGE : error;
 
 /**
  * Payloads of the durable events on stream `ws:<id>` (see EventTypes):
