@@ -110,17 +110,17 @@ pnpm gate:compose       # release gate on real images (isolated project, 34xx)
 - **Modules, not microservices.** In `apps/api`, each PRD service (Identity, Organization, Chat, Realtime, Work Session,
   Device Relay, Model Gateway, Agent, Automation, Skills, MCP, Policy, Artifact, Audit, Notification, Federation) is a
   folder with a public `index.ts`; modules import each other only through those public interfaces.
+- **The model decides, the server proves. Never hardcode understanding.** What a page, message or request means and what to do next is the agent's reading, passed as structured input to a tool: no word lists, regexes per language, or cases per site, product or model version.
+  Code keeps what must hold whatever the model says: permissions, origins, secrets, approvals, limits, money, audit and the check of that input. A fixed fast path is fine only when the model still handles everything it does not know.
 - **Contracts first.** Shared types and event schemas are Zod schemas in `packages/contracts`; apps derive types. No duplicated DTOs.
 - **Tests:** colocated `*.test.ts`; integration tests hit a real ephemeral PostgreSQL, never DB mocks. Failing test first.
 - **No `any`, no `@ts-ignore`** without a comment explaining why and an issue link.
-- **Tenant isolation is a test target**: every query path on organization-scoped data has a test proving cross-tenant
-  access fails. The app connects as the `app` role (no RLS bypass); tenant context is a transaction-scoped `set_config`.
+- **Tenant isolation is a test target**: every query path on organization-scoped data has a test proving cross-tenant access fails. The app connects as the `app` role (no RLS bypass); tenant context is a transaction-scoped `set_config`.
 - **Multiplayer AI chats (ADR-0019).** Participant identity is structural (roster + server-generated attributed blocks),
   never a plain-text `Name:` prefix or a mid-conversation system message. Grants decide access (resolver only); member
   rows only participate. One generation per conversation; the asker pays (coalesced: the first waiting author), never the
   owner's plan. No personal instructions or memory once shared. The metered spoofing eval (`eval:multiplayer`) is opt-in only.
-- **Agents act through the Agent Channel API (ADR-0020):** personas answer in AI chats via OpenClaw only; cards are
-  posted and updated only by their agent there; a card decision is one audited server-side call.
+- **Agents act through the Agent Channel API (ADR-0020):** personas answer in AI chats via OpenClaw only; cards are posted and updated only by their agent there; a card decision is one audited server-side call.
 - **Adapters normalise at the edge.** Runtime events map to the Unified Session Event Protocol on the device; unknown ones
   go as `runtime.raw`; `contain()`/`redact()` run on every outbound field; fixtures per pinned runtime version.
 
