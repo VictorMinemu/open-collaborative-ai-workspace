@@ -275,7 +275,14 @@ describe("reads in the owner's own turn", () => {
       ok: false,
       code: "chat_not_allowed",
     });
-    expect(await read(event, { action: "new" })).toMatchObject({ ok: false, code: "not_owner_turn" });
+    // The owner's own `new`: the newest incoming messages of the allowed chats, no follow-up cursor moved.
+    const recent = await read(event, { action: "new" });
+    if (!recent.ok) throw new Error(recent.code);
+    expect(recent.messages.length).toBeGreaterThan(0);
+    expect(recent.messages.every((m) => !m.fromMe)).toBe(true);
+    expect(recent.messages.map((m) => m.text)).not.toContain("canary-wa-hidden secret");
+    const at = recent.messages.map((m) => Date.parse(m.at));
+    expect(at).toEqual([...at].sort((a, b) => b - a));
     await s.done(event);
   });
 

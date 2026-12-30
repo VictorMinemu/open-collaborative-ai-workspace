@@ -27,7 +27,7 @@ import { WHATSAPP_DRAFT_TOOL_NAME, WHATSAPP_READ_TOOL_NAME } from "./turn-scoped
 export type WhatsAppToolContext = ConfinedToolContext;
 
 const READ_USAGE =
-  "Use action chats (scope allowed or names), read (a chatRef), search (a query, optionally a chatRef) or new, with refs from an earlier answer.";
+  "Use action chats (scope allowed or names), read (a chatRef), search (a query, optionally a chatRef) or new (optionally since, an ISO time), with refs from an earlier answer.";
 const DRAFT_USAGE =
   "Use action reply (a chatRef and text up to 4096 characters), propose_chats (chatRefs from an earlier answer) or offer_link.";
 const READ_UNAVAILABLE = "WhatsApp is not available right now. Try again later.";
@@ -58,6 +58,11 @@ const READ_PARAMETERS = {
       description: "For search.",
     },
     limit: { type: "integer", minimum: 1, maximum: WHATSAPP_LIMITS.newPerRun },
+    since: {
+      type: "string",
+      format: "date-time",
+      description: "For new in your owner's own chat: only messages after this ISO time.",
+    },
   },
   required: ["action"],
 } as const;
@@ -89,12 +94,44 @@ function withTurn(params: unknown, t: { eventId: string; agentId: string }): Rec
 }
 
 /**
+ * View 3: up to when the answer is complete and where the link stands, first, so an empty answer is never read as "no
+ * messages" while WhatsApp is still catching up. Linking again is advised only in the `relink` state (ADR-0196).
+ */
+function freshness(status: WhatsAppReadStatus): string[] {
+  const out: string[] = [];
+  const at = status.currentAt ? `${status.currentAt.slice(0, 16).replace("T", " ")} UTC` : null;
+  if (status.syncing)
+    out.push(
+      at
+        ? `WhatsApp is still syncing with your owner's phone: what is here is complete only up to ${at}, and newer messages may still arrive. Tell your owner so; never say there are no messages.`
+        : "WhatsApp is still syncing with your owner's phone for the first time: messages may still arrive. Tell your owner so; never say there are no messages.",
+    );
+  else if (at) out.push(`What is here is complete up to ${at}: tell your owner that time.`);
+  else if (status.currentAt === null)
+    out.push(
+      "WhatsApp has not finished a sync with your owner's phone yet: never say there are no messages.",
+    );
+  if (status.link === "paused")
+    out.push("Your owner paused WhatsApp: nothing new arrives until they resume it in Settings.");
+  else if (status.link === "reconnecting")
+    out.push("WhatsApp is reconnecting by itself: newer messages may not be here yet.");
+  else if (status.link === "attention")
+    out.push("WhatsApp needs your owner's attention in Settings: newer messages may not be here yet.");
+  else if (status.link === "relink")
+    out.push(
+      "Your owner's phone logged this link out: new messages arrive only after your owner links WhatsApp again in Settings.",
+    );
+  return out;
+}
+
+/**
  * ADR-0190: where the link stands, in fixed sentences built from the API's own fields (never message content), so it
  * sits outside the envelope. It says what exists, what is missing and since when, and never promises a new link.
  */
 export function statusLine(status: WhatsAppReadStatus | undefined): string {
   if (!status) return "";
   const out = [
+    ...freshness(status),
     status.oldestAt
       ? `You can read messages from ${status.oldestAt.slice(0, 10)} on in the chats you may read.`
       : "No messages are stored yet in the chats you may read; new ones arrive as they are sent.",

@@ -15,6 +15,7 @@ import {
   type WhatsAppDraftResponse,
   type WhatsAppReadRequest,
   type WhatsAppReadResponse,
+  type WhatsAppReadStatus,
 } from "./agent-channel-protocol.js";
 import type { AgentChannelClient } from "./api-client.js";
 import { openClawAgentIdFor } from "./mention-mapper.js";
@@ -201,6 +202,77 @@ describe("ocw_whatsapp_read: relays to /whatsapp/read, wraps untrusted content, 
       "sticker",
       "other",
     ]);
+  });
+
+  it("says up to when the answer is current first, and advises linking again only when the phone logged it out (view 3)", async () => {
+    const base = {
+      historyDays: 14,
+      history: "done" as const,
+      oldestAt: "2026-12-28T09:00:00.000Z",
+      contactNames: true,
+    };
+    const lineFor = async (status: WhatsAppReadStatus) => {
+      const { tool, begin } = recording(async () => ({
+        ...(READ as Extract<WhatsAppReadResponse, { ok: true }>),
+        messages: [],
+        status,
+      }));
+      begin();
+      const out = text(await tool(WHATSAPP_READ_TOOL_NAME).execute("1", { action: "new" }));
+      return out.slice(0, out.indexOf("\n"));
+    };
+    const syncing = await lineFor({
+      ...base,
+      currentAt: "2026-12-30T17:06:05.000Z",
+      syncing: true,
+      link: "connected",
+    });
+    expect(syncing).toMatch(/^WhatsApp is still syncing .* complete only up to 2026-12-30 17:06 UTC/u);
+    expect(syncing).toMatch(/never say there are no messages/u);
+    expect(syncing).not.toMatch(/link(ing)? WhatsApp again in Settings/u);
+    const current = await lineFor({
+      ...base,
+      currentAt: "2026-12-30T19:03:00.000Z",
+      syncing: false,
+      link: "connected",
+    });
+    expect(current).toMatch(/^What is here is complete up to 2026-12-30 19:03 UTC/u);
+    const never = await lineFor({ ...base, currentAt: null, syncing: false, link: "connected" });
+    expect(never).toMatch(/has not finished a sync .* never say there are no messages/u);
+    expect(await lineFor({ ...base, currentAt: null, syncing: false, link: "reconnecting" })).toMatch(
+      /reconnecting by itself/u,
+    );
+    for (const link of ["connected", "paused", "reconnecting", "attention"] as const)
+      expect(await lineFor({ ...base, currentAt: null, syncing: false, link })).not.toMatch(
+        /links WhatsApp again/u,
+      );
+    expect(await lineFor({ ...base, currentAt: null, syncing: false, link: "relink" })).toMatch(
+      /logged this link out: new messages arrive only after your owner links WhatsApp again/u,
+    );
+  });
+
+  it("an owner's new may carry since, sent as given", async () => {
+    const { tool, begin, reads } = recording(async () => READ);
+    begin();
+    await tool(WHATSAPP_READ_TOOL_NAME).execute("1", { action: "new", since: "2026-12-30T09:00:00.000Z" });
+    expect(reads[0]).toMatchObject({ action: "new", since: "2026-12-30T09:00:00.000Z" });
+    const bad = await tool(WHATSAPP_READ_TOOL_NAME).execute("2", { action: "new", since: "today" });
+    expect(bad.details).toMatchObject({ ok: false });
+    expect(reads).toHaveLength(1);
+  });
+
+  it("an unavailable action returns the API's sentence with the actions that work, under its own code", async () => {
+    const sentence = `${WHATSAPP_SENTENCES.action_unavailable} Actions that work here: chats, new, read, search.`;
+    const { tool, begin, tainted } = recording(async () => ({
+      ok: false,
+      code: "action_unavailable",
+      sentence,
+    }));
+    begin();
+    const r = await tool(WHATSAPP_READ_TOOL_NAME).execute("1", { action: "new" });
+    expect(text(r)).toBe(sentence);
+    expect(r.details).toEqual({ ok: false, code: "action_unavailable" });
+    expect(tainted()).toBe(false);
   });
 
   it("a refusal returns the API's sentence and does not taint", async () => {

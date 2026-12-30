@@ -1,0 +1,275 @@
+import { randomUUID } from "node:crypto";
+import { type AgentMentionEvent, BUILTIN_TOOLS, type PersonalText, WHATSAPP_SENTENCES } from "@ocw/contracts";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { type BotChatStack, startBotChatStack } from "../../testing-bot-chat";
+import { personalChatHandle } from "../messaging/personal-ingest";
+import { PairingFrames } from "../messaging/qr";
+import type { MessagingFixture } from "../messaging/testing";
+import { eventually } from "../messaging/testing-telegram";
+import { personalWorker, seedPersonalLink } from "../messaging/testing-whatsapp";
+import { createWhatsAppController } from "../messaging/whatsapp";
+import { createPermissionService } from "../organization";
+import type { CellPrincipal } from "./auth";
+import { FRESH_WAIT_MS, whatsappReadCall } from "./personal-whatsapp";
+
+// The owner's own question on a link whose last sync is stale (report A): the read opens the link's one sync window
+// and waits, bounded and outside any transaction, for the worker to deliver what WhatsApp queued, then reads. An
+// unavailable action names the actions that work (report B) and still opens the window. Chats are neutral lids.
+let s: BotChatStack;
+let link: { organizationId: string; linkId: string; epoch: number; writer: string; revision: number };
+const worker = personalWorker();
+let controller: ReturnType<typeof createWhatsAppController>;
+const identity = "9001";
+const work = "90021@lid",
+  other = "90022@lid";
+let cell: CellPrincipal;
+
+async function chatId(jid: string) {
+  return (
+    await s.su.query("select id from app.messaging_personal_chats where link_id = $1 and handle = $2", [
+      link.linkId,
+      personalChatHandle(s.core, link.linkId, jid),
+    ])
+  ).rows[0]?.id as string | undefined;
+}
+async function stale() {
+  await s.su.query(
+    "update app.messaging_personal set last_sync_at = now() - interval '10 minutes' where link_id = $1",
+    [link.linkId],
+  );
+}
+/** A stored turn of the owner's personal agent in their DM: their own message, or a follow-up item. */
+async function storedTurn(originKind: "mention" | "automation_item", originRef: string | null = null) {
+  const eventId = randomUUID();
+  await s.su.query(
+    `insert into app.agent_turns(event_id,organization_id,agent_id,user_id,conversation_id,conversation_kind,message_id,
+       tools,tool_flags,origin_kind,origin_ref)
+     values ($1,$2,$3,$4,$5,'dm',$6,$7,'{}'::jsonb,$8,$9)`,
+    [
+      eventId,
+      s.orgA,
+      s.botId,
+      s.samId,
+      s.personalDm,
+      randomUUID(),
+      [BUILTIN_TOOLS.whatsappRead, BUILTIN_TOOLS.whatsappDraft],
+      originKind,
+      originRef,
+    ],
+  );
+  return { eventId, agent: { id: s.botId } } as AgentMentionEvent;
+}
+const deps = (
+  ready = (ref: { organizationId: string; linkId: string }, ms: number) => controller.windows.ready(ref, ms),
+) => ({ core: s.core, perms: createPermissionService(s.core), ready });
+const incoming = (chat: string, text: string, ago = 30_000): PersonalText => ({
+  op: "add",
+  id: `3EB0${randomUUID().replaceAll("-", "").slice(0, 16).toUpperCase()}`,
+  chat,
+  fromMe: false,
+  kind: "text",
+  text,
+  at: Date.now() - ago,
+  source: "offline",
+});
+/** The next worker the window starts: answers the handshake, delivers `items`, then says it drained. */
+async function nextWorker(before: number, items: PersonalText[], drain = true) {
+  await eventually(async () => worker.connects(link.linkId) > before, 10_000);
+  const peer = worker.peer(link.linkId);
+  await peer.started;
+  expect((await peer.emit({ kind: "identity", identity })).kind).toBe("ack");
+  if (items.length) expect((await peer.emit({ kind: "personal", items })).kind).toBe("ack");
+  if (drain) expect((await peer.emit({ kind: "drained" })).kind).toBe("ack");
+  return peer;
+}
+
+beforeAll(async () => {
+  s = await startBotChatStack();
+  controller = createWhatsAppController(
+    { core: s.core, perms: createPermissionService(s.core) },
+    new PairingFrames(),
+    worker.connect,
+    60_000,
+    { idleMs: 600_000 },
+  );
+  link = await seedPersonalLink({ su: s.su, org: s.orgA } as unknown as MessagingFixture, s.samId);
+  const { revision, ...lease } = link;
+  await controller.start(lease, revision);
+  const peer = worker.peer(link.linkId);
+  await peer.started;
+  for (const frame of [{ kind: "identity", identity }, { kind: "drained" }] as const)
+    expect((await peer.emit(frame)).kind).toBe("ack");
+  await peer.emit({
+    kind: "chats",
+    items: [
+      { jid: work, group: false, name: "Work", nameSource: "contact", lastAt: null },
+      { jid: other, group: false, name: "Other", nameSource: "contact", lastAt: null },
+    ],
+  });
+  await eventually(async () => !!(await chatId(work)) && !!(await chatId(other)));
+  await s.su.query(
+    "update app.messaging_personal_chats set allowed = true, allowed_at = now() where id = $1",
+    [await chatId(work)],
+  );
+  // The pairing window ends: no worker runs until a read (or the schedule) opens the next one.
+  await controller.windows.close(link.linkId);
+  await eventually(
+    async () =>
+      (await s.su.query("select writer from app.messaging_links where id = $1", [link.linkId])).rows[0]
+        ?.writer === null,
+  );
+  cell = { organizationId: s.orgA, cellId: s.orgA, credentialId: "env", source: "env" };
+}, 240_000);
+afterAll(async () => {
+  await controller?.close();
+  await s?.stop();
+});
+
+describe("an owner's read on a stale link", () => {
+  it("waits for the sync window, so the first question returns what WhatsApp queued (report A)", async () => {
+    expect(FRESH_WAIT_MS).toBeLessThan(35_000);
+    await stale();
+    const before = worker.connects(link.linkId);
+    const event = await storedTurn("mention");
+    const asked = whatsappReadCall(
+      deps(),
+      cell,
+      { eventId: event.eventId, agentId: s.botId, action: "new" },
+      3,
+    );
+    await nextWorker(before, [
+      incoming(work, "canary-fresh queued while offline"),
+      incoming(other, "canary-not-chosen"),
+    ]);
+    const answer = await asked;
+    if (!answer.ok) throw new Error(answer.code);
+    expect(answer.messages.map((m) => m.text)).toEqual(["canary-fresh queued while offline"]);
+    expect(answer.status).toMatchObject({ syncing: false, link: "connected" });
+    expect(Date.parse(answer.status?.currentAt ?? "")).toBeGreaterThan(Date.now() - 60_000);
+    // The owner's `new` moves no follow-up cursor.
+    expect(
+      (
+        await s.su.query("select 1 from app.messaging_personal_cursors where chat_id = $1", [
+          await chatId(work),
+        ])
+      ).rowCount,
+    ).toBe(0);
+  });
+
+  it("a second question in the same burst joins the open window: no second worker", async () => {
+    const before = worker.connects(link.linkId);
+    const event = await storedTurn("mention");
+    const answer = await whatsappReadCall(
+      deps(),
+      cell,
+      { eventId: event.eventId, agentId: s.botId, action: "chats", scope: "allowed" },
+      3,
+    );
+    expect(answer.ok).toBe(true);
+    expect(worker.connects(link.linkId)).toBe(before);
+    await controller.windows.close(link.linkId);
+  });
+
+  it("says it is still syncing, and up to when, when the window does not catch up in time", async () => {
+    await stale();
+    const before = worker.connects(link.linkId);
+    const event = await storedTurn("mention");
+    const asked = whatsappReadCall(
+      // A short wait stands in for FRESH_WAIT_MS.
+      deps((ref) => controller.windows.ready(ref, 1_500)),
+      cell,
+      { eventId: event.eventId, agentId: s.botId, action: "new" },
+      3,
+    );
+    // The worker connects but never drains in time.
+    await nextWorker(before, [], false);
+    const answer = await asked;
+    if (!answer.ok) throw new Error(answer.code);
+    expect(answer.status).toMatchObject({ syncing: true, link: "connected" });
+    expect(answer.status?.currentAt).not.toBeNull();
+    expect(Date.parse(answer.status?.currentAt ?? "")).toBeLessThan(Date.now() - 5 * 60_000);
+    await controller.windows.close(link.linkId);
+  });
+
+  it("an older plugin gets the same messages without the view-3 fields", async () => {
+    const event = await storedTurn("mention");
+    const answer = await whatsappReadCall(
+      deps(async () => {}),
+      cell,
+      {
+        eventId: event.eventId,
+        agentId: s.botId,
+        action: "new",
+        since: new Date(Date.now() - 3_600_000).toISOString(),
+      },
+      2,
+    );
+    if (!answer.ok) throw new Error(answer.code);
+    expect(answer.messages.some((m) => m.text === "canary-fresh queued while offline")).toBe(true);
+    expect(answer.status).not.toHaveProperty("currentAt");
+    expect(answer.status).not.toHaveProperty("link");
+  });
+});
+
+describe("an action this turn does not offer (report B)", () => {
+  it("answers action_unavailable with the actions that work, still opens the window, and audits the action word", async () => {
+    await stale();
+    const auto = (
+      await s.su.query(
+        `insert into app.automations (organization_id, name, agent_id, run_as_user_id, created_by, trigger_kind, schedule_cron,
+           time_zone, target_kind, source_kind, next_run_at)
+         values ($1, 'Follow-up', $2, $3, $3, 'schedule', '*/10 * * * *', 'UTC', 'dm', 'personal_whatsapp', now()) returning id`,
+        [s.orgA, s.botId, s.samId],
+      )
+    ).rows[0].id as string;
+    // A follow-up item turn reads and searches, but never `new` or `chats`.
+    const event = await storedTurn("automation_item", auto);
+    const body = { eventId: event.eventId, agentId: s.botId, action: "new" as const };
+    const answer = await whatsappReadCall(
+      deps(async () => {}),
+      cell,
+      body,
+      3,
+    );
+    expect(answer).toEqual({
+      ok: false,
+      code: "action_unavailable",
+      sentence: `${WHATSAPP_SENTENCES.action_unavailable} Actions that work here: read, search.`,
+    });
+    expect(answer.ok === false && answer.sentence).not.toMatch(/owner's own chats/);
+    // An older plugin gets the same sentence under a code it knows.
+    const older = await whatsappReadCall(
+      deps(async () => {}),
+      cell,
+      body,
+      2,
+    );
+    expect(older).toMatchObject({
+      ok: false,
+      code: "not_owner_turn",
+      sentence: answer.ok ? "" : answer.sentence,
+    });
+    const jobs = await s.su.query(
+      "select 1 from pgboss.job where name = 'messaging.personal.sync' and data->>'linkId' = $1 and data->>'reason' = 'read'",
+      [link.linkId],
+    );
+    expect(jobs.rowCount).toBeGreaterThan(0);
+    const audit = await s.su.query(
+      `select metadata from app.audit_events where action = 'bot.tool_call' and metadata->>'eventId' = $1
+         and metadata->>'reason' = 'action_unavailable'`,
+      [event.eventId],
+    );
+    expect(audit.rows.map((r) => (r.metadata as { action: string }).action)).toEqual(["new", "new"]);
+  });
+
+  it("in the owner's own chat, `new` is offered and not refused", async () => {
+    const event = await storedTurn("mention");
+    const answer = await whatsappReadCall(
+      deps(async () => {}),
+      cell,
+      { eventId: event.eventId, agentId: s.botId, action: "new" },
+      3,
+    );
+    expect(answer.ok).toBe(true);
+  });
+});

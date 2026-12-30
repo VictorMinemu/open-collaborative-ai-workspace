@@ -40,6 +40,11 @@ export { visibleMessagingNotice } from "./notices";
 export interface MessagingService {
   generate(cell: ActiveCell, body: ExternalGenerate): Promise<ExternalResult>;
   claim(cell: ActiveCell, body: ExternalClaim): Promise<ExternalClaimResult>;
+  /**
+   * An owner's read on a stale personal link: opens (or joins) the link's one sync window, under the running-worker
+   * cap, and resolves once its worker caught up. Rejects after `timeoutMs` or when the link cannot sync.
+   */
+  personalReady(ref: { organizationId: string; linkId: string }, timeoutMs: number): Promise<void>;
 }
 
 export type { ConnectWorker } from "./worker-link";
@@ -88,6 +93,7 @@ export function createMessagingModule(
     service: {
       generate: (cell, body) => runExternalGeneration(d, cell, body),
       claim: (cell, body) => claimExternal(d, cell, body),
+      personalReady: (ref, timeoutMs) => connections.ready(ref, timeoutMs),
     },
     async close() {
       connections.frames.close();

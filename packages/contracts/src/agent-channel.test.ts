@@ -39,6 +39,7 @@ import {
   WhatsAppDraftResponse,
   WhatsAppReadRequest,
   WhatsAppReadResponse,
+  WhatsAppReadStatus,
   WhatsAppRefusal,
   WhatsAppSenderName,
   WorkSessionTransition,
@@ -826,6 +827,7 @@ describe("personal WhatsApp tools (Phase 34, D-03)", () => {
       "too_many_pending",
       "already_linked",
       "hidden_characters",
+      "action_unavailable",
     ]);
     expect(WhatsAppRefusal.options).toEqual([...WHATSAPP_REFUSALS]);
     expect(Object.keys(WHATSAPP_SENTENCES).sort()).toEqual([...WHATSAPP_REFUSALS].sort());
@@ -840,6 +842,30 @@ describe("personal WhatsApp tools (Phase 34, D-03)", () => {
     expect(WHATSAPP_SENTENCES.send_disabled).toMatch(/chat/i);
     // 34-16: a closed sentence that never echoes the text it refused.
     expect(WHATSAPP_SENTENCES.hidden_characters).toMatch(/invisible|hidden/i);
+    // An unavailable action never claims the chat is not the owner's: the API appends the actions that work here.
+    expect(WHATSAPP_SENTENCES.action_unavailable).not.toMatch(/owner's own chat|private/i);
+  });
+
+  it("an owner's `new` may say since when; the view-3 status says up to when it is current and where the link stands", () => {
+    const turn = { eventId: EVENT, agentId: AGENT };
+    expect(
+      WhatsAppReadRequest.safeParse({ ...turn, action: "new", since: "2026-12-30T09:00:00.000Z" }).success,
+    ).toBe(true);
+    expect(WhatsAppReadRequest.safeParse({ ...turn, action: "new", since: "yesterday" }).success).toBe(false);
+    const base = { historyDays: 7, history: "unavailable", oldestAt: null, contactNames: true };
+    expect(WhatsAppReadStatus.safeParse(base).success).toBe(true);
+    expect(
+      WhatsAppReadStatus.safeParse({
+        ...base,
+        currentAt: "2026-12-30T17:06:05.000Z",
+        syncing: true,
+        link: "connected",
+      }).success,
+    ).toBe(true);
+    expect(
+      WhatsAppReadStatus.safeParse({ ...base, currentAt: null, syncing: false, link: "relink" }).success,
+    ).toBe(true);
+    expect(WhatsAppReadStatus.safeParse({ ...base, link: "logged_out" }).success).toBe(false);
   });
 
   it("a read answer carries refs, display names and text only, untrusted; never a JID or a number", () => {

@@ -187,6 +187,7 @@ import {
   SEARCH_ROUTES,
   SearchToolResponse,
   type TurnActivityReport,
+  WHATSAPP_VIEW,
   WHATSAPP_VIEW_HEADER,
   type WhatsAppDraftRequest,
   WhatsAppDraftResponse,
@@ -639,8 +640,11 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
             authorization: `Bearer ${opts.token()}`,
             accept: "application/json",
             ...(privateHeaders ?? consentHeader()),
-            // ADR-0190: this plugin reads every message kind and the link's status.
-            ...(path === "/whatsapp/read" ? { [WHATSAPP_VIEW_HEADER]: "2" } : {}),
+            // ADR-0190: this plugin reads every message kind and the link's status; view 3 also takes the
+            // `action_unavailable` refusal (reads and drafts) and the status's freshness and link state.
+            ...(path === "/whatsapp/read" || path === "/whatsapp/draft"
+              ? { [WHATSAPP_VIEW_HEADER]: String(WHATSAPP_VIEW) }
+              : {}),
             ...(body === undefined ? {} : { "content-type": "application/json" }),
           },
           body: body === undefined ? undefined : JSON.stringify(body),
