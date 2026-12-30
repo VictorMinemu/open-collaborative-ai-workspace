@@ -127,7 +127,8 @@ export function accountCallNames(candidates: readonly AccountCandidate[]): Map<s
     const taken = c.audienceKind !== "owner" && own.has(connectorLabelKey(c.label));
     names.set(c.accountId, taken ? free(name) : name);
   }
-  return names;
+  // Read in the caller's order (own first, then the most specific), which a list shown to a model keeps.
+  return new Map(candidates.map((c) => [c.accountId, names.get(c.accountId) ?? c.label]));
 }
 
 const SHARED: ReadonlySet<ConnectorAccountAudienceKind> = new Set(["company", "units", "people"]);
