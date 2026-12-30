@@ -1053,6 +1053,11 @@ export const agentTurns = appSchema.table(
      * running and the person may try again; cleared if the cell speaks for it again before that.
      */
     lostAt: ts("lost_at"),
+    /**
+     * ADR-0181: every mark this turn has came with it (its chat, history or question), so the turn itself read nothing
+     * from outside. True only at insert; naming any mark in an update makes it false for good (trigger).
+     */
+    taintInherited: boolean("taint_inherited").notNull().default(false),
   },
   (t) => [
     unique("agent_turns_org_event_uq").on(t.organizationId, t.eventId),
@@ -5047,6 +5052,7 @@ export const aiUsageRecords = appSchema.table(
         "skill_evaluation",
         "agent_turn",
         "invocation",
+        "start_check",
       ],
     }).notNull(),
     requesterUserId: uuid("requester_user_id").notNull(),
@@ -5093,7 +5099,7 @@ export const aiUsageRecords = appSchema.table(
       "ai_usage_records_kind_check",
       sql`(${t.kind} in ('chat','title') and ${t.generationId} is not null and ${t.conversationId} is not null)
         or (${t.kind} in ('memory_review','skill_evaluation') and ${t.subjectId} is not null and ${t.generationId} is null and ${t.conversationId} is null and (${t.backend} in ('org_key','mock') or (${t.backend} = 'pool_chatgpt' and ${t.poolAccountId} is not null)))
-        or (${t.kind} in ('digest','session_summary','invocation') and ${t.subjectId} is not null and ${t.generationId} is null)
+        or (${t.kind} in ('digest','session_summary','invocation','start_check') and ${t.subjectId} is not null and ${t.generationId} is null)
         or (${t.kind} = 'work_zone' and ${t.subjectId} is not null and ${t.workSessionId} is not null and ${t.generationId} is null and ${t.conversationId} is null)
         or (${t.kind} = 'agent_turn' and ${t.subjectId} is not null and ${t.generationId} is null and ${t.conversationId} is not null)
         or (${t.kind} = 'agent_chat_title' and ${t.subjectId} is not null and ${t.generationId} is null)`,
@@ -6623,6 +6629,8 @@ export const workZoneProposals = appSchema.table(
     tainted: boolean("tainted").notNull().default(false),
     /** ADR-0154: the private request to the device's owner this start waits for. Set once, by the person's Start. */
     admissionId: uuid("admission_id"),
+    /** ADR-0181: what the person's words left open when the start was asked for with them. Set once, at insert. */
+    startReview: text("start_review").array().notNull().default(sql`'{}'::text[]`),
   },
   (t) => [
     // Composite with the organization (FKs bypass RLS). The migration narrows the session action to
@@ -6677,6 +6685,10 @@ export const workZoneProposals = appSchema.table(
       sql`char_length(${t.prompt}) between 1 and ${sql.raw(String(PROPOSAL_PROMPT_MAX_CHARS))}`,
     ),
     check("work_zone_proposals_prompt_sha256_check", sql`${t.promptSha256} ~ ${SHA256_HEX}`),
+    check(
+      "work_zone_proposals_start_review_check",
+      sql`${t.startReview} <@ array['request','project','device','order','unchecked']::text[]`,
+    ),
   ],
 );
 

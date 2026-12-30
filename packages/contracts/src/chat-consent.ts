@@ -55,6 +55,13 @@ export const ChatConsentRefusal = z.enum([
   "failed",
   /** The message counted as Start, but the device's owner has to allow the session (ADR-0154). */
   "owner",
+  /** ADR-0181: after outside content, what the person's words leave open about a new Work Zone session. */
+  "start_request",
+  "start_project",
+  "start_device",
+  "start_order",
+  /** ADR-0181: no usable answer about it came, so the card asks the person. */
+  "start_unchecked",
   /** Another proposal for the same project already waits, so the message may mean that one. */
   "waiting",
 ]);
@@ -99,6 +106,19 @@ export const APPROVAL_ANSWER_SENTENCES = {
  */
 export const APPROVAL_SHOW_TEXT =
   "Their yes cannot be tied to this whole order yet. Write its whole text in your reply and ask them. After they agree, repeat the same call with allowed_by_message: current. Do not send them to the card.";
+/** ADR-0181: `review_needed` for a new session the person's words do not settle, by the first thing they leave open. */
+export const START_ANSWER_SENTENCES = {
+  request:
+    "Their words do not clearly ask to start this session now. Ask them in one short question, or let them press Start session on the card.",
+  project:
+    "Their words do not say which project they mean. Name the project of the card and ask them, or let them use the card.",
+  device:
+    "Their words do not say which device they mean. Name the device of the card and ask them, or let them use the card.",
+  order:
+    "They have not seen all of this order or did not ask for all of it. Write its whole text in your reply and ask them. When they agree, call this tool again with approved, or let them use the card.",
+  unchecked:
+    "Their answer could not be checked now. Nothing started. Ask them to press Start session on the card.",
+} as const;
 export const ApprovalAnswerRefusal = z.enum(
   Object.keys(APPROVAL_ANSWER_SENTENCES) as [
     keyof typeof APPROVAL_ANSWER_SENTENCES,

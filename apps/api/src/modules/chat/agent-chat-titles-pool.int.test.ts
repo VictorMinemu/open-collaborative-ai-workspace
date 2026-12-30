@@ -6,7 +6,7 @@ import { clearCellCaps, recordCellCaps } from "../../lib/cell-caps";
 import { TEST_SETUP_TOKEN, TestClient } from "../../testing";
 import { type ModelProxyStack, startModelProxyStack } from "../../testing-model-proxy";
 import { serverChatgptAccessToken } from "../account-pool";
-import { titleAgentChat } from "../ai-chat";
+import { judgeStart, titleAgentChat } from "../ai-chat";
 import { createModelGateway } from "../model-gateway";
 import { FIRST_CHAT_TITLE, heuristicChatTitle } from "./agent-chats";
 
@@ -198,6 +198,31 @@ afterAll(async () => {
   for (const secret of SEEN) expect(logs).not.toContain(secret);
   await su?.end();
   await stack?.stop();
+});
+
+/** ADR-0181: the separate model that reads a person's words, on the same models as titles. */
+const judge = (text: string, messageId = randomUUID()) =>
+  judgeStart(stack.built.core, createModelGateway(stack.built.core), {
+    organizationId: orgA,
+    userId: samId,
+    messageId,
+    actionHash: "a".repeat(64),
+    input: {
+      person: [{ how: "wrote", text }],
+      card: "none",
+      untrusted: {
+        shown_to_person: [],
+        proposed: { project: "billing", device: "Mac", runtime: "Codex", order: "Fix the total" },
+        other_projects: [],
+      },
+    },
+  });
+
+it("ADR-0181: no model at all checks nothing, so the card decides", async () => {
+  expect(await judge("lánzala [[check:clear]]")).toEqual(["unchecked"]);
+  expect(await su.query("select 1 from app.usage_attempts where producer = 'start_check'")).toMatchObject({
+    rowCount: 0,
+  });
 });
 
 describe("ADR-0114: agent chat titles on the subscription pool", () => {
@@ -461,4 +486,20 @@ describe("ADR-0114: agent chat titles on the subscription pool", () => {
     expect([(await accountRow(poolA)).last_used_at, (await accountRow(poolB)).last_used_at]).toEqual(before);
     expect((await chatRow(chatId)).title_source).toBe("pending");
   }, 30_000);
+});
+
+it("ADR-0181: the pool answers for someone without a model, once per message, on the account that ran", async () => {
+  const messageId = randomUUID();
+  expect(await judge("lánzala [[check:clear]]", messageId)).toEqual([]);
+  expect(await judge("lánzala [[check:clear]]", messageId)).toEqual(["unchecked"]);
+  expect(await judge("no sé")).toEqual(["request"]);
+  expect(await judge("lánzala, mi clave es sk-ant-api03-0123456789abcdefghijklmnop [[check:clear]]")).toEqual(
+    ["unchecked"],
+  );
+  const { rows } = await su.query(
+    "select backend, pool_account_id, cost_micros_usd from app.ai_usage_records where kind = 'start_check'",
+  );
+  expect(rows).toHaveLength(2);
+  for (const row of rows) expect(row).toMatchObject({ backend: "pool_chatgpt", cost_micros_usd: null });
+  expect([poolA, poolB]).toContain(rows[0].pool_account_id);
 });
