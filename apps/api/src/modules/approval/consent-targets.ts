@@ -359,13 +359,50 @@ export type Said = readonly (readonly string[])[];
 const FIGURE = /^\d+(?:[.,]\d+)?$/;
 const figure = (s: string) => Number(s.replace(",", "."));
 
+/** A word that joins the next one into one name (José-Luis, O'Neill), or opens a part of it (Bea (Ruiz)). */
+const JOINED = /^\s*[-\u2010-\u2015_'\u2019]+\s*$/u;
+const OPENS = /^\s*[([{]\s*$/u;
+
+/**
+ * ADR-0189: whether `words` appear in this line only as a whole name: never right after or before another capitalised
+ * word, or joined to one, that is not part of it ("María José" is not "José", "Ana García" is not "Ana"). The same word
+ * boundaries as `wordsOf`, with the letters' case kept. Null: the words are not in the line.
+ */
+function aloneIn(line: string, words: readonly string[]): boolean | null {
+  const parts = line
+    .normalize("NFKD")
+    .replace(/\p{M}/gu, "")
+    .split(/([^\p{L}\p{N}]+)/u);
+  // parts alternate word, separator, word…; an empty first part means the line starts with a separator.
+  const tokens = parts.filter((_, i) => i % 2 === 0);
+  const seps = parts.filter((_, i) => i % 2 === 1);
+  const lower = tokens.map((t) => t.toLowerCase());
+  const named = (i: number) => (tokens[i] ?? "") !== "" && /^\p{Lu}/u.test(tokens[i] ?? "");
+  let found: boolean | null = null;
+  for (let i = 0; i + words.length <= lower.length; i++) {
+    if (!words.every((w, k) => lower[i + k] === w)) continue;
+    const end = i + words.length - 1;
+    const before = i > 0 ? (seps[i - 1] ?? "") : null;
+    const after = end + 1 < tokens.length ? (seps[end] ?? "") : null;
+    const near = (sep: string | null, at: number, opening: boolean) =>
+      sep !== null &&
+      (tokens[at] ?? "") !== "" &&
+      (JOINED.test(sep) || (opening && OPENS.test(sep)) || (/^\s+$/u.test(sep) && named(at)));
+    if (near(before, i - 1, false) || near(after, end + 1, true)) return false;
+    found = true;
+  }
+  return found;
+}
+
 /**
  * ADR-0161: whether each value stands, word for word, in what the person wrote or was shown. A figure is compared as a
- * whole number: the 5 of "2,5", "5/3" or "9:05" is not a 5.
+ * whole number: the 5 of "2,5", "5/3" or "9:05" is not a 5. `alone` (ADR-0189): a name must also stand alone wherever
+ * it appears, never as part of a longer name (`aloneIn`).
  */
-export function valuesShown(said: Said, evidence: TargetEvidence): boolean {
+export function valuesShown(said: Said, evidence: TargetEvidence, alone = false): boolean {
   const texts = knownText(evidence).map(straight);
-  const lines = texts.flatMap((text) => text.split(/[\r\n]+/)).map((line) => ` ${wordsOf(line).join(" ")} `);
+  const raw = texts.flatMap((text) => text.split(/[\r\n]+/));
+  const lines = raw.map((line) => ` ${wordsOf(line).join(" ")} `);
   const figures = new Set(
     texts
       .flatMap((text) => text.match(/[\p{L}\p{N}]+(?:[.,:/-][\p{L}\p{N}]+)*/gu) ?? [])
@@ -376,7 +413,10 @@ export function valuesShown(said: Said, evidence: TargetEvidence): boolean {
     ways.some((way) => {
       if (FIGURE.test(way)) return figures.has(figure(way));
       const words = wordsOf(straight(way)).join(" ");
-      return words !== "" && lines.some((line) => line.includes(` ${words} `));
+      if (words === "" || !lines.some((line) => line.includes(` ${words} `))) return false;
+      if (!alone) return true;
+      const each = raw.map((line) => aloneIn(line, words.split(" ")));
+      return each.some((r) => r === true) && !each.some((r) => r === false);
     }),
   );
 }

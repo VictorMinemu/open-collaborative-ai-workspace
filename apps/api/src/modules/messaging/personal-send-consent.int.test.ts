@@ -31,6 +31,8 @@ const JIDS = {
   hidden: "34600000106@s.whatsapp.net",
   bea: "34600000107@s.whatsapp.net",
   example: "34600000108@s.whatsapp.net",
+  jose: "34600000109@s.whatsapp.net",
+  garcia: "34600000110@s.whatsapp.net",
 } as const;
 type Chat = keyof typeof JIDS;
 const chats = {} as Record<Chat, string>;
@@ -76,9 +78,11 @@ beforeAll(async () => {
       { jid: JIDS.bea, group: false, name: "Bea Ruiz", nameSource: "contact", lastAt: null },
       // The owner's own address reads "sam@example.test": a contact whose name is a word of it.
       { jid: JIDS.example, group: false, name: "Example", nameSource: "contact", lastAt: null },
+      { jid: JIDS.jose, group: false, name: "José", nameSource: "contact", lastAt: null },
+      { jid: JIDS.garcia, group: false, name: "García", nameSource: "contact", lastAt: null },
     ],
   });
-  await eventually(async () => !!(await chatId(JIDS.example)) && !!(await chatId(JIDS.hidden)));
+  await eventually(async () => !!(await chatId(JIDS.garcia)) && !!(await chatId(JIDS.hidden)));
   for (const [key, jid] of Object.entries(JIDS)) chats[key as Chat] = await chatId(jid);
   await s.su.query(
     "update app.messaging_personal_chats set allowed = true, allowed_at = now() where link_id = $1 and id <> $2",
@@ -266,24 +270,47 @@ describe("a WhatsApp the person asks for in their private chat", () => {
     await s.done(leo.event);
   });
 
-  it("takes a first word alone only for a contact the owner named, never for a group's subject", async () => {
+  it("needs the chat's whole name: a first name or a part of a group's name leaves the card", async () => {
     const { event } = await s.open("Dile a Bea y a Equipo que llego a las seis");
     const text = "Llego a las seis.";
-    // "Bea" is the owner's own contact name and no other chat answers to it.
-    expect((await draft(event, { to: "Bea", text })).answer).toMatchObject({ status: "sending" });
-    // "Equipo" finds the group, but a subject is someone else's word: only its whole name counts.
-    const group = await draft(event, { to: "Equipo", text });
-    expect(group.answer).toMatchObject({ status: "card_posted" });
-    expect(group.consent).toBe("card;values");
+    for (const to of ["Bea", "Equipo"]) {
+      const part = await draft(event, { to, text });
+      expect(part.answer).toMatchObject({ status: "card_posted" });
+      expect(part.consent).toBe("card;values");
+    }
     await s.done(event);
   });
 
-  it("a first word stops naming the chat when the person goes on with another name", async () => {
-    const { event } = await s.open("Dile a Bea Martín que llego tarde");
-    const further = await draft(event, { to: "Bea", text: "Llego tarde." });
-    expect(further.answer).toMatchObject({ status: "card_posted" });
-    expect(further.consent).toBe("card;values");
-    await s.done(event);
+  it("leaves the card when the chat's name is part of a longer name the person wrote", async () => {
+    for (const [message, to] of [
+      ["Dile a María José que llego tarde", "José"],
+      ["Dile a Ana García que ya está", "García"],
+      ["Dile a José-Luis que llego tarde", "José"],
+    ] as const) {
+      const { event } = await s.open(message);
+      const part = await draft(event, { to, text: "Llego tarde." });
+      expect(part.answer, message).toMatchObject({ status: "card_posted" });
+      expect(part.consent, message).toBe("card;values");
+      await s.done(event);
+    }
+  });
+
+  it("reads the agent's question before a short yes the same way", async () => {
+    const asked = await s.open("Avisa de que llego tarde");
+    await s.reply(asked.event, "¿Le digo a Bea Ruiz que llegas tarde?");
+    const yes = await writes(asked.id, asked.event, "Sí");
+    expect((await draft(yes, { to: "Bea Ruiz", text: "Llego tarde." })).answer).toMatchObject({
+      status: "sending",
+    });
+    await s.done(yes);
+    const longer = await s.open("Avisa de que llego tarde");
+    await s.reply(longer.event, "¿Le digo a Bea Ruiz Martín que llegas muy tarde?");
+    const yes2 = await writes(longer.id, longer.event, "Sí");
+    // Another text than the one just sent, so only the name decides.
+    const part = await draft(yes2, { to: "Bea Ruiz", text: "Llego muy tarde." });
+    expect(part.answer).toMatchObject({ status: "card_posted" });
+    expect(part.consent).toBe("card;values");
+    await s.done(yes2);
   });
 
   it("leaves the card when the person named another chat more fully than the chosen one", async () => {
@@ -399,8 +426,8 @@ describe("a WhatsApp the person asks for in their private chat", () => {
         chatRef: chats.team,
       }),
     );
-    const next = await writes(id, event, "Vale, dile a Bea Ruiz que llego tarde");
-    expect((await draft(next, { to: "Bea Ruiz", text: "Llego tarde." })).answer).toMatchObject({
+    const next = await writes(id, event, "Vale, dile a Bea Ruiz que hoy llego tarde");
+    expect((await draft(next, { to: "Bea Ruiz", text: "Hoy llego tarde." })).answer).toMatchObject({
       status: "sending",
     });
     // What the agent read cannot write the text: words the person neither wrote nor saw wait on the card.

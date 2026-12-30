@@ -18,11 +18,15 @@ On top of that, finding "the product group" meant reading the chat list, which t
   the allowed chats: same name skeleton first, then a whole-word match; several → `several_chats`, none →
   `no_chat_named`. Nothing is read, so the turn stays clean. No names or numbers in any answer.
 - **Chat consent for `whatsapp.send`.** The model judges what the member meant (also when it writes the text). The
-  server proves author, private chat, freshness, live owner turn, one use, and that the chat's name is in the consent
-  message itself (`saidNow`, a new registry flag used by `unproved`). `needsCard` keeps the card for turning sending
+  server proves author, private chat, freshness, live owner turn, one use, and that the chat's whole name is in the
+  consent message itself or in what the agent showed just before it (`saidNow`), never as part of a longer name there
+  (a capitalised or hyphen-joined word right before or after it leaves the card). After outside content the text must
+  stand in that same evidence too (`keeps`). A first name or part of a group's name leaves the card. `needsCard` keeps the card for turning sending
   on, doubtful recipients (`self_named`, `name_changed`, `same_name`), ambiguous names and a text whose earlier send is
   still in flight or unknown. `answerable` lets a yes answer a waiting card only without those doubts and, after outside
   content, only when the whole text fits on the card. `sameAction` binds every hashed field but the proposal identity.
+- **Send time.** An approved draft that turned sending on goes out only while sending is still on; the hash binds the
+  live turn-on effect and the card's view carries the hash of what it showed.
 - **Sending off.** `reply` keeps the draft on a card that turns sending on and sends (`enable_send`, bound into the
   hash). The agent is given ADR-0145's risk sentence and the card shows it with "Turn on sending and send". The tap, or
   the member's yes through `ocw_approval_answer`, turns sending on through the page switch's own function

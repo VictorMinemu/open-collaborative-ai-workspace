@@ -211,14 +211,7 @@ const answersTo = (name: string, way: string) =>
 async function namedChats(tx: Tx, linkId: string) {
   const c = messagingPersonalChats;
   const rows = await tx
-    .select({
-      id: c.id,
-      name: c.name,
-      allowed: c.allowed,
-      scope: messagingPersonal.scope,
-      group: c.isGroup,
-      source: c.nameSource,
-    })
+    .select({ id: c.id, name: c.name, allowed: c.allowed, scope: messagingPersonal.scope })
     .from(c)
     .innerJoin(messagingPersonal, eq(messagingPersonal.linkId, c.linkId))
     .where(and(eq(c.linkId, linkId), isNotNull(c.name)))
@@ -227,8 +220,7 @@ async function namedChats(tx: Tx, linkId: string) {
     const label = recipientLabel(r.name);
     if (!label) return [];
     const open = r.scope === "all" || (r.scope === "chosen" && r.allowed);
-    // Only a contact's name the owner saved is their own word for it; a group's subject or a push name is someone else's.
-    return [{ id: r.id, label, open, owners: !r.group && r.source === "contact" }];
+    return [{ id: r.id, label, open }];
   });
 }
 
@@ -256,9 +248,9 @@ export async function chatNamed(tx: Tx, linkId: string, to: string): Promise<Cha
 }
 
 /**
- * ADR-0189: the ways the owner may have named this chat in their own words: its whole name, or its first word, each
- * only while no other chat of the link answers to it too (the rule of ADR-0173's `namesOnlyFor`). Empty = the name
- * alone cannot tell this chat from another, and only the card shows which one.
+ * ADR-0189: how the owner names this chat in their own words: its whole name, and only while no other chat of the link
+ * answers to it too ("Ana" is also "Ana María"). Never a part of it: anything less is the card's to settle. Empty = the
+ * name alone cannot tell this chat from another, and only the card shows which one.
  */
 async function waysOf(tx: Tx, chatId: string): Promise<string[]> {
   const [chat] = await tx
@@ -269,48 +261,8 @@ async function waysOf(tx: Tx, chatId: string): Promise<string[]> {
   const all = await namedChats(tx, chat.linkId);
   const own = all.find((c) => c.id === chatId);
   if (!own) return [];
-  // A first word alone only for a contact the owner named themselves (their given name for them, at least three
-  // letters): never a group's subject or a chosen name.
-  const given = own.owners ? (phrase(own.label).trim().split(" ")[0] ?? "") : "";
-  const first = [...given.replace(/[^\p{L}]/gu, "")].length >= 3 ? given : "";
-  const candidates = [...new Set([own.label, first])].filter((w) => phrase(w).trim() !== "");
-  return candidates.filter((way) => !all.some((c) => c.id !== chatId && answersTo(c.label, way)));
-}
-
-/**
- * ADR-0189: whether the message goes on, right after this way of naming the chat, with another capitalised word that is
- * not part of the chat's name ("Ana García" when the chat is "Ana"): then the person named someone else more fully.
- * Structural only (word boundaries and capitals), never a list of words.
- */
-export function namedFurther(message: string, way: string, label: string): boolean {
-  const words = phrase(way).trim().split(" ").filter(Boolean);
-  if (words.length === 0) return false;
-  const own = new Set(phrase(label).trim().split(" "));
-  const tokens = [...message.normalize("NFC").matchAll(/[\p{L}\p{N}]+|[^\p{L}\p{N}\s]+|\s+/gu)].map(
-    (m) => m[0],
-  );
-  const isWord = (t: string) => /^[\p{L}\p{N}]+$/u.test(t);
-  for (let i = 0; i < tokens.length; i++) {
-    let j = i;
-    let k = 0;
-    while (k < words.length && j < tokens.length) {
-      const t = tokens[j] as string;
-      if (/^\s+$/u.test(t)) {
-        if (k === 0) break;
-        j++;
-        continue;
-      }
-      if (!isWord(t) || phrase(t).trim() !== words[k]) break;
-      k++;
-      j++;
-    }
-    if (k < words.length) continue;
-    // Only whitespace between the name and the next word: a stop or a comma ends the name.
-    if (!/^\s+$/u.test(tokens[j] ?? "")) continue;
-    const next = tokens[j + 1] ?? "";
-    if (isWord(next) && /^\p{Lu}/u.test(next) && !own.has(phrase(next).trim())) return true;
-  }
-  return false;
+  if (phrase(own.label).trim() === "") return [];
+  return all.some((c) => c.id !== chatId && answersTo(c.label, own.label)) ? [] : [own.label];
 }
 
 /** Warnings that leave real doubt about who receives it: the card shows them, a word in the chat cannot settle them. */
@@ -547,22 +499,12 @@ function sendKind(d: Deps): ApprovalKind {
       if (warnings.some((w) => DOUBT.has(w))) return true;
       return (await waysOf(tx, draft.chatId)).length === 0 || (await maybeSent(tx, draft));
     },
-    // The chat must be the person's own word, in the message that asks: its name, whole or its first word, as only
-    // that chat answers to it. Or the agent named it just before and they agreed.
+    // The chat must be the person's own word, in the message that asks: its whole name, as only that chat answers to
+    // it and never as part of a longer name there. Or the agent named it so just before and they agreed.
     saidNow: true,
-    async said(tx, row, proof) {
+    async said(tx, row) {
       const draft = await load(tx, row);
-      if (!draft) return [[]];
-      const ways = await waysOf(tx, draft.chatId);
-      if (!proof) return [ways];
-      // The person named someone else more fully right after one of these words: that word is not this chat.
-      const [message] = await tx
-        .select({ body: messages.body })
-        .from(messages)
-        .where(eq(messages.id, proof.messageId))
-        .limit(1);
-      const { label } = await recipient(tx, draft.chatId);
-      return [ways.filter((way) => !namedFurther(message?.body ?? "", way, label ?? ""))];
+      return [draft ? await waysOf(tx, draft.chatId) : []];
     },
     // After outside content the text itself must be the person's words, or shown to them, before their words send it.
     async keeps(tx, row) {
