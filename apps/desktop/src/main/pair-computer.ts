@@ -38,7 +38,10 @@ export async function pairComputer(deps: PairComputerDeps): Promise<PairComputer
   if (deps.removed()) return inWindow();
   const before = status();
   // Linked already: its runtime only has to reach the workspace.
-  if (before.state === "complete" || (before.state === "ready" && before.intent === "reconnect"))
+  if (
+    before.state === "complete" ||
+    (before.state === "ready" && before.intent === "reconnect" && !before.recovery)
+  )
     return { state: "connecting" };
   if (!isNew(before)) return inWindow();
 

@@ -98,6 +98,7 @@ describe("pairComputer (ADR-0185)", () => {
     for (const view of [
       { state: "ready", intent: "replace_lost_key", recovery: false, targetId },
       { state: "ready", intent: "new", recovery: true },
+      { state: "ready", intent: "reconnect", recovery: true, targetId },
       { state: "locked" },
       waiting,
     ] as EnrollResult[]) {

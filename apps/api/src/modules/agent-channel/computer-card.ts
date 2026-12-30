@@ -17,6 +17,7 @@ import {
 } from "@ocw/contracts";
 import {
   agentOnboarding,
+  agents,
   agentTurns,
   devices,
   messageCards,
@@ -109,9 +110,12 @@ async function openCards(tx: Tx, ownerId: string, conversationId?: string) {
     })
     .from(messageCards)
     .innerJoin(messages, eq(messages.id, messageCards.messageId))
+    // Only their own agent posts one: nobody else's waiting cards are read or locked.
+    .innerJoin(agents, eq(agents.id, messageCards.agentId))
     .where(
       and(
         eq(messageCards.organizationId, tenantOf(tx).organizationId),
+        eq(agents.ownerUserId, ownerId),
         eq(messageCards.kind, "computer"),
         inArray(messageCards.status, ["pending", "running"]),
         eq(messageCards.platformOwned, true),
@@ -147,6 +151,17 @@ async function failureOf(tx: Tx, creationId: string | null): Promise<WorkProject
   // A creation its retention removed never finishes either: the person may choose again.
   if (row && row.state !== "failed") return null;
   return WorkProjectCreationError.safeParse(row?.error).data ?? "create_failed";
+}
+
+/** The project of a chosen folder that was added although the card never heard it; null otherwise. */
+async function addedProjectOf(tx: Tx, creationId: string | null): Promise<string | null> {
+  if (!creationId) return null;
+  const [row] = await tx
+    .select({ projectId: workProjectCreations.projectId })
+    .from(workProjectCreations)
+    .where(and(eq(workProjectCreations.id, creationId), eq(workProjectCreations.state, "done")))
+    .limit(1);
+  return row?.projectId ?? null;
 }
 
 /** The marks of the turn that asked, as they stand now. A turn nobody can read any more counts as marked. */
@@ -308,8 +323,15 @@ export async function offerComputerCard(
     deviceId: input.deviceId ?? null,
   };
   for (const { card, header } of await openCards(tx, turn.userId, turn.conversationId)) {
-    if (header.state === "adding" && !(await failureOf(tx, header.creationId)))
-      return { status: "waiting", step: "adding", messageId: card.messageId };
+    if (header.state === "adding") {
+      const projectId = await addedProjectOf(tx, header.creationId);
+      if (projectId) {
+        await save(tx, core, card.messageId, { ...header, state: "done", projectId });
+        continue;
+      }
+      if (!(await failureOf(tx, header.creationId)))
+        return { status: "waiting", step: "adding", messageId: card.messageId };
+    }
     if (header.turnId === turn.eventId) {
       await save(tx, core, card.messageId, { ...header, ...wanted, creationId: null });
       return { status: "waiting", step: wanted.state, messageId: card.messageId };
@@ -399,10 +421,16 @@ async function viewsOf(tx: Tx, messageIds: string[], viewerId: string) {
         eq(messageCards.platformOwned, true),
       ),
     );
-  const mine = rows.flatMap((r) => {
+  const mine: { messageId: string; header: Header }[] = [];
+  for (const r of rows) {
     const header = computerCardHeader(r.fields);
-    return header?.ownerId === viewerId ? [{ messageId: r.messageId, header }] : [];
-  });
+    if (header?.ownerId !== viewerId) continue;
+    const projectId = header.state === "adding" ? await addedProjectOf(tx, header.creationId) : null;
+    mine.push({
+      messageId: r.messageId,
+      header: projectId ? { ...header, state: "done", projectId } : header,
+    });
+  }
   if (mine.length === 0) return out;
   const ids = <K extends "deviceId" | "creationId" | "projectId">(key: K) =>
     [...new Set(mine.flatMap(({ header }) => header[key] ?? []))] as string[];
@@ -438,7 +466,10 @@ async function viewsOf(tx: Tx, messageIds: string[], viewerId: string) {
       : [],
   );
   for (const { messageId, header: h } of mine) {
-    const error = h.state === "adding" ? await failureOf(tx, h.creationId) : null;
+    const error =
+      h.creationId && (h.state === "adding" || h.state === "folder")
+        ? await failureOf(tx, h.creationId)
+        : null;
     const name =
       (h.projectId && projectNames.get(h.projectId)) || (h.creationId && creationNames.get(h.creationId));
     const view = ComputerCardView.safeParse({
@@ -475,6 +506,18 @@ export function registerComputerCard(core: Core, computers: ComputerService | nu
     await save(tx, core, card.messageId, next);
     await audit(tx, core, card, next, "agent.computer_card_done", "device");
     await resume(tx, core, card, next);
+  });
+  // The folder is chosen again on the same card. Every open page hears it: nobody waits in "Adding".
+  computers?.onFolderFailed(async (tx, p) => {
+    const [card] = await tx
+      .select()
+      .from(messageCards)
+      .where(eq(messageCards.messageId, p.cardMessageId))
+      .limit(1)
+      .for("update");
+    const header = card?.kind === "computer" && card.platformOwned ? computerCardHeader(card.fields) : null;
+    if (!card || header?.state !== "adding" || header.creationId !== p.creationId) return;
+    await save(tx, core, card.messageId, { ...header, state: "folder" });
   });
 }
 

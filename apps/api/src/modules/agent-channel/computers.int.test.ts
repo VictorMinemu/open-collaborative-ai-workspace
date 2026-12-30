@@ -199,6 +199,9 @@ describe("a person with no computer yet", () => {
         .status,
     ).toBe(409);
     expect((await act(ana.client, cardId, { action: "decline" })).status).toBe(409);
+    const versionOf = async () =>
+      (await db.query("select version from app.message_cards where message_id=$1", [cardId])).rows[0].version;
+    const before = await versionOf();
     await device.command("project.create");
     device.ack(id, false, "folder_refused");
     const again = await eventually(async () => {
@@ -206,6 +209,8 @@ describe("a person with no computer yet", () => {
       return v.state === "folder" ? v : undefined;
     });
     expect(again).toMatchObject({ error: "folder_refused", creationId: null, projectName: "System" });
+    // A new version: every open page reads the card again instead of waiting in "Adding".
+    expect(await versionOf()).toBe(before + 1);
     expect(await wakes(cardId)).toEqual([]);
   });
 
@@ -250,6 +255,24 @@ describe("a person with no computer yet", () => {
     await connect(token);
     await online(deviceId);
     expect(await wakes(cardId)).toHaveLength(1);
+  });
+
+  it("a folder that was added although the card never heard it does not hold the card", async () => {
+    const set = (from: string, to: string, status: string) =>
+      db.query(
+        "update app.message_cards set status=$4, fields=replace(fields::text,$2,$3)::jsonb where message_id=$1",
+        [cardId, `\\"state\\":\\"${from}\\"`, `\\"state\\":\\"${to}\\"`, status],
+      );
+    await set("done", "adding", "running");
+    expect(await view(ana, cardId)).toMatchObject({ state: "done", projectName: "Invoices", error: null });
+    const answer = await call(ana, await turnOf(ana), { need: "folder" });
+    expect(answer).toMatchObject({ status: "waiting", step: "folder" });
+    expect(answer.messageId).not.toBe(cardId);
+    expect(await ok(act(ana.client, String(answer.messageId), { action: "decline" }))).toEqual({
+      state: "declined",
+    });
+    const { rows } = await db.query("select status from app.message_cards where message_id=$1", [cardId]);
+    expect(rows).toEqual([{ status: "succeeded" }]);
   });
 
   it("the next turn knows the computer: nothing to ask, nothing to show", async () => {

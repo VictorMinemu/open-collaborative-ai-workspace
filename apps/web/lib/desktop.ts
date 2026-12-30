@@ -28,7 +28,7 @@ import type {
   FolderRecoveryRequest,
   FolderSelection,
 } from "@ocw/contracts/folder-native";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import type { FileRootKey } from "./file-refs";
 
 /**
@@ -194,6 +194,15 @@ export function useDesktop(): OcwDesktopApi | null {
 /** The device id of the computer this desktop app runs on; null in a browser, unpaired, or on an older build. */
 export function useThisDeviceId(): string | null {
   return useDesktopStatus()?.deviceId ?? null;
+}
+
+/** The installed app's page in a window of its own (one chat, one file), which has only a part of the workspace. */
+export function useDetachedWindow(): boolean {
+  return useSyncExternalStore(
+    () => () => {},
+    () => !!(window as { ocwRoutes?: { initial?: unknown } }).ocwRoutes?.initial,
+    () => false,
+  );
 }
 
 /** This desktop app's runtime, live; null in a browser and until the app answers. */

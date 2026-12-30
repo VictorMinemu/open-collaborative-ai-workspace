@@ -23,6 +23,8 @@ export interface ComputerService {
   ): Promise<WorkProjectCreation>;
   /** Runs in the requester's transaction once the device added a folder a card asked for. */
   onFolderAdded(listener: FolderAdded): void;
+  /** Runs, with no user, in the transaction that settles such a creation as failed or expired. */
+  onFolderFailed(listener: FolderFailed): void;
   /** One of its owner's computers is connected and ready. */
   onConnected(listener: (device: DeviceRef) => Promise<void>): void;
 }
@@ -31,6 +33,8 @@ export type FolderAdded = (
   tx: Tx,
   p: { creationId: string; cardMessageId: string; userId: string; deviceId: string; projectId: string },
 ) => Promise<void>;
+
+export type FolderFailed = (tx: Tx, p: { creationId: string; cardMessageId: string }) => Promise<void>;
 
 /** A folder's own name as a project's: nothing that reads as a path, within the project's limit. */
 export function projectNameOfFolder(folder: string): string {

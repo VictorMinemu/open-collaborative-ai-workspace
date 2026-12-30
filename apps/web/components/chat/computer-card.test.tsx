@@ -72,6 +72,7 @@ const html = (over: Partial<ComputerCardProps> = {}) =>
       thisId={null}
       devices={[]}
       loadFailed={false}
+      detached={false}
       native={false}
       doing={null}
       sending={null}
@@ -200,5 +201,16 @@ describe("ComputerCardBody", () => {
   it("never sends the person to Settings to connect", () => {
     for (const here of [browser, app(), app({ state: "paused", paired: true }), app({}, { oneTap: false })])
       expect(html({ here })).not.toMatch(/Ajustes|Settings/);
+  });
+
+  it("in a chat window of its own it points to the main window instead of failing to load", () => {
+    for (const state of ["connect", "folder"] as const) {
+      const out = html({ view: card({ state }), devices: undefined, loadFailed: true, detached: true });
+      expect(out).toContain(es["connect.mainWindow"].replace("{product}", "Tandem"));
+      expect(out).toContain("computer-not-now");
+      expect(out).not.toContain(es.retry);
+      expect(out).not.toContain("computer-download");
+    }
+    expect(html({ view: card({ state: "done", deviceName: "Laptop" }), detached: true })).toContain("Laptop");
   });
 });

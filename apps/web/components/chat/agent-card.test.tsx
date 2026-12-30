@@ -2117,6 +2117,9 @@ describe("AgentCardView: the 07.26 platform kinds (D-34, CD-5, UI-SPEC ยง 2.1, ย
     expect(hasViewerCopy({ ...request, personRequest: {} as AgentCard["personRequest"] })).toBe(true);
     expect(hasViewerCopy(connectCard(undefined))).toBe(false);
     expect(hasViewerCopy(connectCard(connectView()))).toBe(true);
+    // ADR-0185: a live update of the computer card brings no view, so the card is read again.
+    expect(hasViewerCopy({ ...request, kind: "computer" })).toBe(false);
+    expect(hasViewerCopy({ ...request, kind: "computer", computer: {} as AgentCard["computer"] })).toBe(true);
     expect(hasViewerCopy({ ...request, kind: "generic" })).toBe(true);
     expect(hasViewerCopy({ ...request, kind: "generic", viewerCan: undefined })).toBe(false);
   });

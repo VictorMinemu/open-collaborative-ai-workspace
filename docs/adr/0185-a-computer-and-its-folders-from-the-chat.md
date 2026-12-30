@@ -58,6 +58,8 @@ computers they had, had nothing to show them, and did not hear when a computer w
 
 - `device.pair` stays developer and above (ADR-0058). A standard member without a computer gets no card. The agent says that
   an administrator has to allow it. An organization that wants everyone to connect their computer adds an allow rule.
+- A chat opened in its own window of the app cannot read the person's computers (ADR-0116). The card there points to the
+  main window.
 - An older desktop build has no one-press pairing: the card names the menu instead. An older daemon connects, but the card
   asks for an update before a folder can be chosen.
 - The app's own approval trusts the main process with the native question. A compromised main process could already pair:

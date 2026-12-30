@@ -20,7 +20,7 @@ import type { ChosenFolder } from "@/components/work-zone/projects/new-project/m
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { api, isApiError } from "@/lib/api";
 import { refreshCard } from "@/lib/card-queries";
-import { useDesktop, useDesktopStatus } from "@/lib/desktop";
+import { useDesktop, useDesktopStatus, useDetachedWindow } from "@/lib/desktop";
 import { useCan } from "@/lib/permissions";
 import { cn } from "@/lib/utils";
 import { refreshAfterCreation, useCreationTargets } from "@/lib/work-project-creation-queries";
@@ -70,6 +70,8 @@ export interface ComputerCardProps {
   /** Undefined while loading. */
   devices: readonly WorkProjectCreationTarget[] | undefined;
   loadFailed: boolean;
+  /** A chat in its own window of the app: it can neither read their computers nor open a picker. */
+  detached: boolean;
   /** The app can open the system's folder picker. */
   native: boolean;
   doing: Doing;
@@ -173,6 +175,13 @@ export function ComputerCardBody(p: ComputerCardProps) {
     return frame(
       t("folder.title"),
       <Turning>{t("folder.adding", { folder: view.projectName ?? p.sending })}</Turning>,
+    );
+
+  if (p.detached)
+    return frame(
+      t(view.state === "folder" ? "folder.title" : "connect.title"),
+      <Row icon={<MonitorSmartphone />}>{t("connect.mainWindow")}</Row>,
+      notNow,
     );
 
   if (view.state === "connect") {
@@ -342,8 +351,9 @@ export function ComputerCard({
   const status = useDesktopStatus();
   const canPair = useCan("device.pair");
   const phone = useMediaQuery("(pointer: coarse) and (hover: none)");
+  const detached = useDetachedWindow();
   const open = view.state === "connect" || view.state === "folder";
-  const targets = useCreationTargets(open, REFRESH_MS);
+  const targets = useCreationTargets(open && !detached, REFRESH_MS);
   const [doing, setDoing] = useState<Doing>(null);
   const [sending, setSending] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -425,6 +435,7 @@ export function ComputerCard({
       thisId={status?.deviceId ?? null}
       devices={targets.data?.devices}
       loadFailed={targets.isError && !targets.data}
+      detached={detached}
       native={!!desktop?.chooseProjectFolder && !elsewhere}
       doing={doing}
       sending={sending}

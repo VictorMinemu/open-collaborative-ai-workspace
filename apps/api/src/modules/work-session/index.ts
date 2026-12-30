@@ -74,7 +74,7 @@ import { registerBotProfileRoutes } from "./bot-profile";
 import { type BotReadParams, readBotWorkSession } from "./bot-read";
 import { type BotSessions, createBotSessions } from "./bot-sessions";
 import type { CloneLookup } from "./clone-url";
-import { addFolder, type ComputerService, type FolderAdded } from "./computers";
+import { addFolder, type ComputerService, type FolderAdded, type FolderFailed } from "./computers";
 import { registerPauseScan } from "./continuity";
 import { sessionFacts, sessionOriginNames } from "./facts";
 import { registerFileTransferRoutes } from "./file-transfer-routes";
@@ -380,6 +380,7 @@ export function createWorkSessionModule(
   // 07.22 (D-07, D-21): a device's `project.create.result` and the acks of `project.create` settle creations here; the
   // team project is created only on the device's success.
   let folderAdded: FolderAdded | null = null;
+  let folderFailed: FolderFailed | null = null;
   const projectHandler = createDeviceProjectHandler({
     core,
     perms,
@@ -396,6 +397,10 @@ export function createWorkSessionModule(
         deviceId: creation.deviceId,
         projectId,
       });
+    },
+    afterFailure: async (tx, creation) => {
+      if (creation.cardMessageId)
+        await folderFailed?.(tx, { creationId: creation.id, cardMessageId: creation.cardMessageId });
     },
   });
   hub.setProjectHandler(projectHandler);
@@ -560,6 +565,9 @@ export function createWorkSessionModule(
     addFolder: (tx, actor, input) => addFolder(tx, { core, perms, hub }, actor, input),
     onFolderAdded(listener) {
       folderAdded = listener;
+    },
+    onFolderFailed(listener) {
+      folderFailed = listener;
     },
     onConnected: (listener) => hub.onDeviceReady(listener),
   };

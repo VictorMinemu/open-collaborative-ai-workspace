@@ -166,6 +166,7 @@ export function keepViewerView(shown: AgentCard, viewer: AgentCard | undefined):
 export function hasViewerCopy(card: AgentCard): boolean {
   if (card.viewerCan === undefined) return false;
   if (card.kind === "connect") return card.connect != null;
+  if (card.kind === "computer") return card.computer != null;
   return card.kind !== "person_request" || card.personRequest != null;
 }
 

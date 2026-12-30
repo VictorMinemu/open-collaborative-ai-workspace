@@ -132,6 +132,7 @@ const en = {
   "connect.offline": "Turn on {device} and open {product} there.",
   "connect.phone":
     "Do this on the computer that has your files: open {product} there and come back to this chat.",
+  "connect.mainWindow": "Do this in the main {product} window, in this same chat.",
   "connect.download": "Download {product}",
   "connect.waiting": "The agent goes on by itself once it is connected.",
   "connect.ready": "{device} is connected",
@@ -190,6 +191,7 @@ const es: Record<ComputerCopyKey, string> = {
     "Abre {product} en el ordenador que tiene tus archivos. En este mismo chat verás allí un botón para conectarlo.",
   "connect.offline": "Enciende {device} y abre {product} en él.",
   "connect.phone": "Hazlo en el ordenador que tiene tus archivos: abre {product} allí y vuelve a este chat.",
+  "connect.mainWindow": "Hazlo en la ventana principal de {product}, en este mismo chat.",
   "connect.download": "Descargar {product}",
   "connect.waiting": "En cuanto se conecte, el agente sigue solo.",
   "connect.ready": "{device} está conectado",
