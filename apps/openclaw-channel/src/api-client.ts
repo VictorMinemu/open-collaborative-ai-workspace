@@ -83,6 +83,8 @@ import {
   type AgentChannelProfilePropose,
   AgentChannelProfileProposeResponse,
   type AgentChannelProviderAuthReport,
+  type AgentChannelPulseReport,
+  AgentChannelPulseReportResponse,
   type AgentChannelReact,
   AgentChannelReactResponse,
   type AgentChannelRecall,
@@ -1530,6 +1532,14 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
     ): Promise<AgentChannelWatchReportResponse> {
       const raw = await request("POST", "/watch-reports", body, signal, 1, NOTICE_REQUEST_TIMEOUT_MS);
       return AgentChannelWatchReportResponse.parse(raw);
+    },
+    /** `ocw_pulse_report` (ADR-0198): one report per wake; the API decides whether its message is sent. */
+    async pulseReport(
+      body: AgentChannelPulseReport,
+      signal?: AbortSignal,
+    ): Promise<AgentChannelPulseReportResponse> {
+      const raw = await request("POST", "/pulse-reports", body, signal, 1, NOTICE_REQUEST_TIMEOUT_MS);
+      return AgentChannelPulseReportResponse.parse(raw);
     },
     /**
      * `ocw_file_send` (07.25 D-06, D-46): the turn's ids, the file's name and its text; the API re-decides the turn, the

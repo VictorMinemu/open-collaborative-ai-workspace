@@ -1771,6 +1771,44 @@ export const TurnConnectorNote = z.strictObject({
   text: z.string().min(1).max(2048),
 });
 export type TurnConnectorNote = z.infer<typeof TurnConnectorNote>;
+/**
+ * ADR-0198: what a wake of Pulse is told (contracts `TurnPulse`). Data for the model alone, so a source, a cause or a
+ * fate this version does not know passes as it comes.
+ */
+export const TurnPulse = z.object({
+  wakeId: Id,
+  cause: z.string().max(40),
+  localTime: z.string().max(60),
+  timeZone: z.string().max(64),
+  messagesLeft: z.number().int().nonnegative(),
+  facts: z.object({
+    items: z.array(
+      z.object({
+        key: z.string(),
+        source: z.string(),
+        text: z.string(),
+        state: z.string(),
+        at: z.string(),
+        new: z.boolean(),
+      }),
+    ),
+    said: z.array(z.object({ at: z.string(), text: z.string() })),
+    matters: z.array(
+      z.object({
+        id: Id,
+        what: z.string(),
+        why: z.string().nullable(),
+        lookAgainAt: z.string().nullable(),
+      }),
+    ),
+    messages: z.array(
+      z.object({ at: z.string(), text: z.string(), fate: z.string(), answer: z.string().nullable() }),
+    ),
+    unread: z.array(z.string()),
+  }),
+});
+export type TurnPulse = z.infer<typeof TurnPulse>;
+
 export const TurnContext = z.object({
   delegationVersion: z.number().int().positive().optional(),
   privateBotChat: z.boolean().optional(),
@@ -1861,6 +1899,8 @@ export const TurnContext = z.object({
   importReview: TurnImportReview.optional().catch(undefined),
   /** ADR-0151: the colleague's request this turn works on; its text is data. A malformed one refuses the event. */
   personRequest: TurnPersonRequest.optional(),
+  /** ADR-0198: a wake of Pulse, which answers with `ocw_pulse_report`. A malformed one refuses the event. */
+  pulse: TurnPulse.optional(),
   /** ADR-0185: the person's own computers, with `ocw_computer`. A malformed list reads as absent, never as none. */
   computers: z.array(TurnComputer).max(COMPUTERS_PER_TURN).optional().catch(undefined),
 });
@@ -2895,6 +2935,89 @@ export const AgentChannelWatchReportResponse = z.discriminatedUnion("ok", [
   z.object({ ok: z.literal(false), code: OpenCode, sentence: z.string().max(300) }),
 ]);
 export type AgentChannelWatchReportResponse = z.infer<typeof AgentChannelWatchReportResponse>;
+
+// ---------------------------------------------------------------- Pulse (ADR-0198)
+
+/**
+ * Mirror of the contracts' `pulse-wake.ts`; parity: pulse-report-tool.test.ts. A wake answers once through
+ * `ocw_pulse_report`; the API decides whether its message is sent.
+ */
+export const PULSE_REPORT_LIMITS = {
+  messageMax: 1_200,
+  /** A text to send for the person, shown whole so that their yes covers exactly it. */
+  draftMax: 4_000,
+  aboutMax: 10,
+  keyMax: 200,
+  stateMax: 80,
+  /** Matters one report may add or change. */
+  mattersMax: 10,
+  whatMax: 200,
+  whyMax: 300,
+  /** Everything the wake is told, as UTF-8. */
+  factsBytes: 24 * 1024,
+  openMatters: 50,
+} as const;
+/** Contracts `PULSE_REPORT_FLAGS`. */
+export const PULSE_REPORT_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
+/** Contracts `PULSE_REPORT_TOOL_DESCRIPTION`. */
+export const PULSE_REPORT_TOOL_DESCRIPTION =
+  "End a wake. Call it once, with nothing in it when there is no reason to write: then the person hears nothing. message is what they read, draft a text ready to send for them, about the keys of what it is about, matters what you want to keep in mind and when to think about it again. The platform decides whether the message is sent now.";
+
+const pulseLine = (max: number) =>
+  z
+    .string()
+    .trim()
+    .min(1)
+    .max(max)
+    .transform((s) => s.replace(/\s+/gu, " "));
+/** `POST /pulse-reports`: strict, once per wake, also when there is nothing to say. */
+export const AgentChannelPulseReport = z
+  .strictObject({
+    eventId: Id,
+    agentId: Id,
+    message: z.string().trim().min(1).max(PULSE_REPORT_LIMITS.messageMax).nullable().default(null),
+    draft: z.string().trim().min(1).max(PULSE_REPORT_LIMITS.draftMax).nullable().default(null),
+    about: z
+      .array(
+        z.strictObject({
+          key: z.string().trim().min(1).max(PULSE_REPORT_LIMITS.keyMax),
+          state: pulseLine(PULSE_REPORT_LIMITS.stateMax).optional(),
+        }),
+      )
+      .max(PULSE_REPORT_LIMITS.aboutMax)
+      .default([]),
+    matters: z
+      .array(
+        z
+          .strictObject({
+            id: Id.optional(),
+            what: pulseLine(PULSE_REPORT_LIMITS.whatMax).optional(),
+            why: pulseLine(PULSE_REPORT_LIMITS.whyMax).optional(),
+            lookAgainAt: z.iso.datetime({ offset: true }).nullable().optional(),
+            done: z.boolean().optional(),
+          })
+          .refine((m) => m.id !== undefined || (m.what !== undefined && m.done !== true)),
+      )
+      .max(PULSE_REPORT_LIMITS.mattersMax)
+      .default([]),
+  })
+  .refine((r) => r.message !== null || r.draft === null)
+  .refine((r) => r.message === null || r.about.length > 0);
+export type AgentChannelPulseReport = z.infer<typeof AgentChannelPulseReport>;
+
+export const PulseReportRefusal = z.enum(["not_in_turn", "already_reported", "ended"]);
+export type PulseReportRefusal = z.infer<typeof PulseReportRefusal>;
+export const PULSE_REPORT_SENTENCES: Readonly<Record<PulseReportRefusal, string>> = {
+  not_in_turn: "This turn is not a wake of Pulse, so there is nothing to report here.",
+  already_reported: "This wake already has its report. End your turn.",
+  ended: "This wake is over. End your turn.",
+};
+/** A refusal code from a newer API stays a string. */
+export const AgentChannelPulseReportResponse = z.discriminatedUnion("ok", [
+  z.object({ ok: z.literal(true) }),
+  z.object({ ok: z.literal(false), code: OpenCode, sentence: z.string().max(300) }),
+]);
+export type AgentChannelPulseReportResponse = z.infer<typeof AgentChannelPulseReportResponse>;
 
 // ---------------------------------------------------------------- file send (Phase 07.25)
 

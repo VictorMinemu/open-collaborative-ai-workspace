@@ -342,6 +342,7 @@ const AUTOMATION_PROPOSE_KEYS = [
   "maxRunsPerDay",
   "watch",
 ] as const;
+const PULSE_REPORT_KEYS: readonly string[] = ["eventId", "agentId", "message", "draft", "about", "matters"];
 const WATCH_REPORT_KEYS: readonly string[] = ["eventId", "agentId", "items", "summary", "unavailable"];
 const RECORD_UPDATE_KEYS = ["eventId", "agentId", "changes"] as const;
 const refusalKnob = (v: unknown): FakeAutomations["proposeRefusal"] => {
@@ -900,6 +901,9 @@ export type FakeAgentChannelApi = {
   watchReports: Array<Record<string, unknown>>;
   /** The watch report route's knobs. */
   watchReport: FakeAskNotice;
+  /** Every POST /pulse-reports body, in order (ADR-0198), and the route's knobs. */
+  pulseReports: Array<Record<string, unknown>>;
+  pulseReport: FakeAskNotice;
   /** Every POST /reminders/cancel body, in order (07.24). */
   reminderCancels: Array<Record<string, unknown>>;
   /** The reminder routes' knobs (07.24). */
@@ -1168,6 +1172,8 @@ export async function startFakeAgentChannelApi(
     notices: [] as Array<Record<string, unknown>>,
     watchReports: [] as Array<Record<string, unknown>>,
     watchReport: {} as FakeAskNotice,
+    pulseReports: [] as Array<Record<string, unknown>>,
+    pulseReport: {} as FakeAskNotice,
     notice: {} as FakeAskNotice,
     fileSends: [] as Array<Record<string, unknown>>,
     fileSend: {} as FakeFileSend,
@@ -1450,6 +1456,7 @@ export async function startFakeAgentChannelApi(
             questions: state.questions,
             notices: state.notices,
             watchReports: state.watchReports,
+            pulseReports: state.pulseReports,
             fileSends: state.fileSends,
             reminderCreates: state.reminderCreates,
             reminderLists: state.reminderLists,
@@ -1926,6 +1933,18 @@ export async function startFakeAgentChannelApi(
           200,
           state.watchReport.answer ?? { ok: true, told: body.items.length, held: 0, known: 0 },
         );
+      }
+      if (req.method === "POST" && route === "/pulse-reports") {
+        // ADR-0198: only the turn's ids and the report; the real API decides whether its message is sent.
+        const body = ((await readJson(req)) ?? {}) as Record<string, unknown>;
+        state.pulseReports.push(structuredClone(body));
+        if (Object.keys(body).some((k) => !PULSE_REPORT_KEYS.includes(k)))
+          return json(res, 400, { error: { code: "bad_request", message: `bad body ${FAKE_ERROR_CANARY}` } });
+        if (state.pulseReport.status !== undefined)
+          return json(res, state.pulseReport.status, {
+            error: { code: "internal", message: `failed by test ${FAKE_ERROR_CANARY}` },
+          });
+        return json(res, 200, state.pulseReport.answer ?? { ok: true });
       }
       if (req.method === "POST" && route === "/files/send") {
         // 07.25 (D-06): only the turn's ids, the name and the content; the real API decides the turn, the tool, the caps
@@ -2704,6 +2723,15 @@ export async function startFakeAgentChannelApi(
     },
     set question(value: FakeAskNotice) {
       state.question = value;
+    },
+    get pulseReports() {
+      return state.pulseReports;
+    },
+    get pulseReport() {
+      return state.pulseReport;
+    },
+    set pulseReport(value: FakeAskNotice) {
+      state.pulseReport = value;
     },
     get watchReports() {
       return state.watchReports;

@@ -360,6 +360,8 @@ export function createOpenClawPort(opts: RealPortOptions): OpenClawPort {
         m.sender.id !== event.author.id ||
         // ADR-0151: what this run says goes to a colleague. Its owner's words never join it.
         m.turn.personRequest ||
+        // ADR-0198: a wake answers nobody in the chat.
+        m.turn.pulse ||
         signal.aborted
       )
         return "declined";

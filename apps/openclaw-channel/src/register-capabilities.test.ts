@@ -142,6 +142,7 @@ describe("the five 07.24 tools in both plugin modes (D-10, D-05, D-19, D-31): as
       "ocw_react",
       "ocw_notice",
       "ocw_watch_report",
+      "ocw_pulse_report",
       "ocw_file_send",
       "ocw_profile_propose",
       "ocw_skill_read",

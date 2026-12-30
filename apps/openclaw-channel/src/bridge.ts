@@ -68,7 +68,7 @@ import type { InPrivateLane } from "./subagent-lane.js";
 import type { SubscriptionAuth } from "./subscription-auth.js";
 import type { TaskTurnOutcome } from "./tool-guard.js";
 import type { TurnAuth, TurnAuthVerdict } from "./turn-auth.js";
-import { TASK_CONTINUE_TOOL, WATCH_REPORT_TOOL } from "./turn-scoped-tools.js";
+import { PULSE_REPORT_TOOL, TASK_CONTINUE_TOOL, WATCH_REPORT_TOOL } from "./turn-scoped-tools.js";
 import { turnUsage } from "./usage-hook.js";
 
 /**
@@ -364,10 +364,11 @@ export function isOpenClawAuthFailure(text: string): boolean {
   return OPENCLAW_AUTH_FAILURES.some((re) => re.test(trimmed));
 }
 
-/** ADR-0157: a watch's run speaks only through its report; one that cannot run says so through its automation. */
-const isWatchRun = (m: MappedMention) => m.allowedTools.includes(WATCH_REPORT_TOOL);
+/** A watch's run (ADR-0157) and a wake of Pulse (ADR-0198) speak only through their report; the API tells their failures. */
+const onlyReports = (m: MappedMention) =>
+  m.allowedTools.includes(WATCH_REPORT_TOOL) || m.allowedTools.includes(PULSE_REPORT_TOOL);
 
-/** The turn's tools were its answer (a continued, finished or delegated task, a watch's report): silence is not a failure. */
+/** The turn's tools were its answer (a continued, finished or delegated task, a report): silence is not a failure. */
 const answeredByTool = (t: TaskTurnOutcome | null) =>
   t !== null && (t.continued || t.finished || t.delegated === true || t.reported === true);
 
@@ -809,8 +810,10 @@ export function createBridge(opts: BridgeOptions) {
     agent: CellAgent,
     mention: MappedMention,
   ): Promise<void> {
-    if (isWatchRun(mention)) {
-      log.info?.(`${label} ${event.eventId} for bot ${agent.id} in error; a watch stays silent`);
+    if (onlyReports(mention)) {
+      log.info?.(
+        `${label} ${event.eventId} for bot ${agent.id} in error; a turn that only reports stays silent`,
+      );
       return reportDone(event, mention.ocwAgentId, label, "failed");
     }
     const stopTyping = startTyping(mention);
@@ -969,10 +972,10 @@ export function createBridge(opts: BridgeOptions) {
     }
     // 07.17.1.1.2 (PD-10, PD-17): a turn of the bot's own task (it carries the task and may continue it) holds its text
     // until the run ends, so a continue answered `quiet: true` drops it; every other turn posts as it is delivered.
-    // ADR-0157: a watch's run answers only through its report, so its text is held and dropped.
-    const watch = isWatchRun(mention);
+    // A turn that only reports has its text held and dropped.
+    const reports = onlyReports(mention);
     const holdsText =
-      watch || (mention.turn.task !== undefined && mention.allowedTools.includes(TASK_CONTINUE_TOOL));
+      reports || (mention.turn.task !== undefined && mention.allowedTools.includes(TASK_CONTINUE_TOOL));
     // The turn continued or finished its task: silence is its answer, never a failure to retry (T-07.17.1.1.2-05-03).
     let taskAnswered = false;
     let index = 0;
@@ -1084,11 +1087,11 @@ export function createBridge(opts: BridgeOptions) {
             }
           }
           const task = run?.task ?? null;
-          if (task?.quiet || watch) {
+          if (task?.quiet || reports) {
             // Ids and counts only: the dropped text never reaches the logs.
             if (held.length > 0) {
               log.info?.(
-                `${label} ${event.eventId}: quiet ${watch ? "watch" : "task"} turn, ${held.length} reply part(s) not posted`,
+                `${label} ${event.eventId}: quiet ${reports ? "report" : "task"} turn, ${held.length} reply part(s) not posted`,
               );
             }
           } else {
@@ -1210,8 +1213,8 @@ export function createBridge(opts: BridgeOptions) {
       // Code review WR-01: a turn that continued or finished its task answered (the card shows it); a task turn whose
       // model ran and went silent is nudged by the API, so neither gets the generic failure reply.
       const nudged = error instanceof SilentRunError && event.type === AgentChannelEventTypes.task;
-      // A watch that did not report says so through its run (`no_reply`), never with a message.
-      if (index === 0 && !taskAnswered && !nudged && !watch) {
+      // A turn that did not report says so through its run or its wake, never with a message.
+      if (index === 0 && !taskAnswered && !nudged && !reports) {
         await opts.client
           .postMessage(
             {
@@ -1290,7 +1293,7 @@ export function createBridge(opts: BridgeOptions) {
       resumeAfterHeal();
       throw new TerminalTurnError("the bots runtime could not be restarted", RUNTIME_FAILURE_REPLY);
     }
-    if (!isWatchRun(mention)) {
+    if (!onlyReports(mention)) {
       await opts.client
         .postMessage(
           {

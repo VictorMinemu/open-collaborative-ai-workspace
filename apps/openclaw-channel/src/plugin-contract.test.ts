@@ -2507,6 +2507,7 @@ const PLUGIN_TOOLS = [
   "ocw_react",
   "ocw_notice",
   "ocw_watch_report",
+  "ocw_pulse_report",
   // 07.25 (D-06, D-46): any bot attaches a text file it wrote to its reply, turn-scoped.
   "ocw_file_send",
   // 07.26 (D-06, D-22, D-25, D-36): the profile proposal, the skill read and the connector search, turn-scoped.
@@ -2688,6 +2689,7 @@ describe("board tool (07.1-13, BOARD-02): a board turn → ocw_board_card → PO
         "ocw_react",
         "ocw_notice",
         "ocw_watch_report",
+        "ocw_pulse_report",
         "ocw_file_send",
         "ocw_context_read",
         "ocw_whatsapp_read",
