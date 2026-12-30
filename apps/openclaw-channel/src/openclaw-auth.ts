@@ -96,6 +96,20 @@ export function accountFromStore(
   return null;
 }
 
+/** ADR-0187: the ChatGPT sign-ins OpenClaw holds, for a read-only question to the plan. In memory only. */
+export function storedChatgptCredentials(
+  runtime: PluginRuntimeLike,
+): Record<string, Record<string, unknown>> {
+  const store = runtime.modelAuth?.ensureAuthProfileStore(undefined, {
+    readOnly: true,
+    allowKeychainPrompt: false,
+  }) as { profiles?: Record<string, StoredCredential> } | undefined;
+  const { provider } = TARGET["openai-codex"];
+  return Object.fromEntries(
+    Object.entries(store?.profiles ?? {}).filter(([, c]) => c?.provider === provider && c.type === "oauth"),
+  );
+}
+
 export function createOpenClawAuthDriver(opts: {
   runtime: PluginRuntimeLike;
   log?: EventStreamLogger;
