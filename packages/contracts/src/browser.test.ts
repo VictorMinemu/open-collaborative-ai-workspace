@@ -131,7 +131,7 @@ describe("browser limits and refusals (07.8-30, D-05…D-08, D-11)", () => {
     expect(BROWSER_REFUSAL_STATUS.too_large).toBe(413);
     expect(BROWSER_REFUSAL_STATUS.service_unavailable).toBe(503);
     expect(BROWSER_REFUSAL_STATUS.secret_field).toBe(409);
-    expect(BrowserRefusal.options).toHaveLength(32);
+    expect(BrowserRefusal.options).toHaveLength(38);
   });
 
   it("the enums are exactly the agreed values", () => {
@@ -278,6 +278,31 @@ describe("Agent Channel browser bodies (P-07: no script, selector, DOM or cookie
     expect(AgentChannelBrowserSignIn.safeParse({ ...turn, reason: "r", host: "evil.example" }).success).toBe(
       false,
     );
+  });
+
+  it("a sign-in says what the page asks, by refs, and nothing the platform decides (ADR-0188)", () => {
+    const say = (v: object) => AgentChannelBrowserSignIn.safeParse({ ...turn, reason: "r", ...v }).success;
+    const field = (kind: string, ref = kind) => ({ kind, ref, label: "Your answer" });
+    const way = { ref: "e9", label: "Text me" };
+    expect(say({ next: "ask", fields: [field("username"), field("password")], submit: "e3" })).toBe(true);
+    expect(say({ next: "ask", options: [way], refused: true })).toBe(true);
+    expect(say({ next: "approve", number: "57", options: [way], message: "Tap 57 in the app" })).toBe(true);
+    expect(say({ next: "in", check: "https://example.com/me" })).toBe(true);
+    // A bot of an earlier version: the person does it on the page.
+    expect(AgentChannelBrowserSignIn.parse({ ...turn, reason: "r", manual: true }).next).toBe("page");
+    for (const bad of [
+      { next: "ask" },
+      { next: "page", fields: [field("code")] },
+      { next: "in", options: [way] },
+      { next: "ask", fields: [field("password"), field("password", "e2")] },
+      { next: "ask", fields: [field("text"), field("text", "e2"), field("text", "e3")] },
+      { next: "ask", fields: [{ kind: "card", ref: "e1", label: "Card" }] },
+      { next: "ask", fields: [{ ...field("code"), value: "123456" }] },
+      { next: "ask", fields: [{ ...field("code"), ref: "#code" }] },
+      { next: "ask", fields: [field("code")], origin: "https://evil.example" },
+      { next: "approve", number: "ring me" },
+    ])
+      expect(say(bad), JSON.stringify(bad)).toBe(false);
   });
 
   it("responses carry hosts, page text and masked images only", () => {

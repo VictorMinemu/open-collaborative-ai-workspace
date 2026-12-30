@@ -667,10 +667,10 @@ export function createFakeSandboxd(opts = {}) {
     return ctx;
   }
 
-  /** A bot operation on the page (not the person's takeover input). */
-  function botContext(body) {
+  /** A bot operation on the page (not the person's takeover input). `looks`: one that may watch a sign-in (ADR-0188). */
+  function botContext(body, looks = false) {
     const ctx = contextOf(body);
-    if (ctx.takeover || ctx.signingIn)
+    if (ctx.takeover || (ctx.signingIn && !(looks && body.signIn === true)))
       throw new OpError(409, "paused", "a person is in control of this browser");
     return ctx;
   }
@@ -680,37 +680,57 @@ export function createFakeSandboxd(opts = {}) {
     host === site || (subdomains === true && host.endsWith(`.${site}`));
 
   /**
-   * ADR-0152: the step the fake site shows. A host has a sign-in only when a test scripted one (`/__control/browser/flow`);
-   * any other page is one the reader does not understand, so its card stays the live view's.
+   * ADR-0188: what the fake site asks now. A host asks what a test scripted (`/__control/browser/flow`); any other one shows
+   * an ordinary form that takes every answer. Null: it asks nothing.
    */
-  function stepOf(ctx, error = null) {
-    const at = ctx.signedIn ? null : (flows.get(ctx.flowHost ?? ctx.host)?.steps[ctx.flowAt] ?? null);
-    const kind = ctx.signedIn ? "none" : (at?.kind ?? "unknown");
+  function askedBy(ctx) {
+    if (ctx.signedIn || !ctx.host) return null;
+    const flow = flows.get(ctx.flowHost ?? ctx.host);
+    const at = flow ? flow.steps[ctx.flowAt] : { kind: "credentials" };
+    if (!at) return null;
     const kinds = {
       credentials: ["username", "password"],
       identifier: ["username"],
       password: ["password"],
       code: ["code"],
     };
-    const labels = { username: "Email or username", password: "Password", code: "6-digit code" };
-    return {
-      kind,
-      origin: `https://${ctx.host}`,
-      secure: true,
-      fields: (kinds[kind] ?? []).map((id) => ({ id, kind: id, label: labels[id] })),
-      options: (at?.options ?? []).map((label, i) => ({ id: `o${i + 1}`, label })),
-      error: error ?? at?.says ?? null,
-      hint: at?.hint ?? null,
-      number: at?.number ?? null,
-      captcha: kind === "captcha",
-      confirm: at?.confirm === true,
-    };
+    return { ...at, asks: kinds[at.kind] ?? [], options: at.options ?? [] };
+  }
+  const LABELS = { username: "Email or username", password: "Password", code: "6-digit code" };
+  /** The page of a scripted step, as the bot reads it: `f-<field>`, `way-<n>` and `go` are its refs. */
+  function askedPage(ctx, at) {
+    const node = (ref, role, name, extra = {}) => ({
+      ref,
+      role,
+      name,
+      value: null,
+      redacted: false,
+      depth: 1,
+      ...extra,
+    });
+    const nodes = [
+      node("r1", "heading", at.title ?? "Sign in", { depth: 0 }),
+      ...[ctx.wrong ?? at.says, at.hint, at.number].flatMap((t, i) =>
+        t ? [node(`t${i}`, "StaticText", t)] : [],
+      ),
+      ...at.asks.map((id) =>
+        node(`f-${id}`, "textbox", LABELS[id], {
+          value: id === "username" ? "" : REDACTED,
+          redacted: id !== "username",
+          ...(id === "username" ? {} : { secret: true }),
+        }),
+      ),
+      ...at.options.map((o, i) => node(`way-${i + 1}`, "button", o)),
+      ...(at.asks.length > 0 ? [node("go", "button", "Continue")] : []),
+    ];
+    return { title: `Sign in — ${ctx.host}`, nodes, text: nodes.map((n) => n.name).join("\n") };
   }
   /** The site took the answer: its next step, or signed in with a session of its own. */
   function nextStep(ctx) {
     const flow = flows.get(ctx.flowHost ?? ctx.host);
     ctx.flowHost ??= ctx.host;
     ctx.flowAt += 1;
+    ctx.wrong = null;
     const next = flow?.steps[ctx.flowAt];
     if (next?.host) ctx.host = next.host;
     if (next) return;
@@ -757,6 +777,10 @@ export function createFakeSandboxd(opts = {}) {
         ],
         text: `Dashboard\nSign out\nExport\nDownload report${siteData ? `\n${siteData}` : ""}`,
       };
+    }
+    if (flows.has(ctx.flowHost ?? ctx.host)) {
+      const at = askedBy(ctx);
+      return at ? askedPage(ctx, at) : { title: ctx.host, nodes: [], text: "" };
     }
     return {
       title: `Sign in — ${ctx.host}`,
@@ -1532,7 +1556,7 @@ export function createFakeSandboxd(opts = {}) {
         return { host: ctx.host ?? host, secure: true, title: page.title, blockedNavigation: blocked };
       }
       case "contextSnapshot": {
-        const ctx = botContext(body);
+        const ctx = botContext(body, true);
         const page = pageOf(ctx);
         let nodes = page.nodes.map((n) => ({ ...n }));
         if (leakNext) {
@@ -1599,7 +1623,7 @@ export function createFakeSandboxd(opts = {}) {
         };
       }
       case "contextWait": {
-        const ctx = botContext(body);
+        const ctx = botContext(body, true);
         // Text waits match the redacted page text only, so they are no oracle for a typed value (as the agent).
         const ok =
           body.for === "text" ? typeof body.text === "string" && pageOf(ctx).text.includes(body.text) : true;
@@ -1646,35 +1670,88 @@ export function createFakeSandboxd(opts = {}) {
       }
       case "contextSignIn": {
         const ctx = contextOf(body);
-        if (body.action === "read") return { ok: true, step: stepOf(ctx) };
-        const at = flows.get(ctx.flowHost ?? ctx.host)?.steps[ctx.flowAt];
-        if (body.action === "check") {
-          if (at?.kind === "approval" && at.approved === true) nextStep(ctx);
-          return { ok: true, step: stepOf(ctx) };
-        }
         if (ctx.takeover) throw new OpError(409, "paused", "a person is in control of this browser");
+        const at = askedBy(ctx);
+        const scripted = flows.get(ctx.flowHost ?? ctx.host);
+        if (body.action === "look")
+          return { ok: true, host: ctx.host, secure: true, asks: (at?.asks.length ?? 0) > 0 };
+        if (body.action === "watch") {
+          if (at?.kind === "approval" && at.approved === true) nextStep(ctx);
+          return { ok: true, shape: `${ctx.host}:${ctx.flowAt}:${ctx.signedIn}`.slice(0, 64) };
+        }
+        if (body.action === "prove")
+          return {
+            ok: true,
+            origin: `https://${ctx.host}`,
+            secure: true,
+            visited: [],
+            byHand: false,
+            state:
+              (at?.asks.length ?? 0) > 0
+                ? "asks"
+                : ctx.signedIn && scripted?.unproved !== true
+                  ? "proved"
+                  : "unconfirmed",
+          };
+        if (body.action === "describe") {
+          const refs = new Map(pageOf(ctx).nodes.map((n) => [n.ref, n]));
+          const pointed = [...body.fields, ...body.options].map((x) => x.ref);
+          if (body.submit) pointed.push(body.submit);
+          if (pointed.some((ref) => !refs.has(ref)))
+            throw new OpError(409, "element_gone", "the element is gone; take a new snapshot");
+          if (body.fields.some((f) => refs.get(f.ref).role !== "textbox"))
+            return { ok: false, code: "not_field" };
+          if (at?.kind === "payment") return { ok: false, code: "not_signin" };
+          // Which question of the page each field is: an answer is checked against that one.
+          const asked = (ref) => ({ r2: "username", r3: "password" })[ref] ?? ref.replace(/^f-/, "");
+          ctx.plan = {
+            id: body.plan,
+            fields: Object.fromEntries(body.fields.map((f) => [f.id, asked(f.ref)])),
+            options: body.options.map((o) => o.id),
+          };
+          return {
+            ok: true,
+            origin: `https://${ctx.host}`,
+            secure: true,
+            // As the agent: the page's own facts beat what the bot said, towards the stricter.
+            fields: body.fields.map((f) => {
+              const page = refs.get(f.ref);
+              const is = asked(f.ref);
+              const kind = is === "code" || f.kind === "code" ? "code" : f.kind;
+              const hidden = page.secret === true || kind !== "username";
+              return {
+                id: f.id,
+                kind: hidden && kind === "username" ? "text" : kind,
+                secret: hidden,
+                label: page.name,
+              };
+            }),
+            options: body.options.map((o) => ({ id: o.id, label: refs.get(o.ref).name })),
+            submit: body.submit ? refs.get(body.submit).name : null,
+            remember: null,
+          };
+        }
         if (body.origin !== `https://${ctx.host}`) return { ok: false, code: "origin" };
-        const shown = stepOf(ctx);
+        if (!ctx.plan || ctx.plan.id !== body.plan) return { ok: false, code: "changed" };
+        ctx.signingIn = true;
+        const { fields, options } = ctx.plan;
+        ctx.plan = null;
         if (body.action === "choose") {
-          if (!shown.options.some((o) => o.id === body.optionId && o.label === body.label))
-            return { ok: false, code: "changed" };
-          ctx.signingIn = true;
+          if (!options.includes(body.optionId)) return { ok: false, code: "changed" };
           nextStep(ctx);
-          return { ok: true, step: stepOf(ctx) };
+          return { ok: true };
         }
         if (body.action !== "fill" || !isObject(body.values)) throw invalid("action");
+        if (at?.insecure) return { ok: false, code: "insecure_form" };
         const ids = Object.keys(body.values);
-        if (ids.length === 0 || ids.some((id) => !shown.fields.some((f) => f.id === id)))
-          return { ok: false, code: "changed" };
-        ctx.signingIn = true;
+        if (ids.length === 0 || ids.some((id) => !(id in fields))) return { ok: false, code: "changed" };
         ctx.fills += 1;
         // Compared and dropped: what was typed is never kept, logged or counted.
-        const right = Object.entries(at?.accept ?? {}).every(([id, want]) => body.values[id] === want);
+        const given = Object.fromEntries(ids.map((id) => [fields[id], body.values[id]]));
+        const right = Object.entries(at?.accept ?? {}).every(([id, want]) => given[id] === want);
         if (right) nextStep(ctx);
-        return {
-          ok: true,
-          step: stepOf(ctx, right || at?.silent ? null : (at?.error ?? "That is incorrect. Try again.")),
-        };
+        else ctx.wrong = at?.silent ? null : (at?.error ?? "That is incorrect. Try again.");
+        return { ok: true };
       }
       case "contextPrivate": {
         const ctx = contextOf(body);
@@ -1847,12 +1924,17 @@ export function createFakeSandboxd(opts = {}) {
         return send(res, 200, { ok: true });
       }
       case "POST /__control/browser/flow": {
-        // ADR-0152: the sign-in a host shows: `steps` of `{ kind, accept, options, hint, number, confirm, error,
-        // silent, says, host }`: `error` a refusal's words (`silent`: none), `says` a dead end's own.
+        // The sign-in a host shows: `steps` of `{ kind, accept, options, title, hint, number, error, silent, says, host,
+        // insecure }`: `error` a refusal's words (`silent`: none), `says` a dead end's own. `unproved`: a site where
+        // nothing tells a member from a stranger.
         const body = await readJson(req);
         if (typeof body?.host !== "string" || !Array.isArray(body.steps))
           return send(res, 400, { error: "flow" });
-        flows.set(body.host, { steps: body.steps, landing: body.landing ?? null });
+        flows.set(body.host, {
+          steps: body.steps,
+          landing: body.landing ?? null,
+          unproved: body.unproved === true,
+        });
         return send(res, 200, { ok: true });
       }
       case "POST /__control/browser/approve": {

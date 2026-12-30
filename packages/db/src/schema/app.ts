@@ -1,12 +1,12 @@
 import type {
   AppReviewSettings,
   AutomationWatch,
-  BrowserSignInStep,
   CheckoutAdmission,
   RuntimeUsageCapability,
   SessionArtifactFailure,
   SessionArtifactManifest,
   SessionFileSelection,
+  StoredSignInStep,
   WorkFinding,
 } from "@ocw/contracts";
 import {
@@ -7221,11 +7221,14 @@ export const browserSigninRequests = appSchema.table(
     expiresAt: ts("expires_at").notNull(),
     decidedAt: ts("decided_at"),
     createdAt: createdAt(),
+    /** ADR-0188: how it ended when that needs saying: without a proof that they are in, or refused by the site. */
+    endNote: text("end_note", { enum: ["unconfirmed", "blocked"] }),
     /**
-     * ADR-0152: the step the page asks (`BrowserSignInStep`): the site's own words, for the requester's card only. Never
-     * a value anyone typed. Cleared with the request's end (`end_signin_request`).
+     * What the card asks now (`BrowserSignInStep`, ADR-0188) and what the platform remembers of this sign-in: the words
+     * of the bot and of the site, for the requester's card only. Never a value anyone typed. Cleared with the request's
+     * end (`end_signin_request`).
      */
-    step: jsonb("step").$type<BrowserSignInStep>(),
+    step: jsonb("step").$type<StoredSignInStep>(),
     stepNo: integer("step_no").notNull().default(0),
     /** The https origin the card shows; values are written only while the page is there. */
     origin: text("origin"),
@@ -7287,6 +7290,10 @@ export const browserSigninRequests = appSchema.table(
     check(
       "browser_signin_requests_status_check",
       sql`${t.status} in ('waiting','signing_in','signed_in','skipped','expired','stopped')`,
+    ),
+    check(
+      "browser_signin_requests_end_note_check",
+      sql`${t.endNote} is null or ${t.endNote} in ('unconfirmed','blocked')`,
     ),
     check(
       "browser_signin_requests_stop_reason_check",

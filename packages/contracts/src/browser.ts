@@ -174,6 +174,12 @@ export const BrowserRefusal = z.enum([
   "no_context",
   "signin_not_allowed",
   "signin_pending",
+  "signin_field",
+  "signin_other_data",
+  "signin_text",
+  "signin_none",
+  "signin_not_in",
+  "signin_kept",
   "element_gone",
   "secret_field",
   "content_changed",
@@ -215,6 +221,12 @@ export const BROWSER_REFUSAL_STATUS: Readonly<Record<BrowserRefusal, 403 | 404 |
   no_context: 404,
   signin_not_allowed: 403,
   signin_pending: 409,
+  signin_field: 409,
+  signin_other_data: 409,
+  signin_text: 409,
+  signin_none: 409,
+  signin_not_in: 409,
+  signin_kept: 409,
   element_gone: 409,
   secret_field: 409,
   content_changed: 409,
@@ -416,25 +428,86 @@ export const AgentChannelBrowserWaitResponse = z.strictObject({
 });
 export type AgentChannelBrowserWaitResponse = z.infer<typeof AgentChannelBrowserWaitResponse>;
 
+/** What a field of a sign-in asks for. `text`: something else the site wants to sign the person in. */
+export const BrowserSignInFieldKind = z.enum(["username", "password", "code", "text"]);
+export type BrowserSignInFieldKind = z.infer<typeof BrowserSignInFieldKind>;
+
+export const BROWSER_SIGNIN_ASK_LIMITS = {
+  /** Of one card: a user name, a password, a code and two other questions at most. */
+  fields: 4,
+  options: 12,
+  labelMaxChars: 80,
+  messageMaxChars: 200,
+} as const;
+
 /**
- * `POST /agent-channel/v1/browser/signin` (`ocw_browser_signin`): the bot supplies only the reason; the host and the
- * card are composed by the API from the context (UI-SPEC Surface 2).
+ * What the bot says comes next in a sign-in (ADR-0188): `ask` a card with these fields or ways, `approve` something on
+ * the person's phone, `page` the person does this step on the page itself, `in` they are in, `blocked` the site does not
+ * let this browser in, `look` let me see a sign-in page that is closed to me.
  */
-export const AgentChannelBrowserSignIn = z.strictObject({
-  ...turnFields,
-  reason: z.string().trim().min(1).max(BROWSER_LIMITS.reasonMaxChars),
-  /** ADR-0152: the page shows a sign-in the reader did not recognise (`no_form`); a person finishes it in the live view. */
-  manual: z.boolean().optional(),
-});
+export const BrowserSignInNext = z.enum(["ask", "approve", "page", "in", "blocked", "look"]);
+export type BrowserSignInNext = z.infer<typeof BrowserSignInNext>;
+
+const AskedLabel = z.string().trim().min(1).max(BROWSER_SIGNIN_ASK_LIMITS.labelMaxChars);
+
+/**
+ * `POST /agent-channel/v1/browser/signin` (`ocw_browser_signin`, ADR-0188): the bot understood the page and says what it
+ * asks, pointing at the elements by the refs of its last snapshot, in the person's language. The platform composes the
+ * card, proves every claim it can and writes the address itself. No value ever travels here.
+ */
+export const AgentChannelBrowserSignIn = z
+  .strictObject({
+    ...turnFields,
+    reason: z.string().trim().min(1).max(BROWSER_LIMITS.reasonMaxChars),
+    /** Absent from a bot of an earlier version: the person does it on the page. */
+    next: BrowserSignInNext.default("page"),
+    fields: z
+      .array(z.strictObject({ ref: BrowserRef, kind: BrowserSignInFieldKind, label: AskedLabel }))
+      .max(BROWSER_SIGNIN_ASK_LIMITS.fields)
+      .default([]),
+    options: z
+      .array(z.strictObject({ ref: BrowserRef, label: AskedLabel }))
+      .max(BROWSER_SIGNIN_ASK_LIMITS.options)
+      .default([]),
+    /** The button that sends the fields. Without it the platform presses Enter. */
+    submit: BrowserRef.optional(),
+    /** The page's "keep me signed in" box: ticked when the person saves the sign-in. */
+    remember: BrowserRef.optional(),
+    /** Shown on the card as the bot's own words. */
+    message: z.string().trim().min(1).max(BROWSER_SIGNIN_ASK_LIMITS.messageMaxChars).optional(),
+    /** The site did not accept the last answer. */
+    refused: z.boolean().default(false),
+    /** The number to pick on the phone. */
+    number: z
+      .string()
+      .regex(/^\d{1,3}$/)
+      .optional(),
+    /** With `in`: an address of the site only a signed-in person sees. */
+    check: BrowserUrl.optional(),
+    /** What a bot of an earlier version sends. */
+    manual: z.boolean().optional(),
+  })
+  .superRefine((v, ctx) => {
+    const issue = (path: string, message: string) => ctx.addIssue({ code: "custom", path: [path], message });
+    if (v.next === "ask" && v.fields.length + v.options.length === 0)
+      issue("fields", "ask needs a field or an option");
+    if (v.fields.length > 0 && v.next !== "ask") issue("fields", "only ask has fields");
+    if (v.options.length > 0 && v.next !== "ask" && v.next !== "approve")
+      issue("options", "only ask and approve have options");
+    for (const kind of ["username", "password", "code"])
+      if (v.fields.filter((f) => f.kind === kind).length > 1) issue("fields", `one ${kind} at a time`);
+    if (v.fields.filter((f) => f.kind === "text").length > 2) issue("fields", "two other questions at most");
+  });
 export type AgentChannelBrowserSignIn = z.infer<typeof AgentChannelBrowserSignIn>;
 
 /**
- * ADR-0152: `signed_in` = a saved sign-in worked and the page is in; `posted` = the person got a card with exactly what the
- * page asks; `no_form` = the page shows no sign-in yet, nothing was posted. Never what was asked, typed or stored.
+ * `posted`: the person has it on their card. `filled`: their saved sign-in went into these fields, look at the page
+ * again. `signed_in`: proved. `unconfirmed`: ended as the bot said, without a proof. `blocked`: written on the card.
+ * `look`: a snapshot shows the page now. Never what was asked, typed or stored.
  */
 export const AgentChannelBrowserSignInResponse = z.strictObject({
   posted: z.boolean(),
-  status: z.enum(["signed_in", "posted", "no_form"]),
+  status: z.enum(["posted", "filled", "signed_in", "unconfirmed", "blocked", "look"]),
   host: BrowserHost,
 });
 export type AgentChannelBrowserSignInResponse = z.infer<typeof AgentChannelBrowserSignInResponse>;
@@ -658,7 +731,21 @@ export const BrowserSignInStatus = z.enum([
 ]);
 export type BrowserSignInStatus = z.infer<typeof BrowserSignInStatus>;
 
-/** ADR-0152: one step of a sign-in as the page asks it. `none`: no sign-in on the page. */
+/** What a sign-in card's turn tells the bot (`cardAction.signIn`, `AgentCardActionEvent`). */
+export const CardActionSignInStatus = z.enum([
+  "signed_in",
+  "skipped",
+  "answered",
+  "changed",
+  "handed_back",
+  "look",
+]);
+export type CardActionSignInStatus = z.infer<typeof CardActionSignInStatus>;
+
+/**
+ * One step of a sign-in, named by the platform from the fields the bot described (ADR-0188). `unknown`: the person does
+ * it on the page. `none`: the bot is looking at the page. `captcha`: only cards from before that.
+ */
 export const BrowserSignInStepKind = z.enum([
   "credentials",
   "identifier",
@@ -687,8 +774,8 @@ export const BrowserSignInFieldId = z.string().regex(/^(username|password|code|t
 export const BrowserSignInOptionId = z.string().regex(/^o([1-9]|1[0-2])$/);
 
 /**
- * What the page asks, read by the platform's own reader in the browser. Labels, the error and the hint are the site's
- * words: untrusted plain text for the person's card only, never for the model, a log or the audit.
+ * What the card asks. `label` and `message` are the bot's words, `page` the site's own for the same element, read by the
+ * platform: both untrusted plain text, for the person's card only, and shown apart. `origin` is the platform's.
  */
 export const BrowserSignInStep = z.strictObject({
   kind: BrowserSignInStepKind,
@@ -698,26 +785,63 @@ export const BrowserSignInStep = z.strictObject({
     .array(
       z.strictObject({
         id: BrowserSignInFieldId,
-        kind: z.enum(["username", "password", "code", "text"]),
+        kind: BrowserSignInFieldKind,
         label: z.string().max(80),
+        page: z.string().max(80),
+        /** Hidden while it is typed, and from the bot afterwards. Only a `password` is ever saved. */
+        secret: z.boolean(),
       }),
     )
     .max(BROWSER_SIGNIN_LIMITS.fields),
   options: z
-    .array(z.strictObject({ id: BrowserSignInOptionId, label: z.string().max(90) }))
+    .array(z.strictObject({ id: BrowserSignInOptionId, label: z.string().max(80), page: z.string().max(90) }))
     .max(BROWSER_SIGNIN_LIMITS.options),
-  error: z.string().max(200).nullable(),
-  hint: z.string().max(200).nullable(),
+  /** The site's words on the button the platform presses, and on the box it ticks. */
+  submit: z.string().max(90).nullable(),
+  remember: z.string().max(90).nullable(),
+  message: z.string().max(200).nullable(),
+  /** The site did not accept the last answer. */
+  refused: z.boolean(),
   /** The number to pick on the phone. */
   number: z
     .string()
     .regex(/^\d{1,3}$/)
     .nullable(),
-  captcha: z.boolean(),
-  /** A yes or no question ("Stay signed in?") rather than a choice of methods. */
-  confirm: z.boolean(),
 });
 export type BrowserSignInStep = z.infer<typeof BrowserSignInStep>;
+
+/**
+ * A step with what only the platform keeps of the sign-in it belongs to (ADR-0188). Never sent anywhere, and never a
+ * value: families of answers, the page's own words for the fields of the last one, hosts.
+ */
+export const StoredSignInStep = BrowserSignInStep.extend({
+  /** The description in the page the fields belong to (`SandboxdContextSignIn` describe). */
+  plan: z.string().optional(),
+  /** When this step began. */
+  at: z.number(),
+  /** The last answer, until the bot said what came of it. */
+  answered: z.strictObject({ stepNo: z.number(), kind: BrowserSignInStepKind, asked: z.string() }).optional(),
+  /** What was answered already: a saved sign-in is not tried twice, nor over what the person typed. */
+  given: z.array(BrowserSignInFieldKind).optional(),
+  /** The site went on after a password: it took it. */
+  taken: z.boolean().optional(),
+  /** The person typed on the page themselves. */
+  byHand: z.boolean().optional(),
+  /** The host they handed the page back on: they saw it. */
+  seen: z.string().optional(),
+  /** The site whose saved session this page had when the sign-in began: what it gives may replace that one. */
+  renews: z.string().optional(),
+  /** The sign-in ended on a site nobody asked for. */
+  elsewhere: z.boolean().optional(),
+  /** What the page looked like when it began to wait for a phone, and how often its change woke the bot. */
+  shape: z.string().nullable().optional(),
+  wakes: z.number().optional(),
+});
+export type StoredSignInStep = z.infer<typeof StoredSignInStep>;
+
+/** Why a sign-in ended as it did, for every reader of its card: without a proof, or refused by the site. */
+export const BrowserSignInEndNote = z.enum(["unconfirmed", "blocked"]);
+export type BrowserSignInEndNote = z.infer<typeof BrowserSignInEndNote>;
 
 /**
  * `GET /api/v1/browser/sign-in-requests/:messageId`: the step the card shows, for the person it asks only (404 to
@@ -726,18 +850,21 @@ export type BrowserSignInStep = z.infer<typeof BrowserSignInStep>;
 export const BrowserSignInView = z.strictObject({
   status: BrowserSignInStatus,
   stepNo: z.number().int().nonnegative(),
-  /** Null: the person signs in in the live view. */
+  /** Null: a card from before this version; the person signs in in the live view. */
   step: BrowserSignInStep.nullable(),
+  /** When the step began (a bot that looks for a long time can be asked again). */
+  since: IsoDateTime.nullable(),
   expiresAt: IsoDateTime,
   /** Whether what is typed is kept for next time (the person's last choice in this sign-in). */
   save: z.boolean(),
   /** An answer is being written into the page now. */
   busy: z.boolean(),
   /**
-   * What happened to the last answer when the page does not say it; platform words are the client's. `rejected`: the page
-   * asks the same again without a reason. `elsewhere`: the sign-in ended on a site nobody asked for.
+   * What happened to the last answer; the words are the client's. `changed`: the page moved and nothing was written.
+   * `insecure_form`: that form would send it in the clear or to another site. `elsewhere`: the sign-in ended on a site
+   * nobody asked for, so the person looks at it.
    */
-  note: z.enum(["changed", "insecure_form", "unavailable", "rejected", "elsewhere"]).nullable(),
+  note: z.enum(["changed", "insecure_form", "unavailable", "elsewhere"]).nullable(),
   /** The person's own saved sign-ins for this exact address, by name only. */
   saved: z.array(z.strictObject({ id: Id, alias: z.string().max(80) })).max(20),
 });
