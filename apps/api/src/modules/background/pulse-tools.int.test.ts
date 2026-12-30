@@ -222,6 +222,18 @@ describe("a read", () => {
     expect(setting).toMatchObject({ ok: false });
   });
 
+  it("never says that it wrote what the platform held back", async () => {
+    const p = humanPulse(f);
+    await p.introduced();
+    p.clock.set("2027-01-04T13:00:00Z");
+    p.judge.second_look = "wait";
+    const { key } = await p.stopped("Invoices");
+    await p.report((await p.wake()).ev, { message: "Invoices stopped.", about: [{ key }] });
+    await p.look();
+    expect((await p.wakes()).at(-1)).toMatchObject({ reason: "held" });
+    expect((await read(await says("Why did you write to me?"))).pulse.messages).toEqual([]);
+  });
+
   it("is the person's alone: not a team bot's, and never another person's matter", async () => {
     const p = humanPulse(f);
     const scout = await p.s.turnOf(p.s.sam, p.s.samDm);

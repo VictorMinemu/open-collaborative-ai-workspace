@@ -145,6 +145,39 @@ describe("a message", () => {
     expect(await last(p)).toMatchObject({ reason: "sent", verdict: "unchecked" });
   });
 
+  it("that was held is judged by itself the next time: the person never saw it, whoever asks", async () => {
+    const p = await aboutStop();
+    const left = p.ev.turn.pulse.messagesLeft;
+    const input = () => (p.judge.asked.at(-1) as Json).input;
+    p.judge.second_look = "wait";
+    await p.report(p.ev, about(p.thing.key));
+    await p.look();
+    expect(await last(p)).toMatchObject({ reason: "held" });
+    // The same day, about the same thing: nothing was told and no message of the day was used.
+    await p.rows("update app.pulse_people set wake_at='2027-01-04T14:00Z'");
+    p.clock.set("2027-01-04T14:00:00Z");
+    const next = await p.wake();
+    expect(next.ev.turn.pulse.messagesLeft).toBe(left);
+    p.judge.second_look = "send";
+    await p.report(next.ev, about(p.thing.key));
+    await p.look();
+    expect(input()).toMatchObject({ ask: "second_look", earlier: [] });
+    expect(await p.said()).toHaveLength(1);
+    // Ten held ones do not push out the one the person did get.
+    const [sent] = await p.rows("select * from app.pulse_wakes where message_id is not null");
+    await p.rows(
+      `insert into app.pulse_wakes(organization_id,user_id,pulse_id,agent_id,event_id,cause,state,reason,tainted,day,pending,lease_until,finished_at)
+       select organization_id,user_id,pulse_id,agent_id,uuidv7(),'planned','done','held',false,day,pending,lease_until,'2027-01-04T15:00Z'
+       from app.pulse_wakes, generate_series(1,10) where id=$1`,
+      [sent?.id],
+    );
+    const other = await p.stopped("Reports", new Date("2027-01-05T08:00:00Z"));
+    p.clock.set("2027-01-05T09:00:00Z");
+    await p.report((await p.wake()).ev, about(other.key));
+    await p.look();
+    expect(input().earlier).toMatchObject([{ fate: "unseen" }]);
+  });
+
   it("is never told twice in the same state, whatever the words, and is told again when it happens again", async () => {
     const p = await aboutStop();
     await p.report(p.ev, about(p.thing.key));

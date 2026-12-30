@@ -127,6 +127,7 @@ function nextPlanned(now: string): string {
   );
 }
 
+const GOT: ReadonlySet<string> = new Set(["unseen", "read", "answered"]);
 export const secondLookInput = (m: Moment, r: Report, about: Item[]) => ({
   ask: "second_look",
   localTime: localClock(m.now),
@@ -135,7 +136,8 @@ export const secondLookInput = (m: Moment, r: Report, about: Item[]) => ({
   about: about.map((i) => withWords(m, i)),
   said: (m.said ?? []).slice(0, 12),
   matters: m.matters ?? [],
-  earlier: m.earlier ?? [],
+  // What the platform held back was never said: only what Sam got.
+  earlier: (m.earlier ?? []).filter((e) => GOT.has(e.fate)),
 });
 
 /**

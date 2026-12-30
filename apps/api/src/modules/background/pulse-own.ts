@@ -215,7 +215,7 @@ async function ownPulse(
     return typeof out === "string" ? refuse(out) : { ok: true, action: "less", pulse: settingsOf(out, now) };
   }
   const matters = await openMatters(tx, person.id);
-  const { messages, tainted } = await pulseHistory(tx, { pulseId: person.id, userId: person.userId });
+  const { messages, tainted } = await pulseHistory(tx, { pulseId: person.id, userId: person.userId }, "sent");
   return {
     ok: true,
     action: "read",

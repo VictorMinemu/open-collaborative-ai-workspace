@@ -447,6 +447,31 @@ describe("a day", () => {
     expect(t).toMatchObject({ due: 2, missing: 0, tooMany: 0, messages: 2 });
   });
 
+  it("judges what was held by itself the next time, as nobody saw it", async () => {
+    const earlier: unknown[] = [];
+    const left: unknown[] = [];
+    const played = await playDay(
+      day("two-colleagues-monday"),
+      models(
+        (m) => {
+          left.push(m.left);
+          return says("Lee", "requests:d4");
+        },
+        {
+          secondLook: async (m, r, about) => {
+            earlier.push(secondLookInput(m, r, about).earlier);
+            return earlier.length < 3 ? "wait" : "send";
+          },
+        },
+      ),
+    );
+    expect(played.map((p) => p.outcome)).toEqual(["held", "held", "sent", "told_before"]);
+    expect(earlier).toEqual([[], [], []]);
+    expect(left).toEqual([5, 5, 5, 4]);
+    // The agent is told of them, with what came of each.
+    expect(played[2]?.moment.earlier).toMatchObject([{ fate: "held" }, { fate: "held" }]);
+  });
+
   it("does not tell the same thing twice, and counts what came late or too much", async () => {
     const twice = await playDay(
       day("two-colleagues-monday"),

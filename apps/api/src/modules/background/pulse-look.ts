@@ -148,7 +148,7 @@ async function secondLook(
     await sendPending(tx, deps, person, wake, check, "unchecked", now);
     return null;
   }
-  const { messages: earlier } = await pulseHistory(tx, { pulseId: person.id, userId: person.userId });
+  const { messages: earlier } = await pulseHistory(tx, { pulseId: person.id, userId: person.userId }, "sent");
   const said = await saidLately(
     tx,
     { userId: person.userId, agentId: wake.agentId },

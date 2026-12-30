@@ -50,7 +50,7 @@ async function show(tx: Tx, person: PulsePerson, now: Date): Promise<MyPulseView
         .where(and(eq(agents.id, person.agentId), isNull(agents.deletedAt)))
     : [];
   const matters = await openMatters(tx, person.id);
-  const { messages } = await pulseHistory(tx, { pulseId: person.id, userId: person.userId });
+  const { messages } = await pulseHistory(tx, { pulseId: person.id, userId: person.userId }, "sent");
   const paused = pausedUntil(person, now);
   return MyPulseView.parse({
     missing: null,

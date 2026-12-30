@@ -320,12 +320,23 @@ const FATES: Readonly<Record<string, PulseFate>> = {
   outside_hours: "outside_hours",
 };
 
-/** The last messages of this Pulse and what came of each, newest first. */
-export async function pulseHistory(tx: Tx, p: { pulseId: string; userId: string }) {
+/**
+ * The last messages of this Pulse and what came of each, newest first. `sent`: only the ones the person got. What the
+ * platform held back is for the agent's next wake alone, which is told what that means: whoever else reads it takes it
+ * for said.
+ */
+export async function pulseHistory(tx: Tx, p: { pulseId: string; userId: string }, which: "sent" | "all") {
   const wakes = await tx
     .select()
     .from(W)
-    .where(and(eq(W.pulseId, p.pulseId), eq(W.state, "done"), isNotNull(W.pending)))
+    .where(
+      and(
+        eq(W.pulseId, p.pulseId),
+        eq(W.state, "done"),
+        isNotNull(W.pending),
+        which === "sent" ? eq(W.reason, "sent") : undefined,
+      ),
+    )
     .orderBy(desc(W.finishedAt), desc(W.id))
     .limit(10);
   const ids = wakes.flatMap((w) => (w.messageId ? [w.messageId] : []));
@@ -481,7 +492,7 @@ export async function pulseFacts(
     .where(and(eq(M.pulseId, p.pulseId), eq(M.state, "dropped")))
     .orderBy(desc(M.closedAt), desc(M.id))
     .limit(20);
-  const history = await pulseHistory(tx, p);
+  const history = await pulseHistory(tx, p, "all");
   const facts: PulseFacts = {
     items: things.map(({ href: _, ...item }) => ({ ...item, new: !told.has(item.key) })),
     said: await saidLately(tx, p, now, 30),
