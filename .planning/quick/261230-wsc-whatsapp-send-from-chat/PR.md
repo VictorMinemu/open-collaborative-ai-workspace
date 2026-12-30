@@ -17,15 +17,15 @@ On top of that, finding "the product group" meant reading the chat list, which t
 - **`reply` takes `to`**, the chat's name as the member wrote it (or a `chatRef`, never both). The API finds it among
   the allowed chats: same name skeleton first, then a whole-word match; several → `several_chats`, none →
   `no_chat_named`. Nothing is read, so the turn stays clean. No names or numbers in any answer.
-- **Chat consent for `whatsapp.send`.** The model judges what the member meant (also when it writes the text). The
-  server proves author, private chat, freshness, live owner turn, one use, and that the chat's whole name is in the
-  consent message itself or in what the agent showed just before it (`saidNow`). Fail closed where it appears
-  (`messaging/name-alone.ts` via a `namedAlone` hook, other kinds unchanged): emphasis stripped, each side a known end
-  (edge, line break, `, . ! ? : ;`, closing bracket; never the full stop of an initial) or a small-letter word with no
-  capitalised word up to the next end, the name in its own case. Else the card. After outside content the text must
-  stand in that same evidence too (`keeps`). A first name, part of a group's name or a name without letters leaves the
-  card. `needsCard` keeps the card for turning sending on, doubtful recipients (`self_named`, `name_changed`, `same_name`), ambiguous names and a text whose earlier send is
-  still in flight or unknown. `answerable` lets a yes answer a waiting card only without those doubts and, after outside
+- **Chat consent for `whatsapp.send`, by whole name only.** The model judges what the member meant (also when it
+  writes the text). The server proves author, private chat, freshness, live owner turn and one use, and, for the
+  recipient, guesses nothing: no card only when (1) the agent's `to` is the chat's whole name, (2) no other chat of
+  the link (allowed or not, shown or not) has a name that holds it or is it, and (3) that whole name is in the consent
+  message itself or in what the agent showed just before it (`saidNow`). Both sides folded the same way (NFKD, marks
+  dropped, lower case, words). Everything else ("mi madre", a first name, a `chatRef`) gets the one-tap card. After
+  outside content the text must stand in that same evidence too (`keeps`). `needsCard` keeps the card for turning
+  sending on, doubtful recipients (`self_named`, `name_changed`, `same_name`), condition 2 and a text whose earlier
+  send is still in flight or unknown. `answerable` lets a yes answer a waiting card only without those doubts and, after outside
   content, only when the whole text fits on the card. `sameAction` binds every hashed field but the proposal identity.
 - **Send time.** An approved draft that turned sending on goes out only while sending is still on; the hash binds the
   live turn-on effect and the card's view carries the hash of what it showed.

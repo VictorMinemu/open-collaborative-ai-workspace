@@ -27,32 +27,27 @@ There is also a reading trap. To send to "the product group" the agent read the 
    the same name skeleton first, then a whole-word match. Several matches answer `several_chats`, none `no_chat_named`,
    a match only among chats that are not allowed `chat_not_allowed`. The answer never carries a name or a number. The
    model reads nothing to send, so the turn stays clean and consent can apply.
-2. **The member's words approve one send (ADR-0150).** `whatsapp.send` joins the consent kinds. The model decides what
-   the member meant, including when it wrote the words ("saying that…"). The server proves, as for every kind: the
-   member's own fresh message in their private chat, a live owner turn (never an automation or follow-up run), one use
-   per message and action, the org switch `messaging.personal` and the limits. The destination must be the chat's whole
-   name, in the consent message itself or in what the agent showed just before it (`saidNow`), and only where no other
-   chat of the link answers to it. A first name, a part of a group's name, a name without a letter or a name said in an
-   earlier message does not count; the card settles it with one tap. The person's own address is not part of "this
-   message".
+2. **The member's words approve one send (ADR-0150), only for a chat named by its whole name.** `whatsapp.send` joins
+   the consent kinds. The model decides what the member meant, including when it wrote the words ("saying that…"). The
+   server proves, as for every kind: the member's own fresh message in their private chat, a live owner turn (never an
+   automation or follow-up run), one use per message and action, the org switch `messaging.personal` and the limits.
+   For the recipient the server guesses nothing about where a name ends or what a description means. A send goes
+   without a card only when all three hold:
+   - the agent's `to` is the whole name of the chat (not a part of it, not a `chatRef`);
+   - no other chat of the link has a name that holds that name or is it: every chat, allowed or not, shown or not, even
+     inside a word ("Ana" is also "Ana María" and "Mariana"); more chats than are compared leave the card too;
+   - that whole name stands in the message that asks, or in what the agent showed just before it and the member agreed
+     to (`saidNow`; ADR-0150's "shown just before"). The person's own address is not part of "this message".
 
-   Where that name appears, the rule fails closed (`messaging/name-alone.ts`, through the `namedAlone` hook, so other
-   kinds are unchanged): emphasis marks (`* _ ~` and backticks) are dropped first, and every place the name appears, in
-   every text of that evidence, must stand alone, else the card waits. A side stands alone at a known end: the text's
-   edge, a line break, or only `, . ! ? : ;`, closing brackets (and `¿ ¡` before it), but never a full stop after a
-   one-letter word ("J. García" is an initial). Plain spaces and a word stand alone only when the name is written in its
-   own case and starts with a capital, the word beside it starts with a small letter, and no capitalised word stands
-   between it and the next end, after it or before it (the first word of a sentence aside). So "María José", "Ana
-   García", "José-Luis", "O'Neill", "Ana de la Torre", "**Ana** García", "ana garcía" or a script without case beside
-   other words never name "José", "García", "Ana" or "Ana García": only the card does. The price is accepted: a message
-   with another capitalised word in the same sentence ("Mándale un WhatsApp a Bea Ruiz…", "a Bea Ruiz y a Leo…") shows
-   the card, and so does a name the member writes in small letters. No word list, phrase or per-language rule decides
-   anything. After outside content reached the chat earlier, the text itself must stand in the same evidence (the
-   consent message, or what the agent showed just before it), else the card waits: what the agent read cannot write the
-   message the person's words then send.
+   Both sides are compared the same way: NFKD with marks dropped, lower case, words only (`valuesShown`'s fold).
+   Everything else gets the one-tap card: "Díselo a mi madre", a first name, a part of a group's name, a chat picked
+   from a read, or a name said in an earlier message. No word list, phrase or per-language rule decides anything. After
+   outside content reached the chat earlier, the text itself must stand in the same evidence (the consent message, or
+   what the agent showed just before it), else the card waits: what the agent read cannot write the message the
+   person's words then send.
 3. **Some sends always keep the card (`needsCard`).** Turning sending on; a name the other person chose (`self_named`),
    a group whose name changed (`name_changed`) or a name another chat shares (`same_name`); a name that is part of
-   another chat's name ("Ana" and "Ana María"); and the same text to the same chat whose earlier send is still queued,
+   another chat's name (point 2); and the same text to the same chat whose earlier send is still queued,
    attempting or unknown in the last 24 hours. A group's name alone (`group_named`) is a warning on the card, not a
    reason for it.
 4. **`answerable` and `sameAction`.** A yes in the chat may answer a waiting `whatsapp.send` card only without a
@@ -89,6 +84,8 @@ There is also a reading trap. To send to "the product group" the agent read the 
 - Outside content never approves a send, adds a recipient or turns sending on. Reading WhatsApp still taints the turn.
   Recipient warnings still count, nothing unattended sends, and `messaging.personal` and the limits still rule.
 - A migration adds `messaging_personal_drafts.enable_send` (boolean, false on every existing row).
+- In `approval/`, the `said` hook also gets the asking call's arguments (to read `to`), and `saidNow` and `keeps`
+  scope the evidence to this message; other kinds are unchanged.
 - Every draft still carries the "drafted after reading WhatsApp messages" notice, as ADR-0145's follow-up rule says.
 - Not built: attachments and voice notes (a send of a file needs the storage → API → worker path of ADR-0167, a sealed
   media upload per send and a card that shows the file: about 3 to 4 days with tests; a voice note adds recording or

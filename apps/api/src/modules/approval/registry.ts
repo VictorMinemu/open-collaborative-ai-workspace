@@ -76,20 +76,16 @@ export interface ApprovalKind {
   /**
    * ADR-0161: the values the request sets that must be the person's own: found in what they wrote or in a draft they
    * were shown, else the card waits. For kinds where the agent could fill in a value they never saw; an empty list means
-   * that the rest of the request is choices the API knows (it carries no address or free text of the agent).
+   * that the rest of the request is choices the API knows (it carries no address or free text of the agent). `args`
+   * (ADR-0189): the arguments of the call that asks, when a value counts only as the agent named it there.
    */
-  said?(tx: Tx, row: ApprovalRow): Promise<Said>;
+  said?(tx: Tx, row: ApprovalRow, args?: unknown): Promise<Said>;
   /**
    * ADR-0189: `said` must stand in the message that gives permission itself, or in what the agent showed just before
    * it, not in anything else the person wrote that day (a chat they asked about is not one they asked to write to).
    * `keeps` is read the same way.
    */
   readonly saidNow?: boolean;
-  /**
-   * ADR-0189: whether these texts (the message that gives permission and what the agent showed just before it) name
-   * the request's target so that nothing in them could make it part of a longer name. False: the card waits.
-   */
-  namedAlone?(tx: Tx, row: ApprovalRow, texts: readonly string[]): Promise<boolean>;
   /**
    * ADR-0184: words of the agent's in the request that it reads again another day. Once outside content reached the chat,
    * the person must have written or seen them, else the card waits. Null: it keeps none.

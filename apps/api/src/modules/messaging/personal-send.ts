@@ -37,7 +37,6 @@ import { type Deps, userRoute } from "./access";
 import { opaque, openRecord } from "./credentials";
 import type { Lease } from "./leases";
 import { type Connections, trustedOrigin } from "./link-lifecycle";
-import { nameAloneIn } from "./name-alone";
 import { PERSONAL_CHAT_LABELS, showableName } from "./personal-read";
 import { applySettings, settingsRevision } from "./personal-scope";
 import { loadPersonalLink, personalAccess } from "./personal-state";
@@ -249,22 +248,26 @@ export async function chatNamed(tx: Tx, linkId: string, to: string): Promise<Cha
 }
 
 /**
- * ADR-0189: how the owner names this chat in their own words: its whole name, and only while no other chat of the link
- * answers to it too ("Ana" is also "Ana María"). Never a part of it: anything less is the card's to settle. Empty = the
- * name alone cannot tell this chat from another, and only the card shows which one.
+ * ADR-0189: the chat's whole name, the only words that name it without a card, or null. Null when it has no name the
+ * owner can recognise, or when the name of any other chat of the link, allowed or not and shown or not, holds it or is
+ * it once folded the same way the person's words are (NFKD, marks dropped, lower case, words only), even inside a word
+ * ("Ana" is also "Ana María" and "Mariana"). No guess about where a name ends: anything less is the card's to settle.
  */
-async function waysOf(tx: Tx, chatId: string): Promise<string[]> {
-  const [chat] = await tx
-    .select({ linkId: messagingPersonalChats.linkId })
-    .from(messagingPersonalChats)
-    .where(eq(messagingPersonalChats.id, chatId));
-  if (!chat) return [];
-  const all = await namedChats(tx, chat.linkId);
-  const own = all.find((c) => c.id === chatId);
-  if (!own) return [];
-  // A name with no letter (digits, signs) reads like a figure in a sentence: only the card names it.
-  if (!/\p{L}/u.test(own.label)) return [];
-  return all.some((c) => c.id !== chatId && answersTo(c.label, own.label)) ? [] : [own.label];
+async function wholeName(tx: Tx, chatId: string): Promise<string | null> {
+  const c = messagingPersonalChats;
+  const [chat] = await tx.select({ linkId: c.linkId, name: c.name }).from(c).where(eq(c.id, chatId));
+  const label = recipientLabel(chat?.name ?? null);
+  if (!chat || !label) return null;
+  const own = phrase(label).trim();
+  if (own === "") return null;
+  const others = await tx
+    .select({ name: c.name })
+    .from(c)
+    .where(and(eq(c.linkId, chat.linkId), not(eq(c.id, chatId)), isNotNull(c.name)))
+    .limit(SAME_NAME_SCAN + 1);
+  // More chats than are compared: one of them could hold it, so the card decides.
+  if (others.length > SAME_NAME_SCAN) return null;
+  return others.some((o) => phrase(o.name ?? "").includes(own)) ? null : label;
 }
 
 /** Warnings that leave real doubt about who receives it: the card shows them, a word in the chat cannot settle them. */
@@ -499,21 +502,17 @@ function sendKind(d: Deps): ApprovalKind {
       if (draft.enableSend && !(await sendingOn(tx, draft.linkId))) return true;
       const { warnings } = await recipient(tx, draft.chatId);
       if (warnings.some((w) => DOUBT.has(w))) return true;
-      return (await waysOf(tx, draft.chatId)).length === 0 || (await maybeSent(tx, draft));
+      return (await wholeName(tx, draft.chatId)) === null || (await maybeSent(tx, draft));
     },
-    // The chat must be the person's own word, in the message that asks: its whole name, as only that chat answers to
-    // it and never as part of a longer name there. Or the agent named it so just before and they agreed.
+    // ADR-0189: without a card only when the agent named the chat by its whole name (`to`), no other chat's name holds
+    // it (`needsCard`), and that whole name stands in the message that asks, or in what the agent showed just before
+    // it and the person agreed to. A chat picked from a read (`chatRef`) or by part of its name always gets the card.
     saidNow: true,
-    async said(tx, row) {
+    async said(tx, row, args) {
       const draft = await load(tx, row);
-      return [draft ? await waysOf(tx, draft.chatId) : []];
-    },
-    // …and every place that name appears, there and in the agent's question, stands alone: nothing in the words around
-    // it could carry it on into a longer name ("José" in "María José", "Ana" in "Ana de la Torre"). Else the card.
-    async namedAlone(tx, row, texts) {
-      const draft = await load(tx, row);
-      const label = draft ? await recipientOf(tx, draft.chatId) : null;
-      return label !== null && nameAloneIn(texts, label);
+      const label = draft ? await wholeName(tx, draft.chatId) : null;
+      const to = (args as { to?: unknown } | undefined)?.to;
+      return [label && typeof to === "string" && phrase(to) === phrase(label) ? [label] : []];
     },
     // After outside content the text itself must be the person's words, or shown to them, before their words send it.
     async keeps(tx, row) {

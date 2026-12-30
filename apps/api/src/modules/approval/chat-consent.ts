@@ -573,12 +573,6 @@ export async function valuesSaid(tx: Tx, p: ConsentProof, said: Said, when?: "no
   return said.length === 0 || valuesShown(said, await evidenceFor(tx, p, when));
 }
 
-/** ADR-0189: what the person read and wrote for this message: their words in it and what the agent showed before it. */
-export async function textsNow(tx: Tx, p: ConsentProof): Promise<string[]> {
-  const e = await evidenceFor(tx, p, "now");
-  return [...e.own.map(ownWords), ...e.seen.map(visibleText)];
-}
-
 const fold = (s: string) =>
   s.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replace(/\s+/g, " ").trim();
 const says = (text: string, name: string) =>
