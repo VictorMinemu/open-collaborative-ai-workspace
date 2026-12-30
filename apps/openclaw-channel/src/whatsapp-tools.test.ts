@@ -189,7 +189,7 @@ describe("ocw_whatsapp_read: relays to /whatsapp/read, wraps untrusted content, 
     const out = text(await tool(WHATSAPP_READ_TOOL_NAME).execute("1", { action: "read", chatRef: CHAT }));
     const [line, rest] = [out.slice(0, out.indexOf("\n")), out.slice(out.indexOf("\n") + 1)];
     expect(line).toBe(
-      "You can read messages from 2026-12-28 on in the chats you may read. WhatsApp did not send older messages for these chats: only messages from the link on are here. Contact names have not come from the phone yet, so some chats have no name. Linking WhatsApp again does not bring older messages back: do not suggest it for that.",
+      "You can read messages from 2026-12-28 on in the chats you may read. WhatsApp did not send older messages for these chats: only messages from the link on are here. Contact names have not come from the phone yet, so some chats have no name. Linking WhatsApp again may or may not bring older messages back: never promise it and never suggest it as a fix.",
     );
     expect(rest).toMatch(/^WhatsApp \(outside content/u);
     const inner = rest.slice(

@@ -110,7 +110,10 @@ export function statusLine(status: WhatsAppReadStatus | undefined): string {
     );
   if (!status.contactNames)
     out.push("Contact names have not come from the phone yet, so some chats have no name.");
-  out.push("Linking WhatsApp again does not bring older messages back: do not suggest it for that.");
+  // ADR-0196: the screen says linking again may bring older messages; WhatsApp decides, so the agent never promises it.
+  out.push(
+    "Linking WhatsApp again may or may not bring older messages back: never promise it and never suggest it as a fix.",
+  );
   return `${out.join(" ")}\n`;
 }
 
