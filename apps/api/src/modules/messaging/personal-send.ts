@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+  BUILTIN_TOOLS,
   connectLanguage,
   hasHiddenCharacters,
   Id,
@@ -17,6 +18,7 @@ import {
 import {
   agentOnboarding,
   agents,
+  agentToolCalls,
   agentTurns,
   approvalRequests,
   messages,
@@ -247,18 +249,21 @@ export async function chatNamed(tx: Tx, linkId: string, to: string): Promise<Cha
   return { ok: false, code: pick(all).length ? "chat_not_allowed" : "no_chat_named" };
 }
 
+/** A name as `wholeName` compares it: invisible characters dropped first, then folded to words (`phrase`). */
+const folded = (name: string) => phrase(name.replace(/\p{Default_Ignorable_Code_Point}/gu, "")).trim();
+
 /**
  * ADR-0189: the chat's whole name, the only words that name it without a card, or null. Null when it has no name the
- * owner can recognise, or when the name of any other chat of the link, allowed or not and shown or not, holds it or is
- * it once folded the same way the person's words are (NFKD, marks dropped, lower case, words only), even inside a word
+ * owner can recognise, no letter (digits and signs read like figures), or when the name of any other chat of the link,
+ * allowed or not and shown or not, holds it or is it once both are folded the same way (`folded`), even inside a word
  * ("Ana" is also "Ana María" and "Mariana"). No guess about where a name ends: anything less is the card's to settle.
  */
 async function wholeName(tx: Tx, chatId: string): Promise<string | null> {
   const c = messagingPersonalChats;
   const [chat] = await tx.select({ linkId: c.linkId, name: c.name }).from(c).where(eq(c.id, chatId));
   const label = recipientLabel(chat?.name ?? null);
-  if (!chat || !label) return null;
-  const own = phrase(label).trim();
+  if (!chat || !label || !/\p{L}/u.test(label)) return null;
+  const own = folded(label);
   if (own === "") return null;
   const others = await tx
     .select({ name: c.name })
@@ -267,7 +272,25 @@ async function wholeName(tx: Tx, chatId: string): Promise<string | null> {
     .limit(SAME_NAME_SCAN + 1);
   // More chats than are compared: one of them could hold it, so the card decides.
   if (others.length > SAME_NAME_SCAN) return null;
-  return others.some((o) => phrase(o.name ?? "").includes(own)) ? null : label;
+  return others.some((o) => folded(o.name ?? "").includes(own)) ? null : label;
+}
+
+/** Lookups by name that found no chat, or several, earlier in this turn: the agent was still guessing who. */
+const GUESSED = ["no_chat_named", "several_chats"];
+async function guessedBefore(tx: Tx, eventId: string | null) {
+  if (!eventId) return true;
+  const [row] = await tx
+    .select({ id: agentToolCalls.id })
+    .from(agentToolCalls)
+    .where(
+      and(
+        eq(agentToolCalls.eventId, eventId),
+        eq(agentToolCalls.tool, BUILTIN_TOOLS.whatsappDraft),
+        inArray(agentToolCalls.reason, GUESSED),
+      ),
+    )
+    .limit(1);
+  return !!row;
 }
 
 /** Warnings that leave real doubt about who receives it: the card shows them, a word in the chat cannot settle them. */
@@ -504,15 +527,17 @@ function sendKind(d: Deps): ApprovalKind {
       if (warnings.some((w) => DOUBT.has(w))) return true;
       return (await wholeName(tx, draft.chatId)) === null || (await maybeSent(tx, draft));
     },
-    // ADR-0189: without a card only when the agent named the chat by its whole name (`to`), no other chat's name holds
-    // it (`needsCard`), and that whole name stands in the message that asks, or in what the agent showed just before
-    // it and the person agreed to. A chat picked from a read (`chatRef`) or by part of its name always gets the card.
+    // ADR-0189: without a card only when the agent named the chat by its whole name (`to`) without a failed lookup
+    // before it in this turn, no other chat's name holds it (`needsCard`), and that whole name (the label, not `to`)
+    // stands in the message that asks, or in what the agent showed just before it and the person agreed to. A chat
+    // picked from a read (`chatRef`) or by part of its name always gets the card.
     saidNow: true,
     async said(tx, row, args) {
       const draft = await load(tx, row);
       const label = draft ? await wholeName(tx, draft.chatId) : null;
       const to = (args as { to?: unknown } | undefined)?.to;
-      return [label && typeof to === "string" && phrase(to) === phrase(label) ? [label] : []];
+      const whole = !!label && typeof to === "string" && folded(to) === folded(label);
+      return [whole && label && !(await guessedBefore(tx, row.eventId)) ? [label] : []];
     },
     // After outside content the text itself must be the person's words, or shown to them, before their words send it.
     async keeps(tx, row) {

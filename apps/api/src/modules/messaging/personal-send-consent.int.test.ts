@@ -38,6 +38,7 @@ const JIDS = {
   sergio: "34600000113@s.whatsapp.net",
   sergioNumber: "34600000114@s.whatsapp.net",
   mum: "34600000115@s.whatsapp.net",
+  digits: "34600000116@s.whatsapp.net",
 } as const;
 type Chat = keyof typeof JIDS;
 const chats = {} as Record<Chat, string>;
@@ -89,15 +90,16 @@ beforeAll(async () => {
       // Not allowed: its name still keeps "Marta" from naming a chat without a card.
       { jid: JIDS.martaLopez, group: false, name: "Marta López", nameSource: "contact", lastAt: null },
       { jid: JIDS.sergio, group: false, name: "Sergio", nameSource: "contact", lastAt: null },
-      // A name the read model never shows (an invisible character in it): it counts too.
+      // A name the read model never shows (an invisible character inside a word): it counts, read without it.
       {
         jid: JIDS.sergioNumber,
         group: false,
-        name: "Sergio\u200b López",
+        name: "Ser\u200bgio López",
         nameSource: "contact",
         lastAt: null,
       },
       { jid: JIDS.mum, group: false, name: "Mamá", nameSource: "contact", lastAt: null },
+      { jid: JIDS.digits, group: false, name: "1234", nameSource: "contact", lastAt: null },
     ],
   });
   await eventually(async () => !!(await chatId(JIDS.mum)) && !!(await chatId(JIDS.hidden)));
@@ -326,6 +328,29 @@ describe("a WhatsApp the person asks for in their private chat", () => {
       const part = await draft(event, { to, text: "Llego tarde (c)." });
       expect(part.answer, message).toMatchObject({ status: "card_posted" });
       expect(part.consent, message).toBe("card;action");
+      await s.done(event);
+    }
+  });
+
+  it("names a chat whose name has no letter only on the card", async () => {
+    const { event } = await s.open("Dile a 1234 que llego tarde");
+    const part = await draft(event, { to: "1234", text: "Llego tarde (d)." });
+    expect(part.answer).toMatchObject({ status: "card_posted" });
+    expect(part.consent).toBe("card;action");
+    await s.done(event);
+  });
+
+  it("leaves the card when the agent's lookup by name found no chat, or several, earlier in the turn", async () => {
+    for (const [message, guess] of [
+      ["Dile a Bea Ruiz que llego tarde", "Beatriz"],
+      ["Dile a Ventas y a Bea Ruiz que llego tarde", "Ventas"],
+    ] as const) {
+      const { event } = await s.open(message);
+      const miss = await draft(event, { to: guess, text: "Llego tarde (e)." });
+      expect(miss.answer, message).toMatchObject({ ok: false });
+      const part = await draft(event, { to: "Bea Ruiz", text: `Llego tarde (${guess}).` });
+      expect(part.answer, message).toMatchObject({ status: "card_posted" });
+      expect(part.consent, message).toBe("card;values");
       await s.done(event);
     }
   });

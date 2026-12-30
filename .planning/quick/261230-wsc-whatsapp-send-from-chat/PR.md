@@ -19,7 +19,8 @@ On top of that, finding "the product group" meant reading the chat list, which t
   `no_chat_named`. Nothing is read, so the turn stays clean. No names or numbers in any answer.
 - **Chat consent for `whatsapp.send`, by whole name only.** The model judges what the member meant (also when it
   writes the text). The server proves author, private chat, freshness, live owner turn and one use, and, for the
-  recipient, guesses nothing: no card only when (1) the agent's `to` is the chat's whole name, (2) no other chat of
+  recipient, guesses nothing: no card only when (1) the agent's `to` is the chat's whole name (with a letter, and no
+  `no_chat_named` or `several_chats` lookup earlier in the turn), (2) no other chat of
   the link (allowed or not, shown or not) has a name that holds it or is it, and (3) that whole name is in the consent
   message itself or in what the agent showed just before it (`saidNow`). Both sides folded the same way (NFKD, marks
   dropped, lower case, words). Everything else ("mi madre", a first name, a `chatRef`) gets the one-tap card. After

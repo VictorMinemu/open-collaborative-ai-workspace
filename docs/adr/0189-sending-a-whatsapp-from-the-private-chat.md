@@ -33,13 +33,15 @@ There is also a reading trap. To send to "the product group" the agent read the 
    automation or follow-up run), one use per message and action, the org switch `messaging.personal` and the limits.
    For the recipient the server guesses nothing about where a name ends or what a description means. A send goes
    without a card only when all three hold:
-   - the agent's `to` is the whole name of the chat (not a part of it, not a `chatRef`);
+   - the agent's `to` is the whole name of the chat (not a part of it, not a `chatRef`), with no lookup by name that
+     found no chat or several (`no_chat_named`, `several_chats`) earlier in the turn, and the name has a letter;
    - no other chat of the link has a name that holds that name or is it: every chat, allowed or not, shown or not, even
      inside a word ("Ana" is also "Ana María" and "Mariana"); more chats than are compared leave the card too;
    - that whole name stands in the message that asks, or in what the agent showed just before it and the member agreed
      to (`saidNow`; ADR-0150's "shown just before"). The person's own address is not part of "this message".
 
-   Both sides are compared the same way: NFKD with marks dropped, lower case, words only (`valuesShown`'s fold).
+   Both sides are compared the same way: invisible characters dropped, NFKD with marks dropped, lower case, words only
+   (`valuesShown`'s fold). The third check is on the chat's own name, not on `to`.
    Everything else gets the one-tap card: "Díselo a mi madre", a first name, a part of a group's name, a chat picked
    from a read, or a name said in an earlier message. No word list, phrase or per-language rule decides anything. After
    outside content reached the chat earlier, the text itself must stand in the same evidence (the consent message, or
