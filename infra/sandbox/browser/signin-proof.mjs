@@ -56,8 +56,8 @@ async function visit(context, url, { site, door, placeOf, until, schemes }) {
       stayed: placeOf(at) === placeOf(url) && !new URL(at).search && !/^#./.test(new URL(at).hash),
       inSite: hostInSite(site, true, new URL(at).host),
       asks: await driver.asks(door),
-      looks: await driver.shape(true),
-      says: await driver.shape(true, true),
+      form: await driver.asksFor(door),
+      says: await driver.shape(true),
       drawn: await driver.drawn(DRAWN),
     };
   } catch {
@@ -69,12 +69,12 @@ async function visit(context, url, { site, door, placeOf, until, schemes }) {
 
 /**
  * `person`: the browser context of the sign-in; `stranger()`: a clean one. `front`: the site's front page; `here`: where
- * they are now; `opened`: what the bot opened by address before; `door`: the last page
+ * they are now, and `hereSays` what it looks like; `opened`: what the bot opened by address before; `door`: the last page
  * that asked something; `asked`: every page of this sign-in (`placeOf`); `schemes`: `http:` only for a page in the clear
  * that the person signed in on by hand.
  */
 export async function proveSignIn(facts) {
-  const { person, stranger, site, front, here, opened, door, asked, placeOf, schemes } = facts;
+  const { person, stranger, site, front, here, hereSays, opened, door, asked, placeOf, schemes } = facts;
   const tried = [];
   for (const url of [front, ...(door ? [door.url] : []), ...opened]) {
     if (!URL.canParse(url)) continue;
@@ -89,7 +89,7 @@ export async function proveSignIn(facts) {
   const how = { site, door: door?.marks ?? [], placeOf, schemes, until: Date.now() + PROOF_MS };
   const refused = () =>
     tried.some(
-      ({ mine, theirs }) => mine?.inSite && mine.asks && !(theirs?.asks && theirs.looks === mine.looks),
+      ({ mine, theirs }) => mine?.inSite && mine.asks && !(theirs?.asks && theirs.form === mine.form),
     );
   const others = (a) => tried.filter((b) => b !== a && b.mine);
   // Members are sent home from the page to sign in on: that alone says nothing against the front page.
@@ -133,6 +133,8 @@ export async function proveSignIn(facts) {
     if (refused()) return false;
     const way = at("door");
     if (way && !(await seen(way))) return false;
+    // Signed in at another company, or a page that opens for no member: nothing yet tells the front page from a notice.
+    if (!way?.mine && placeOf(here) !== home?.start && home?.mine?.says === hereSays) return false;
     if (home && proves(home)) return (await seen(home)) && proves(home);
     for (const a of tried.filter((x) => x.kind === "opened" && strangerAsked(x))) {
       for (let times = 0; times < 2; times += 1) {

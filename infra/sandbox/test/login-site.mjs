@@ -230,7 +230,8 @@ export async function startLoginSite() {
         // "deep": a provider whose cookies are good under one path only.
         const path = b.user === "deep" ? "/in" : "/";
         // "inbox": one that shows the person's own pages before it goes back to the site.
-        return go(b.user === "inbox" ? `https://${PROVIDER_MAIL}/` : `https://${APP}/oidc?ok=1`, [
+        const back = { inbox: `https://${PROVIDER_MAIL}/`, waits: `https://${SHAPES}/from-provider` }[b.user];
+        return go(back ?? `https://${APP}/oidc?ok=1`, [
           `idp=1; Path=${path}; Secure; HttpOnly; Max-Age=2592000`,
           `wide=1; Domain=other-provider.test; Path=${path}; Secure; HttpOnly; Max-Age=2592000`,
         ]);

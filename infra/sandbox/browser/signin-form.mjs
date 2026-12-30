@@ -312,7 +312,9 @@ export function installSignInWorld() {
     const group = groupOf(el);
     const found = answerOf(el, group);
     if (!found || isBox(el)) return found?.empty === true;
-    if (!found.empty && !found.answers.some((x) => CAPTCHA.test(x.name))) return false;
+    // Some write in it how far it is; what a check gives when it is answered is long.
+    const waits = (x) => CAPTCHA.test(x.name) && x.value.length < 32;
+    if (!found.empty && !found.answers.some(waits)) return false;
     const other = (x) => x !== el && !contains(el, x) && roleOf(x) === "button" && visible(x);
     return !all(found.at).some(other) && (group === document ? all() : all(group)).some(other);
   };
@@ -491,13 +493,16 @@ export function installSignInWorld() {
   const marksOf = (el) =>
     [el.getAttribute("type") ?? "", el.getAttribute("name") ?? "", autocomplete(el), labelOf(el)].join("|");
 
-  /** Whether the page still asks: a real password or code field, or one of `door` (or of the last plan) again. */
-  function asks(door) {
-    const inputs = all().filter((el) => isTextInput(el) && visible(el, REAL_PX));
-    return inputs.some(
-      (el) => technical(el) || plan?.fields.some((f) => f.els.includes(el)) || door.includes(marksOf(el)),
-    );
-  }
+  /** What the page still asks: its real password and code fields, and those of `door` (or of the last plan) again. */
+  const asksFor = (door) =>
+    all()
+      .filter((el) => isTextInput(el) && visible(el, REAL_PX))
+      .filter(
+        (el) => technical(el) || plan?.fields.some((f) => f.els.includes(el)) || door.includes(marksOf(el)),
+      )
+      .map(marksOf)
+      .join("\n");
+  const asks = (door) => asksFor(door) !== "";
   /**
    * Whether a person can sign in here at all, by the page's own technical account of its fields. `surely`: not by an
    * e-mail field alone, which a letter being written has too.
@@ -513,12 +518,12 @@ export function installSignInWorld() {
     );
   /**
    * A mark of what the page looks like, to tell when it changed: never read for a meaning, never leaves the browser as
-   * text. `anyone`: the same for two visitors who see the same page. `anywhere`: the same for two addresses that show it.
+   * text. `anywhere`: the same for two addresses that show the same.
    */
-  const shape = (anyone = false, anywhere = false) => {
+  const shape = (anywhere = false) => {
     const nodes = all();
     const seen = nodes.filter((el) => /^(input|button|a|iframe|select)$/.test(el.localName) && visible(el));
-    const where = anywhere ? "" : `${anyone ? location.host : doc} ${location.pathname}`;
+    const where = anywhere ? "" : `${doc} ${location.pathname}`;
     const text = `${where} ${clip(document.body?.innerText, 6000).replace(/\d+/g, "")} ${seen.map((el) => el.localName + (el.disabled ? "-" : "+")).join("")}`;
     let h = 0xcbf29ce484222325n;
     for (const c of text) h = BigInt.asUintN(64, (h ^ BigInt(c.codePointAt(0))) * 0x100000001b3n);
@@ -620,9 +625,8 @@ export function installSignInWorld() {
     if (!found || !sameButton(found.el, found.label, frames)) return { ok: false, code: "changed" };
     const radio = roleOf(found.el) === "radio";
     const [el, words] = radio ? [plan.submit, plan.words] : [found.el, found.label];
-    // Its own script may send the form it lies in, whatever it is.
-    const forms = [found.el.form, found.el.closest("form"), el?.form].filter(Boolean);
-    const fields = [...written].filter((x) => x.isConnected && x.value && forms.includes(x.form));
+    // The page's own script may send any form of it: every one that holds an answer.
+    const fields = [...written].filter((x) => x.isConnected && x.value && x.form);
     Object.assign(press, { el, words, last: null, fields, site });
     if (!sameForm(el)) return { ok: false, code: "insecure_form" };
     if (radio) found.el.click();
@@ -637,11 +641,13 @@ export function installSignInWorld() {
   /** The form still is what the person answered: nothing else is asked in it and it goes nowhere else. */
   const sameForm = (submit) => {
     const fields = press.fields.filter((el) => el.isConnected);
-    const forms = new Set([submit?.form, ...fields.map((el) => el.form)]);
+    const forms = new Set(fields.map((el) => el.form));
+    if (press.last) forms.add(submit?.form);
     return (
       !fields.some(asksOther) &&
       // A form without an answer of the card ("Continue with …") goes where the site sends it.
-      (press.fields.length === 0 || [...forms].every((form) => postsSafely(form ?? null, submit, press.site)))
+      (press.fields.length === 0 ||
+        [...forms].every((form) => postsSafely(form ?? null, press.last ? submit : null, press.site)))
     );
   };
   /** What a real click at the point would reach is this frame, however many shadow roots it lies in. */
@@ -714,6 +720,7 @@ export function installSignInWorld() {
     fill,
     choose,
     asks,
+    asksFor,
     signsIn,
     shape,
     target,
@@ -958,7 +965,8 @@ export function createSignInDriver({ cdp, world, click, enter, loading }) {
       }
       return false;
     },
-    shape: (anyone = false, anywhere = false) => steady("shape", [anyone, anywhere]),
+    asksFor: (door = []) => steady("asksFor", [door]),
+    shape: (anywhere = false) => steady("shape", [anywhere]),
     drawn: (min) => call("drawn", [min]),
   };
 }

@@ -317,13 +317,18 @@ const outside = (ctx, host) => {
   if (ctx.approvedHost === host || hostInSite(ctx.siteLock, ctx.siteLockSubdomains, host)) return false;
   if (ctx.linkedHosts.length > 0) return true;
   if (!midway(ctx) || !ctx.began) return false;
-  const { site, subdomains, by } = ctx.began;
-  return (
-    !hostInSite(site, subdomains, host) &&
-    !(by && (by === host || by.endsWith(`.${host}`) || host.endsWith(`.${by}`)))
+  return ctx.began.some(
+    ({ site, subdomains, by }) =>
+      !hostInSite(site, subdomains, host) &&
+      !(by && (by === host || by.endsWith(`.${host}`) || host.endsWith(`.${by}`))),
   );
 };
-/** ADR-0188: the site the person is asked on, for good from their first answer on (`outside`). `site`: null, that host. */
+/** The next card is of another sign-in: what the last one waited on says nothing about it. */
+const startOver = (ctx) => {
+  ctx.waitsAt = [];
+  ctx.touched = false;
+};
+/** ADR-0188: the site the person is asked on (`outside`). `site`: null, that host alone. */
 const beginsAt = (ctx, site, host) => ({
   site: site ?? host,
   subdomains: site !== null,
@@ -516,9 +521,13 @@ async function contextOpen(input) {
     linkedHosts,
     signInHost: siteLock,
     signingIn: false,
-    /** ADR-0188: the site the person was first asked on in this sign-in, and the one its card waits on until then. */
+    /**
+     * ADR-0188: the site the person was asked on when they first answered (`outside`), and until then the one their card
+     * waits on. More than one when the page moved after they had touched it (`touched`): then only what is of all of them.
+     */
     began: null,
-    waitsAt: null,
+    waitsAt: [],
+    touched: false,
     typed: new Set(),
     typedCodes: new Set(),
     /** The fields of the last card whose answers are hidden, whatever the caller says of them. */
@@ -683,7 +692,7 @@ async function contextNavigate(input) {
       if (refusedByProxy(response)) fail("navigation_refused", "the page could not be loaded");
       ctx.signInHost ??= hostOf(ctx.page.url());
       // Opened by address, with no answer in the page: another sign-in may begin here.
-      if (!midway(ctx)) ctx.waitsAt = null;
+      if (!midway(ctx)) startOver(ctx);
       const { origin, pathname } = new URL(url);
       ctx.opened = [origin + pathname, ...ctx.opened.filter((o) => o !== origin + pathname)].slice(0, 2);
       const state = await pageState(ctx);
@@ -1581,9 +1590,14 @@ async function contextInput(input) {
       // Looking around there, or a click on a banner, is not signing in there.
       if (events.some(isTyping)) ctx.typedAway = true;
     }
+    // Before their hands move the page anywhere: a click takes them to their provider too.
+    if (ctx.signInWaits && hostOf(at) && events.some((e) => isTyping(e) || e?.event === "down")) {
+      if (ctx.waitsAt.length === 0) ctx.waitsAt = [beginsAt(ctx, null, hostOf(at))];
+      ctx.touched = true;
+    }
     if (ctx.signInWaits && events.some(isTyping)) {
       ctx.byHand = true;
-      ctx.began ??= ctx.waitsAt ?? beginsAt(ctx, null, hostOf(at));
+      ctx.began ??= ctx.waitsAt;
       if (at.startsWith("http:")) ctx.byHandClear.add(new URL(at).origin);
     }
     for (const ev of events) await dispatchInput(ctx, ev);
@@ -1658,7 +1672,7 @@ async function contextLock(input) {
     ctx.signInHost = lock;
     ctx.signingIn = false;
     ctx.began = null;
-    ctx.waitsAt = null;
+    startOver(ctx);
     // A used code is worth nothing now, and hiding every number of its length would blank the page's own.
     for (const code of ctx.typedCodes) ctx.typed.delete(code);
     ctx.typedCodes.clear();
@@ -1769,7 +1783,7 @@ async function contextSignIn(input) {
     const plan = String(input.plan ?? "");
     ctx.signingIn = true;
     const site = siteOfInput(input);
-    ctx.began ??= ctx.waitsAt ?? beginsAt(ctx, site, hostOf(origin));
+    ctx.began ??= ctx.waitsAt.length > 0 ? ctx.waitsAt : [beginsAt(ctx, site, hostOf(origin))];
     ctx.humanInput = true;
     ctx.framesMutedUntil = Date.now() + LIMITS.signInFramesMutedMs;
     if (action === "choose") return driver.choose({ plan, origin, optionId: String(input.optionId), site });
@@ -1826,6 +1840,7 @@ async function prove(ctx, driver, input) {
       // Nothing goes along that an address carries.
       front: `${new URL(url).origin}/`,
       here: url,
+      hereSays: await driver.shape(true),
       opened: ctx.opened,
       placeOf,
     });
@@ -1844,9 +1859,9 @@ async function contextHold(input) {
   if (!ctx.signInWaits) ctx.typedAway = false;
   // Where the card was made, before anybody has the page: what they type there by hand is given to that site.
   const at = hostOf(ctx.page.url());
-  if (!ctx.signInWaits) ctx.waitsAt = null;
-  // The first one of the sign-in: a person can go on to their provider without typing, and hand that page back.
-  else if (!ctx.takeover && !midway(ctx) && at) ctx.waitsAt ??= beginsAt(ctx, siteOfInput(input), at);
+  if (input.hold !== true) startOver(ctx);
+  else if (ctx.signInWaits && !ctx.takeover && !midway(ctx) && at)
+    ctx.waitsAt = [...(ctx.touched ? ctx.waitsAt : []), beginsAt(ctx, siteOfInput(input), at)].slice(0, 6);
   return { hold: input.hold === true };
 }
 

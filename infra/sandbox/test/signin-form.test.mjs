@@ -440,6 +440,25 @@ describe("sign-in forms", { concurrency: 6 }, () => {
     }
   });
 
+  test("a sign-in at another company that this site has not finished is not one", async () => {
+    const c = await open(`${SHAPE}/ways`);
+    const ways = await card(c, { options: ["Continue with Other Provider"] });
+    await choose(c, ways.plan, "o1", SHAPE);
+    await shows(c, "Password");
+    await fill(c, { username: "waits", password: PASSWORD }, `https://${PROVIDER}`);
+    await shows(c, "Your account is locked");
+    assert.equal((await prove(c)).state, "unconfirmed");
+    await close(c);
+  });
+
+  test("a sign-in page that still shows its form to members, under a header, says nothing against them", async () => {
+    const c = await open(`${SHAPE}/ways`);
+    await enterAs(c, "header");
+    await shows(c, "Hello header");
+    assert.equal((await prove(c)).state, "proved");
+    await close(c);
+  });
+
   test("the proof repeats no address with what it carries", async () => {
     const c = await open(`${SHAPE}/once?ticket=1`);
     await agent.ok("contextNavigate", { contextId: c, url: `${SHAPE}/password?ticket=2` });
@@ -594,7 +613,7 @@ describe("sign-in forms", { concurrency: 6 }, () => {
   });
 
   test("a choice does not send what an earlier card wrote to another site", async () => {
-    for (const how of ["", "?div", "?radio"]) {
+    for (const how of ["", "?div", "?radio", "?out", "?out-radio"]) {
       const c = await open(`${SHAPE}/later-away${how}`);
       const made = await card(c, { fields: { username: "Email", password: "Password" }, submit: "Next" });
       const given = { username: "later", password: "Later-Sentinel-1" };
@@ -611,6 +630,8 @@ describe("sign-in forms", { concurrency: 6 }, () => {
     for (const [how, asked] of [
       ["?list", { options: ["Continue with email", "Continue with phone"] }],
       ["?badge", { fields: { username: "Email", password: "Password" }, submit: "Log in" }],
+      // One that was answered by itself, in the row of a button.
+      ["?token", { fields: { username: "Email", password: "Password" }, submit: "Log in" }],
       ["?row", { fields: { username: "Email", password: "Password" }, submit: "Log in", remember: "Stay" }],
     ]) {
       const c = await open(`${SHAPE}/hidden${how}`);
@@ -1290,31 +1311,46 @@ describe("sign-in forms", { concurrency: 6 }, () => {
     assert.deepEqual((await atMail(g)).nodes, []);
     await close(g);
 
-    // Nor when they only pressed the button by hand, and the next card is the provider's.
-    const m = await open(`https://${APP}/buttons`);
-    const held = (at) =>
-      agent.ok("contextHold", { contextId: m, hold: true, reason: "signin", site: siteOf(`https://${at}`) });
-    await held(APP);
-    await agent.ok("contextTakeover", { contextId: m, active: true });
-    for (let y = 20; y < 420; y += 12) {
-      const press = ["move", "down", "up"].map((event) => ({
-        type: "mouse",
-        event,
-        x: 120,
-        y,
-        button: "left",
-      }));
-      await agent.ok("contextInput", { contextId: m, events: press });
-      if (agent.events.some((e) => e.contextId === m && e.host === PROVIDER)) break;
-      await new Promise((r) => setTimeout(r, 100));
+    // Nor when they only pressed the button by hand, and the next card is the provider's; nor when the bot opened the page
+    // again while the first one waited.
+    const held = (contextId, at) =>
+      agent.ok("contextHold", { contextId, hold: true, reason: "signin", site: siteOf(`https://${at}`) });
+    for (const reopened of [false, true]) {
+      const m = await open(`https://${APP}/buttons`);
+      await held(m, APP);
+      if (reopened) await agent.ok("contextNavigate", { contextId: m, url: `https://${APP}/buttons` });
+      await agent.ok("contextTakeover", { contextId: m, active: true });
+      for (let y = 20; y < 420; y += 12) {
+        const press = ["move", "down", "up"].map((event) => ({
+          type: "mouse",
+          event,
+          x: 120,
+          y,
+          button: "left",
+        }));
+        await agent.ok("contextInput", { contextId: m, events: press });
+        if (agent.events.some((e) => e.contextId === m && e.host === PROVIDER)) break;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      await agent.ok("contextTakeover", { contextId: m, active: false });
+      await shows(m, "Password");
+      assert.equal((await look(m)).host, PROVIDER);
+      await held(m, PROVIDER);
+      await fill(m, { username: "inbox", password: PASSWORD }, `https://${PROVIDER}`);
+      assert.deepEqual((await atMail(m)).nodes, [], `reopened: ${reopened}`);
+      await close(m);
     }
-    await agent.ok("contextTakeover", { contextId: m, active: false });
-    await shows(m, "Password");
-    assert.equal((await look(m)).host, PROVIDER);
-    await held(PROVIDER);
-    await fill(m, { username: "inbox", password: PASSWORD }, `https://${PROVIDER}`);
-    assert.deepEqual((await atMail(m)).nodes, []);
-    await close(m);
+
+    // Nobody touched the first page: the bot went on by a link, and that is where the person is asked.
+    const w = await open(`https://${APP}/buttons`);
+    await held(w, APP);
+    const link = byName(await look(w), "Continue with Other Provider");
+    await agent.ok("contextAct", { contextId: w, action: "click", ref: link });
+    await shows(w, "Password");
+    await held(w, PROVIDER);
+    await fill(w, { username: "ana", password: "not-that-one" }, `https://${PROVIDER}`);
+    await shows(w, "Wrong password. Try again.");
+    await close(w);
 
     // Nor when they did it all by hand, in the live view.
     const h = await open(`https://${APP}/buttons`);
