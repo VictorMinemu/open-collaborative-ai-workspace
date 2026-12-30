@@ -66,6 +66,7 @@ import { BotTaskWakeReason, TaskProcessFact } from "./bot-tasks";
 import { BOT_WORK_ZONE_LIMITS, WorkSessionDecider } from "./bot-work-zone";
 import { ConversationKind, Mention, MessageBody } from "./chat";
 import { Id, IsoDateTime, MemberKind, PrincipalKind } from "./common";
+import { CardActionComputer } from "./computers";
 import { ConnectionStatus, ConnectorSafeName, jsonBytes } from "./connectors";
 import { AgentVaultKey, VaultHandle } from "./keychain";
 import { FolderCallResult, localFolderCall } from "./local-folders";
@@ -685,6 +686,8 @@ export const AgentCardActionEvent = AgentMentionEvent.omit({ type: true }).exten
         label: z.string().min(1).max(60).nullable(),
       })
       .optional(),
+    /** ADR-0185: the person connected a computer or added a folder through a `computer` card; the bot goes on. */
+    computer: CardActionComputer.optional(),
   }),
 });
 export type AgentCardActionEvent = z.infer<typeof AgentCardActionEvent>;

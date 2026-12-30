@@ -9,6 +9,7 @@ export {
 } from "./account-offer";
 export { backgroundOffer, backgroundScope } from "./background-offer";
 export { isOrganizationHrAgent, organizationHrAgentMatcher } from "./hr-lock";
+export { listOwnComputers } from "./own-computers";
 export { type PrivatePolicyInput, privateTurnPolicy } from "./private-policy";
 
 import type { ApiModule, Core } from "../../core";

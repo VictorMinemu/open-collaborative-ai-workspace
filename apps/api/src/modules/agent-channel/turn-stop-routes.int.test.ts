@@ -427,6 +427,7 @@ const STOPPED_TURN_FIXTURES: Record<string, StoppedTurnFixture> = {
   },
 
   // ---------------------------------------------------------------- Work Zone
+  "POST /computers": { body: (t) => ({ ...turn(t), need: "computer" }), expected: UNKNOWN },
   "POST /work-projects/targets": { body: (t) => turn(t), expected: UNKNOWN },
   "POST /work-projects/create": {
     body: (t) => ({ ...turn(t), name: "Books", deviceId: anyId(), teamUnitId: anyId() }),

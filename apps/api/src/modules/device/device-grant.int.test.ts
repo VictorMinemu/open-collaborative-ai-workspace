@@ -6,6 +6,10 @@ import {
   type DeviceProofChallenge,
   DeviceRecoveryChallenge,
   deviceProofBytes,
+  INSTALLED_WORKSPACE_ORIGIN,
+  MeResponse,
+  OWN_PAIRING_ROUTE,
+  workspaceViewerKey,
 } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -231,6 +235,60 @@ describe("signed device authorization", () => {
     const theirReview = await review(outsider.client, theirRequest);
     expect(theirReview.organizationId).toBe(organizationB);
     expect((await approve(outsider.client, theirRequest, theirReview)).status).toBe(200);
+  });
+
+  it("lets the installed app approve only the new computer whose key it holds (ADR-0185)", async () => {
+    const owner = await member();
+    const me = MeResponse.parse((await owner.client.request("GET", "/api/v1/me")).body);
+    const headers = {
+      origin: INSTALLED_WORKSPACE_ORIGIN,
+      "x-ocw-client": "desktop",
+      "x-ocw-workspace": "installed",
+      "x-ocw-viewer": workspaceViewerKey({
+        userId: me.user.id,
+        organizationId: me.organization.id,
+        sessionId: me.sessionId,
+      }),
+    };
+    const own = (s: Started, change: object = {}, extra: object = {}) =>
+      owner.client.request(
+        "POST",
+        OWN_PAIRING_ROUTE,
+        { userCode: s.user_code, fingerprint: s.key.fingerprint, name: "Laptop", ...change },
+        { headers: { ...headers, ...extra } },
+      );
+    const s = await start({ client_id: "ocw-desktop" });
+    // Another key, a browser, another viewer and a server's own request never pass.
+    expect((await own(s, { fingerprint: keypair().fingerprint })).status).toBe(404);
+    expect(
+      (
+        await owner.client.request("POST", OWN_PAIRING_ROUTE, {
+          userCode: s.user_code,
+          fingerprint: s.key.fingerprint,
+          name: "Laptop",
+        })
+      ).status,
+    ).toBe(403);
+    expect((await own(s, {}, { "x-ocw-viewer": `${headers["x-ocw-viewer"]}x` })).status).toBe(403);
+    const server = await start();
+    expect((await own(server)).status).toBe(404);
+    const existing = await target(owner.userId);
+    const replace = await start({
+      client_id: "ocw-desktop",
+      intent: "replace_lost_key",
+      device_id: existing.id,
+    });
+    expect((await own(replace)).status).toBe(404);
+    expect(await countByOwner(owner.userId)).toBe(0);
+
+    expect((await own(s)).status).toBe(200);
+    expect(await countByOwner(owner.userId)).toBe(1);
+    expect((await own(s)).status).toBe(404);
+    // Someone who may not add a computer cannot do it from the app either.
+    const next = await start({ client_id: "ocw-desktop" });
+    await su.query("update app.org_members set role='standard' where user_id=$1", [owner.userId]);
+    expect((await own(next)).status).toBe(403);
+    expect(await countByOwner(owner.userId)).toBe(1);
   });
 
   it("rejects a decision after device.pair is removed", async () => {

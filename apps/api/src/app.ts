@@ -9,6 +9,7 @@ import {
   HealthResponse,
   INSTALLED_WORKSPACE_ORIGIN,
   isWorkspaceLivePath,
+  OWN_PAIRING_ROUTE,
   PROMPT_ORIGIN_HEADER,
   PROMPT_ORIGIN_ROUTE,
   PromptOriginTarget,
@@ -403,6 +404,7 @@ export async function buildApp(
     ),
     ["/api/auth/token", "GET"],
     [PROMPT_ORIGIN_ROUTE, "POST"],
+    [OWN_PAIRING_ROUTE, "POST"],
   ] as readonly (readonly [string, string])[]);
   // The sockets of the installed client: each proves its session before the upgrade (`authenticateUpgrade`).
   const installedSocket = (method: string, url: string) =>
@@ -444,10 +446,11 @@ export async function buildApp(
       ? undefined
       : workspaceOperation(req.method, req.url);
     const expected = req.headers["x-ocw-viewer"];
-    const challenge = req.url === PROMPT_ORIGIN_ROUTE;
-    if ((operation || challenge) && req.headers["x-ocw-workspace"] !== "installed") throw rejectOrigin();
+    // Asked by the desktop's main process alone; its page has no operation for either.
+    const mainOnly = req.url === PROMPT_ORIGIN_ROUTE || req.url === OWN_PAIRING_ROUTE;
+    if ((operation || mainOnly) && req.headers["x-ocw-workspace"] !== "installed") throw rejectOrigin();
     let viewer: WorkspaceViewer | undefined;
-    if (operation?.scope === "member" || challenge) {
+    if (operation?.scope === "member" || mainOnly) {
       if (typeof expected !== "string" || !expected) throw rejectOrigin();
       // Keep each request bound to the current cookie owner. The owning module
       // still performs its regular live role, membership and resource checks.
@@ -461,7 +464,7 @@ export async function buildApp(
       };
     } else if (expected !== undefined || (operation && req.headers.cookie)) throw rejectOrigin();
     if (installedSocket(req.method, req.url) || req.url === "/api/auth/token") return;
-    if (challenge) {
+    if (mainOnly) {
       if (req.headers["content-type"] !== "application/json") throw rejectOrigin();
       return;
     }

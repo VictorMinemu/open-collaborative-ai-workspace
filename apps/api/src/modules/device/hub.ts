@@ -716,6 +716,7 @@ export class DeviceHub {
   private workspaceFactory: DeviceWorkspaceFactory | null = null;
   private connectorsFactory: DeviceConnectorsFactory | null = null;
   private projects: DeviceProjectHandler | null = null;
+  private readyListener: ((device: VerifiedDeviceSocket) => Promise<void>) | null = null;
   readonly offlineGraceMs: number;
   private readonly maxFrameBytes: number;
   /** What session start and the device DTO decide compatibility with (07.11 D-04, PD-12, PD-13). */
@@ -809,6 +810,11 @@ export class DeviceHub {
 
   get sessionToolHandler(): DeviceSessionToolHandler | null {
     return this.sessionTools;
+  }
+
+  /** ADR-0185: told once per link, after its hello was applied and what waited for the device was sent. */
+  onDeviceReady(listener: (device: VerifiedDeviceSocket) => Promise<void>): void {
+    this.readyListener = listener;
   }
 
   /** 07.22: where the device's project creation frames and the acks of its `project.create` commands go. */
@@ -1962,6 +1968,12 @@ export class DeviceHub {
     // Redeliver everything not acked yet (at-least-once), then anything new.
     link.filesReady = true;
     await this.flush(device.deviceId, true);
+    void this.readyListener?.(device).catch((err: unknown) =>
+      this.opts.log.warn(
+        { deviceId: device.deviceId, error: (err as Error | undefined)?.name },
+        "device ready listener failed",
+      ),
+    );
     // The resume ACK, inventory and initial replay precede all waiting-prompt lookups.
     const sessions = hello.sessions;
     if (sessions?.length)

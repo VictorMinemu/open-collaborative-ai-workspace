@@ -67,6 +67,7 @@
  * API can add fields without breaking deployed cells; required fields are enforced.
  */
 import { z } from "zod";
+import { CardActionComputer, COMPUTERS_PER_TURN, TurnComputer } from "./computer-protocol.js";
 import { TurnPersonRequest } from "./teammate-protocol.js";
 
 export {
@@ -1857,6 +1858,8 @@ export const TurnContext = z.object({
   importReview: TurnImportReview.optional().catch(undefined),
   /** ADR-0151: the colleague's request this turn works on; its text is data. A malformed one refuses the event. */
   personRequest: TurnPersonRequest.optional(),
+  /** ADR-0185: the person's own computers, with `ocw_computer`. A malformed list reads as absent, never as none. */
+  computers: z.array(TurnComputer).max(COMPUTERS_PER_TURN).optional().catch(undefined),
 });
 export type TurnContext = z.infer<typeof TurnContext> & { localFolder?: { approved?: true } | undefined };
 
@@ -2376,6 +2379,8 @@ export const AgentCardActionEvent = AgentMentionEvent.omit({ type: true }).exten
       .object({ service: z.string().min(1).max(80), label: z.string().min(1).max(60).nullable() })
       .optional()
       .catch(undefined),
+    /** ADR-0185: the person connected a computer or added a folder. A malformed value reads as absent. */
+    computer: CardActionComputer.optional().catch(undefined),
   }),
 });
 export type AgentCardActionEvent = z.infer<typeof AgentCardActionEvent>;
@@ -5086,6 +5091,8 @@ export const AGENT_CARD_KINDS = [
   "task",
   "hr",
   "question",
+  // ADR-0185: connect a computer or choose a folder (`ocw_computer`), platform-owned.
+  "computer",
   "profile",
   "connector_offer",
   "connector_setup",

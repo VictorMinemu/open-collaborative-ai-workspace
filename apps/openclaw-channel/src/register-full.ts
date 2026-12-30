@@ -12,6 +12,7 @@ import { registerBrowserTools } from "./browser-tools.js";
 import { registerCardTool } from "./card-tool.js";
 import { registerChatOpenTool } from "./chat-open-tool.js";
 import { withChatPermission } from "./chat-permission.js";
+import { registerComputerTool } from "./computer-tool.js";
 import { registerConnectTools } from "./connect-tools.js";
 import { registerConnectorFindTool } from "./connector-find-tool.js";
 import { registerConnectorTools } from "./connector-tools.js";
@@ -129,6 +130,7 @@ export function registerFull(
   registerReminderTools(api, { guard, client });
   registerWorkspaceTools(api, { guard, client });
   registerTeammateTool(api, { guard, client }); // ADR-0151
+  registerComputerTool(api, { guard, client }); // ADR-0185
   registerAppTools(api, { guard, client }); // ADR-0173
   registerTaskTools(api, { guard, client });
   registerBackgroundTools(api, { guard, client });

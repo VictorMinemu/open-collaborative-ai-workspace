@@ -74,6 +74,7 @@ import { registerBotProfileRoutes } from "./bot-profile";
 import { type BotReadParams, readBotWorkSession } from "./bot-read";
 import { type BotSessions, createBotSessions } from "./bot-sessions";
 import type { CloneLookup } from "./clone-url";
+import { addFolder, type ComputerService, type FolderAdded, type FolderFailed } from "./computers";
 import { registerPauseScan } from "./continuity";
 import { sessionFacts, sessionOriginNames } from "./facts";
 import { registerFileTransferRoutes } from "./file-transfer-routes";
@@ -83,6 +84,7 @@ import { loadWorkZonePolicy, serverFileMaxBytes } from "./policy";
 import { registerWorkZonePreferenceRoutes } from "./preferences";
 import { finishProjectProposal, type ProjectToolService, registerWorkProjectKinds } from "./project-kinds";
 
+export type { ComputerService } from "./computers";
 export type { ProjectToolService } from "./project-kinds";
 
 import type { WorkCardReader } from "../chat";
@@ -278,6 +280,8 @@ export interface WorkSessionModule extends ApiModule {
   /** ADR-0129: `ocw_work_zone_read` and `ocw_work_zone_control`. Null without the approval service. */
   sessionControl: WorkSessionControl | null;
   projectTools: ProjectToolService | null;
+  /** ADR-0185: the chat's computer card. */
+  computers: ComputerService;
   /**
    * 07.16-15 (PD-03): a bot's own Work Zone sessions. The Agent Channel routes call these inside the bot's sponsor's
    * tenant transaction; every start goes through `start` above (`createWorkSession` with the agent layer).
@@ -375,6 +379,8 @@ export function createWorkSessionModule(
   registerChildResults(core, children);
   // 07.22 (D-07, D-21): a device's `project.create.result` and the acks of `project.create` settle creations here; the
   // team project is created only on the device's success.
+  let folderAdded: FolderAdded | null = null;
+  let folderFailed: FolderFailed | null = null;
   const projectHandler = createDeviceProjectHandler({
     core,
     perms,
@@ -382,6 +388,20 @@ export function createWorkSessionModule(
     svc: service,
     afterCreation: (tx, creation, unitId, folderId) =>
       finishProjectProposal(tx, { core, perms, service }, start, creation, unitId, folderId),
+    afterPersonal: async (tx, creation, projectId) => {
+      if (!creation.cardMessageId) return;
+      await folderAdded?.(tx, {
+        creationId: creation.id,
+        cardMessageId: creation.cardMessageId,
+        userId: creation.requestedBy,
+        deviceId: creation.deviceId,
+        projectId,
+      });
+    },
+    afterFailure: async (tx, creation) => {
+      if (creation.cardMessageId)
+        await folderFailed?.(tx, { creationId: creation.id, cardMessageId: creation.cardMessageId });
+    },
   });
   hub.setProjectHandler(projectHandler);
   // 07.11 (D-02, PD-03): the org's runtime updates level reaches the device module only through this source.
@@ -541,8 +561,20 @@ export function createWorkSessionModule(
     ...(deps.botFileDeadlineMs ? { deadlineMs: deps.botFileDeadlineMs } : {}),
   });
 
+  const computers: ComputerService = {
+    addFolder: (tx, actor, input) => addFolder(tx, { core, perms, hub }, actor, input),
+    onFolderAdded(listener) {
+      folderAdded = listener;
+    },
+    onFolderFailed(listener) {
+      folderFailed = listener;
+    },
+    onConnected: (listener) => hub.onDeviceReady(listener),
+  };
+
   return {
     name: "work-session",
+    computers,
     readWorkCard: createLaunchCardReader({ core, svc: service, perms }),
     async reportDenial(req, error) {
       const auth = req.auth;

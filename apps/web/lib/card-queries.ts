@@ -121,6 +121,8 @@ export const PER_VIEWER_CARD_KINDS = [
   "whatsapp",
   "person_request",
   "person_trust",
+  // ADR-0185: the owner's card to connect a computer or choose a folder.
+  "computer",
 ] as const;
 type PerViewerKind = (typeof PER_VIEWER_CARD_KINDS)[number];
 
@@ -137,6 +139,7 @@ const VIEW_FIELD = {
   whatsapp: "whatsapp",
   person_request: "personRequest",
   person_trust: "personTrust",
+  computer: "computer",
 } as const satisfies Record<PerViewerKind, keyof AgentCard>;
 
 const viewFieldOf = (kind: AgentCard["kind"]) =>
@@ -163,6 +166,7 @@ export function keepViewerView(shown: AgentCard, viewer: AgentCard | undefined):
 export function hasViewerCopy(card: AgentCard): boolean {
   if (card.viewerCan === undefined) return false;
   if (card.kind === "connect") return card.connect != null;
+  if (card.kind === "computer") return card.computer != null;
   return card.kind !== "person_request" || card.personRequest != null;
 }
 

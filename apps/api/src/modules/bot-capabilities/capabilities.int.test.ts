@@ -580,6 +580,8 @@ describe("per-turn policy (D-07, SC4)", () => {
    * owner while its `dateTime` capability is effective. Turn-scoped: never in the cell-wide view nor in `currentTurnTools`.
    */
   const TEAMMATE = "ocw_teammate";
+  /** ADR-0185: the owner's own computers, on the same turns. */
+  const COMPUTER = "ocw_computer";
   const PRIVATE_WORK = [
     "ocw_automation_manage",
     "ocw_work_status",
@@ -591,6 +593,7 @@ describe("per-turn policy (D-07, SC4)", () => {
     "ocw_app_data",
     // ADR-0151: messages to and from colleagues, on every private turn its owner writes.
     TEAMMATE,
+    COMPUTER,
   ];
   const REMINDERS = ["ocw_reminder_create", "ocw_reminder_list", "ocw_reminder_cancel"];
   /**
@@ -808,7 +811,7 @@ describe("per-turn policy (D-07, SC4)", () => {
         if (!decision.deliver) throw new Error(decision.reason);
         // ADR-0151: a chat with a colleague's words is always tainted and its owner still answers there; the route then
         // takes only the owner's own words. Nobody but the owner's own message ever brings the tool.
-        const kept = "taintedAtStart" in turn ? [TEAMMATE] : [];
+        const kept = "taintedAtStart" in turn ? [TEAMMATE, COMPUTER] : [];
         for (const name of PRIVATE_WORK) {
           expect(decision.turn.tools.includes(name)).toBe(kept.includes(name));
           expect(name in decision.turn.toolFlags).toBe(kept.includes(name));

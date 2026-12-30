@@ -1,6 +1,6 @@
 "use client";
 
-import type { DeviceFolder, DeviceFolderList } from "@ocw/contracts";
+import type { ConnectLanguage, DeviceFolder, DeviceFolderList } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, Folder, FolderGit2, Search } from "lucide-react";
 import { useState } from "react";
@@ -9,7 +9,8 @@ import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { isApiError } from "@/lib/api";
 import { forgetDeviceFolders, useDeviceFolders } from "@/lib/work-project-creation-queries";
-import { type ChosenFolder, folderListError } from "./model";
+import { FOLDER_TEXT } from "./folder-text";
+import type { ChosenFolder } from "./model";
 
 /** A level with more folders than this gets a filter. */
 const FILTER_FROM = 12;
@@ -25,12 +26,14 @@ export function FolderBrowser({
   deviceId,
   device,
   disabled,
+  language = "en",
   onChoose,
 }: {
   id: string;
   deviceId: string;
   device: string;
   disabled: boolean;
+  language?: ConnectLanguage;
   onChoose: (folder: ChosenFolder) => void;
 }) {
   const qc = useQueryClient();
@@ -49,11 +52,12 @@ export function FolderBrowser({
       key={current?.id ?? "home"}
       id={id}
       current={current}
-      parentName={levels.at(-2)?.name ?? "Home"}
+      parentName={levels.at(-2)?.name ?? FOLDER_TEXT[language].home}
       list={list.data}
       loading={list.isFetching && !list.data}
-      error={list.isError && !list.isFetching ? folderListError(list.error, device) : undefined}
+      error={list.isError && !list.isFetching ? FOLDER_TEXT[language].error(list.error, device) : undefined}
       disabled={disabled}
+      language={language}
       onBack={() => setLevels((l) => l.slice(0, -1))}
       onOpen={(folder) => setLevels((l) => [...l, folder])}
       onRetry={retry}
@@ -71,6 +75,7 @@ export function FolderLevel({
   loading,
   error,
   disabled = false,
+  language = "en",
   onBack,
   onOpen,
   onRetry,
@@ -84,11 +89,13 @@ export function FolderLevel({
   loading: boolean;
   error: string | undefined;
   disabled?: boolean;
+  language?: ConnectLanguage;
   onBack: () => void;
   onOpen: (folder: DeviceFolder) => void;
   onRetry: () => void;
   onChoose: (folder: ChosenFolder) => void;
 }) {
+  const text = FOLDER_TEXT[language];
   const [filter, setFilter] = useState("");
   const all = list?.folders ?? [];
   const wanted = filter.trim().toLowerCase();
@@ -102,7 +109,7 @@ export function FolderLevel({
             variant="ghost"
             size="icon-sm"
             className="shrink-0 max-md:size-11"
-            aria-label={`Back to ${parentName}`}
+            aria-label={text.back(parentName)}
             disabled={disabled}
             onClick={onBack}
             data-testid="folder-back"
@@ -111,7 +118,7 @@ export function FolderLevel({
           </Button>
         ) : null}
         <p className="min-w-0 flex-1 truncate px-1.5 font-medium text-[13px]" aria-live="polite">
-          {current?.name ?? "Home"}
+          {current?.name ?? text.home}
         </p>
       </div>
       {all.length > FILTER_FROM ? (
@@ -121,8 +128,8 @@ export function FolderLevel({
             className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
           />
           <Input
-            aria-label="Filter folders"
-            placeholder="Filter folders"
+            aria-label={text.filter}
+            placeholder={text.filter}
             autoComplete="off"
             value={filter}
             disabled={disabled}
@@ -138,7 +145,7 @@ export function FolderLevel({
       <div className="max-h-60 min-h-24 overflow-y-auto overscroll-contain" aria-busy={loading}>
         {loading ? (
           <div className="grid">
-            <span className="sr-only">Loading folders</span>
+            <span className="sr-only">{text.loading}</span>
             {[0, 1, 2].map((i) => (
               <div key={i} className="flex items-center gap-3 px-3 py-3">
                 <Skeleton className="size-4 rounded-sm" />
@@ -152,16 +159,12 @@ export function FolderLevel({
               {error}
             </p>
             <Button type="button" variant="outline" size="sm" className="max-md:h-11" onClick={onRetry}>
-              Try again
+              {text.retry}
             </Button>
           </div>
         ) : shown.length === 0 ? (
           <p className="px-3 py-4 text-[13px] text-muted-foreground">
-            {wanted
-              ? "No folder matches."
-              : current && !current.project
-                ? "No folders inside. You can use this one."
-                : "No folders inside."}
+            {wanted ? text.noMatch : current && !current.project ? text.emptyUsable : text.empty}
           </p>
         ) : (
           <ul className="divide-y">
@@ -179,7 +182,7 @@ export function FolderLevel({
                     <Icon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
                     <span className="min-w-0 flex-1 truncate text-sm">{f.name}</span>
                     {f.project ? (
-                      <span className="shrink-0 text-muted-foreground text-xs">Already a project</span>
+                      <span className="shrink-0 text-muted-foreground text-xs">{text.project}</span>
                     ) : f.git ? (
                       <span className="shrink-0 text-muted-foreground text-xs">Git</span>
                     ) : null}
@@ -191,18 +194,12 @@ export function FolderLevel({
           </ul>
         )}
         {list?.truncated && !error ? (
-          <p className="border-t px-3 py-2 text-muted-foreground text-xs">
-            Only the first {all.length} folders are shown.
-          </p>
+          <p className="border-t px-3 py-2 text-muted-foreground text-xs">{text.truncated(all.length)}</p>
         ) : null}
       </div>
       <div className="flex min-h-12 items-center justify-between gap-3 border-t px-3 py-1.5">
         <p className="min-w-0 text-muted-foreground text-xs leading-snug">
-          {!current
-            ? "Open the folder you want to use."
-            : current.project
-              ? "This folder is already a project."
-              : null}
+          {!current ? text.open : current.project ? text.isProject : null}
         </p>
         <Button
           id={id}
@@ -214,7 +211,7 @@ export function FolderLevel({
           onClick={() => (current ? onChoose({ id: current.id, name: current.name }) : undefined)}
           data-testid="folder-use"
         >
-          Use this folder
+          {text.use}
         </Button>
       </div>
     </div>

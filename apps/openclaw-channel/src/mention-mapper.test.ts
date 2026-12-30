@@ -929,6 +929,26 @@ describe("mapCardAction (06-14, P-11): a decision on the agent's card becomes a 
     );
   });
 
+  it("goes on with the earlier request when the person finished on the computer card (ADR-0185)", () => {
+    const id = "0190b000-0000-7000-8000-00000000000a";
+    const mapped = mapCardAction(
+      cardAction({
+        cardAction: {
+          messageId: "msg-card",
+          kind: "computer",
+          title: "Choose a folder on your computer",
+          outcome: "approved",
+          computer: { deviceId: id, deviceName: "Laptop", project: { id, name: "Facturas" } },
+        },
+      }),
+      BOT,
+    );
+    const block = mapped.contextBlocks.find((b) => b.type === "card_action");
+    expect(block?.payload.instruction).toContain("now their project “Facturas”");
+    expect(block?.payload.instruction).toContain("Go on now");
+    expect(block?.payload.computer).toMatchObject({ deviceId: id, project: { id } });
+  });
+
   it("is flat in a DM or an AI chat (no thread), threaded in a channel", () => {
     for (const kind of ["dm", "ai_chat"]) {
       const m = mapCardAction(
@@ -3676,6 +3696,23 @@ describe("agent-written workplace drafts", () => {
     expect(text).toContain("direct chat");
     expect(text).not.toContain("ocw_automation_propose");
     expect(said(["ocw_reminder_list"])).not.toContain("watch.alertsPerDay");
+  });
+
+  it("says which computers the person has (ADR-0185)", () => {
+    const event = personal("Ordena las facturas de mi carpeta");
+    const id = "0190b000-0000-7000-8000-00000000000a";
+    const computers = [{ id, name: "Laptop", platform: "win32", connected: true, folders: true }];
+    const bot = { ...BOT, capabilities: { tools: ["ocw_agent_card"] } };
+    const said = (over: Partial<NonNullable<typeof event.turn>>) =>
+      mapMention(
+        mention({ ...event, turn: { ...event.turn!, tools: ["ocw_computer"], maxToolCalls: 8, ...over } }),
+        bot,
+      ).personaPrompt;
+    expect(said({ computers })).toContain('"name":"Laptop"');
+    expect(said({ computers: [] })).toContain("no computer connected");
+    // Unknown is never told as "none".
+    expect(said({})).not.toContain("no computer connected");
+    expect(said({ computers, tools: ["ocw_search"] })).not.toContain("Laptop");
   });
 
   it("sends a message to a colleague with ocw_teammate instead of drafting it for a button (ADR-0151)", () => {

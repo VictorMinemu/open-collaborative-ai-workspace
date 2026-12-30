@@ -17,6 +17,8 @@ import {
   type BrowserToolName,
   BUILTIN_TOOLS,
   CHAT_OPEN_FLAGS,
+  COMPUTER_FLAGS,
+  COMPUTER_LIMITS,
   CONFINED_TOOL_FLAGS,
   CONNECT_FLAGS,
   CONNECTIONS_FLAGS,
@@ -162,6 +164,7 @@ import { HR_AGENT_TOOLS, isOrganizationHrAgent } from "./hr-lock";
 import { stickyMemberData } from "./member-data";
 import { loadTurnMemory } from "./memory";
 import { miniAppsAvailable, miniAppToolsForTurn } from "./mini-app-tools";
+import { listOwnComputers } from "./own-computers";
 import { internetConfigured, loadPolicy, type SearchEnv } from "./policy";
 import { findBot, loadBotFacts } from "./routes";
 import { buildTurnAttachments, withoutReadTool } from "./turn-attachments";
@@ -298,6 +301,7 @@ export const PLATFORM_RESERVE_TOOLS: ReadonlySet<string> = new Set<string>([
   // Phase 34 (D-03): the personal WhatsApp tools keep their reserved slots; plan 12 decides when they are offered.
   BUILTIN_TOOLS.whatsappRead,
   BUILTIN_TOOLS.whatsappDraft,
+  BUILTIN_TOOLS.computer,
   BUILTIN_TOOLS.teammate,
   ...BOOTSTRAP_TOOL_NAMES,
   ...MINI_APP_TOOL_NAMES,
@@ -2313,6 +2317,29 @@ export async function turnPolicy(
       );
       if (allowed) reserve(allowed, TEAMMATE_FLAGS);
     }
+    // ADR-0185: which computers the owner has, and the card to connect one or choose a folder on it. A tainted turn
+    // keeps it: the tool only shows the person a card, and what they do there is their own gesture.
+    if (
+      ownerMessage &&
+      computed.personalOwner &&
+      scopeKind === "dm" &&
+      !p.unattended &&
+      !p.chain &&
+      !p.invoked &&
+      !p.importReview &&
+      !p.briefOnly &&
+      (await perms.decide(tx, { kind: "user", userId: p.humanUserId }, "work_session.create", orgResource()))
+        .allowed
+    ) {
+      const [allowed] = await perms.filterFor(
+        tx,
+        { kind: "agent", agentId: p.agentId, onBehalfOfUserId: p.humanUserId },
+        [BUILTIN_TOOLS.computer],
+        "bot.tool.use",
+        (tool) => ({ ...computed.toolResource, tool }),
+      );
+      if (allowed) reserve(allowed, COMPUTER_FLAGS);
+    }
     for (const name of SEARCH_TOOL_NAMES) reserve(name, SEARCH_TOOL_FLAGS);
     if (p.localFolder?.rights.length && !p.unattended && !p.chain)
       reserve(BUILTIN_TOOLS.localFolder, LOCAL_FOLDER_FLAGS);
@@ -2451,6 +2478,10 @@ export async function turnPolicy(
     p.skills && p.skills.length > 0 && computed.toolFlags[BUILTIN_TOOLS.skillRead]
       ? TurnSkillSummary.array().max(TURN_SKILLS_LISTED_MAX).parse(p.skills)
       : null;
+  // ADR-0185: their own computers, connected ones first; an empty list says they have none.
+  const computers = computed.toolFlags[BUILTIN_TOOLS.computer]
+    ? (await listOwnComputers(tx, p.humanUserId)).slice(0, COMPUTER_LIMITS.perTurn)
+    : null;
   // The person's own notes about their services are theirs: never beside a colleague's request.
   const connectorNotes =
     scopeKind === "dm" && !personRequest ? await connectorNotesFor(tx, p.humanUserId, computed.tools) : [];
@@ -2472,6 +2503,7 @@ export async function turnPolicy(
           : {}),
         ...(scopeKind === "dm" ? { privateBotChat: true } : {}),
         ...(connectorNotes.length ? { connectorNotes } : {}),
+        ...(computers ? { computers } : {}),
         tools: computed.tools,
         toolFlags: computed.toolFlags,
         ...(consult && !routineScope && !p.watchRun

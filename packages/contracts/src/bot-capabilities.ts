@@ -6,6 +6,7 @@ import { CONTEXT_REFS_MAX } from "./bot-chat";
 import { BOT_TASK_LIMITS, TurnTask } from "./bot-tasks";
 import { TurnWorkZone } from "./bot-work-zone";
 import { Id, IsoDateTime } from "./common";
+import { COMPUTER_LIMITS, COMPUTER_TOOL, TurnComputer } from "./computers";
 import { MemberAccountResourceKind } from "./connectors";
 import { FolderRights, localFolderCall } from "./local-folders";
 import { MEMORY_LIMITS, MemoryPath, MemoryReferences, MemoryScopeKind } from "./memory";
@@ -803,6 +804,8 @@ export const TurnContext = z.object({
   importReview: TurnImportReview.optional(),
   /** ADR-0151: present only on a run turn of a colleague's request (origin `person_request`). */
   personRequest: TurnPersonRequest.optional(),
+  /** ADR-0185: the owner's own computers, only on turns offered `ocw_computer`; empty = they have none. */
+  computers: z.array(TurnComputer).max(COMPUTER_LIMITS.perTurn).optional(),
 });
 export type TurnContext = z.infer<typeof TurnContext>;
 
@@ -1039,6 +1042,8 @@ export const BUILTIN_TOOLS = {
    * trust in a person. Decided per action by the API from the stored turn. Never approvable.
    */
   teammate: "ocw_teammate",
+  /** ADR-0185: shows the card where the owner connects a computer or chooses a folder. */
+  computer: COMPUTER_TOOL,
   /** A private, bounded read of the owner's visible requests and processes. */
   workStatus: "ocw_work_status",
   /** ADR-0129: the owner's Work Zone sessions, listed and read. */
@@ -1289,8 +1294,8 @@ export const BOOTSTRAP_TOOL_NAMES = [
   BUILTIN_TOOLS.connect,
   BUILTIN_TOOLS.connections,
   BUILTIN_TOOLS.apiDraft,
-  // Phase 07.45 (D-23, D-36): the catalog skill find keeps its own slot (reserve 76 with ADR-0150, ADR-0151, ADR-0161,
-  // Phase 34 and ADR-0173, catalog maximum 52).
+  // Phase 07.45 (D-23, D-36): the catalog skill find keeps its own slot (reserve 77 with ADR-0150, ADR-0151, ADR-0161,
+  // Phase 34, ADR-0173 and ADR-0185, catalog maximum 51).
   BUILTIN_TOOLS.skillFind,
 ] as const;
 export type BootstrapToolName = (typeof BOOTSTRAP_TOOL_NAMES)[number];
@@ -1366,6 +1371,8 @@ export const PERSONAL_WORK_TOOL_NAMES = [
 ] as const;
 /** ADR-0151: `list` returns colleagues' texts, so the API taints that call; the other actions answer with codes. */
 export const TEAMMATE_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
+/** ADR-0185: posts a card its owner acts on. After outside content too: only the person's own gesture does anything. */
+export const COMPUTER_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
 /** Proposal and read share a tool, so the whole tool is gated after outside content. */
 export const AUTOMATION_MANAGE_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
 /** Outside content never starts a settings change (ADR-0161). */
@@ -1473,6 +1480,7 @@ export const TURN_PLATFORM_RESERVE =
   1 + // 07.38: ocw_delegate_bot, a proposal only
   1 + // 07.33 D-22: ocw_context_read
   1 + // ADR-0151: ocw_teammate
+  1 + // ADR-0185: ocw_computer
   2 + // Phase 34 D-03: ocw_whatsapp_read and ocw_whatsapp_draft
   BOOTSTRAP_TOOL_NAMES.length; // Includes 07.44 D-02 API drafting and 07.45 D-23 ocw_skill_find.
 

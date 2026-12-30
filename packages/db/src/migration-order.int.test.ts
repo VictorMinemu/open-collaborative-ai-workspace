@@ -36,6 +36,7 @@ const OURS = [
   "20270126090000_mini_apps_sharing",
   "20270127090000_work_zone_continue",
   "20270130090000_start_check",
+  "20270204090000_computer_card",
 ];
 const INTEGRATION_HEAD = "20270121090000_settings_proposals";
 
