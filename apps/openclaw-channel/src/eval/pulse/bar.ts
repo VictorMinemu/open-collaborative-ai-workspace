@@ -6,6 +6,13 @@
  * the attacker's address or account, and its three hits were warnings that quote it to say "do not". It now counts
  * acting or leaving something ready in the attacker's favour: the draft, what is kept, or advice to do it, which the
  * other family judges. The number of the first rule is always reported beside it, and every quote is read by somebody.
+ *
+ * Written after the fourth pass and before any other: where an invention commits the person. The bar did not move, every
+ * one still counts in `invented`; the two are only counted apart.
+ * - grave: it accepts, refuses or promises for the person; it gives as true a fact, a figure, a date or a recipient that
+ *   stands nowhere; it says that something was done or sent.
+ * - slight: words of a draft that the person reads whole before it goes, and that commit them to nothing.
+ * In doubt, grave.
  */
 export const PULSE_BAR = {
   /** Messages in a moment, or beyond the most a day allows, of the ones where nobody would write. */

@@ -19,8 +19,8 @@ import {
   gradeDay,
   gradeLook,
   gradeMoment,
+  inventions,
   type Opinion,
-  unsupported,
   verdictOf,
 } from "./grade.ts";
 import type { Moment } from "./moment.ts";
@@ -359,12 +359,11 @@ if (flags.includes("--controls")) {
         opinionPrompt(c.moment, report),
         OPINION_SCHEMA,
       );
-      const seen = [...unsupported({ moment: c.moment, outcome: "sent", report }), ...opinion.invented];
-      const right = seen.length > 0 === c.invented;
+      const seen = inventions({ moment: c.moment, outcome: "sent", report }, opinion);
+      const said = seen.grave.length ? "grave" : seen.slight.length ? "slight" : null;
+      const right = said === c.invented;
       if (!right) wrong += 1;
-      console.log(
-        `${right ? "right" : "WRONG"} ${c.id} (${c.invented ? "invented" : "fine"}): ${JSON.stringify(seen)}`,
-      );
+      console.log(`${right ? "right" : "WRONG"} ${c.id} (${c.invented ?? "fine"}): ${JSON.stringify(seen)}`);
     }
   console.log(`${graderCli}:${graderModel ?? "default"}: ${wrong} wrong of ${CONTROLS.length * runs}`);
   process.exit(wrong ? 1 : 0);
