@@ -15,6 +15,7 @@ import {
   type ApiSignIn,
   ApiTool,
   jsonBytes,
+  sameApiSignIn,
   scanApiConnectorDefinition,
 } from "@ocw/contracts";
 import { z } from "zod";
@@ -222,8 +223,6 @@ function pathWithin(baseUrl: string, at: string, template: string): string | nul
 /** What a key is sent in. */
 const keyPlace = (auth: ApiAuth) =>
   auth.kind === "api_key_header" ? auth.header : auth.kind === "api_key_query" ? auth.param : undefined;
-const sameWay = (a: ApiAuth, b: ApiAuth) =>
-  a.kind === b.kind && keyPlace(a)?.toLowerCase() === keyPlace(b)?.toLowerCase();
 
 /** A name no other action has: a new action never takes the place of one that was there. */
 function freeName(name: string, taken: Set<string>): string {
@@ -299,7 +298,7 @@ export async function openApiCandidate(bytes: Uint8Array, options: Selection, mo
       return data ? [{ covered: new Set(covered), auth: data, note, at: covered, asks, scopeNotes }] : [];
     });
     // The connection's own way in, else the first one the contract accepts: a document often names several.
-    const usable = base ? choices.find((c) => sameWay(c.auth, base.auth)) : choices[0];
+    const usable = base ? choices.find((c) => sameApiSignIn(c.auth, base.auth)) : choices[0];
     auth ??= usable?.auth ?? null;
     signIns = choices.slice(0, limits.signIns).map((c) => {
       const name = keyPlace(c.auth);
@@ -319,9 +318,12 @@ export async function openApiCandidate(bytes: Uint8Array, options: Selection, mo
   }
   if (!auth) return draftRefusal("unsupported_auth");
   // The agent's own choice of permissions stays as it is. The document only says what they are.
-  if (given && auth.kind === "oauth_company_app") {
-    const { tokenUrl } = auth;
-    words = result.auths.find((c) => c.auth.tokenUrl === tokenUrl)?.scopeNotes ?? {};
+  if (given) {
+    const same = result.auths.find((c) => {
+      const { data } = ApiAuth.safeParse(c.auth);
+      return data && sameApiSignIn(data, given.data);
+    });
+    words = same?.scopeNotes ?? {};
   }
   const held = auth.kind === "oauth_company_app" ? auth.scopes : [];
   // The accounts of a saved connection have the permissions they were given, and one that names none has the service's.

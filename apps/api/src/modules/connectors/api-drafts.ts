@@ -13,6 +13,7 @@ import {
   hasInvisible,
   isApiWrite,
   revealInvisible,
+  sameApiSignIn,
 } from "@ocw/contracts";
 import {
   apiConnectorVersions,
@@ -401,10 +402,16 @@ export async function stageApiDraft(
   const draftSha256 = sha256Hex(canonicalJson(definition));
   const scopes = scopesOf(definition);
   // What a permission was said to be stays: a later document does not rename one the person may have read.
-  const words = { ...input.source.scopeNotes, ...earlier?.source.scopeNotes };
+  // Only at the same servers: elsewhere the same name is another permission, and nothing about it was said or asked.
+  const last = earlier && ApiConnectorDefinition.parse(earlier.payload);
+  const known =
+    last &&
+    sameApiSignIn(last.auth, definition.auth) &&
+    new URL(last.baseUrl).origin === new URL(definition.baseUrl).origin;
+  const words = { ...input.source.scopeNotes, ...(known ? earlier?.source.scopeNotes : {}) };
   const scopeNotes = Object.fromEntries(Object.entries(words).filter(([name]) => scopes.includes(name)));
   // New is what the card did not ask for when this turn began.
-  const before = earlier && scopesOf(ApiConnectorDefinition.parse(earlier.payload));
+  const before = last && (known ? scopesOf(last) : []);
   const sameTurn = earlier?.eventId === input.eventId ? (earlier.source.newScopes ?? []) : [];
   const newScopes = before ? scopes.filter((s) => !before.includes(s) || sameTurn.includes(s)) : [];
   return core.db.withTenant(ctx, async (tx) => {

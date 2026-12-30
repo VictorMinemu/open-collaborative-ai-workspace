@@ -61,7 +61,8 @@ an answer, or to the saved connection.
 **The card says what a company sign-in asks for.** Each permission is shown by the service's own name, with the document's
 words for it as outside text. They are counted, and the list opens to all of them. Those the card did not ask for when
 the turn began are marked and always in sight. The words a permission had stay when another document describes it
-differently. At most 32 are asked for. When a connection names none, the card says that the service decides.
+differently. Names and words count only for the servers that give the permission: a document that signs in somewhere else
+adds neither, and a draft that moves the sign-in starts again, with every permission marked. At most 32 are asked for. When a connection names none, the card says that the service decides.
 
 ## Consequences
 

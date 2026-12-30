@@ -291,6 +291,17 @@ it("says which permissions a sign-in asks for, and which ones an addition brings
     read,
     { name: "orders.read", note: "Read every order", added: true },
   ]);
+  // Somewhere else the same names are other permissions: nobody described them, and all are asked for anew.
+  const { auth } = rows[0].payload;
+  const elsewhere = await post(target, {
+    kind: "definition",
+    definition: { ...rows[0].payload, auth: { ...auth, tokenUrl: "https://fake-rest/other/token" } },
+  });
+  expect(elsewhere).toMatchObject({ status: "card_posted" });
+  expect((await cardOf(await requestFor(elsewhere.draftId))).api.permissions).toEqual([
+    { name: "items.read", added: true },
+    { name: "orders.read", added: true },
+  ]);
 });
 
 it("names where the documentation is only when all of it comes from there", async () => {

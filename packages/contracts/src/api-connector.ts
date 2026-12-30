@@ -112,6 +112,21 @@ export const ApiAuth = z
       issue(ctx, "schema_unsupported");
   });
 export type ApiAuth = z.infer<typeof ApiAuth>;
+/**
+ * The same sign-in: the same kind, the key in the same place, or the same servers. A permission means what the server
+ * that gives it says, so its name and its words never pass from one to another.
+ */
+export function sameApiSignIn(a: ApiAuth, b: ApiAuth): boolean {
+  const place = (auth: ApiAuth) =>
+    auth.kind === "api_key_header"
+      ? [auth.header.toLowerCase()]
+      : auth.kind === "api_key_query"
+        ? [auth.param.toLowerCase()]
+        : auth.kind === "oauth_company_app"
+          ? [auth.flow, auth.tokenUrl, auth.authorizationUrl ?? ""]
+          : [];
+  return a.kind === b.kind && place(a).join(" ") === place(b).join(" ");
+}
 const description = z.string().max(1024).optional();
 const enumerated = <T extends z.ZodType>(item: T) => z.array(item).min(1).max(64).optional();
 const types = <T extends string>(tag: T) =>

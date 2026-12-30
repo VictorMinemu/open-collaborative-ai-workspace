@@ -199,6 +199,21 @@ describe("adding actions to a connection", () => {
       expect(none).toMatchObject({ added: 3, definition: { auth: signIn([]) } });
     });
 
+    it("takes neither permissions nor words from a document that signs in somewhere else", async () => {
+      const to = base({ auth: signIn(["read"]) });
+      const theirs = Buffer.from(
+        asks({ "/a": app("admin", "read") })
+          .toString()
+          .replace(tokenUrl, "https://other.example/token"),
+      );
+      const r = await add(theirs, to, { widen: true });
+      expect(r.definition.auth).toEqual(signIn(["read"]));
+      expect(r.scopeNotes).toEqual({});
+      expect(r.signIns).toEqual([{ kind: "oauth_company_app" }]);
+      const own = await openApiCandidate(theirs, { specUrl, include: "all", auth: signIn(["admin"]) });
+      expect(own).toMatchObject({ status: "candidate", scopeNotes: {} });
+    });
+
     it("never asks for more than a connection may", async () => {
       const many = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`/p${i}`, app(`scope.${i}`)]));
       const r = await openApiCandidate(asks(many), { specUrl, include: "all" });
