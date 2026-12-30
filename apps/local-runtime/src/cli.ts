@@ -30,6 +30,10 @@
 //   ocw-runtime browser install [--from-zip <zip>]
 //                                  07.13 (D-05, PD-19): fetch the pinned Chrome for Testing headless shell (or copy it
 //                                  from a local zip), verify its sha256 and install it under ~/.ocw/browsers.
+//   ocw-runtime terminal on|off|status
+//                                  ADR-0203: whether the device's owner may open terminals on it from the Work Zone
+//                                  (default off); writes runtime.json and asks a running daemon to reload it.
+//                                  OCW_ALLOW_TERMINAL overrides it per process.
 //   ocw-runtime updates status|check|now <claude-code|codex>
 //                                  the runtime CLIs' versions and update state (07.11); `check` asks the registry
 //                                  now, `now` updates one runtime when it is idle (local only, never from the server).
@@ -103,11 +107,13 @@ import {
   resolveHostKind,
   resolveIsolatedServer,
   resolveRuntimeUpdates,
+  resolveTerminal,
   savedDeviceReference,
   setBrowserOptIn,
   setFullAccessOptIn,
   setIsolatedServer,
   setRuntimeUpdatesLevel,
+  setTerminalOptIn,
 } from "./config.js";
 import { controlSocketPath, serviceControlClient } from "./control-socket.js";
 import { Daemon } from "./daemon.js";
@@ -383,6 +389,59 @@ async function browserInstall(fromZip: string | undefined): Promise<void> {
     process.stderr.write(`ocw-runtime browser install: ${err.message} (${err.code})\n`);
     process.exitCode = 1;
   }
+}
+
+/** ADR-0203 `terminal on|off|status`: local only, the `full-access` shape; the server can never call this. */
+async function terminalCommand(args: string[]): Promise<void> {
+  const [sub, ...rest] = args;
+  if ((sub !== "on" && sub !== "off" && sub !== "status") || rest.length > 0) {
+    process.stderr.write("usage: ocw-runtime terminal on|off|status\n");
+    process.exitCode = 2;
+    return;
+  }
+  const home = ocwHome();
+  if (sub !== "status") {
+    await setTerminalOptIn(home, sub === "on");
+    try {
+      const res = await controlRequest(controlSocketPath(home), { cmd: "reloadConfig" });
+      if (!res.ok)
+        process.stderr.write(`Note: the running runtime did not reload its settings (${res.error}).\n`);
+    } catch (err) {
+      if (!daemonDown(err)) throw err;
+    }
+  }
+  const state = resolveTerminal(await loadConfig(home));
+  if (sub !== "status" && state.optIn !== (sub === "on"))
+    process.stderr.write("Note: OCW_ALLOW_TERMINAL in the runtime's environment overrides runtime.json.\n");
+  process.stdout.write(`Terminals: ${state.optIn ? "on" : "off"} (${state.source})\n`);
+}
+
+/**
+ * ADR-0203: the hidden `terminal-agent` child that holds the owner's terminals, started only by the daemon over pipes.
+ * `--check` (its only flag, fine from a terminal) loads the terminal component and prints whether it does.
+ */
+async function terminalAgentCommand(args: string[]): Promise<void> {
+  if (args.length === 1 && args[0] === "--check") {
+    const { loadPty } = await import("./terminal/pty.js");
+    try {
+      await loadPty();
+      const { version } = createRequire(import.meta.url)("@lydell/node-pty/package.json") as {
+        version: string;
+      };
+      process.stdout.write(`terminal-agent ok ${version}\n`);
+    } catch (err) {
+      process.stdout.write(`terminal-agent failed: ${errorMessage(err).split("\n")[0] ?? ""}\n`);
+      process.exitCode = 1;
+    }
+    return;
+  }
+  if (args.length > 0 || process.stdin.isTTY) {
+    process.stderr.write("ocw-runtime: terminal-agent is started by the daemon, not from a terminal\n");
+    process.exitCode = 2;
+    return;
+  }
+  const { runTerminalAgent } = await import("./terminal/agent.js");
+  await runTerminalAgent(process.stdin, process.stdout);
 }
 
 const UPDATES_USAGE =
@@ -1109,6 +1168,10 @@ async function main(argv: string[]): Promise<void> {
       return projectsRoot(rest[0]);
     case "browser":
       return browserCommand(rest);
+    case "terminal":
+      return terminalCommand(rest);
+    case "terminal-agent":
+      return terminalAgentCommand(rest);
     case "updates":
       return updates(rest[0], rest[1]);
     case "remove-project":

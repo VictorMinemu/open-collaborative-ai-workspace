@@ -39,7 +39,7 @@ import { EmptyState } from "@/components/common/empty-state";
 import { ServerUnreachable } from "@/components/common/server-unreachable";
 import { PageHeader } from "@/components/shell/page-header";
 import { Button, buttonVariants } from "@/components/ui/button";
-import { DropdownMenuContent } from "@/components/ui/dropdown-menu";
+import { DropdownMenuContent, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useIsDesktop, useMediaQuery } from "@/hooks/use-media-query";
@@ -111,6 +111,7 @@ import { SessionUsageIndicator } from "./session-usage";
 import { SessionWaiting } from "./session-waiting";
 import { firstSteerable } from "./steer";
 import { type ReadingSpot, readingAnchor, type StreamMode } from "./stream-modes";
+import { useNewTerminalItems } from "./terminal/terminal-items";
 import { connectorCalls, oldestWaiting } from "./timeline-model";
 import { anchorDelta, anchorTarget, type PromptSpot, promptSpotState } from "./timeline-rows";
 import { VisibilityChip } from "./visibility/visibility-chip";
@@ -1277,7 +1278,8 @@ function SessionHeader({
   });
   // Nothing to offer (an archived session, a reader): the button stays in place but opens no empty menu.
   menu.ask = !!useAskMyAgent();
-  const menuEmpty = menuEntries(menu).length === 0;
+  const terminal = useNewTerminalItems({ session });
+  const menuEmpty = menuEntries(menu).length === 0 && !terminal;
   useEffect(() => {
     document.title = `${shownTitle} · Work Zone`;
   }, [shownTitle]);
@@ -1453,6 +1455,8 @@ function SessionHeader({
               <MoreHorizontal />
             </Menu.Trigger>
             <DropdownMenuContent align="end">
+              {terminal}
+              {terminal && menuEntries(menu).length > 0 ? <DropdownMenuSeparator /> : null}
               <SessionMenuItems menu={menu} onSelect={actions.onSelect} />
             </DropdownMenuContent>
           </Menu.Root>

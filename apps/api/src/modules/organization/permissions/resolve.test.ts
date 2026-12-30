@@ -125,6 +125,7 @@ const EXPECTED: Record<OrgRole, Record<Permission, boolean>> = {
     "device.update": false,
     "device.revoke": false,
     "device.maintain": false,
+    "device.terminal": false,
     "device.link": false,
     "work_session.read": true,
     "work_session.create": true,
@@ -238,6 +239,7 @@ const EXPECTED: Record<OrgRole, Record<Permission, boolean>> = {
     "device.update": false,
     "device.revoke": false,
     "device.maintain": false,
+    "device.terminal": false,
     "device.link": false,
     "work_session.read": true,
     "work_session.create": true,
@@ -351,6 +353,7 @@ const EXPECTED: Record<OrgRole, Record<Permission, boolean>> = {
     "device.update": false,
     "device.revoke": false,
     "device.maintain": false,
+    "device.terminal": false,
     "device.link": false,
     "work_session.read": true,
     "work_session.create": true,
@@ -464,6 +467,7 @@ const EXPECTED: Record<OrgRole, Record<Permission, boolean>> = {
     "device.update": false,
     "device.revoke": true,
     "device.maintain": true,
+    "device.terminal": false,
     "device.link": false,
     "work_session.read": true,
     "work_session.create": true,
@@ -1830,6 +1834,22 @@ describe("module catalog rules (Phase 07.3, ADR-0024)", () => {
     expect(allowed(inT, own, "device.revoke", rows)).toBe(true);
     expect(allowed(inT, own, "device.maintain", rows)).toBe(true);
     expect(allowed(inT, own, "device.use", rows)).toBe(false);
+  });
+
+  it("device.terminal is the owner's alone: no role, grant, cap or allow rule gives it (ADR-0203)", () => {
+    const mine = deviceResource({ ownerUserId: "u-1", shared: false, revoked: false }, "u-1");
+    const theirs = (cap: "fullAccess" | null, shared = true) =>
+      deviceResource({ ownerUserId: "u-9", shared, revoked: false, cap }, "u-1");
+    const allow = rule({ permission: "device.terminal", effect: "allow" });
+    for (const role of ["standard", "developer", "lead", "admin"] as const) {
+      expect(allowed(user(role), mine, "device.terminal"), role).toBe(true);
+      for (const r of [theirs("fullAccess"), theirs(null), theirs(null, false), orgResource()])
+        expect(allowed(user(role), r, "device.terminal", [allow]), role).toBe(false);
+    }
+    const revoked = deviceResource({ ownerUserId: "u-1", shared: false, revoked: true }, "u-1");
+    expect(allowed(user("admin"), revoked, "device.terminal")).toBe(false);
+    const deny = rule({ permission: "device.terminal", effect: "deny" });
+    expect(allowed(user("developer"), mine, "device.terminal", [deny])).toBe(false);
   });
 
   it("a user-subject row scoped to T stops applying once the user's member paths no longer contain T", () => {

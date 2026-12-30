@@ -142,6 +142,8 @@ export const MODULE_EXCLUDED: readonly Permission[] = [
   "device.revoke",
   // Phase 07.11: keeping a device's coding CLIs current is device hygiene, available while Work Zone is off.
   "device.maintain",
+  // ADR-0203: a terminal also needs `device.use`, which Work Zone off denies: no saved rule needs a new pattern.
+  "device.terminal",
   "device.link",
   "bot.manage",
   "bot.manage_unit",

@@ -17,6 +17,7 @@ import type { PanelTab } from "./session-panels";
 import { type SessionFollow, SessionFollowAction, type SessionRoster } from "./session-people";
 import { SessionUsageIndicator } from "./session-usage";
 import type { StreamMode } from "./stream-modes";
+import { NewTerminalRows } from "./terminal/terminal-items";
 import { VisibilityChip } from "./visibility/visibility-chip";
 
 const ROW =
@@ -255,6 +256,7 @@ export function PhoneSessionHeader({
               {people.availability === "ready" ? <SessionFollowAction follow={follow} /> : null}
             </div>
             <TranscriptViews mode={mode} onChange={onModeChange} className="flex w-full" />
+            <NewTerminalRows session={session} className={ROW} onOpen={leave} />
             <SessionActionRows
               menu={menu}
               className={ROW}

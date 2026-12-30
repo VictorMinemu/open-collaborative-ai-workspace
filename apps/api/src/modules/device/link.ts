@@ -9,6 +9,7 @@ import {
   offersPromptOrigin,
   SocketChallengeFrame,
   SocketProofFrame,
+  WORK_TERMINAL_FRAME_KIND,
 } from "@ocw/contracts";
 import { projects, tenantOf } from "@ocw/db";
 import {
@@ -44,6 +45,8 @@ const IDLE_TIMEOUT_MS = 60_000;
 const TOUCH_EVERY_MS = 30_000;
 // Retain a burst of live snapshots while checking authority. At 256 KiB per frame this caps the queue at 8 MiB.
 const MAX_PENDING_BROWSER_FRAMES = 32;
+/** ADR-0203: past it all are dropped; the gap in their numbers makes each window ask for its screen again. */
+const MAX_PENDING_TERMINAL_FRAMES = 1_024;
 
 /** Anything that looks like a host path (POSIX, home, Windows drive, UNC, file URL). */
 export function looksAbsolute(value: string): boolean {
@@ -159,6 +162,26 @@ export function registerDeviceLink(app: App, core: Core, hub: DeviceHub): void {
       let lastTouch = Date.now();
       let chain: Promise<void> = Promise.resolve();
       const browserFrames: Buffer[] = [];
+      const terminalFrames: Buffer[] = [];
+      let checkingTerminal = false;
+      // ADR-0203: output keeps its order, and none is dropped: the device sends a bounded window per connection.
+      const flushTerminal = async () => {
+        if (checkingTerminal) return;
+        checkingTerminal = true;
+        try {
+          while (terminalFrames.length) {
+            const allowed = await hub.withCurrentSocket(device, socket, () => {
+              for (const bytes of terminalFrames.splice(0)) hub.terminalHandler?.onOutput(device, bytes);
+            });
+            if (!allowed) break;
+          }
+        } catch (err) {
+          log.warn({ error: errorName(err) }, "terminal output failed");
+        } finally {
+          checkingTerminal = false;
+          terminalFrames.length = 0;
+        }
+      };
       let checkingBrowser = false;
 
       // Keep one row check in flight outside the JSON chain. Start handlers in receive order under the lock,
@@ -364,6 +387,8 @@ export function registerDeviceLink(app: App, core: Core, hub: DeviceHub): void {
             return hub.accountHandler?.onAccountsSync?.(device, frame);
           case "account.login":
             return hub.accountHandler?.onAccountLogin?.(device, frame);
+          case "terminal.report": // ADR-0203: the work-terminal module's
+            return hub.terminalHandler?.onReport(device, frame);
           // 07.13 (D-14, D-20, PD-16, PD-25): the work-browser module's handler; a method it lacks ignores the frame.
           case "browser.event":
             return hub.browserHandler?.onBrowserEvent?.(device, frame);
@@ -553,8 +578,15 @@ export function registerDeviceLink(app: App, core: Core, hub: DeviceHub): void {
           if (helloDone && !hub.isCurrentSocket(device.deviceId, socket)) return;
           if (!hub.isReadySocket(device.deviceId, socket))
             return socket.close(4426, "unexpected binary frame");
+          const bytes = asBuffer(data);
+          if (bytes[0] === WORK_TERMINAL_FRAME_KIND) {
+            if (terminalFrames.length >= MAX_PENDING_TERMINAL_FRAMES) terminalFrames.length = 0;
+            terminalFrames.push(bytes);
+            void flushTerminal();
+            return;
+          }
           if (browserFrames.length === MAX_PENDING_BROWSER_FRAMES) browserFrames.shift();
-          browserFrames.push(asBuffer(data));
+          browserFrames.push(bytes);
           void flushBrowser();
           return;
         }

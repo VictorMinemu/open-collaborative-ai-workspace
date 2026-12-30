@@ -63,6 +63,17 @@ export async function writeDaemonRuntimeUpdates(
   await patchSection(ocwHome, "runtimeUpdates", { level: DesktopRuntimeUpdatesLevel.parse(level) });
 }
 
+/** ADR-0203: the terminals opt-in as runtime.json says it (false unless it is exactly true). */
+export async function readDaemonTerminal(ocwHome: string): Promise<boolean> {
+  const config = await readObject(ocwHome);
+  return (config.terminal as { optIn?: unknown } | undefined)?.optIn === true;
+}
+
+/** Sets `terminal.optIn` atomically (temp file + rename, mode 0600), keeping every other key. */
+export async function writeDaemonTerminal(ocwHome: string, on: boolean): Promise<void> {
+  await patchSection(ocwHome, "terminal", { optIn: on === true });
+}
+
 /** The browser opt-in as runtime.json says it (false when the file or the key is missing, or the value is not true). */
 export async function readDaemonBrowser(ocwHome: string): Promise<boolean> {
   const config = await readObject(ocwHome);
@@ -133,7 +144,7 @@ export async function checkProjectsFolder(
 /** Merges `patch` into one object section of runtime.json; a malformed file is never overwritten. */
 async function patchSection(
   ocwHome: string,
-  section: "fullAccess" | "runtimeUpdates" | "browser" | "projects",
+  section: "fullAccess" | "runtimeUpdates" | "browser" | "terminal" | "projects",
   patch: Record<string, unknown>,
 ): Promise<void> {
   await mkdir(ocwHome, { recursive: true, mode: 0o700 });

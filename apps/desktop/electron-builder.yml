@@ -62,6 +62,8 @@ mac:
   signIgnore:
     - '/Contents/Resources/daemon/ocw-folders$'
     - '/Contents/Resources/daemon/ocw-checkout$'
+    # ADR-0203: the terminal component's two files, already ad-hoc signed by their build and hashed as they are.
+    - '/Contents/Resources/daemon/node_modules/@lydell/node-pty-darwin-(arm64|x64)/(pty\.node|spawn-helper)$'
     # Preserve the Node.js Foundation signature and reviewed executable hash.
     - '/Contents/Resources/runtime/node$'
   hardenedRuntime: false

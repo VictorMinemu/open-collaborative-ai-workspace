@@ -23,6 +23,7 @@ import {
   RotateCcw,
   Save,
   ShieldAlert,
+  SquareTerminal,
   Tags,
   Zap,
 } from "lucide-react";
@@ -80,6 +81,7 @@ type Restrict = Record<RuntimeId, boolean>;
 
 const RUNTIME_IDS: readonly RuntimeId[] = ["claude-code", "codex"];
 /** 07.13 (D-10): the organization's browser switch, one of the three the browser needs (org ∩ device ∩ capability). */
+const ALLOW_TERMINALS = "Allow terminals in the Work Zone";
 const ALLOW_BROWSER = "Allow the browser in Work Zone sessions";
 const RUNTIME_LABELS: Record<RuntimeId, string> = { "claude-code": "Claude Code", codex: "Codex" };
 
@@ -658,6 +660,37 @@ export function PolicyForm({
               onCheckedChange={(allowBrowser) => setDraft((d) => ({ ...d, allowBrowser }))}
               aria-label={ALLOW_BROWSER}
               data-testid="allow-browser"
+              className="mt-1"
+            />
+          </label>
+        </div>
+      </Section>
+
+      <Section
+        title="Terminals"
+        description="People open a terminal on their own computer from the Work Zone. Only that person sees it."
+      >
+        <div
+          className={cn(
+            "rounded-2xl border bg-card p-4 shadow-xs transition-colors",
+            draft.allowTerminals && "border-warning/50 bg-warning/5",
+          )}
+        >
+          {/* biome-ignore lint/a11y/noLabelWithoutControl: the Switch renders the control inside the label */}
+          <label className="flex cursor-pointer items-start gap-3">
+            <IconTile icon={SquareTerminal} warn={draft.allowTerminals ?? false} />
+            <span className="min-w-0 flex-1">
+              <span className="block font-medium text-sm">{ALLOW_TERMINALS}</span>
+              <span className="mt-0.5 block text-muted-foreground text-xs leading-relaxed">
+                A terminal is full control of that computer. Each owner must turn it on there too. Turning it
+                off closes the open ones.
+              </span>
+            </span>
+            <Switch
+              checked={draft.allowTerminals ?? false}
+              onCheckedChange={(allowTerminals) => setDraft((d) => ({ ...d, allowTerminals }))}
+              aria-label={ALLOW_TERMINALS}
+              data-testid="allow-terminals"
               className="mt-1"
             />
           </label>

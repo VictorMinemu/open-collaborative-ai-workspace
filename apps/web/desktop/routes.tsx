@@ -50,6 +50,7 @@ export function InstalledRoutes({ route }: { route: LocalRoute }) {
       return <Conversations route={route} />;
     case "work-home":
     case "work-session":
+    case "work-terminal":
     case "work-projects":
     case "work-people":
     case "work-project":

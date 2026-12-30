@@ -23,10 +23,12 @@ import {
   resolveHostKind,
   resolveIsolatedServer,
   resolveRuntimeUpdates,
+  resolveTerminal,
   setBrowserOptIn,
   setFullAccessOptIn,
   setIsolatedServer,
   setRuntimeUpdatesLevel,
+  setTerminalOptIn,
 } from "./config.js";
 import { installedBundlePath, installInfoPath } from "./install-info.js";
 
@@ -641,5 +643,21 @@ describe("ProjectRegistry: projects without git", () => {
     expect(reg.get("lp_linked")?.path).toBe(join(real, "Agente_Respuestas"));
     expect(reg.get("lp_gone")?.path).toBe(join(root, "gone"));
     expect((await reg.add(linked)).localId).toBe("lp_linked");
+  });
+});
+
+describe("Terminals opt-in on this device (ADR-0203)", () => {
+  it("is off until this device's own switch or its environment turns it on; the environment wins", async () => {
+    expect(resolveTerminal(RuntimeConfigSchema.parse({}), {})).toEqual({ optIn: false, source: "default" });
+    const dir = home();
+    await setTerminalOptIn(dir, true);
+    const on = await loadConfig(dir);
+    expect(resolveTerminal(on, {})).toEqual({ optIn: true, source: "config" });
+    expect(resolveTerminal(on, { OCW_ALLOW_TERMINAL: "0" })).toEqual({ optIn: false, source: "env" });
+    expect(resolveTerminal({}, { OCW_ALLOW_TERMINAL: "true" })).toEqual({ optIn: true, source: "env" });
+    // Anything else in the variable is not a yes.
+    expect(resolveTerminal({}, { OCW_ALLOW_TERMINAL: "yes please" }).optIn).toBe(false);
+    await setTerminalOptIn(dir, false);
+    expect(resolveTerminal(await loadConfig(dir), {}).optIn).toBe(false);
   });
 });
