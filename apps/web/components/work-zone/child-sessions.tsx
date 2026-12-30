@@ -5,10 +5,13 @@ import { CornerDownRight, CornerUpLeft } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
+import { useMe } from "@/lib/queries";
+import { cn } from "@/lib/utils";
 import { useWorkSessions } from "@/lib/workzone-queries";
 import { Markdown } from "./markdown";
 import { RUNTIMES } from "./meta";
-import { rowStatusText } from "./sidebar/model";
+import { ROW_LINK_RESERVE, ROW_SLOT_STEP_ASIDE, SessionRowActions } from "./session-actions/row-actions";
+import { isSettledAway, rowStatusText } from "./sidebar/model";
 import { StatusGlyph } from "./sidebar/rows";
 
 /**
@@ -20,12 +23,24 @@ import { StatusGlyph } from "./sidebar/rows";
 const FAMILY_LINK =
   "inline-flex h-7 min-w-0 max-w-64 shrink-0 items-center gap-1.5 rounded-md border bg-background px-2 text-[12px] outline-none transition-colors hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/40 max-md:h-11";
 
-/** One line under the header: the parent of a child session, or the children of this one. Nothing for the others. */
+const childStatus = (s: WorkSession, now: number) => {
+  if (s.status === "archived") return "Stopped";
+  if (s.status === "failed") return "Failed";
+  return isSettledAway(s) ? "Settled" : rowStatusText(s, now).text;
+};
+
+/**
+ * One line under the header: the parent of a child session, or the children of this one, settled ones last. Nothing for
+ * the others. A child has the actions of its sidebar row (ADR-0201): right-click or its ⋯, always shown on touch.
+ */
 export function SessionFamily({ session }: { session: WorkSession }) {
   const { data } = useWorkSessions();
+  const viewerId = useMe({ enabled: false }).data?.user.id ?? null;
   const children = (data ?? [])
     .filter((s) => s.parentSessionId === session.id)
-    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    .sort(
+      (a, b) => Number(isSettledAway(a)) - Number(isSettledAway(b)) || a.createdAt.localeCompare(b.createdAt),
+    );
   if (!session.parentSessionId && children.length === 0) return null;
   const parent = data?.find((s) => s.id === session.parentSessionId);
   const now = Date.now();
@@ -46,24 +61,29 @@ export function SessionFamily({ session }: { session: WorkSession }) {
         </Link>
       ) : null}
       {children.map((s) => (
-        <Link
+        <SessionRowActions
           key={s.id}
-          href={`/work-zone/${s.id}`}
-          data-testid="child-session"
-          data-status={s.status}
-          title={`${s.title} · ${RUNTIMES[s.runtime].label}`}
-          className={FAMILY_LINK}
+          session={s}
+          viewerId={viewerId}
+          now={now}
+          testId="child-session-actions"
+          className="shrink-0"
+          triggerClassName="flex"
         >
-          <StatusGlyph s={s} />
-          <span className="min-w-0 truncate">{s.title}</span>
-          <span className="shrink-0 text-muted-foreground tabular-nums">
-            {s.status === "archived"
-              ? "Stopped"
-              : s.status === "failed"
-                ? "Failed"
-                : rowStatusText(s, now).text}
-          </span>
-        </Link>
+          <Link
+            href={`/work-zone/${s.id}`}
+            data-testid="child-session"
+            data-status={s.status}
+            title={`${s.title} · ${RUNTIMES[s.runtime].label}`}
+            className={cn(FAMILY_LINK, ROW_LINK_RESERVE)}
+          >
+            <StatusGlyph s={s} />
+            <span className="min-w-0 truncate">{s.title}</span>
+            <span className={cn("shrink-0 text-muted-foreground tabular-nums", ROW_SLOT_STEP_ASIDE)}>
+              {childStatus(s, now)}
+            </span>
+          </Link>
+        </SessionRowActions>
       ))}
     </nav>
   );

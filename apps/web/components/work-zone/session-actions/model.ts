@@ -61,7 +61,8 @@ export function rowAssignHint(
  * - Rename when the viewer may configure and the session is not archived;
  * - Assign to me or its reason, as given (the header from its detail's `assign`, rows from `rowAssignHint`);
  * - Settle when the viewer may configure, the session is not archived, has no `settledAt` and the sidebar shows it
- *   active (an idle session older than 24 h already sits in Settled: settling it would change nothing visible);
+ *   active (an idle session older than 24 h already sits in Settled: settling it would change nothing visible); an idle
+ *   child session always, because until it is settled it holds one of its parent's open places (ADR-0201);
  * - Move back to active when the viewer may configure, the session is not archived, has `settledAt` and clearing it
  *   moves the row back to active (never on a failed or completed session, which sits in Settled either way);
  * - Archive when the viewer may archive and the session is not archived.
@@ -83,7 +84,11 @@ export function sessionMenu(input: {
     // host-offline session returns to the active list; a failed or completed one would stay in Settled).
     const back = { ...session, settledAt: null, updatedAt: new Date(now).toISOString() };
     if (isActiveSession(back, now)) settle = "unsettle";
-  } else if (configure && isActiveSession(session, now)) settle = "settle";
+  } else if (
+    configure &&
+    (isActiveSession(session, now) || (!!session.parentSessionId && session.status === "idle"))
+  )
+    settle = "settle";
   return {
     rename: configure,
     assign: archived ? { kind: "none" } : input.assign,
