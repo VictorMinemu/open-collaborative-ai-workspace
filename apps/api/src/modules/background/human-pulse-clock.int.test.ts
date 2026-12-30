@@ -3,6 +3,8 @@ import { beforeEach, expect, it } from "vitest";
 import { useBackground } from "../../testing-background";
 import { isAway } from "../hr";
 import { lookPulse } from "./pulse-look";
+import { stopPulse } from "./pulse-own";
+import { lockPulse } from "./pulse-wakes";
 import { queuePulse } from "./pulse-worker";
 import { humanPulse } from "./testing-human-pulse";
 
@@ -160,7 +162,8 @@ it("does nothing once the company, the person or the agent stopped it after the 
   expect(await p.wakes()).toEqual([]);
 });
 
-it("one Pulse at a time: the old one waits while this one runs and goes on when the company turns it off", async () => {
+/** An older Pulse (ADR-0068) of Sam's that is on, and what its clock does when it is due. */
+async function olderPulse() {
   const p = humanPulse(f);
   const { dailyMicros, ...hours } = PULSE_DEFAULTS;
   await p.s.su.query(
@@ -171,7 +174,7 @@ it("one Pulse at a time: the old one waits while this one runs and goes on when 
     "insert into app.pulse_enrollments(organization_id,user_id,agent_id,settings,enabled,next_due_at,last_result) values ($1,$2,$3,$4,true,$5,'checked') returning id",
     [p.s.orgA, p.s.samId, p.actor.agentId, JSON.stringify({ ...hours, timeZone: "UTC" }), p.clock.now()],
   );
-  const old = async () => {
+  return async () => {
     await queuePulse(p.deps, p.actor, rows[0].id, p.clock.now());
     const checks = await p.s.su.query("select 1 from app.background_occurrences where pulse_id=$1", [
       rows[0].id,
@@ -181,9 +184,14 @@ it("one Pulse at a time: the old one waits while this one runs and goes on when 
       checks: checks.rows.length,
       enabled: row.enabled,
       last: row.last_result,
-      next: at(row.next_due_at),
+      next: row.next_due_at && at(row.next_due_at),
     };
   };
+}
+
+it("one Pulse at a time: the old one waits while this one runs and goes on when the company turns it off", async () => {
+  const p = humanPulse(f);
+  const old = await olderPulse();
   expect(await old()).toEqual({
     checks: 0,
     enabled: true,
@@ -193,4 +201,16 @@ it("one Pulse at a time: the old one waits while this one runs and goes on when 
   await p.company(false);
   p.clock.set("2027-01-04T10:00:00Z");
   expect(await old()).toMatchObject({ checks: 1, enabled: true, next: "2027-01-04T11:00:00.000Z" });
+});
+
+it("a stop is a stop of both: the old one does not come back when the company turns this one off", async () => {
+  const p = humanPulse(f);
+  const old = await olderPulse();
+  await p.core.db.withTenant(p.actor, async (tx) => {
+    const person = await lockPulse(tx, { userId: p.actor.userId });
+    if (person) await stopPulse(tx, p.deps, person, p.clock.now());
+  });
+  await p.company(false);
+  p.clock.set("2027-01-04T10:00:00Z");
+  expect(await old()).toMatchObject({ checks: 0, enabled: false, next: null });
 });

@@ -9,8 +9,8 @@ import {
   PulsePlan,
   pulsePlanWhen,
 } from "@ocw/contracts";
-import { pulseMatters as M, type Tx, tenantOf, pulseWakes as W } from "@ocw/db";
-import { and, eq, inArray, isNotNull } from "drizzle-orm";
+import { pulseEnrollments as E, pulseMatters as M, type Tx, tenantOf, pulseWakes as W } from "@ocw/db";
+import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import type { PulseTalkPort } from "../../lib/pulse";
 import type { BackgroundDeps } from "./access";
 import { backgroundNow } from "./clock";
@@ -40,7 +40,10 @@ const settingsOf = (person: PulsePerson, now: Date): PulseOwnSettings => ({
   pausedUntil: pausedUntil(person, now),
 });
 
-/** Off until they turn it on again. A wake at work, or a message that waits, ends here. */
+/**
+ * Off until they turn it on again. A wake at work, or a message that waits, ends here, and so does ADR-0068's Pulse,
+ * which would go on the day the company turns this one off.
+ */
 export async function stopPulse(tx: Tx, deps: BackgroundDeps, person: PulsePerson, now: Date) {
   if (person.state === "off") return person;
   const saved = await decide(
@@ -57,6 +60,10 @@ export async function stopPulse(tx: Tx, deps: BackgroundDeps, person: PulsePerso
     .where(and(eq(W.pulseId, person.id), inArray(W.state, ["running", "reported"])))
     .for("update");
   for (const wake of open) await endWake(tx, deps, wake, "cancelled", "switched_off", now);
+  await tx
+    .update(E)
+    .set({ version: sql`${E.version}+1`, enabled: false, nextDueAt: null, stoppedAt: now.toISOString() })
+    .where(and(eq(E.userId, person.userId), eq(E.enabled, true)));
   return saved;
 }
 
