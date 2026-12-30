@@ -65,6 +65,11 @@ it("starts an org or a personal session, and a pairing phone only for a personal
   for (const phone of ["+34600000000", "123456", "1234567890123456", "34 600 000"])
     expect(parseFrame({ ...start, mode: "personal", phone })).toBe(false);
   expect(parseFrame({ ...start, mode: "personal", phone: "1234567" })).toBe(true);
+  // ADR-0201: live holding until the first choice, and frames 3, only for a personal session.
+  expect(parseFrame({ ...start, mode: "personal", frames: 3, holdLive: true })).toBe(true);
+  expect(parseFrame({ ...start, holdLive: true })).toBe(false);
+  expect(parseFrame({ ...start, frames: 3 })).toBe(false);
+  expect(parseFrame({ ...start, mode: "personal", holdLive: false })).toBe(false);
 });
 it("bounds personal messages, chat lists, pairing codes and the scope", () => {
   expect(parseFrame({ kind: "personal", items: [text()] })).toBe(true);

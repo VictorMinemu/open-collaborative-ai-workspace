@@ -42,7 +42,7 @@ interface SessionOptions {
    * Phase 34: a member's own number. The org inbox omits it. `phone` asks for a pairing code instead of a QR; the
    * session takes it out of these options at once and drops it right after the one request.
    */
-  personal?: { scope: PersonalScope; phone?: string; names?: true; frames?: 2 | 3 };
+  personal?: { scope: PersonalScope; phone?: string; names?: true; frames?: 2 | 3; holdLive?: true };
   /** Tests only: how long a pairing waits for the phone's history before it asks for the names. */
   namesAfterMs?: number;
 }
@@ -55,7 +55,9 @@ export type WorkerSession = Awaited<ReturnType<typeof startSession>>;
 export async function startSession(opts: SessionOptions) {
   const auth = await createAuthState(opts.provider, opts.store, opts.revision, opts.pairing, !!opts.personal);
   // Personal mode keeps the member's own messages and groups, filtered to the member's scope before any frame.
-  const filter = opts.personal ? new PersonalFilter(opts.personal.scope) : undefined;
+  const filter = opts.personal
+    ? new PersonalFilter(opts.personal.scope, {}, { holdLive: opts.personal.holdLive })
+    : undefined;
   const peer = makePeer(opts.provider, auth.state, opts.network, !!filter, {
     trace,
     historyLost,
@@ -117,6 +119,8 @@ export async function startSession(opts: SessionOptions) {
     clearTimeout(traceTimer);
     clearTimeout(anchorTimer);
     contacts?.close();
+    // ADR-0201: held messages live only as long as this session: a close, a disconnect or a new owner ends it.
+    filter?.wipe();
     peer.ws.off("frame", seePhone);
     phoneIds.clear();
     for (const [name, fn] of listeners) peer.ev.off(name, fn);
@@ -599,12 +603,17 @@ export async function startSession(opts: SessionOptions) {
     flush,
     stop,
     personal: !!filter,
+    /** How many messages the filter holds in memory now (ADR-0190, ADR-0201): a count, never which. */
+    held: () => filter?.held ?? 0,
     /** A new scope from the API replaces the live filter at once. */
     setScope(next: PersonalScope) {
       if (!filter) return false;
       filter.setScope(next);
       // ADR-0190: the held history of the chats the member just allowed leaves now, the rest stays in memory.
       const released = filter.release();
+      // ADR-0201: at a never-chosen link's first choice, the live messages of chats left out are deleted (a count).
+      const discarded = filter.takeDiscarded();
+      if (discarded) trace("discarded_live", discarded);
       if (released.length) {
         trace("released", released.length);
         queue(() => emitPersonal(personalFrames(released)));

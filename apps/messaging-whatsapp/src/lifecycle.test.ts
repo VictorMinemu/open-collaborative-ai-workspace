@@ -313,6 +313,7 @@ async function personalSession(
   mode: "all" | "chosen" | "none" = "chosen",
   phone?: string,
   namesAfterMs?: number,
+  extra: { holdLive?: true; live?: () => boolean } = {},
 ) {
   const lib = fakePackage();
   const frames: MessagingFrame[] = [];
@@ -330,9 +331,10 @@ async function personalSession(
       scope: { mode, chats, since: Date.now() - 14 * DAY },
       frames: 2,
       ...(phone ? { phone } : {}),
+      ...(extra.holdLive ? { holdLive: extra.holdLive } : {}),
     },
     ...(namesAfterMs === undefined ? {} : { namesAfterMs }),
-    live: () => true,
+    live: extra.live ?? (() => true),
     emit: async (e) => {
       frames.push(e);
     },
@@ -502,6 +504,69 @@ it("personal live traffic goes through the filter: own and group messages in sco
   await worker.flush();
   const later = frames.flatMap((f) => (f.kind === "personal" ? f.items : [])).slice(2);
   expect(later.map((m) => m.text)).toEqual(["Ahora sí"]);
+  await worker.stop(false);
+});
+
+// ADR-0201: live messages of a never-chosen link wait in memory only, and only as long as the session. Neutral ids.
+const HELD_CHAT = "90041@lid";
+it.each([
+  ["the sync window closes", "window"],
+  ["the phone disconnects the link", "disconnect"],
+  ["the link passes to another owner", "owner"],
+] as const)("forgets the live messages it held for the first choice when %s", async (_, end) => {
+  const lease = { live: true };
+  const { lib, frames, worker, open } = await personalSession([], "chosen", undefined, undefined, {
+    holdLive: true,
+    live: () => lease.live,
+  });
+  const { personalRow } = await import("./testing");
+  open();
+  await worker.flush();
+  lib.ev.emit("messages.upsert", {
+    type: "notify",
+    messages: [personalRow(HELD_CHAT, { text: "Antes de elegir" })],
+  });
+  await worker.flush();
+  expect(worker.held()).toBe(1);
+  expect(JSON.stringify(frames)).not.toContain("Antes de elegir");
+  if (end === "window") await worker.stop(false);
+  if (end === "disconnect")
+    lib.ev.emit("connection.update", {
+      connection: "close",
+      lastDisconnect: { error: { output: { statusCode: 401 } } },
+    });
+  if (end === "owner") {
+    // The lease is fenced for the new owner: the next event ends this session.
+    lease.live = false;
+    lib.ev.emit("connection.update", { receivedPendingNotifications: true });
+  }
+  await worker.flush().catch(() => {});
+  expect(worker.held()).toBe(0);
+  worker.setScope({ mode: "chosen", chats: [HELD_CHAT], since: Date.now() - DAY });
+  await worker.flush().catch(() => {});
+  expect(JSON.stringify(frames)).not.toContain("Antes de elegir");
+  await worker.stop(false);
+});
+
+it("releases the held live messages of the chats chosen first and deletes the others' (ADR-0201)", async () => {
+  const { lib, frames, worker, open } = await personalSession([], "chosen", undefined, undefined, {
+    holdLive: true,
+  });
+  const { personalRow } = await import("./testing");
+  open();
+  await worker.flush();
+  lib.ev.emit("messages.upsert", {
+    type: "notify",
+    messages: [personalRow(HELD_CHAT, { text: "Elegido" }), personalRow("90042@lid", { text: "No elegido" })],
+  });
+  await worker.flush();
+  expect(worker.held()).toBe(2);
+  worker.setScope({ mode: "chosen", chats: [HELD_CHAT], since: Date.now() - DAY });
+  await worker.flush();
+  const personal = frames.flatMap((f) => (f.kind === "personal" ? f.items : []));
+  expect(personal.map((m) => [m.chat, m.text, m.source])).toEqual([[HELD_CHAT, "Elegido", "live"]]);
+  expect(JSON.stringify(frames)).not.toContain("No elegido");
+  expect(worker.held()).toBe(0);
   await worker.stop(false);
 });
 

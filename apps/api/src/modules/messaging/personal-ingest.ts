@@ -141,6 +141,25 @@ export async function loadPersonalScope(core: Core, link: Link): Promise<Persona
 }
 
 /**
+ * ADR-0201: whether this link's chats were never chosen, so the worker holds live messages in memory until the first
+ * choice. Read from the settings row alone: the first revision (no choice, settings change or relink yet), scope
+ * `chosen`, and no allowed chat. Anything else ends it for good, so a later session never holds again.
+ */
+export async function personalHoldsLive(core: Core, link: Link) {
+  const l = owned(link);
+  return core.db.withTenant(asOwner(l), async (tx) => {
+    const p = await settingsOf(tx, l);
+    if (p?.revision !== 1 || p.scope !== "chosen") return false;
+    const [allowed] = await tx
+      .select({ id: messagingPersonalChats.id })
+      .from(messagingPersonalChats)
+      .where(and(eq(messagingPersonalChats.linkId, l.id), eq(messagingPersonalChats.allowed, true)))
+      .limit(1);
+    return !allowed;
+  });
+}
+
+/**
  * Whether the worker must ask WhatsApp for the names (ADR-0180): this link never got the name of one of the member's
  * contacts. Chats first seen in live traffic do not count (they carry at most the name the other person chose), and
  * neither do groups: their subjects come from WhatsApp's server, the contacts only with the key the member's phone

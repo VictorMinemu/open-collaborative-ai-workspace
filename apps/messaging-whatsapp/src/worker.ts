@@ -71,6 +71,7 @@ export async function runWorker(
             scope: started.scope ?? { mode: "none" as const, chats: [], since: Date.now() },
             ...(started.names ? { names: started.names } : {}),
             ...(started.frames ? { frames: started.frames } : {}),
+            ...(started.holdLive ? { holdLive: started.holdLive } : {}),
             ...(started.phone ? { phone: started.phone } : {}),
           }
         : undefined;

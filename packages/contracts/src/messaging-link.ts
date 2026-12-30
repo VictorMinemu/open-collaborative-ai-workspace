@@ -190,16 +190,17 @@ export const PersonalTrace = z.enum([
   "anchors",
   "held",
   "released",
-  // Frames 3: a live message of a chat not chosen yet, held in memory like history until the member chooses it; and a
-  // direct-chat message out of scope whose other id (phone number or lid) is unknown, so the scope may name that chat
-  // under the id this message did not carry.
+  // Frames 3 (ADR-0201): a live message held in memory until a never-chosen link's first choice of chats; one deleted
+  // instead (its chat was not chosen, or it was deleted before it arrived); and a direct-chat message out of scope
+  // whose other id (phone number or lid) is unknown, so the scope may name that chat under the id it did not carry.
   "held_live",
+  "discarded_live",
   "unpaired",
 ]);
 export type PersonalTrace = z.infer<typeof PersonalTrace>;
 /** The trace words an API that announced `frames: 2` accepts (ADR-0190): all but the frames-3 ones. */
 export const PERSONAL_TRACE_V2: readonly PersonalTrace[] = PersonalTrace.options.filter(
-  (w) => w !== "held_live" && w !== "unpaired",
+  (w) => w !== "held_live" && w !== "discarded_live" && w !== "unpaired",
 );
 /** ADR-0190: the trace words of ADR-0180, all an API from before ADR-0190 accepts. */
 export const PERSONAL_TRACE_V1: readonly PersonalTrace[] = [
@@ -251,9 +252,14 @@ export const MessagingFrameSchema = z.discriminatedUnion("kind", [
       /**
        * ADR-0190: this API takes `anchors` frames, the kinds audio, sticker and other, and the ADR-0190 trace words.
        * An older API never sends it, so a newer worker started by it during a deploy keeps to what that API reads.
-       * `3` also takes the trace words `held_live` and `unpaired`.
+       * `3` also takes the trace words `held_live`, `discarded_live` and `unpaired`.
        */
       frames: z.union([z.literal(2), z.literal(3)]).optional(),
+      /**
+       * ADR-0201: this link's chats were never chosen, so the worker holds live messages of every chat in memory until
+       * the first scope frame, then releases the chosen chats' and deletes the rest.
+       */
+      holdLive: z.literal(true).optional(),
       phone: z
         .string()
         .regex(/^\d{7,15}$/)
@@ -261,7 +267,11 @@ export const MessagingFrameSchema = z.discriminatedUnion("kind", [
     })
     .refine(
       (f) =>
-        (f.phone === undefined && f.scope === undefined && f.names === undefined && f.frames === undefined) ||
+        (f.phone === undefined &&
+          f.scope === undefined &&
+          f.names === undefined &&
+          f.frames === undefined &&
+          f.holdLive === undefined) ||
         f.mode === "personal",
     ),
   z.strictObject({ kind: z.literal("scope"), scope: PersonalScope }),

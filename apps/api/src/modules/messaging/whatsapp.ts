@@ -17,6 +17,7 @@ import {
   ingestChats,
   ingestPersonal,
   loadPersonalScope,
+  personalHoldsLive,
   personalNamesMissing,
 } from "./personal-ingest";
 import type { PersonalTransport } from "./personal-send";
@@ -267,6 +268,7 @@ export function createWhatsAppController(
             frames: 3 as const,
             scope: await loadPersonalScope(core, l),
             ...((await personalNamesMissing(core, l)) ? { names: true as const } : {}),
+            ...((await personalHoldsLive(core, l)) ? { holdLive: true as const } : {}),
             ...(phone ? { phone } : {}),
           };
         }
