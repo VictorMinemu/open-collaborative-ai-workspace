@@ -527,7 +527,7 @@ export function assertIsolatedWorker() {
   if (windows || launchScope.getStore()) throw unavailable();
 }
 
-/** The helper's own refusal: usually another owner holds this installation. */
+/** The helper's one refusal, before it owns anything: another owner has the lock, or it does not trust the endpoint. */
 const REFUSED = "helper exited: 1";
 /**
  * The kernel can keep the lock of an owner that has just left for some milliseconds, so one refusal does not prove that
@@ -535,12 +535,26 @@ const REFUSED = "helper exited: 1";
  */
 const RETRY_DELAYS_MS = [50, 150, 300];
 
+/**
+ * Whether a refusal can only be another owner's lock: nothing is at the endpoint, or a proper one is. Something else
+ * there never becomes right by waiting. On Windows the refusal does not say which it was, so it is final.
+ */
+function ownedByAnother(path: string, error: unknown) {
+  if (windows || (error as Error).message !== unavailable(REFUSED).message) return false;
+  try {
+    inspectEndpoint(path);
+    return true;
+  } catch (found) {
+    return codeOf(found) === "ENOENT";
+  }
+}
+
 async function acquireControlOwner(path: string, onLoss?: () => void): Promise<Owner> {
   for (const delay of RETRY_DELAYS_MS) {
     try {
       return await tryControlOwner(path, onLoss);
     } catch (error) {
-      if ((error as Error).message !== unavailable(REFUSED).message) throw error;
+      if (!ownedByAnother(path, error)) throw error;
       await new Promise((resolve) => setTimeout(resolve, delay));
     }
   }

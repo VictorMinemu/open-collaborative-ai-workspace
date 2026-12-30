@@ -134,13 +134,16 @@ it.each([false, true])(
 );
 
 describe("why a control owner could not start", () => {
+  let launches = 0;
   /** The real module with a helper process that behaves as `start` says, `times` times, and is the real one after. */
   async function refusal(start: (child: ChildProcess) => void, times = Number.POSITIVE_INFINITY) {
+    launches = 0;
     vi.resetModules();
     const real = await vi.importActual<typeof import("node:child_process")>("node:child_process");
     vi.doMock("node:child_process", () => ({
       ...real,
       spawn: (...args: Parameters<typeof real.spawn>) => {
+        launches++;
         if (times-- <= 0) return real.spawn(...args);
         const child = Object.assign(new EventEmitter(), {
           stdin: new PassThrough(),
@@ -166,6 +169,18 @@ describe("why a control owner could not start", () => {
   it.skipIf(process.platform === "win32")("asks again when the previous owner is just leaving", async () => {
     expect(await refusal((c) => c.emit("close", 1, null), 1)).toBe("started");
     expect(await refusal((c) => c.emit("close", 1, null), 3)).toBe("started");
+  });
+
+  it.skipIf(process.platform === "win32")("fails at once when it is not another owner's lock", async () => {
+    const { controlSocketPath } = await import("./singleton.js");
+    expect(await refusal((c) => c.emit("close", 2, null))).toContain("(helper exited: 2)");
+    expect(launches).toBe(1);
+    expect(await refusal((c) => c.emit("close", null, "SIGKILL"))).toContain("(helper exited: SIGKILL)");
+    expect(launches).toBe(1);
+    // The helper refuses with the same code when something it does not know is at the endpoint.
+    writeFileSync(controlSocketPath(home), "not a socket");
+    expect(await refusal(() => {}, 0)).toContain("(helper exited: 1)");
+    expect(launches).toBe(1);
   });
 
   it("never takes an installation from an owner that stays", async () => {
