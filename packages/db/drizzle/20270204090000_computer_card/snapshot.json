@@ -3,7 +3,7 @@
   "dialect": "postgres",
   "id": "f665ebf9-ee1c-4c89-98d7-734b6faa6ded",
   "prevIds": [
-    "07d75ad9-8532-42ec-ae52-435ca306e3d8",
+    "636294b8-7664-49e0-a687-443eecf02195",
     "b63ea42d-1ab7-4509-be15-9797111dd7c5"
   ],
   "ddl": [
@@ -305,6 +305,12 @@
     },
     {
       "isRlsEnabled": false,
+      "name": "app_service_grants",
+      "entityType": "tables",
+      "schema": "app"
+    },
+    {
+      "isRlsEnabled": false,
       "name": "app_share_requests",
       "entityType": "tables",
       "schema": "app"
@@ -324,6 +330,18 @@
     {
       "isRlsEnabled": false,
       "name": "app_versions",
+      "entityType": "tables",
+      "schema": "app"
+    },
+    {
+      "isRlsEnabled": false,
+      "name": "app_work",
+      "entityType": "tables",
+      "schema": "app"
+    },
+    {
+      "isRlsEnabled": false,
+      "name": "app_work_rows",
       "entityType": "tables",
       "schema": "app"
     },
@@ -10294,6 +10312,110 @@
       "name": "organization_id",
       "entityType": "columns",
       "schema": "app",
+      "table": "app_service_grants"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "app_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "app_service_grants"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "user_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "app_service_grants"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "server_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "app_service_grants"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "account_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "app_service_grants"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 1,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tools",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "app_service_grants"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 1,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "author_ids",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "app_service_grants"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "created_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "app_service_grants"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "organization_id",
+      "entityType": "columns",
+      "schema": "app",
       "table": "app_share_requests"
     },
     {
@@ -10726,6 +10848,19 @@
       "table": "app_versions"
     },
     {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "'[]'",
+      "generated": null,
+      "identity": null,
+      "name": "services",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "app_versions"
+    },
+    {
       "type": "timestamp with time zone",
       "typeSchema": null,
       "notNull": true,
@@ -10737,6 +10872,461 @@
       "entityType": "columns",
       "schema": "app",
       "table": "app_versions"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "organization_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "app_work"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "app_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "app_work"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "uuidv7()",
+      "generated": null,
+      "identity": null,
+      "name": "id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "app_work"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "user_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "app_work"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "automation_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "app_work"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "run_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "app_work"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "project_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "app_work"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "kind",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "app_work"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "'queued'",
+      "generated": null,
+      "identity": null,
+      "name": "state",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "app_work"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "reason",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "app_work"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "''",
+      "generated": null,
+      "identity": null,
+      "name": "title",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "app_work"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "''",
+      "generated": null,
+      "identity": null,
+      "name": "brief",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "app_work"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "3",
+      "generated": null,
+      "identity": null,
+      "name": "priority",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "app_work"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "finding",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "app_work"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "prompt",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "app_work"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "0",
+      "generated": null,
+      "identity": null,
+      "name": "attempts",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "app_work"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "look_session_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "app_work"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "looked_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "app_work"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "approval_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "app_work"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "session_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "app_work"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tell_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "app_work"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "told_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "app_work"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "blocked",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "app_work"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "created_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "app_work"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "updated_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "app_work"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "organization_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "app_work_rows"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "app_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "app_work_rows"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "row_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "app_work_rows"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "collection",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "app_work_rows"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "work_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "app_work_rows"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "seen",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "app_work_rows"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "version",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "app_work_rows"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "state",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "app_work_rows"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "session_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "app_work_rows"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "updated_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "app_work_rows"
     },
     {
       "type": "uuid",
@@ -13430,6 +14020,19 @@
       "table": "automation_drafts"
     },
     {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "app_review",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "automation_drafts"
+    },
+    {
       "type": "uuid",
       "typeSchema": null,
       "notNull": true,
@@ -14608,6 +15211,19 @@
       "generated": null,
       "identity": null,
       "name": "watch",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "automations"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "app_review",
       "entityType": "columns",
       "schema": "app",
       "table": "automations"
@@ -23227,6 +23843,19 @@
       "generated": null,
       "identity": null,
       "name": "skills_version",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "devices"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "read_only_version",
       "entityType": "columns",
       "schema": "app",
       "table": "devices"
@@ -63196,6 +63825,19 @@
       "table": "work_sessions"
     },
     {
+      "type": "boolean",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "false",
+      "generated": null,
+      "identity": null,
+      "name": "read_only",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "work_sessions"
+    },
+    {
       "type": "text",
       "typeSchema": null,
       "notNull": false,
@@ -63685,6 +64327,32 @@
       "generated": null,
       "identity": null,
       "name": "admission_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "work_zone_proposals"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "title",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "work_zone_proposals"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "finding",
       "entityType": "columns",
       "schema": "app",
       "table": "work_zone_proposals"
@@ -73301,6 +73969,160 @@
       "nameExplicit": true,
       "columns": [
         {
+          "value": "run_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": true,
+      "where": "kind = 'sort'",
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "app_work_run_uq",
+      "entityType": "indexes",
+      "schema": "app",
+      "table": "app_work"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "approval_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": true,
+      "where": "approval_id is not null",
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "app_work_approval_uq",
+      "entityType": "indexes",
+      "schema": "app",
+      "table": "app_work"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "organization_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "app_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "user_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": true,
+      "where": "state = 'running'",
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "app_work_running_uq",
+      "entityType": "indexes",
+      "schema": "app",
+      "table": "app_work"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "organization_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "user_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "app_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "state",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "app_work_open_idx",
+      "entityType": "indexes",
+      "schema": "app",
+      "table": "app_work"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "organization_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "app_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "work_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "app_work_rows_work_idx",
+      "entityType": "indexes",
+      "schema": "app",
+      "table": "app_work_rows"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
           "value": "organization_id",
           "isExpression": false,
           "asc": true,
@@ -74493,6 +75315,34 @@
       "entityType": "indexes",
       "schema": "app",
       "table": "automation_runs"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "organization_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "(app_review->>'appId')",
+          "isExpression": true,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": true,
+      "where": "app_review is not null and ended_at is null",
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "automations_app_review_uq",
+      "entityType": "indexes",
+      "schema": "app",
+      "table": "automations"
     },
     {
       "nameExplicit": true,
@@ -91116,6 +91966,99 @@
       ],
       "onUpdate": "NO ACTION",
       "onDelete": "CASCADE",
+      "name": "app_service_grants_organization_id_organization_id_fkey",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "app_service_grants"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "organization_id",
+        "app_id"
+      ],
+      "schemaTo": "app",
+      "tableTo": "apps",
+      "columnsTo": [
+        "organization_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "app_service_grants_app_fk",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "app_service_grants"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "organization_id",
+        "user_id"
+      ],
+      "schemaTo": "app",
+      "tableTo": "org_members",
+      "columnsTo": [
+        "organization_id",
+        "user_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "app_service_grants_user_fk",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "app_service_grants"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "organization_id",
+        "server_id"
+      ],
+      "schemaTo": "app",
+      "tableTo": "mcp_servers",
+      "columnsTo": [
+        "organization_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "app_service_grants_server_fk",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "app_service_grants"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "organization_id",
+        "account_id"
+      ],
+      "schemaTo": "app",
+      "tableTo": "connector_accounts",
+      "columnsTo": [
+        "organization_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "app_service_grants_account_fk",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "app_service_grants"
+    },
+    {
+      "nameExplicit": false,
+      "columns": [
+        "organization_id"
+      ],
+      "schemaTo": "auth",
+      "tableTo": "organization",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
       "name": "app_share_requests_organization_id_organization_id_fkey",
       "entityType": "fks",
       "schema": "app",
@@ -91304,6 +92247,192 @@
       "entityType": "fks",
       "schema": "app",
       "table": "app_versions"
+    },
+    {
+      "nameExplicit": false,
+      "columns": [
+        "organization_id"
+      ],
+      "schemaTo": "auth",
+      "tableTo": "organization",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "app_work_organization_id_organization_id_fkey",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "app_work"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "organization_id",
+        "app_id"
+      ],
+      "schemaTo": "app",
+      "tableTo": "apps",
+      "columnsTo": [
+        "organization_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "app_work_app_fk",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "app_work"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "organization_id",
+        "user_id"
+      ],
+      "schemaTo": "app",
+      "tableTo": "org_members",
+      "columnsTo": [
+        "organization_id",
+        "user_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "name": "app_work_user_fk",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "app_work"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "organization_id",
+        "automation_id"
+      ],
+      "schemaTo": "app",
+      "tableTo": "automations",
+      "columnsTo": [
+        "organization_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "SET NULL",
+      "name": "app_work_automation_fk",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "app_work"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "organization_id",
+        "look_session_id"
+      ],
+      "schemaTo": "app",
+      "tableTo": "work_sessions",
+      "columnsTo": [
+        "organization_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "SET NULL",
+      "name": "app_work_look_fk",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "app_work"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "organization_id",
+        "session_id"
+      ],
+      "schemaTo": "app",
+      "tableTo": "work_sessions",
+      "columnsTo": [
+        "organization_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "SET NULL",
+      "name": "app_work_session_fk",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "app_work"
+    },
+    {
+      "nameExplicit": false,
+      "columns": [
+        "organization_id"
+      ],
+      "schemaTo": "auth",
+      "tableTo": "organization",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "app_work_rows_organization_id_organization_id_fkey",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "app_work_rows"
+    },
+    {
+      "nameExplicit": false,
+      "columns": [
+        "row_id"
+      ],
+      "schemaTo": "app",
+      "tableTo": "app_rows",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "app_work_rows_row_id_app_rows_id_fkey",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "app_work_rows"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "organization_id",
+        "app_id"
+      ],
+      "schemaTo": "app",
+      "tableTo": "apps",
+      "columnsTo": [
+        "organization_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "app_work_rows_app_fk",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "app_work_rows"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "organization_id",
+        "app_id",
+        "work_id"
+      ],
+      "schemaTo": "app",
+      "tableTo": "app_work",
+      "columnsTo": [
+        "organization_id",
+        "app_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "app_work_rows_work_fk",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "app_work_rows"
     },
     {
       "nameExplicit": false,
@@ -111459,6 +112588,19 @@
       "columns": [
         "organization_id",
         "app_id",
+        "user_id",
+        "server_id"
+      ],
+      "nameExplicit": false,
+      "name": "app_service_grants_pkey",
+      "entityType": "pks",
+      "schema": "app",
+      "table": "app_service_grants"
+    },
+    {
+      "columns": [
+        "organization_id",
+        "app_id",
         "target_kind",
         "target_id"
       ],
@@ -112843,6 +113985,26 @@
       "name": "app_versions_pkey",
       "schema": "app",
       "table": "app_versions",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "name": "app_work_pkey",
+      "schema": "app",
+      "table": "app_work",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "row_id"
+      ],
+      "nameExplicit": false,
+      "name": "app_work_rows_pkey",
+      "schema": "app",
+      "table": "app_work_rows",
       "entityType": "pks"
     },
     {
@@ -116338,6 +117500,19 @@
       "entityType": "uniques",
       "schema": "app",
       "table": "app_versions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "organization_id",
+        "app_id",
+        "id"
+      ],
+      "nullsNotDistinct": false,
+      "name": "app_work_org_uq",
+      "entityType": "uniques",
+      "schema": "app",
+      "table": "app_work"
     },
     {
       "nameExplicit": true,
@@ -122087,6 +123262,13 @@
       "table": "app_rows"
     },
     {
+      "value": "cardinality(\"tools\") between 1 and 20",
+      "name": "app_service_grants_tools_ck",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "app_service_grants"
+    },
+    {
       "value": "\"target_kind\" in ('person','team','organization') and \"role\" in ('view','use','edit') and (\"target_kind\"<>'organization' or (\"target_id\"=\"organization_id\" and \"role\"<>'edit')) and (\"agent_id\" is null)=(\"event_id\" is null) and (\"agent_id\" is null)=(\"conversation_id\" is null) and (\"agent_id\" is not null or \"target_kind\"='organization')",
       "name": "app_share_requests_ck",
       "entityType": "checks",
@@ -122115,6 +123297,13 @@
       "table": "app_usage"
     },
     {
+      "value": "jsonb_typeof(\"services\")='array' and jsonb_array_length(\"services\")<=5 and octet_length(\"services\"::text)<=32768",
+      "name": "app_versions_services_ck",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "app_versions"
+    },
+    {
       "value": "\"number\">0 and octet_length(\"source\") between 1 and 524288 and char_length(\"note\")<=300 and jsonb_typeof(\"collections\")='array' and jsonb_array_length(\"collections\")<=20",
       "name": "app_versions_size_ck",
       "entityType": "checks",
@@ -122127,6 +123316,20 @@
       "entityType": "checks",
       "schema": "app",
       "table": "app_versions"
+    },
+    {
+      "value": "\"kind\" in ('sort','item')\n        and \"state\" in ('queued','running','ready','told','started','done','discarded','dropped')\n        and \"priority\" between 1 and 5 and \"attempts\" between 0 and 10\n        and char_length(\"title\")<=200 and char_length(\"brief\")<=8000\n        and (\"finding\" is null or jsonb_typeof(\"finding\")='object')\n        and (\"prompt\" is null or char_length(\"prompt\") between 1 and 50000)\n        and (\"state\" not in ('ready','told') or (\"kind\"='item' and \"finding\" is not null and \"prompt\" is not null))\n        and (\"kind\"='item' or \"tell_at\" is not null)",
+      "name": "app_work_ck",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "app_work"
+    },
+    {
+      "value": "\"seen\" ~ '^[0-9a-f]{64}$' and (\"state\" is null or \"state\" in ('investigating','investigated','waiting','in_progress','done','discarded'))",
+      "name": "app_work_rows_ck",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "app_work_rows"
     },
     {
       "value": "(\"scope\"='task' and \"task_id\" is not null and \"expires_at\" is null)\n   or (\"scope\"='hour' and \"task_id\" is null and \"expires_at\" is not null and \"expires_at\"<=\"created_at\"+interval '1 hour')\n   or (\"scope\"='always' and \"task_id\" is null and \"expires_at\" is null)",
@@ -122381,6 +123584,13 @@
       "table": "automation_conversations"
     },
     {
+      "value": "\"app_review\" is null or (jsonb_typeof(\"app_review\") = 'object' and \"action_kind\" = 'agent_turn'\n          and \"schedule_kind\" = 'cron' and \"target_kind\" = 'dm' and \"watch\" is null and \"source_kind\" is null)",
+      "name": "automation_drafts_app_review_check",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "automation_drafts"
+    },
+    {
       "value": "\"watch\" is null or (jsonb_typeof(\"watch\") = 'object' and \"action_kind\" = 'agent_turn'\n          and \"schedule_kind\" = 'cron' and \"target_kind\" = 'dm')",
       "name": "automation_drafts_watch_check",
       "entityType": "checks",
@@ -122603,6 +123813,13 @@
       "entityType": "checks",
       "schema": "app",
       "table": "automation_tool_consents"
+    },
+    {
+      "value": "\"app_review\" is null or (jsonb_typeof(\"app_review\") = 'object' and \"action_kind\" = 'agent_turn'\n          and \"trigger_kind\" = 'schedule' and \"schedule_kind\" = 'cron' and \"target_kind\" = 'dm'\n          and \"dm_delivery\" = 'new_chat' and \"watch\" is null and \"source_kind\" is null\n          and not \"fan_out_enabled\")",
+      "name": "automations_app_review_check",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "automations"
     },
     {
       "value": "\"watch\" is null or (jsonb_typeof(\"watch\") = 'object' and \"action_kind\" = 'agent_turn'\n          and \"trigger_kind\" = 'schedule' and \"schedule_kind\" = 'cron' and \"target_kind\" = 'dm'\n          and \"dm_delivery\" = 'new_chat')",
@@ -123965,6 +125182,13 @@
     {
       "value": "\"skills_version\" is null or \"skills_version\" between 1 and 100",
       "name": "devices_skills_version_ck",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "devices"
+    },
+    {
+      "value": "\"read_only_version\" is null or \"read_only_version\" between 1 and 100",
+      "name": "devices_read_only_version_ck",
       "entityType": "checks",
       "schema": "app",
       "table": "devices"
@@ -129073,6 +130297,13 @@
       "table": "work_session_retirements"
     },
     {
+      "value": "not \"read_only\" or (\"runtime\" = 'claude-code' and \"permission_mode\" = 'plan' and not \"worktree\")",
+      "name": "work_sessions_read_only_ck",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "work_sessions"
+    },
+    {
       "value": "\"permission_mode\" in ('default','acceptEdits','plan','auto','fullAccess')",
       "name": "work_sessions_permission_mode_ck",
       "entityType": "checks",
@@ -129222,6 +130453,13 @@
     {
       "value": "\"prompt_sha256\" ~ '^[0-9a-f]{64}$'",
       "name": "work_zone_proposals_prompt_sha256_check",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "work_zone_proposals"
+    },
+    {
+      "value": "(\"title\" is null) = (\"finding\" is null) and (\"title\" is null or (\"tainted\"\n        and char_length(\"title\") between 1 and 200 and jsonb_typeof(\"finding\") = 'object'))",
+      "name": "work_zone_proposals_finding_ck",
       "entityType": "checks",
       "schema": "app",
       "table": "work_zone_proposals"

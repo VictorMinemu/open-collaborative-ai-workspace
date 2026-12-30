@@ -123,11 +123,11 @@ type Refused = { ok: false; code: ReminderRefusal; sentence: string };
 
 const isWatch = async (tx: Tx, automationId: string): Promise<boolean> => {
   const [row] = await tx
-    .select({ watch: automations.watch })
+    .select({ watch: automations.watch, appReview: automations.appReview })
     .from(automations)
     .where(eq(automations.id, automationId))
     .limit(1);
-  return !!row?.watch;
+  return !!(row?.watch ?? row?.appReview);
 };
 
 const refusal = (code: ReminderRefusal): Refused => ({
@@ -206,6 +206,9 @@ const PROPOSAL_REFUSALS: Readonly<Record<ProposalRefusal, ReminderRefusal>> = {
   // The reminder tools never carry a watch.
   watch_not_allowed: "not_personal",
   watch_never_runs: "invalid_cron",
+  // Nor the review of an app.
+  app_review_not_allowed: "not_personal",
+  app_review_exists: "not_allowed",
 };
 
 const proposalRefusal = (code: string): ReminderRefusal =>
@@ -413,7 +416,7 @@ export function registerReminderRoutes(scope: App, core: Core, deps: ReminderDep
         BUILTIN_TOOLS.automationManage,
         AUTOMATION_MANAGE_FLAGS,
         async (t) => {
-          // ADR-0157: a watch's rhythm or pause may be proposed after outside content; everything else stays refused.
+          // ADR-0157: a watch's (or an app review's) rhythm or pause may be proposed after outside content; everything else stays refused.
           const afterOutside =
             changesOnlyWatch(body) &&
             "automationId" in body &&
@@ -757,6 +760,12 @@ export function registerReminderRoutes(scope: App, core: Core, deps: ReminderDep
           when: item.schedule,
           nextRunAt: item.nextRunAt,
           ...(item.watch ? { watch: item.watch, version: item.version } : {}),
+          ...(item.appReview
+            ? {
+                appReview: { tellAt: item.appReview.tellAt, perNight: item.appReview.perNight },
+                version: item.version,
+              }
+            : {}),
         }));
         return { ok: true, items };
       });

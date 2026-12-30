@@ -565,6 +565,13 @@ export async function fireRun(
           return null;
         }
       }
+      // ADR-0186: no agent takes a turn. What people wrote is read by a session that can only read.
+      if (a.appReview) {
+        await tx.update(automations).set({ lastRunAt: sql`now()` }).where(eq(automations.id, a.id));
+        const reason = await deps.appReview.fire(tx, { run, automation: a }, now);
+        if (reason) await settleRun(core, tx, a, run, { status: "skipped", reason }, now);
+        return null;
+      }
       // 07.24 (D-15; T-0724-17-E): the automation's own model, re-checked as the run-as person at every fire. A model the
       // organization (or the personal bot policy) no longer allows stops the run: no other model is tried.
       const model = storedModel(a);

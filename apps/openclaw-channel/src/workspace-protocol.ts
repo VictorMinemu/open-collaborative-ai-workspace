@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  AppReviewChange,
   AUTOMATION_LIMITS,
   AutomationWatch,
   AutomationWatchSettings,
@@ -35,6 +36,7 @@ const edited = {
     (v) => Object.values(v).some((x) => x !== undefined),
     "Include at least one watch setting",
   ).optional(),
+  appReview: AppReviewChange.optional(),
 };
 const change = { automationId: uuid, expectedVersion: version };
 const before = uuid.optional();
@@ -55,8 +57,10 @@ export const managementInput = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("preview"), when: cron }),
   z
     .strictObject({ action: z.literal("update"), ...change, ...edited })
-    .refine(({ name, instructions, reminderNote, when, maxRunsPerDay, watch }) =>
-      [name, instructions, reminderNote, when, maxRunsPerDay, watch].some((value) => value !== undefined),
+    .refine(({ name, instructions, reminderNote, when, maxRunsPerDay, watch, appReview }) =>
+      [name, instructions, reminderNote, when, maxRunsPerDay, watch, appReview].some(
+        (value) => value !== undefined,
+      ),
     ),
   z.strictObject({ action: command, ...change }),
 ]);
@@ -126,6 +130,7 @@ export const AgentChannelAutomationManageResponse = z.union([
       maxRunsPerDay: edited.maxRunsPerDay.unwrap(),
       preapprovedToolCount: z.int().nonnegative(),
       watch: AutomationWatch.nullable().optional(),
+      appReview: z.looseObject({}).optional(),
     }),
   }),
   z.strictObject({ ok, action: z.literal("runs"), runs: z.array(run).max(30), nextCursor }),

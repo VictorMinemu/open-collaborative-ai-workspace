@@ -6,7 +6,9 @@ import {
   ChevronLeft,
   Ellipsis,
   History,
+  MoonStar,
   Pencil,
+  Plug,
   Sparkles,
   Trash2,
   UserRoundPlus,
@@ -32,6 +34,8 @@ import { openApp, useApp, useAskAgent, useDeleteApp, useUndeleteApp } from "@/li
 import { cn } from "@/lib/utils";
 import { AppVersionsSheet, RenameAppDialog } from "./app-dialogs";
 import { AppFrame, AppStarting } from "./app-frame";
+import { ReviewAppDialog, reviewHref, useAppReview } from "./app-review-dialog";
+import { AppServicesDialog } from "./app-services";
 import { ShareAppDialog } from "./app-share-dialog";
 
 export const reachLabel = (reach: string, owner: string | null | undefined, mine: boolean) =>
@@ -131,13 +135,17 @@ function AppShell({
 }
 
 function OpenApp({ detail }: { detail: NonNullable<ReturnType<typeof useApp>["data"]> }) {
-  const { app, version } = detail;
+  const { app, version, services } = detail;
   const mine = app.role === "owner";
   const editor = canEditApp(app.role);
   const agent = useAskAgent();
   const [attempt, setAttempt] = useState(0);
   const [problem, setProblem] = useState<string | null>(null);
-  const [showing, setShowing] = useState<"share" | "versions" | "rename" | "delete" | null>(null);
+  const [showing, setShowing] = useState<
+    "share" | "versions" | "rename" | "review" | "services" | "delete" | null
+  >(null);
+  const router = useRouter();
+  const review = useAppReview(app.id);
   // The version on screen stays until the person takes the new one: they may be writing in it. So the key is outside
   // `appKeys`, which every change refreshes.
   const opened = useQuery({
@@ -163,19 +171,14 @@ function OpenApp({ detail }: { detail: NonNullable<ReturnType<typeof useApp>["da
         icon={app.icon}
         description={reachLabel(app.reach, app.owner?.name, mine)}
         actions={
-          editor ? (
-            <>
-              {mine ? (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="max-md:h-11"
-                  onClick={() => setShowing("share")}
-                >
-                  <UserRoundPlus />
-                  <span className="max-sm:sr-only">Share</span>
-                </Button>
-              ) : null}
+          <>
+            {mine ? (
+              <Button variant="outline" size="sm" className="max-md:h-11" onClick={() => setShowing("share")}>
+                <UserRoundPlus />
+                <span className="max-sm:sr-only">Share</span>
+              </Button>
+            ) : null}
+            {editor ? (
               <Button
                 variant="outline"
                 size="sm"
@@ -185,6 +188,8 @@ function OpenApp({ detail }: { detail: NonNullable<ReturnType<typeof useApp>["da
                 <Sparkles />
                 <span className="max-sm:sr-only">Change it</span>
               </Button>
+            ) : null}
+            {editor || services.length ? (
               <DropdownMenu>
                 <DropdownMenuTrigger
                   render={
@@ -199,12 +204,27 @@ function OpenApp({ detail }: { detail: NonNullable<ReturnType<typeof useApp>["da
                   }
                 />
                 <DropdownMenuContent align="end">
-                  <DropdownMenuItem onClick={() => setShowing("rename")}>
-                    <Pencil /> Name and icon…
-                  </DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => setShowing("versions")}>
-                    <History /> Versions…
-                  </DropdownMenuItem>
+                  {services.length ? (
+                    <DropdownMenuItem data-testid="app-services" onClick={() => setShowing("services")}>
+                      <Plug /> Connected services…
+                    </DropdownMenuItem>
+                  ) : null}
+                  {editor ? (
+                    <>
+                      <DropdownMenuItem onClick={() => setShowing("rename")}>
+                        <Pencil /> Name and icon…
+                      </DropdownMenuItem>
+                      <DropdownMenuItem onClick={() => setShowing("versions")}>
+                        <History /> Versions…
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        data-testid="app-review"
+                        onClick={() => (review ? router.push(reviewHref(review)) : setShowing("review"))}
+                      >
+                        <MoonStar /> {review ? "Nightly review…" : "Review it every night…"}
+                      </DropdownMenuItem>
+                    </>
+                  ) : null}
                   {mine ? (
                     <>
                       <DropdownMenuSeparator />
@@ -215,8 +235,8 @@ function OpenApp({ detail }: { detail: NonNullable<ReturnType<typeof useApp>["da
                   ) : null}
                 </DropdownMenuContent>
               </DropdownMenu>
-            </>
-          ) : null
+            ) : null}
+          </>
         }
       >
         {newer || allowed ? (
@@ -261,11 +281,14 @@ function OpenApp({ detail }: { detail: NonNullable<ReturnType<typeof useApp>["da
           onProblem={(p) =>
             setProblem((now) => now ?? (p.line ? `${p.message} (line ${p.line})` : p.message))
           }
+          shared={app.reach !== "private"}
           onReload={reopen}
         />
       </AppShell>
       {showing === "share" ? <ShareAppDialog app={app} close={() => setShowing(null)} /> : null}
       {showing === "rename" ? <RenameAppDialog app={app} close={() => setShowing(null)} /> : null}
+      {showing === "review" ? <ReviewAppDialog detail={detail} close={() => setShowing(null)} /> : null}
+      {showing === "services" ? <AppServicesDialog app={app} close={() => setShowing(null)} /> : null}
       {showing === "versions" ? (
         <AppVersionsSheet app={app} close={() => setShowing(null)} onRestored={reopen} />
       ) : null}
@@ -289,6 +312,7 @@ function Stage({
   appId,
   title,
   opened,
+  shared,
   failed,
   onProblem,
   onReload,
@@ -296,6 +320,7 @@ function Stage({
   appId: string;
   title: string;
   opened: AppOpened | undefined;
+  shared: boolean;
   failed: string | null;
   onProblem: (problem: { message: string; line?: number }) => void;
   onReload: () => void;
@@ -323,6 +348,7 @@ function Stage({
       appId={appId}
       title={title}
       opened={opened}
+      shared={shared}
       onProblem={onProblem}
       onReload={onReload}
     />

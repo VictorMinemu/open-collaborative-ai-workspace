@@ -61,6 +61,7 @@ export {
   connectorFailureOf,
   createConnectorCallService,
   custodiesOf,
+  type MiniAppPrincipal,
   type ResolvedCallAccount,
   surfaceOf,
   type WorkPromptPrincipal,

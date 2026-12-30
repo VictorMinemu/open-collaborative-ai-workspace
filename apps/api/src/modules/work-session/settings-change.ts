@@ -18,6 +18,7 @@ import { folderClosed } from "./folder-gate";
 import { recordLastPermissionMode } from "./preferences";
 import type { SessionRow, WorkSessionService } from "./service";
 import { settingsDenied } from "./settings-denied";
+import { readOnlySession } from "./start";
 
 export interface SettingsChangeDeps {
   core: Pick<Core, "audit">;
@@ -41,6 +42,7 @@ export async function changeSettings(
   source: "user" | "slash_command" | "agent",
 ): Promise<{ session: WorkSession; ctx: ControlsContext; changed: boolean }> {
   if (s.status === "archived") throw conflict("This session is archived", "session_archived");
+  if (s.readOnly) throw readOnlySession();
   const folder = await svc.folderFields(tx, s, auth.userId);
   if (
     s.folderPreparationId &&

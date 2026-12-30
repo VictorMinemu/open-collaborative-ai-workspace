@@ -145,7 +145,12 @@ async function seedSessionArtifact(
 }
 
 /** ADR-0173: one app with a version, a collection, a share and a row; the counter row comes from its trigger. */
-async function seedMadeApp(c: pg.Client, org: string, user: string) {
+async function seedMadeApp(
+  c: pg.Client,
+  org: string,
+  user: string,
+  service: { server: string; account: string },
+) {
   const app = randomUUID();
   await c.query(
     "insert into app.apps(id,organization_id,owner_id,name,icon) values($1,$2,$3,'Trucks','🚚')",
@@ -173,6 +178,17 @@ async function seedMadeApp(c: pg.Client, org: string, user: string) {
   );
   await c.query(
     "insert into app.app_files(organization_id,app_id,uploader_id,name,type,size) values($1,$2,$3,'photo.png','image/png',10)",
+    [org, app, user],
+  );
+  await c.query(
+    "insert into app.app_service_grants(organization_id,app_id,user_id,server_id,account_id,tools,author_ids) values($1,$2,$3,$4,$5,'{read}',array[$3::uuid])",
+    [org, app, user, service.server, service.account],
+  );
+  await c.query(
+    `with w as (insert into app.app_work(organization_id,app_id,user_id,project_id,kind,title,brief)
+       values($1,$2,$3,gen_random_uuid(),'item','Fix it','They cannot open it') returning id)
+     insert into app.app_work_rows(organization_id,app_id,row_id,collection,work_id,seen,version)
+     select $1,$2,r.id,r.collection,w.id,repeat('a',64),1 from w, app.app_rows r where r.app_id=$2`,
     [org, app, user],
   );
 }
@@ -1867,7 +1883,7 @@ async function seedOrg(c: pg.Client, org: string) {
     [...generation, handoff],
   );
   await seedMiniAppTables(c, org, user, msg);
-  await seedMadeApp(c, org, user);
+  await seedMadeApp(c, org, user, { server: crm, account: memberAccount });
 }
 
 /**

@@ -17,8 +17,8 @@ import {
   Id,
   readAppValues,
 } from "@ocw/contracts";
-import { appRows, type Tx } from "@ocw/db";
-import { and, eq, isNull, type SQL, sql } from "drizzle-orm";
+import { appRows, appWorkRows, type Tx, workSessions } from "@ocw/db";
+import { and, eq, inArray, isNotNull, isNull, type SQL, sql } from "drizzle-orm";
 import { conflict, HttpError } from "../../lib/errors";
 import { type AppActor, type Apps, auditActor, invalid, noRight, noRow } from "./context";
 import { filesOf, keepFiles } from "./files";
@@ -55,6 +55,27 @@ function view(open: OpenApp, collection: AppCollection, userId: string, row: Sto
     work: null,
   };
 }
+
+/** What a review does about each row. Its session only for whoever may open it: the join goes through their own policies. */
+async function withWork(tx: Tx, rows: AppRow[]): Promise<AppRow[]> {
+  if (!rows.length) return rows;
+  const found = await tx
+    .select({ id: appWorkRows.rowId, state: appWorkRows.state, session: workSessions.id })
+    .from(appWorkRows)
+    .leftJoin(workSessions, eq(workSessions.id, appWorkRows.sessionId))
+    .where(
+      and(
+        inArray(
+          appWorkRows.rowId,
+          rows.map((r) => r.id),
+        ),
+        isNotNull(appWorkRows.state),
+      ),
+    );
+  const work = new Map(found.map(({ id, state, session }) => [id, { state, session }]));
+  return rows.map((r) => ({ ...r, work: work.get(r.id) ?? null }));
+}
+const withItsWork = async (tx: Tx, row: AppRow): Promise<AppRow> => (await withWork(tx, [row]))[0] ?? row;
 
 const like = (text: string) => `%${text.replace(/[\\%_]/g, "\\$&")}%`;
 
@@ -190,7 +211,10 @@ export async function queryRows(tx: Tx, open: OpenApp, userId: string, query: Ap
     const [count] = await tx.select({ n: sql<number>`count(*)::int` }).from(appRows).where(where);
     total = count?.n ?? 0;
   }
-  const rows = found.map((r) => view(open, collection, userId, r));
+  const rows = await withWork(
+    tx,
+    found.map((r) => view(open, collection, userId, r)),
+  );
   return {
     rows,
     total,
@@ -256,7 +280,7 @@ export async function getRow(
         isNull(appRows.deletedAt),
       ),
     );
-  const rows = row ? [view(open, spec, userId, row)] : [];
+  const rows = row ? [await withItsWork(tx, view(open, spec, userId, row))] : [];
   return {
     rows,
     total: rows.length,
@@ -365,7 +389,7 @@ async function write(
   await keepFiles(tx, collection, after, row.values as AppValues);
   await agentAudit(tx, ctx, actor, action, after);
   await rowChanged(tx, ctx, open.app.id, collection, after.authorId);
-  return view(open, collection, actor.userId, after);
+  return withItsWork(tx, view(open, collection, actor.userId, after));
 }
 
 export const updateRow = (

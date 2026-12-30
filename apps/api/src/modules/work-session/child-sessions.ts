@@ -148,12 +148,18 @@ const stateOf = (s: SessionRow, waiting: boolean): ChildState => {
 
 const ANSWER_STAYS = "Its answer stays in that session: not everybody who reads this one may see it.";
 
-/** A child's last answer to one prompt, without secrets or host paths; null = it said nothing. */
+/** A child's last answer to one prompt. */
 async function lastAnswer(tx: Tx, child: SessionRow, promptId: string): Promise<string | null> {
   // It holds workspace content limited to its own readers, who are not the parent's: they read the answer there.
   if (child.mcpBound) return ANSWER_STAYS;
-  const childId = child.id;
-  const topic = sql`e.organization_id=${tenantOf(tx).organizationId}::uuid and e.stream_id=${`ws:${childId}`}
+  const text = await answerTo(tx, child.id, promptId);
+  const max = CHILD_SESSION_LIMITS.resultChars;
+  return text && text.length > max ? `${text.slice(0, max - 4)} […]` : text;
+}
+
+/** The last thing a session said to one prompt, without secrets or host paths; null = it said nothing. */
+export async function answerTo(tx: Tx, sessionId: string, promptId: string): Promise<string | null> {
+  const topic = sql`e.organization_id=${tenantOf(tx).organizationId}::uuid and e.stream_id=${`ws:${sessionId}`}
     and e.type='work_session.event'`;
   // A task a person steered into the running turn has no start of its own.
   const mark = (types: SQL) => sql`(select max(e.seq) from app.stream_events e where ${topic}
@@ -163,10 +169,7 @@ async function lastAnswer(tx: Tx, child: SessionRow, promptId: string): Promise<
      where ${topic} and e.payload->'event'->>'type'='assistant.message' and trim(e.payload->'event'->>'text')<>''
        and e.seq>${mark(sql`'prompt.started','prompt.steered'`)} and e.seq<=coalesce(${mark(sql`'prompt.completed'`)},e.seq)
      order by e.seq desc limit 1`);
-  if (!rows[0]) return null;
-  const text = scrubHostPaths(redactSecrets(rows[0].text)).trim();
-  const max = CHILD_SESSION_LIMITS.resultChars;
-  return text.length > max ? `${text.slice(0, max - 4)} […]` : text;
+  return rows[0] ? scrubHostPaths(redactSecrets(rows[0].text)).trim() : null;
 }
 
 async function describe(tx: Tx, rows: SessionRow[]): Promise<ChildSession[]> {

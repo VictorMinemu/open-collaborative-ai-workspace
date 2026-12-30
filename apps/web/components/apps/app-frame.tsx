@@ -2,6 +2,7 @@
 
 import type { AppOpened } from "@ocw/contracts";
 import { ExternalLink, FileDown, RotateCcw } from "lucide-react";
+import { useRouter } from "next/navigation";
 import { useTheme } from "next-themes";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -16,10 +17,11 @@ import {
 } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api } from "@/lib/api";
-import { type AppBridge, type AppLook, createAppBridge } from "@/lib/app-bridge";
+import { type AppBridge, type AppLook, createAppBridge, type ServiceCall } from "@/lib/app-bridge";
 import { reportAppProblem, useAppLive } from "@/lib/app-queries";
 import { downloadFrom, saveBlob } from "@/lib/skills-queries";
 import { installedTransfer } from "@/lib/workspace-transfer";
+import { AllowServiceDialog, ConfirmCallDialog } from "./app-services";
 
 /** An app that has not started by then says so and offers another try. */
 const START_WITHIN_MS = 15_000;
@@ -27,8 +29,11 @@ const START_WITHIN_MS = 15_000;
 type Wish =
   | { kind: "open"; url: string }
   | { kind: "file"; file: { name: string; text: string; type: string } }
-  | { kind: "original"; file: { name: string; path: string } };
-type Asked = Wish & { done: () => void };
+  | { kind: "original"; file: { name: string; path: string } }
+  | { kind: "allow"; service: string }
+  | { kind: "confirm"; call: ServiceCall };
+type Asked = Wish & { done: (yes?: boolean) => void };
+const isCall = (wish: Wish) => wish.kind === "allow" || wish.kind === "confirm";
 
 function look(theme: AppLook["theme"]): AppLook {
   const style = getComputedStyle(document.documentElement);
@@ -59,12 +64,15 @@ export function AppFrame({
   appId,
   title,
   opened,
+  shared,
   onProblem,
   onReload,
 }: {
   appId: string;
   title: string;
   opened: AppOpened;
+  /** Somebody else has the app too. */
+  shared: boolean;
   onProblem: (problem: { message: string; line?: number }) => void;
   onReload: () => void;
 }) {
@@ -72,7 +80,10 @@ export function AppFrame({
   const bridge = useRef<AppBridge | null>(null);
   const [state, setState] = useState<"starting" | "ready" | "failed">("starting");
   const [asked, setAsked] = useState<Asked | null>(null);
-  const busy = useRef(false);
+  const queue = useRef<Asked[]>([]);
+  // One question about a service at a time, and a no stands until the app is opened again.
+  const allowing = useRef(new Map<string, Promise<boolean>>());
+  const router = useRouter();
   const theme = useTheme().resolvedTheme === "dark" ? "dark" : "light";
 
   useEffect(() => {
@@ -94,19 +105,36 @@ export function AppFrame({
     return () => window.removeEventListener("focus", refresh);
   }, []);
 
+  // Only what waits for a service queues: an app cannot pile up links and files to open.
   const ask = (wish: Wish) =>
-    new Promise<void>((resolve) => {
-      if (busy.current) return resolve();
-      busy.current = true;
-      setAsked({
+    new Promise<boolean>((resolve) => {
+      const waiting = queue.current;
+      if (waiting.length && !isCall(wish)) return resolve(false);
+      const one: Asked = {
         ...wish,
-        done: () => {
-          busy.current = false;
-          setAsked(null);
-          resolve();
+        done: (yes = false) => {
+          const at = waiting.indexOf(one);
+          if (at < 0) return;
+          waiting.splice(at, 1);
+          resolve(yes);
+          // A no to one call is a no to the ones behind it.
+          if (!yes && one.kind === "confirm")
+            for (const next of waiting.filter((w) => w.kind === "confirm")) next.done();
+          setAsked(waiting[0] ?? null);
         },
-      });
+      };
+      waiting.push(one);
+      setAsked(waiting[0] ?? null);
     });
+  const allowService = (service: string) => {
+    const known = allowing.current.get(service);
+    if (known) return known;
+    const answer = ask({ kind: "allow", service });
+    allowing.current.set(service, answer);
+    // Allowed and asked again later: it was stopped, or the app wants more.
+    void answer.then((yes) => yes && allowing.current.delete(service));
+    return answer;
+  };
 
   const loaded = () => {
     // Only the first page gets a port. A frame that went elsewhere is not the app any more.
@@ -125,9 +153,12 @@ export function AppFrame({
             ? api.patch<unknown>(path, { body })
             : api.post<unknown>(path, { body }),
       upload: (path, body) => api.postRaw<unknown>(path, { body, contentType: "application/octet-stream" }),
-      open: (url) => ask({ kind: "open", url }),
-      download: (file) => ask({ kind: "file", file }),
-      save: (file) => ask({ kind: "original", file }),
+      open: async (url) => void (await ask({ kind: "open", url })),
+      openWork: (id) => router.push(`/work-zone/${id}`),
+      download: async (file) => void (await ask({ kind: "file", file })),
+      save: async (file) => void (await ask({ kind: "original", file })),
+      allowService,
+      confirmCall: (call) => ask({ kind: "confirm", call }),
       ready: () => setState("ready"),
       problem: (problem) => {
         onProblem(problem);
@@ -173,7 +204,20 @@ export function AppFrame({
         onLoad={loaded}
       />
       {state === "starting" ? <AppStarting /> : null}
-      <AskedDialog asked={asked} />
+      {asked?.kind === "allow" ? (
+        <AllowServiceDialog
+          key={asked.service}
+          appId={appId}
+          title={title}
+          service={asked.service}
+          shared={shared}
+          done={asked.done}
+        />
+      ) : asked?.kind === "confirm" ? (
+        <ConfirmCallDialog key={asked.call.hash} title={title} call={asked.call} done={asked.done} />
+      ) : asked ? (
+        <AskedDialog asked={asked} />
+      ) : null}
     </div>
   );
 }
@@ -193,8 +237,7 @@ export function AppStarting() {
   );
 }
 
-function AskedDialog({ asked }: { asked: Asked | null }) {
-  if (!asked) return null;
+function AskedDialog({ asked }: { asked: Exclude<Asked, { kind: "allow" | "confirm" }> }) {
   const link = asked.kind === "open";
   const act = () => {
     if (asked.kind === "open") openOutside(asked.url);
@@ -222,7 +265,7 @@ function AskedDialog({ asked }: { asked: Asked | null }) {
           </DialogDescription>
         </DialogHeader>
         <DialogFooter>
-          <Button variant="outline" className="min-h-11" onClick={asked.done}>
+          <Button variant="outline" className="min-h-11" onClick={() => asked.done()}>
             Cancel
           </Button>
           <Button className="min-h-11" onClick={act}>

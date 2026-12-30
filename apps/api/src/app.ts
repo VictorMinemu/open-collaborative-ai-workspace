@@ -67,6 +67,8 @@ import {
 } from "./modules/agent-channel";
 import { companySettings, createAgentSettings, mySettings } from "./modules/agent-settings";
 import { createAiChatModule, judgeStart } from "./modules/ai-chat";
+import { type AppReviewModule, createAppReviewModule, createAskForReview } from "./modules/app-review";
+import { createAppServicesModule } from "./modules/app-services";
 import { type ApprovalService, createApprovalModule } from "./modules/approval";
 import { createApprovalsInboxModule } from "./modules/approvals-inbox";
 import { createAppsModule } from "./modules/apps";
@@ -201,6 +203,8 @@ export interface BuiltApp {
   sandbox: SandboxModule;
   /** Bot browsers (07.8-14): the context module and its `browser` events handler (tests drive their own consumers). */
   browser: BrowserModule;
+  /** ADR-0186: tests move its clock. */
+  appReview: AppReviewModule;
   /** The Work Zone session module (07.16-06): tests call its `start` with a bot's agent option. */
   workSession: WorkSessionModule;
   workspaceMcp: OcwMcpModule;
@@ -797,11 +801,20 @@ export async function buildApp(
   registerMcpHttp(app, core, perms, workspaceMcp);
   deviceModule.hub.setWorkspaceMcp(createDeviceWorkspace(core, workSession, workspaceMcp));
   // Phase 07.42 (ADR-0117): a person's connected services inside their Work Zone sessions, over the same device links.
+  const madeApps = createAppsModule(core, {
+    perms,
+    approvals: approvals.service,
+    storage: artifactModule.storage,
+  });
+  const connectorCalls = createConnectorCallService(core);
+  const appServices = createAppServicesModule(core, { perms, apps: madeApps.ctx, calls: connectorCalls });
+  madeApps.servicesWith(appServices.port);
   const workConnectors = createWorkConnectorsModule(core, {
     sessions: workSession,
-    connectorCalls: createConnectorCallService(core),
+    connectorCalls,
     approvals: approvals.service,
     perms,
+    apps: madeApps.workZone,
   });
   deviceModule.hub.setConnectorBridge(workConnectors.bridge);
   const browser = createBrowserModule(core, {
@@ -825,17 +838,24 @@ export async function buildApp(
   core.inventoryTools = (tx, agentId, humanUserId) =>
     currentTurn(tx, perms, { agentId, humanUserId, conversationKind: "dm" }, core.env);
   registerPublicRoutes(app, miniApps.ctx);
-  const madeApps = createAppsModule(core, {
+  if (!workSession.proposals) throw new Error("the review of a mini app proposes Work Zone sessions");
+  const appReview = createAppReviewModule({
+    core,
     perms,
-    approvals: approvals.service,
-    storage: artifactModule.storage,
+    apps: madeApps.ctx,
+    sessions: workSession.readOnly,
+    proposals: workSession.proposals,
   });
   const automation = createAutomationModule(core, {
     perms,
     approvals: approvals.service,
     modelGateway,
     memory,
+    appReview: appReview.port,
   });
+  madeApps.reviewWith(
+    createAskForReview({ automations: automation.proposals, projects: workSession.proposals }),
+  );
   // 07.25-14 (D-02, D-20): the one FileRef resolver; each root is decided by its owner module as the viewer.
   core.fileRefs = createFileRefResolver({
     core,
@@ -899,6 +919,8 @@ export async function buildApp(
     artifactModule,
     miniApps,
     madeApps,
+    appServices, // ADR-0186: connected services inside mini apps
+    appReview, // ADR-0186: what a mini app collects, looked into at night
     // 07.25-14: Files (D-02, D-07): Saved files and the file reference resolver
     createFilesModule(core, { memory, sandbox, storage: artifactModule.storage }),
     createSidebarModule(core), // ADR-0159: a person's open sections and groups of chats
@@ -1061,6 +1083,7 @@ export async function buildApp(
     sandbox,
     browser,
     workSession,
+    appReview,
     workspaceMcp,
     workBrowser,
     automation: { proposals: automation.proposals, reminders: automation.reminders },

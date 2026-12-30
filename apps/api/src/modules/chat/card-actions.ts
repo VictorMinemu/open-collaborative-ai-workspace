@@ -762,6 +762,8 @@ export async function mirrorCardSettled(
     status: "succeeded" | "failed";
     deciderUserId: string;
     beforeCardAction: () => Promise<void>;
+    /** False: the agent is not told, as in `mirrorCardDecision`. */
+    followUp?: boolean;
   } & Required<Pick<CardAction, "resultCode">> &
     Pick<CardAction, "decidedBy">,
 ): Promise<void> {
@@ -779,7 +781,7 @@ export async function mirrorCardSettled(
     .returning({ messageId: messageCards.messageId });
   if (after) await announceCardMessage(tx, deps, a.messageId);
   await a.beforeCardAction();
-  if (!after) return;
+  if (!after || a.followUp === false) return;
   await deps.chatAgent.emitCardAction(
     tx,
     {

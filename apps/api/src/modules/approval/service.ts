@@ -296,11 +296,11 @@ const withExpiry = {
   expired: sql<boolean>`${approvalRequests.expiresAt} <= clock_timestamp()`.as("expired"),
 };
 
-/** A request's TTL: the kind's, or a shorter positive one the caller asked for (never longer). */
-function ttlOf(kindTtlMs: number, requested: number | undefined): number {
+/** A request's TTL: the kind's, or a positive one the caller asked for (never longer than the kind allows). */
+function ttlOf(kind: Pick<ApprovalKind, "ttlMs" | "maxTtlMs">, requested: number | undefined): number {
   return requested !== undefined && Number.isSafeInteger(requested) && requested > 0
-    ? Math.min(kindTtlMs, requested)
-    : kindTtlMs;
+    ? Math.min(kind.maxTtlMs ?? kind.ttlMs, requested)
+    : kind.ttlMs;
 }
 
 function iso(v: string): string {
@@ -572,10 +572,11 @@ export function createApprovalService(
    */
   async function announce(tx: Tx, kind: ApprovalKind, row: ApprovalRow, extra: Array<string | null>) {
     const ev: ApprovalRequestUpdatedEvent = { id: row.id, status: row.status };
+    const quiet = await kind.quiet?.(tx, row);
     for (const userId of await announcedTo(tx, kind, row, extra)) {
       await core.realtime.appendEvent(tx, `user:${userId}`, EventTypes.approvalRequestUpdated, ev);
       // The requester hears the status too. Only a live decider gets a waiting alert.
-      if (row.status === "pending" && core.notices && (await kind.canDecide(tx, userId, row))) {
+      if (row.status === "pending" && core.notices && !quiet && (await kind.canDecide(tx, userId, row))) {
         await openApprovalNotice(tx, core, {
           userId,
           approvalId: row.id,
@@ -752,7 +753,7 @@ export function createApprovalService(
       card,
       cardPlatformOwned: true,
       // ADR-0150: the person asked for it, so a receipt notifies nobody.
-      ...(receipt ? { silent: true } : {}),
+      ...(receipt || (await kind.quiet?.(tx, row)) ? { silent: true } : {}),
     });
     await tx
       .update(approvalRequests)
@@ -1021,7 +1022,7 @@ export function createApprovalService(
           requestedForUserId: input.requestedForUserId,
           eventId: input.eventId,
           shadowReason: input.shadowReason ?? "excluded",
-          expiresAt: sql`now() + make_interval(secs => ${ttlOf(kind.ttlMs, input.ttlMs) / 1000})`,
+          expiresAt: sql`now() + make_interval(secs => ${ttlOf(kind, input.ttlMs) / 1000})`,
         })
         .returning();
       if (!inserted) throw new Error("approval insert returned no row");
@@ -1338,8 +1339,9 @@ export function createApprovalService(
           beforeCardAction: announced,
           // ADR-0150: the agent is in the very turn that decided it. Only an approved call it must still run, after
           // an answer to its card, needs a new one.
-          ...(input.consent &&
-          !(input.consent.scope === "answer" && kind.mode === "grant" && final.status === "approved")
+          ...((input.consent &&
+            !(input.consent.scope === "answer" && kind.mode === "grant" && final.status === "approved")) ||
+          (await kind.quiet?.(tx, final))
             ? { followUp: false }
             : {}),
         });
@@ -1479,6 +1481,7 @@ export function createApprovalService(
           },
           resultCode: result.ok ? result.toldAs : result.code,
           beforeCardAction: announced,
+          ...((await kind.quiet?.(tx, final)) ? { followUp: false } : {}),
         });
       }
       return true;

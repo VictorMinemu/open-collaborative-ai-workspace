@@ -367,6 +367,17 @@
       learn(people);
       return people;
     },
+    /** A connected service the app declared. Tandem asks the person before the first call and before each change. */
+    service: (key) => ({
+      call: async (tool, args = {}) => {
+        const said = await call("service", { key, tool, args });
+        let data = null;
+        try {
+          data = JSON.parse(said.text);
+        } catch {}
+        return { data, ...said };
+      },
+    }),
     toast,
     confirm,
     picture,
@@ -374,6 +385,8 @@
     save,
     /** Tandem shows the address and asks before it opens. */
     open: (url) => call("open", { url: String(url) }),
+    /** The Work Zone session of a row (`row.work.session`). */
+    openWork: (row) => call("work", { id: row?.work?.session }),
     download: (name, text, type = "text/csv") =>
       call("download", { name: String(name), text: String(text), type }),
     Error: AppError,

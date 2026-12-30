@@ -290,7 +290,7 @@ export async function grantMcpCommand(
   )
     return;
   const s = await deps.service.lock(tx, cmd.workSessionId);
-  if (!s || s.deviceId !== device.deviceId) return;
+  if (!s || s.readOnly || s.deviceId !== device.deviceId) return;
   // A reserved folder runs only with the authority of its staged generation.
   // A device-wide workspace capability covers ordinary sessions on that host.
   if (s.folderPreparationId) {

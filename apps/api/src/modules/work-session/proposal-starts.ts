@@ -64,7 +64,8 @@ export function createProposalStarts(
           .update(workZoneProposals)
           .set({ workSessionId: result.workSessionId })
           .where(eq(workZoneProposals.id, found.p.id));
-        await followWorkSession(tx, core, { ...found.p, sessionId: result.workSessionId });
+        if (!found.p.finding)
+          await followWorkSession(tx, core, { ...found.p, sessionId: result.workSessionId });
       }
       await approvals.settleWaiting(tx, {
         id: found.approvalId,

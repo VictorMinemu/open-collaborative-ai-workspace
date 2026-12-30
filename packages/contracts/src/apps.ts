@@ -35,7 +35,12 @@ export const APP_LIMITS = Object.freeze({
   rowFiles: 10,
   fileBytes: 25 * MiB,
   filesBytes: 2 * 1024 * MiB,
+  /** Connected services an app uses, tools of each and bytes of one call's arguments. */
+  services: 5,
+  serviceTools: 20,
+  serviceArgumentsBytes: 32 * KiB,
   /** Per person and app. */
+  serviceCallsPerMinute: 60,
   readsPerMinute: 600,
   writesPerMinute: 240,
 });
@@ -119,6 +124,25 @@ export const AppCollections = z
   .refine(unique, "two collections have the same key");
 export type AppCollections = z.infer<typeof AppCollections>;
 
+/** A tool of a service, by the service's own name for it. */
+export const AppServiceTool = z.string().min(1).max(200);
+const serviceTools = z
+  .array(AppServiceTool)
+  .min(1)
+  .max(APP_LIMITS.serviceTools)
+  .refine((tools) => new Set(tools).size === tools.length, "a tool is repeated");
+/** A connected service the page may use, each person with their own account. `service`: its name or id. */
+export const AppServiceInput = z.strictObject({
+  key: AppKey,
+  service: z.string().trim().min(1).max(200),
+  tools: serviceTools,
+});
+export type AppServiceInput = z.infer<typeof AppServiceInput>;
+/** As a version stores it. */
+export const AppService = z.object({ key: AppKey, serverId: Id, tools: serviceTools });
+export type AppService = z.infer<typeof AppService>;
+export const AppServices = z.array(AppService).max(APP_LIMITS.services);
+
 export const AppName = z.string().trim().min(1).max(60);
 /** One emoji. */
 export const AppIcon = z
@@ -145,6 +169,12 @@ export const AppDraft = z.strictObject({
   description: AppDescription.default(""),
   html: AppSource,
   collections: AppCollections,
+  /** Left out on a new version: the ones it had. */
+  services: z
+    .array(AppServiceInput)
+    .max(APP_LIMITS.services)
+    .refine(unique, "two services have the same key")
+    .optional(),
   /** What changed, in the person's words. */
   note: AppNote.default(""),
 });
@@ -399,6 +429,26 @@ export type AppUnshare = z.infer<typeof AppUnshare>;
 export const AppFileUpload = z.strictObject({ name: z.string().trim().min(1).max(255) });
 export const AppTransfer = z.strictObject({ userId: Id });
 
+/** What the person allows after seeing it: these tools of this version, with this account of theirs. */
+export const AppServiceAllow = z.strictObject({ versionId: Id, accountId: Id, tools: serviceTools });
+export type AppServiceAllow = z.infer<typeof AppServiceAllow>;
+export const AppServiceCall = z.strictObject({
+  tool: AppServiceTool,
+  arguments: z
+    .record(z.string().max(200), z.json())
+    .refine(
+      (v) => new TextEncoder().encode(JSON.stringify(v)).byteLength <= APP_LIMITS.serviceArgumentsBytes,
+      "this sends more than 32 KB",
+    )
+    .default({}),
+  /** What `confirm` said, after the person saw exactly this call and pressed yes. */
+  confirm: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .optional(),
+});
+export type AppServiceCall = z.infer<typeof AppServiceCall>;
+
 // ---------------------------------------------------------------- answers (tolerant: clients strip what they do not know)
 
 export const AppPerson = z.object({
@@ -447,6 +497,8 @@ export const AppDetail = z.object({
   app: AppCard,
   version: AppVersionInfo,
   collections: z.array(z.object({ key: z.string(), label: z.string() })),
+  /** The services its page may ask for. */
+  services: z.array(z.object({ key: z.string(), name: z.string() })).default([]),
 });
 export type AppDetail = z.infer<typeof AppDetail>;
 
@@ -471,6 +523,7 @@ export const AppRow = z.object({
   createdAt: z.string(),
   updatedAt: z.string(),
   canChange: z.boolean(),
+  /** What a review does about it (ADR-0186): `state` (`APP_WORK_STATES`) and `session`, null for whoever may not open it. */
   work: z.record(z.string(), z.unknown()).nullable().default(null),
 });
 export type AppRow = z.infer<typeof AppRow>;
@@ -525,6 +578,61 @@ export const AppShares = z.object({
 });
 export type AppShares = z.infer<typeof AppShares>;
 export const AppPeople = z.object({ people: z.array(AppPerson) });
+
+export const AppServiceAccount = z.object({
+  id: Id,
+  label: z.string(),
+  /** Whose it is: `own`, `shared` with this person, or the `company`'s. */
+  kind: z.string(),
+  usable: z.boolean(),
+});
+export const AppServiceView = z.object({
+  key: z.string(),
+  name: z.string(),
+  /** Only the tools this person may use. None: the service is not available to them. */
+  tools: z.array(z.object({ name: z.string(), title: z.string(), changes: z.boolean() })),
+  accounts: z.array(AppServiceAccount),
+  /** The account they allowed. */
+  allowed: z.object({ accountId: Id, label: z.string() }).nullable(),
+  /** The app asks for more than they allowed, or somebody new changed its page since. It waits for them. */
+  asksAgain: z.boolean().default(false),
+});
+export type AppServiceView = z.infer<typeof AppServiceView>;
+export const AppServiceViews = z.object({
+  versionId: Id,
+  /** The other people who wrote its page, whose word an allowance takes. */
+  writtenBy: z.array(z.string()),
+  services: z.array(AppServiceView),
+});
+export type AppServiceViews = z.infer<typeof AppServiceViews>;
+
+/** `status`: `ok`, `allow` (ask the person first), `confirm` (show them this call first) or `refused`. */
+export const AppServiceReply = z.object({
+  status: z.string(),
+  /** Of `ok`: what the service said, cut at `truncated`. */
+  text: z.string().default(""),
+  truncated: z.boolean().default(false),
+  isError: z.boolean().default(false),
+  /** Of `refused`. */
+  code: z.string().nullable().default(null),
+  message: z.string().default(""),
+  /** Of `confirm`. */
+  confirm: z
+    .object({
+      hash: z.string(),
+      service: z.string(),
+      action: z.string(),
+      account: z.string(),
+      /** What is sent, for people. `cut`: `json` has all of it. */
+      fields: z.array(z.object({ label: z.string(), value: z.string() })),
+      cut: z.boolean(),
+      notices: z.object({ hiddenCharacters: z.boolean(), maskedSecret: z.boolean() }),
+      json: z.string(),
+    })
+    .nullable()
+    .default(null),
+});
+export type AppServiceReply = z.infer<typeof AppServiceReply>;
 
 /** Ephemeral, on `app:<id>` and, for collections not everyone sees, on `user:<id>`. No values and no authors. */
 export const AppChangedEvent = z.object({

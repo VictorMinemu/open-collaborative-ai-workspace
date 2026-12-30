@@ -11,7 +11,6 @@ import { untrustedNodes } from "./untrusted-text";
  * "Account" or "Asked by" must not read as something the workspace says.
  */
 export function FieldsView({ view }: { view: Extract<ApprovalDetail["view"], { type: "fields" }> }) {
-  const id = useId();
   const { fields, sent } = view;
   const ours = sent ? fields.slice(0, sent.from) : fields;
   const args = sent ? fields.slice(sent.from) : [];
@@ -56,30 +55,47 @@ export function FieldsView({ view }: { view: Extract<ApprovalDetail["view"], { t
           )}
         </section>
       ) : null}
-      {sent && (args.length > 0 || sent.cut) ? (
-        <section aria-labelledby={id} data-testid="approval-sent" className="grid min-w-0 gap-3">
-          <h2 id={id} className={SECTION_TITLE}>
-            What will be sent
-          </h2>
-          <dl className="grid min-w-0 gap-2.5">
-            {args.map((f, i) => (
-              // biome-ignore lint/suspicious/noArrayIndexKey: two names can read the same, and the list never reorders
-              <Field key={i} label={untrustedNodes(f.label)}>
-                <PreviewValue value={f.value} />
-              </Field>
-            ))}
-          </dl>
-          <RequestNotices notices={sent.notices} />
-          {sent.cut ? (
-            <>
-              <p className="text-muted-foreground text-xs">
-                Some values are cut here. All arguments shows them in full.
-              </p>
-              <ArgumentsView json={sent.json} bytes={new TextEncoder().encode(sent.json).length} />
-            </>
-          ) : null}
-        </section>
-      ) : null}
+      {sent && (args.length > 0 || sent.cut) ? <WhatIsSent {...sent} fields={args} /> : null}
     </>
+  );
+}
+
+/** What a call sends to a service, in the words of whoever asked for it. */
+export function WhatIsSent({
+  fields,
+  cut,
+  notices,
+  json,
+}: {
+  fields: { label: string; value: string }[];
+  /** Some values are not whole; `json` is. */
+  cut: boolean;
+  notices: { hiddenCharacters: boolean; maskedSecret: boolean };
+  json: string;
+}) {
+  const id = useId();
+  return (
+    <section aria-labelledby={id} data-testid="approval-sent" className="grid min-w-0 gap-3">
+      <h2 id={id} className={SECTION_TITLE}>
+        What will be sent
+      </h2>
+      <dl className="grid min-w-0 gap-2.5">
+        {fields.map((f, i) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: two names can read the same, and the list never reorders
+          <Field key={i} label={untrustedNodes(f.label)}>
+            <PreviewValue value={f.value} />
+          </Field>
+        ))}
+      </dl>
+      <RequestNotices notices={notices} />
+      {cut ? (
+        <>
+          <p className="text-muted-foreground text-xs">
+            Some values are cut here. All arguments shows them in full.
+          </p>
+          <ArgumentsView json={json} bytes={new TextEncoder().encode(json).length} />
+        </>
+      ) : null}
+    </section>
   );
 }

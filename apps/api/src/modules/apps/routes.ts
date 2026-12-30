@@ -44,6 +44,7 @@ import {
   assertGrain,
   listApps,
   listVersions,
+  namedServices,
   type OpenApp,
   openApp,
   people,
@@ -132,6 +133,7 @@ export function registerAppRoutes(app: App, ctx: Apps) {
             current: true,
           },
           collections: open.collections.map(({ key, label }) => ({ key, label })),
+          services: await namedServices(tx, open),
         };
       }),
   );

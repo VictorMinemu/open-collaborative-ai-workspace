@@ -69,7 +69,7 @@ export {
 export { type ApprovalFacts, type PolicyRow, type ResolvedApproval, resolveToolApproval } from "./resolve";
 export { replaceScheduledConsent, scheduledChoices, scheduledSelections } from "./scheduled";
 /** 07.8-10: the turn activity masks every string with the same display masker as an approval card (R2). */
-export { argumentsDisplay, cut, maskForDisplay, orderPreview } from "./view";
+export { argumentsDisplay, cut, humanizeKey, maskForDisplay, orderPreview } from "./view";
 
 export interface ToolApprovalDeps {
   folders?: FolderApprovalPort;

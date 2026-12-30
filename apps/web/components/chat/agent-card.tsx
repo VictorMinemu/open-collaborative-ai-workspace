@@ -1013,7 +1013,8 @@ export function cardExpiresIn(iso: string, now: number = Date.now()): string {
   if (left <= 0) return "Expired";
   const minutes = Math.max(1, Math.ceil(left / 60_000));
   if (minutes < 60) return `Expires in ${minutes} min`;
-  return `Expires in ${Math.max(1, Math.round(left / 3_600_000))} h`;
+  const hours = Math.max(1, Math.round(left / 3_600_000));
+  return hours <= 48 ? `Expires in ${hours} h` : `Expires in ${Math.round(hours / 24)} days`;
 }
 
 /** Re-renders once `deadline` passes, so "Approved" turns "Not used" and a timer moves on without a reload. */
@@ -1326,7 +1327,7 @@ function CardDecision({
   approve: { label: string; icon: LucideIcon; testId: string; disabledBy?: string | null } | null;
   deny: { label: string; testId: string };
   /** Without `approved`, approving takes one press: the card already says everything the dialog would (ADR-0154). */
-  copy: { approved?: DialogCopy; denied: DialogCopy };
+  copy: { approved?: DialogCopy; denied?: DialogCopy };
   onDecided: (outcome: "approved" | "denied", decided: AgentCard, scope: ApprovalScope) => void;
 }) {
   const qc = useQueryClient();
@@ -1939,12 +1940,27 @@ function WzField({
 }
 
 /** The pill of a 07.5 card, re-rendered when its use window or expiry passes. */
-function LinkedApprovalPillNow({ link }: { link: AgentCardApprovalLink }) {
+function LinkedApprovalPillNow({ link, finding }: { link: AgentCardApprovalLink; finding: boolean }) {
   const now = useNow(link.status === "approved" ? link.useBy : link.expiresAt);
   if (link.kind === "automation.create") {
     return <PillView p={automationPillOf(link.status, link.edited)} status={link.status} />;
   }
+  if (finding && link.status === "denied") {
+    return <PillView p={{ ...pillOf("work_zone.start", "denied"), label: "Discarded" }} status="denied" />;
+  }
   return <LinkedPill kind={link.kind ?? ""} status={link.status} useBy={link.useBy} now={now} />;
+}
+
+/** One part of what a review found. Its text comes from a model that read other people's words: never Markdown. */
+function FindingField({ label, value, mono }: { label: string; value: string | null; mono?: boolean }) {
+  return value ? (
+    <div className="min-w-0">
+      <dt className="text-[11.5px] text-muted-foreground">{label}</dt>
+      <dd className={cn("min-w-0 text-[13.5px] leading-5", mono && "font-mono text-xs")}>
+        <UntrustedText text={value} />
+      </dd>
+    </div>
+  ) : null;
 }
 
 /** A server field's value with its trailing live state removed: "MacBook Pro · Online" → "MacBook Pro". */
@@ -2039,10 +2055,13 @@ function WorkZoneProposalCard({
       : null;
   const showButtons = pending && requester && known;
   const readonly = pending && known && !requester;
+  // ADR-0186: found by a mini app's review. Each answer is one press; the whole prompt is on the card (ADR-0181).
+  const cause = fieldOf(card, "Cause");
+  const finding = cause !== null;
 
   const onDecided = (outcome: "approved" | "denied", decided: AgentCard) => {
     const status = decided.approval?.status;
-    if (outcome === "denied") toast("Proposal dismissed");
+    if (outcome === "denied") toast(finding ? "Discarded" : "Proposal dismissed");
     else if (status === "applied") toast.success(`Session started on ${deviceName}`);
     else if (status === "approved")
       toast(waitingForOwnerText(decided.approval?.waitingFor ?? "the owner", deviceName));
@@ -2075,6 +2094,14 @@ function WorkZoneProposalCard({
             <span className="min-w-0 break-words">{failedStartText(link.resultCode, proposal)}</span>
           </p>
         ) : null}
+        {cause ? (
+          <dl data-testid="agent-card-finding" className="grid min-w-0 gap-2.5">
+            <FindingField label="Cause" value={cause} />
+            <FindingField label="Plan" value={fieldOf(card, "Plan")} />
+            <FindingField label="Files" value={fieldOf(card, "Files")} mono />
+            <FindingField label="Risk" value={fieldOf(card, "Risk")} />
+          </dl>
+        ) : null}
         <dl data-testid="agent-card-fields" className="grid grid-cols-1 gap-x-4 gap-y-2 @[26rem]:grid-cols-2">
           {field("Project", "agent-card-wz-project", FolderGit2, <span className="min-w-0">{project}</span>)}
           {field(
@@ -2090,10 +2117,17 @@ function WorkZoneProposalCard({
             </span>,
           )}
           {field("Runtime", "agent-card-wz-runtime", null, <span className="min-w-0">{runtimeLabel}</span>)}
-          {field("Mode", "agent-card-wz-mode", Lock, <span className="min-w-0">{PROPOSAL_MODE.label}</span>)}
+          {finding
+            ? field("Asked in", "agent-card-wz-app", LayoutGrid, fieldOf(card, "Asked in"))
+            : field(
+                "Mode",
+                "agent-card-wz-mode",
+                Lock,
+                <span className="min-w-0">{PROPOSAL_MODE.label}</span>,
+              )}
           {forValue ? field("For", "agent-card-wz-for", null, forValue, true) : null}
         </dl>
-        {prompt ? (
+        {prompt || partial ? (
           <div className="grid min-w-0 gap-1">
             <p id={promptId} className="text-[11.5px] text-muted-foreground">
               Prompt
@@ -2105,12 +2139,13 @@ function WorkZoneProposalCard({
                 testId="agent-card-wz-prompt"
                 data-whole
                 className="px-3 py-2"
-                maxHeight="max-h-[min(28rem,60vh)]"
+                // Several findings wait together in one chat, each with its cause and plan above (ADR-0186).
+                maxHeight={finding ? "max-h-28" : "max-h-[min(28rem,60vh)]"}
                 more="Show the whole order"
               >
-                <UntrustedText text={prompt} />
+                <UntrustedText text={whole.prompt} />
               </LongText>
-            ) : (
+            ) : prompt ? (
               <div
                 data-testid="agent-card-wz-prompt"
                 data-whole={startable}
@@ -2118,7 +2153,7 @@ function WorkZoneProposalCard({
               >
                 <UntrustedText text={prompt} {...(pending ? {} : { clampLines: 4 })} />
               </div>
-            )}
+            ) : null}
             {partial && !whole ? (
               <p role="status" className="flex items-center gap-2 text-muted-foreground text-xs leading-4">
                 {review.isLoading ? (
@@ -2155,7 +2190,7 @@ function WorkZoneProposalCard({
         ) : null}
         {link.status === "expired" ? (
           <CardLine testId="agent-card-state-line" icon={Hourglass}>
-            No one started it within 24 hours.
+            {finding ? "Nobody answered in two weeks." : "No one started it within 24 hours."}
           </CardLine>
         ) : null}
         {pending && showButtons && link.expiresAt ? (
@@ -2195,22 +2230,26 @@ function WorkZoneProposalCard({
                 approve={
                   startable
                     ? {
-                        label: "Start session",
+                        label: finding ? "Start" : "Start session",
                         icon: Play,
                         testId: "agent-card-start",
                         disabledBy: block ? reasonId : null,
                       }
                     : null
                 }
-                deny={{ label: "Dismiss", testId: "agent-card-dismiss" }}
-                copy={{
-                  denied: {
-                    title: "Dismiss this proposal?",
-                    body: `No session starts. ${bot} is told you dismissed it.`,
-                    confirm: "Dismiss",
-                    note: true,
-                  },
-                }}
+                deny={{ label: finding ? "Discard" : "Dismiss", testId: "agent-card-dismiss" }}
+                copy={
+                  finding
+                    ? {}
+                    : {
+                        denied: {
+                          title: "Dismiss this proposal?",
+                          body: `No session starts. ${bot} is told you dismissed it.`,
+                          confirm: "Dismiss",
+                          note: true,
+                        },
+                      }
+                }
                 onDecided={onDecided}
               />
             </span>
@@ -2227,7 +2266,10 @@ function WorkZoneProposalCard({
             <DecidedBlock
               decision={card.decision}
               display={link.display}
-              verbs={{ approved: waiting ? "Requested" : "Started", denied: "Dismissed" }}
+              verbs={{
+                approved: waiting ? "Requested" : "Started",
+                denied: finding ? "Discarded" : "Dismissed",
+              }}
               focusRef={after.ref}
             />
           ) : null}
@@ -2911,7 +2953,11 @@ function OrdinaryAgentCard({
           connect.state === "done" ? null : signIn ? (
             <SignInPillNow key={signIn.status} link={signIn} />
           ) : link && linkedKind ? (
-            <LinkedApprovalPillNow key={link.status} link={link} />
+            <LinkedApprovalPillNow
+              key={link.status}
+              link={link}
+              finding={linkedKind === "work_zone" && fieldOf(card, "Cause") !== null}
+            />
           ) : link && !own ? (
             <ApprovalStatusPill key={link.status} status={link.status} />
           ) : task ? (

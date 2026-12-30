@@ -19,7 +19,7 @@ import { devNull, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AckFrame, CommandFrame } from "@ocw/protocol";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { reserveCheckout, withCheckoutAllocation } from "./checkout.js";
+import { readerCheckout, reserveCheckout, withCheckoutAllocation } from "./checkout.js";
 import { Daemon } from "./daemon.js";
 import { FakeRuntime } from "./fake/fake-runtime.js";
 import * as gitAdapter from "./git.js";
@@ -775,3 +775,51 @@ it("refuses an unresolved native owner after the guard is killed", async () => {
     }
   }
 }, 30_000);
+
+// ADR-0186: an investigation neither waits for the session that writes a repository nor makes one wait.
+it("reads a repository while another session writes it, and blocks nobody", async () => {
+  git("init", "-q", "-b", "main");
+  git("commit", "--allow-empty", "-qm", "base");
+  const writer = await reserveCheckout(project);
+  const reader = await readerCheckout(project);
+  await reader.assertCurrent();
+  await expect(reader.withWrite(async () => undefined)).rejects.toThrow();
+  await writer.assertCurrent();
+  await writer.release();
+  const next = await reserveCheckout(project);
+  await next.release();
+  await reader.release();
+  await expect(reader.assertCurrent()).rejects.toThrow();
+});
+
+it("starts a session that only reads beside a writer, with nothing to act with", async () => {
+  git("init", "-q", "-b", "main");
+  git("commit", "--allow-empty", "-qm", "base");
+  expect(await dispatch(await start())).toMatchObject({ ok: true });
+  const launch = vi.spyOn(runtime, "start");
+  const command = await start();
+  const grant = { enabled: true };
+  command.payload = {
+    ...(command.payload as Record<string, unknown>),
+    readOnly: true,
+    personalSetup: true,
+    sessionTools: grant,
+  };
+  expect(await dispatch(command)).toMatchObject({ ok: true });
+  const options = launch.mock.calls[0]?.[0];
+  expect(options).toMatchObject({ readOnly: true, permissionMode: "plan" });
+  for (const key of ["browser", "sessionTools", "workspaceMcp", "connectors", "skills", "personalSetup"])
+    expect(options).not.toHaveProperty(key);
+});
+
+it("refuses a session that only reads in any mode but plan", async () => {
+  const launch = vi.spyOn(runtime, "start");
+  const command = await start();
+  command.payload = {
+    ...(command.payload as Record<string, unknown>),
+    readOnly: true,
+    permissionMode: "acceptEdits",
+  };
+  expect(await dispatch(command)).toMatchObject({ ok: false });
+  expect(launch).not.toHaveBeenCalled();
+});

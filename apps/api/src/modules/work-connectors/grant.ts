@@ -1,4 +1,5 @@
 import {
+  type AppToolName,
   type BridgeTool,
   CONNECTOR_BRIDGE_LIMITS,
   CONNECTOR_PROXY_MODES,
@@ -12,6 +13,7 @@ import { mcpServers, mcpServerTools, type Tx } from "@ocw/db";
 import { and, eq, inArray } from "drizzle-orm";
 import { canonicalHash } from "../../lib/canonical-json";
 import type { ApprovalService } from "../approval";
+import type { WorkApps, WorkAppTool } from "../apps";
 import {
   effectiveTools,
   findBot,
@@ -32,7 +34,7 @@ import { structuralInputSchema, usableMcpServerSql } from "../mcp";
 import { agentResource, orgResource, type PermissionService } from "../organization";
 import type { StoredPolicy } from "../tool-approval";
 import { withoutSchemaAddresses } from "./addresses";
-import { type Verdict, verdictsFor } from "./approval-hold";
+import { type CallPeople, type Verdict, verdictsFor } from "./approval-hold";
 import { cleanWords, mintBridgeNames } from "./names";
 import {
   hasAccountField,
@@ -57,8 +59,13 @@ export interface UsableTool {
   tool: ToolRow;
 }
 
+/** Tandem's own tools need a service's id in the ledger, and no service of the catalog can have this one. */
+export const MINI_APPS_SERVICE_ID = "00000000-0000-4000-8000-000000000173";
+
 export interface ConnectorEntry {
   serverId: string;
+  /** A tool of the author's mini apps (ADR-0186), answered here and never by a service. */
+  app?: AppToolName;
   /** The service's own name for the tool. */
   toolName: string;
   /** `<safe>__<tool>`: how rules, approvals and the audit name it. */
@@ -104,13 +111,13 @@ export function accountFilterOf(principal: WorkPromptPrincipal): AccountFilter {
  * The catalog tools the prompt's people may use now, before any account is looked at: the server is on, ready, in the
  * author's audience and answered through the API's proxy with an account; and no permission rule denies the tool to the
  * author or to the person who asked their bot. A bot's prompt also needs the bot's own leave (`botAllows`). `only`
- * narrows it to the one tool of a call.
+ * narrows it to one service, or to the one tool of a call.
  */
 export async function usableTools(
   tx: Tx,
-  principal: WorkPromptPrincipal,
+  principal: CallPeople,
   perms: GrantDeps["perms"],
-  only?: { serverId: string; toolName: string },
+  only?: { serverId: string; toolName?: string },
 ): Promise<UsableTool[]> {
   let rows: UsableTool[] = await tx
     .select({ server: mcpServers, tool: mcpServerTools })
@@ -125,7 +132,8 @@ export async function usableTools(
         eq(mcpServers.orgEnabled, true),
         eq(mcpServers.status, "ready"),
         usableMcpServerSql(principal.authorUserId),
-        ...(only ? [eq(mcpServers.id, only.serverId), eq(mcpServerTools.name, only.toolName)] : []),
+        only && eq(mcpServers.id, only.serverId),
+        only?.toolName === undefined ? undefined : eq(mcpServerTools.name, only.toolName),
       ),
     );
   rows = rows.filter(({ server }) => isRemoteMcp(server.transport) || isApiConnector(server.transport));
@@ -144,7 +152,7 @@ export async function usableTools(
  */
 async function botAllows(
   tx: Tx,
-  principal: WorkPromptPrincipal,
+  principal: CallPeople,
   agentId: string,
   perms: GrantDeps["perms"],
   rows: UsableTool[],
@@ -170,6 +178,35 @@ async function botAllows(
     rows.filter(({ server, tool }) => own.has(key(server.id, tool.openclawName))),
     "bot.tool.use",
     ({ tool }) => ({ ...resource, tool: tool.openclawName }),
+  );
+}
+
+/** The mini app tools of a prompt (ADR-0186), with the same rules of the organization as in the person's own chat. */
+export async function usableApps(
+  tx: Tx,
+  principal: WorkPromptPrincipal,
+  apps: Pick<WorkApps, "offered"> | null | undefined,
+  perms: GrantDeps["perms"],
+): Promise<readonly WorkAppTool[]> {
+  const offered = (await apps?.offered(tx, principal)) ?? [];
+  const allowed = await perms.filterFor(
+    tx,
+    { kind: "user", userId: principal.authorUserId },
+    [...offered],
+    "bot.tool.use",
+    ({ tool }) => ({ ...orgResource(), tool }),
+  );
+  const agentId = principal.sponsorAgentId;
+  if (!agentId || !allowed.length) return allowed;
+  const bot = await findBot(tx, agentId);
+  if (!bot || bot.status === "disabled") return [];
+  const resource = agentResource(await loadBotFacts(tx, bot), principal.requesterUserId);
+  return perms.filterFor(
+    tx,
+    { kind: "agent", agentId, onBehalfOfUserId: principal.requesterUserId },
+    allowed,
+    "bot.tool.use",
+    ({ tool }) => ({ ...resource, tool }),
   );
 }
 
@@ -295,6 +332,7 @@ export async function mintConnectorGrant(
   principal: WorkPromptPrincipal,
   deps: GrantDeps,
   requester: readonly StoredPolicy[],
+  own: readonly WorkAppTool[] = [],
 ): Promise<MintedGrant> {
   const usable = await usableTools(tx, principal, deps.perms);
   const verdictOf = await verdictsOf(tx, principal, usable, requester, deps);
@@ -319,7 +357,22 @@ export async function mintConnectorGrant(
   const entries = new Map<string, ConnectorEntry>();
   // The envelope around the tools: version, generation, digest and punctuation.
   let bytes = 512;
-  for (const { row, tool, prepare } of offered.slice(0, CONNECTOR_BRIDGE_LIMITS.tools)) {
+  // First, so that no number of services leaves them out. Their names have no `__`, which every service's has.
+  for (const { tool: app, name, title, description, inputSchema } of own) {
+    const tool: BridgeTool = { name, title, description, inputSchema, readOnly: false };
+    bytes += Buffer.byteLength(JSON.stringify(tool)) + 1;
+    tools.push(tool);
+    entries.set(name, {
+      serverId: MINI_APPS_SERVICE_ID,
+      app,
+      toolName: app,
+      logicalTool: app,
+      readOnly: false,
+      title,
+      prepare: (args) => ({ arguments: args }),
+    });
+  }
+  for (const { row, tool, prepare } of offered.slice(0, CONNECTOR_BRIDGE_LIMITS.tools - own.length)) {
     bytes += Buffer.byteLength(JSON.stringify(tool)) + 1;
     if (bytes > CONNECTOR_BRIDGE_LIMITS.grantBytes) break;
     tools.push(tool);

@@ -50,9 +50,16 @@ const denied = (code: string, sentence: string): Result => ({ ok: false, code, s
 const invalidSentences: Record<string, string> = {
   watch_not_allowed:
     "Watch settings only exist on a watch, and a watch has no maxRunsPerDay. To start watching something, propose a new watch.",
+  app_review_not_allowed: "Review settings only exist on the review of an app. Set one up with ocw_apps.",
   watch_never_runs:
     "With that change it would never tell them anything. Keep some alerts or a summary time, outside the quiet hours.",
 };
+/** What a review's change may name, in the review's words. */
+const REVIEW_WORDS = {
+  tellAt: "Tells you from",
+  perNight: "Investigates each time",
+  runtime: "Works with",
+} as const;
 const missing = () => denied("not_found", "That scheduled item is not available to you.");
 const stale = () =>
   denied("version_conflict", "The schedule changed. Read it again before proposing changes.");
@@ -163,6 +170,7 @@ function approval(deps: Deps): ApprovalKind {
             d.threadRootMessageId,
             // ADR-0157: only on a watch, so an older pending change keeps its hash.
             ...(d.watch ? [watchWords(d.watch)] : []),
+            ...(d.appReview ? [d.appReview] : []),
           ]),
         ),
       ];
@@ -195,6 +203,12 @@ function approval(deps: Deps): ApprovalKind {
       const watch = changedWatch(d.watch, change);
       if (d.watch && watch)
         fields.push({ label: "Alerts", value: `${watchWords(d.watch)} → ${watchWords(watch)}` });
+      if (d.appReview && edit?.appReview)
+        for (const [key, label] of Object.entries(REVIEW_WORDS)) {
+          const to = edit.appReview[key as keyof typeof REVIEW_WORDS];
+          if (to !== undefined)
+            fields.push({ label, value: `${d.appReview[key as keyof typeof REVIEW_WORDS]} → ${to}` });
+        }
       if (edit && preapprovedToolCount)
         fields.push({
           label: "Tool permissions",
@@ -268,6 +282,7 @@ function approval(deps: Deps): ApprovalKind {
             ...(c.when ? { trigger: { kind: "schedule", schedule: c.when } } : {}),
             ...(c.maxRunsPerDay ? { maxRunsPerDay: c.maxRunsPerDay } : {}),
             ...(watch ? { watch } : {}),
+            ...(c.appReview ? { appReview: c.appReview } : {}),
           });
           // Only a direct editor request may grant tools. Revoke existing consent inside
           // the approval savepoint so a refused edit restores the original selections.
@@ -369,6 +384,7 @@ export function registerManagement(deps: Deps): ManageAutomation {
           preapprovedToolCount,
           // Only on a watch: a cell older than ADR-0157 refuses a field it does not know.
           ...(row.watch ? { watch: row.watch } : {}),
+          ...(row.appReview ? { appReview: row.appReview } : {}),
         },
       };
     if (!(await canCreate(deps.perms, tx, actor)))
@@ -408,6 +424,7 @@ export function registerManagement(deps: Deps): ManageAutomation {
         const error = scheduleTimeCheck(s, now, grid ? firstRunAt(grid, now) : null);
         if (error) return invalid(error);
       }
+      if (input.appReview && !row.appReview) return invalid("app_review_not_allowed");
       // ADR-0157: only a watch has watch settings, and its run limit follows from them.
       if (row.watch ? input.maxRunsPerDay !== undefined : input.watch !== undefined)
         return invalid("watch_not_allowed");
@@ -470,6 +487,7 @@ export function registerManagement(deps: Deps): ManageAutomation {
         threadRootMessageId: row.threadRootMessageId,
         maxRunsPerDay: row.maxRunsPerDay,
         watch: row.watch,
+        appReview: row.appReview,
       })
       .returning({ id: automationDrafts.id });
     if (!draft) throw new Error("Missing schedule change");

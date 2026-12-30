@@ -7,12 +7,13 @@ import {
   AppsCall,
   type AppToolName,
   type AppToolReply,
+  Id,
 } from "@ocw/contracts";
 import { appShareRequests, apps, type Tx } from "@ocw/db";
 import { and, eq, isNull } from "drizzle-orm";
 import type { z } from "zod";
 import { HttpError } from "../../lib/errors";
-import { type AppActor, type Apps, invalid } from "./context";
+import { type AppActor, type Apps, invalid, type ReviewAsk } from "./context";
 import { addRow, queryRows, removeRow, summarize, updateRow } from "./rows";
 import { deleteApp, sharesOf, unshareApp } from "./share";
 import { fold, proposeShare, type ShareTurn, whom } from "./share-kind";
@@ -43,6 +44,10 @@ type Answer = { text: string; outside?: boolean };
 /** What outside content was read before this call: then nothing other people see changes on the agent's word. */
 export type AppToolTurn = {
   tainted: boolean;
+  /** The person saw exactly this call and said yes to it, so what was read before no longer stops it. */
+  allowed?: boolean;
+  /** The most one answer holds, where the way back is narrower than a chat's. */
+  answerBytes?: number;
   /** The chat turn a proposal is shown and answered in. Without one nothing is shared. */
   turn?: ShareTurn;
 };
@@ -53,6 +58,17 @@ export type AppTools = (
   tool: AppToolName,
   call: unknown,
 ) => Promise<AppToolReply>;
+
+/** Characters from `from` on that fit one answer. */
+function pieceOf(text: string, from: number, { answerBytes }: AppToolTurn, used = 0) {
+  let piece = text.slice(from, from + APP_TOOL_LIMITS.answerChars);
+  // Never so little that a page takes hundreds of answers: what describes the app has its own limit.
+  const room = answerBytes === undefined ? Infinity : Math.max(4_000, answerBytes - used);
+  for (let size = Buffer.byteLength(piece); size > room; size = Buffer.byteLength(piece))
+    piece = piece.slice(0, Math.min(piece.length - 1, Math.floor((piece.length * room) / size)));
+  // Not half a character, which is no valid text.
+  return /[\uD800-\uDBFF]$/.test(piece) ? piece.slice(0, -1) : piece;
+}
 
 const link = (name: string, id: string) => `[${name.replace(/[[\]\\]/g, "\\$&")}](/mini-apps/${id})`;
 
@@ -67,10 +83,10 @@ function parsed<T extends z.ZodType>(schema: T, input: unknown): z.output<T> {
   );
 }
 
-export function createAppTools(ctx: Apps): AppTools {
+export function createAppTools(ctx: Apps, review: ReviewAsk): AppTools {
   /** After outside content the agent keeps working in what only its person uses. */
   async function mayChange(tx: Tx, actor: AppActor, turn: AppToolTurn, appId: string) {
-    if (!turn.tainted) return;
+    if (!turn.tainted || turn.allowed) return;
     const { reach } = await appCard(tx, actor, appId);
     // An app somebody is deciding whether to open to others is not private any more: they decide on what they see now.
     const [asked] = await tx
@@ -86,7 +102,7 @@ export function createAppTools(ctx: Apps): AppTools {
       );
   }
   const clean = (turn: AppToolTurn) => {
-    if (turn.tainted)
+    if (turn.tainted && !turn.allowed)
       throw new HttpError(
         403,
         "outside_content",
@@ -94,13 +110,18 @@ export function createAppTools(ctx: Apps): AppTools {
       );
   };
 
-  async function read(tx: Tx, actor: AppActor, appId: string, from: number): Promise<Answer> {
+  async function read(
+    tx: Tx,
+    actor: AppActor,
+    turn: AppToolTurn,
+    appId: string,
+    from: number,
+  ): Promise<Answer> {
     const open = await editableApp(tx, appId);
     const { app, version } = open;
     const card = await appCard(tx, actor, appId);
     const { page, data } = await strangers(tx, appId, actor.userId);
     const reported = Array.isArray(app.problems) ? app.problems.length : 0;
-    const to = Math.min(version.source.length, from + APP_TOOL_LIMITS.answerChars);
     const about = {
       ...card,
       ...(open.role === "owner"
@@ -118,12 +139,16 @@ export function createAppTools(ctx: Apps): AppTools {
       problemsWhileRunning:
         data && !page && reported ? `${reported} reported. Read them with action: problems` : app.problems,
       collections: open.collections,
+      services: open.services.map(({ key, serverId, tools }) => ({ key, service: serverId, tools })),
     };
+    const head = from === 0 ? JSON.stringify(about) : "";
+    const piece = pieceOf(version.source, from, turn, Buffer.byteLength(head) + 200);
+    const to = from + piece.length;
     return {
       text: [
-        ...(from === 0 ? [JSON.stringify(about)] : []),
+        ...(head ? [head] : []),
         `Page, characters ${from} to ${to} of ${version.source.length}${to < version.source.length ? `. Read on with from: ${to}` : ""}:`,
-        version.source.slice(from, to),
+        piece,
       ].join("\n"),
       outside: page,
     };
@@ -154,6 +179,7 @@ export function createAppTools(ctx: Apps): AppTools {
       icon: call.icon ?? app.icon,
       description: call.description ?? app.description,
       collections: call.collections ?? collections,
+      ...(call.services ? { services: call.services } : {}),
       html: call.html ?? (call.edits ? edited(version.source, call.edits) : version.source),
       note: call.note,
     });
@@ -199,8 +225,11 @@ export function createAppTools(ctx: Apps): AppTools {
               : "No apps yet.",
         };
       }
+      case "services":
+        if (!ctx.services) throw new Error("the services of apps are not wired");
+        return { text: await ctx.services.describe(tx, actor, call) };
       case "read":
-        return read(tx, actor, call.appId, call.from);
+        return read(tx, actor, turn, call.appId, call.from);
       case "create":
       case "change": {
         if (call.action === "change") await mayChange(tx, actor, turn, call.appId);
@@ -280,6 +309,15 @@ export function createAppTools(ctx: Apps): AppTools {
         );
         return { text: `${from.name} does not have it any more.` };
       }
+      case "review": {
+        const { agentId } = actor;
+        if (!turn.turn || !agentId)
+          throw invalid([
+            "Not from here. The person asks their own agent in Chats, or sets it up on the app's own page.",
+          ]);
+        clean(turn);
+        return { text: await review(tx, { ...actor, agentId }, turn.turn, call) };
+      }
       case "delete":
       case "undelete": {
         clean(turn);
@@ -309,6 +347,7 @@ export function createAppTools(ctx: Apps): AppTools {
   async function query(
     tx: Tx,
     actor: AppActor,
+    turn: AppToolTurn,
     open: OpenApp,
     call: Extract<AppDataCall, { action: "query" }>,
   ): Promise<Answer> {
@@ -324,24 +363,28 @@ export function createAppTools(ctx: Apps): AppTools {
       offset: call.offset,
     };
     const page = await queryRows(tx, open, actor.userId, q);
+    const people = JSON.stringify(Object.fromEntries(page.people.map((p) => [p.id, p.name])));
+    const files = page.files.length
+      ? JSON.stringify(Object.fromEntries(page.files.map((f) => [f.id, `${f.name} (${f.type})`])))
+      : "";
+    const most = turn.answerBytes
+      ? turn.answerBytes - 200 - Buffer.byteLength(people) - Buffer.byteLength(files)
+      : APP_TOOL_LIMITS.answerChars;
     const lines: string[] = [];
     let size = 0;
     for (const { values, createdAt, updatedAt, canChange, ...row } of page.rows) {
       const line = JSON.stringify({ ...row, createdAt, updatedAt, canChange, values });
-      if (lines.length && size + line.length > APP_TOOL_LIMITS.answerChars) break;
-      size += line.length;
+      const length = turn.answerBytes ? Buffer.byteLength(line) + 1 : line.length;
+      if (lines.length && size + length > most) break;
+      size += length;
       lines.push(line);
     }
     const next = call.offset + lines.length;
     return {
       text: [
         `${lines.length} of ${page.total} rows of ${call.collection}${next < page.total && lines.length ? `. More with offset: ${next}` : ""}.`,
-        `People: ${JSON.stringify(Object.fromEntries(page.people.map((p) => [p.id, p.name])))}`,
-        ...(page.files.length
-          ? [
-              `Files: ${JSON.stringify(Object.fromEntries(page.files.map((f) => [f.id, `${f.name} (${f.type})`])))}`,
-            ]
-          : []),
+        `People: ${people}`,
+        ...(files ? [`Files: ${files}`] : []),
         ...lines,
       ].join("\n"),
       outside: (await strangers(tx, call.appId, actor.userId)).data,
@@ -350,7 +393,7 @@ export function createAppTools(ctx: Apps): AppTools {
 
   async function data(tx: Tx, actor: AppActor, turn: AppToolTurn, call: AppDataCall): Promise<Answer> {
     const open = await openApp(tx, call.appId);
-    if (call.action === "query") return query(tx, actor, open, call);
+    if (call.action === "query") return query(tx, actor, turn, open, call);
     if (call.action === "summary") {
       const { action: _, appId: __, where, ...rest } = call;
       const q = { ...rest, where: filters(where) };
@@ -388,7 +431,16 @@ export function createAppTools(ctx: Apps): AppTools {
       return { ok: true, code: null, text, outside };
     } catch (error) {
       if (!(error instanceof HttpError) || error.statusCode >= 500) throw error;
-      return { ok: false, code: error.code.slice(0, 64), text: error.message, outside: false };
+      // What is wrong with a call names fields and choices, which may be somebody else's words. The rest are our sentences.
+      const { success, data: appId } = Id.safeParse((input as { appId?: unknown } | null)?.appId);
+      const outside =
+        error.statusCode === 422 &&
+        success &&
+        (await openApp(tx, appId).then(
+          async () => (await strangers(tx, appId, actor.userId)).data,
+          () => false,
+        ));
+      return { ok: false, code: error.code.slice(0, 64), text: error.message, outside };
     }
   };
 }

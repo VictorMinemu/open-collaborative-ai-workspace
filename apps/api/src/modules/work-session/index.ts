@@ -98,12 +98,14 @@ import { createProposalStarts } from "./proposal-starts";
 import {
   listProposableProjects,
   prepareProposal,
+  proposeFinding,
   proposeWorkZone,
   startProposal,
   type WorkZoneProposalService,
   workZoneStartKind,
 } from "./proposals";
 import { createModelProxySessionPort, type ModelProxySessionPort } from "./proxy-port";
+import { createReadOnlySessions, type ReadOnlySessions } from "./read-only";
 import { createSessionToolHandler } from "./rename";
 import { revokeCauseOf } from "./revoke-cause";
 import { registerWorkSessionRoutes } from "./routes";
@@ -197,6 +199,7 @@ export {
   type ProxyRefusalReason,
   type ProxySession,
 } from "./proxy-port";
+export type { ReadOnlySessions } from "./read-only";
 export { revokeCauseOf } from "./revoke-cause";
 export {
   ACTIVE_STATES,
@@ -280,6 +283,8 @@ export interface WorkSessionModule extends ApiModule {
   /** ADR-0129: `ocw_work_zone_read` and `ocw_work_zone_control`. Null without the approval service. */
   sessionControl: WorkSessionControl | null;
   projectTools: ProjectToolService | null;
+  /** ADR-0186: sessions that only look into a project, for the night review of a mini app. */
+  readOnly: ReadOnlySessions;
   /** ADR-0185: the chat's computer card. */
   computers: ComputerService;
   /**
@@ -536,6 +541,7 @@ export function createWorkSessionModule(
     proposals = {
       prepare: (tx, p) => prepareProposal(tx, proposalDeps, p),
       propose: (tx, p) => proposeWorkZone(tx, proposalDeps, p),
+      proposeFinding: (tx, p) => proposeFinding(tx, proposalDeps, p),
       start: (tx, p) => startProposal(tx, approvals, p),
       listProjects: (tx, p) => listProposableProjects(tx, proposalDeps, p),
     };
@@ -574,6 +580,7 @@ export function createWorkSessionModule(
 
   return {
     name: "work-session",
+    readOnly: createReadOnlySessions(children),
     computers,
     readWorkCard: createLaunchCardReader({ core, svc: service, perms }),
     async reportDenial(req, error) {

@@ -8,6 +8,8 @@ import {
   AppList,
   AppOpened,
   AppPeople,
+  type AppServiceAllow,
+  AppServiceViews,
   type AppShareInput,
   AppShares,
   type AppUnshare,
@@ -34,6 +36,7 @@ export const appKeys = {
   versions: (id: string) => ["apps", id, "versions"] as const,
   shares: (id: string) => ["apps", id, "shares"] as const,
   people: (id: string) => ["apps", id, "people"] as const,
+  services: (id: string) => ["apps", id, "services"] as const,
 };
 export const appPath = (id: string) => `/mini-apps/${encodeURIComponent(id)}`;
 const at = (id: string, rest = "") => `/api/v1/apps/${encodeURIComponent(id)}${rest}`;
@@ -113,6 +116,23 @@ export const useShareApp = (id: string) =>
   );
 export const useUnshareApp = (id: string) =>
   useChange((from: AppUnshare) => api.post(at(id, "/shares/remove"), { body: from, schema: AppShares }));
+/** The connected services of an app, with the accounts of whoever looks (ADR-0186). */
+export function useAppServices(id: string) {
+  return useQuery({
+    queryKey: appKeys.services(id),
+    queryFn: ({ signal }) => api.get(at(id, "/services"), { signal, schema: AppServiceViews }),
+    retry,
+    refetchOnMount: "always",
+  });
+}
+export const useAllowService = (id: string) =>
+  useChange(({ key, ...body }: AppServiceAllow & { key: string }) =>
+    api.post(at(id, `/services/${encodeURIComponent(key)}/allow`), { body, schema: AppServiceViews }),
+  );
+export const useStopService = (id: string) =>
+  useChange((key: string) =>
+    api.post(at(id, `/services/${encodeURIComponent(key)}/stop`), { body: {}, schema: AppServiceViews }),
+  );
 export const useTransferApp = (id: string) =>
   useChange((userId: string) => api.post(at(id, "/transfer"), { body: { userId } }));
 
