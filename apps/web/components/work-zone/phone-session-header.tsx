@@ -116,7 +116,7 @@ export function PhoneSessionHeader({
       >
         <MoreHorizontal className="size-5" />
         {queued > 0 ? (
-          <span aria-hidden className="absolute top-2 right-2 size-2 rounded-full bg-primary" />
+          <span aria-hidden className="absolute top-2.5 right-2 size-2 rounded-full bg-primary" />
         ) : null}
       </Button>
     </div>

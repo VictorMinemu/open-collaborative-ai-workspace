@@ -32,7 +32,7 @@ export function WideSessionHeader({
   share: ReactNode;
 }) {
   const { session, title, people, panel, onPanel, queued, changesCount, showChanges } = props;
-  const menu = useSessionMenu(props);
+  const menu = useSessionMenu(props, true);
   const watching = people.availability === "ready" ? people.viewers.length : 0;
   return (
     <header className="@container min-w-0 shrink-0" data-testid="session-header" data-session-bar="">
@@ -81,8 +81,8 @@ export function WideSessionHeader({
               <PresenceStack people={people.viewers} max={3} label={`${watching} watching now`} />
             </div>
           ) : null}
-          {/* In a narrow column the title needs the room more than the word; the button keeps its own label. */}
-          <div className="empty:hidden @max-xl:[&_label]:sr-only">{share}</div>
+          {/* In a narrow column "Share" and the audience's icon stay; its name goes to the button's label and tooltip. */}
+          <div className="empty:hidden @max-xl:[&_label+button>span]:sr-only">{share}</div>
           {showChanges && changesCount > 0 ? (
             <Tooltip content="Changes" side="bottom">
               <Button
@@ -115,7 +115,7 @@ export function WideSessionHeader({
               {queued > 0 ? (
                 <span
                   aria-hidden
-                  className="absolute top-1 right-1 size-2 rounded-full bg-primary ring-2 ring-background max-lg:top-2 max-lg:right-2"
+                  className="absolute top-1 right-1 size-2 rounded-full bg-primary ring-2 ring-background max-lg:top-2.5 max-lg:right-2.5"
                 />
               ) : null}
             </PopoverTrigger>

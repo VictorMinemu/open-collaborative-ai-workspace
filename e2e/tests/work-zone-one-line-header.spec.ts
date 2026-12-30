@@ -37,7 +37,9 @@ const geometry = (page: Page) =>
     const line = header.getBoundingClientRect();
     const area = scroller.getBoundingClientRect();
     const covering = [...document.querySelectorAll<HTMLElement>("button, a, input, select, [role=radio]")]
-      .filter((el) => !scroller.contains(el) && el.checkVisibility({ visibilityProperty: true }))
+      // The app's own short notices (toasts) come and go over any page: they are not the session's.
+      .filter((el) => !scroller.contains(el) && !el.closest("[data-sonner-toaster]"))
+      .filter((el) => el.checkVisibility({ visibilityProperty: true }))
       .filter((el) => {
         const r = el.getBoundingClientRect();
         return (
@@ -149,6 +151,7 @@ test("the session header is one line that never covers the conversation", async 
     await expect(details).toHaveCount(0);
     await expect(more).toBeFocused();
     await openPanel(page, "activity");
+    await expect(page.getByTestId("session-panel").locator(":focus")).toHaveCount(1);
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("session-panel")).toHaveCount(0);
     await expect(more).toBeFocused();

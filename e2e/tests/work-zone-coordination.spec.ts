@@ -197,7 +197,7 @@ async function inspectPanels(page: Page, watch: Page) {
     await expect(panel(page).getByTestId(`${tab}-heading`)).toBeFocused();
     await expectNoSidewaysScroll(page);
     await dismissPanel(page);
-    await expect(onPhone(page) ? sessionActions(page) : control).toBeFocused();
+    await expect(sessionActions(page)).toBeFocused();
   }
 }
 

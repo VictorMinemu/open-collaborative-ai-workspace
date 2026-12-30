@@ -47,12 +47,15 @@ export interface SessionHeaderProps {
  * The menu's open state for both surfaces. What opened from it takes the focus: closing the menu must not pull it back
  * to ⋯, behind the panel or the dialog.
  */
-export function useSessionMenu(props: Pick<SessionHeaderProps, "onPanel" | "onAction">) {
+export function useSessionMenu(props: Pick<SessionHeaderProps, "onPanel" | "onAction">, popover = false) {
   const [open, setOpen] = useState(false);
   const more = useRef<HTMLButtonElement>(null);
   const handedOver = useRef(false);
   const leave = () => {
     handedOver.current = true;
+    // The pressed row leaves with the popover. A docked panel takes the focus only from where it was when it opened, so
+    // ⋯ holds it meanwhile. A sheet keeps the focus inside until what comes next takes it.
+    if (popover) more.current?.focus({ preventScroll: true });
     setOpen(false);
   };
   return {

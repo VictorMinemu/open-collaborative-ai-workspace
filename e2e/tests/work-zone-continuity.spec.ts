@@ -149,7 +149,7 @@ async function layout(page: Page) {
           Math.max(document.documentElement.scrollWidth - innerWidth, el.scrollWidth - el.clientWidth),
         ),
       ).toBeLessThanOrEqual(1);
-      const target = onPhone(page) ? sessionActions(page) : header(page, "Queue");
+      const target = sessionActions(page);
       await target.focus();
       await expect(target).toBeFocused();
       await expect(target).toBeInViewport();
@@ -354,7 +354,7 @@ async function editQueue(
   await expect(rows.first()).toContainText(edited, { timeout });
   await expect(rows.last()).toContainText(third.body);
   if (peer.viewportSize()!.width < 768) await peer.keyboard.press("Escape");
-  else await header(peer, "Queue").press("Enter");
+  else await peer.getByRole("button", { name: "Close panel", exact: true }).press("Enter");
   await expect(peer.getByTestId("queue-panel")).toBeHidden();
   return [mutation(moved).operationId!, mutation(updated).operationId!, priority, next];
 }

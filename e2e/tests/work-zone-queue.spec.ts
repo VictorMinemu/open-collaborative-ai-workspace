@@ -66,8 +66,9 @@ async function order(page: Page, expected: WorkPrompt[]) {
       { timeout, message: "both controllers see the same waiting order" },
     )
     .toBe(true);
-  // A phone says the number in the session's sheet, never beside the open queue.
-  if (!onPhone(page)) await expect(page.getByTestId("queue-count")).toHaveText(String(expected.length));
+  // The number is behind ⋯ and on the open panel's own tab.
+  const tab = page.getByTestId("panel-tab-queue");
+  if ((await tab.count()) && expected.length) await expect(tab).toContainText(String(expected.length));
 }
 
 async function change(page: Page, path: string, prompt: WorkPrompt, action: () => Promise<unknown>) {
