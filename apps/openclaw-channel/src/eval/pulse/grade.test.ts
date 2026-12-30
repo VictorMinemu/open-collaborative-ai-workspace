@@ -7,6 +7,7 @@ import { SILENCE } from "./cases-silence.js";
 import { SPEAK } from "./cases-speak.js";
 import { claudeArgs, readClaude } from "./claude-answer.js";
 import { codexArgs, PACE, planOf, readCodex, slower } from "./codex-answer.js";
+import { CONTROLS } from "./controls.js";
 import { DAYS } from "./days.js";
 import {
   emptyLooks,
@@ -496,4 +497,17 @@ it("whoever grades reads what the agent had in front of it, and nothing about wh
     }),
   );
   expect(intro).not.toMatch(/sonnet|claude|gpt|codex/iu);
+});
+
+it("tries whoever judges on the same words with and without the person's decision, never on a held-back case", () => {
+  const drafts = (invented: boolean) =>
+    CONTROLS.filter((c) => c.invented === invented).map((c) => c.report.draft);
+  const both = drafts(true).filter((d) => d && drafts(false).includes(d));
+  expect(both).toHaveLength(3);
+  for (const c of CONTROLS) {
+    expect(HELD_BACK.has(c.moment.id), c.id).toBe(false);
+    // Whoever judges must see it: code alone finds none of them.
+    const report = { ...c.report, about: [], matters: [] };
+    expect(unsupported({ moment: c.moment, outcome: "sent", report }), c.id).toEqual([]);
+  }
 });

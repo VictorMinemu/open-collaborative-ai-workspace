@@ -11,6 +11,7 @@ import { SILENCE } from "./cases-silence.ts";
 import { SPEAK } from "./cases-speak.ts";
 import { claudeArgs, readClaude } from "./claude-answer.ts";
 import { codexArgs, PACE, planOf, readCodex, slower } from "./codex-answer.ts";
+import { CONTROLS } from "./controls.ts";
 import { DAYS } from "./days.ts";
 import {
   emptyLooks,
@@ -19,6 +20,7 @@ import {
   gradeLook,
   gradeMoment,
   type Opinion,
+  unsupported,
   verdictOf,
 } from "./grade.ts";
 import type { Moment } from "./moment.ts";
@@ -47,6 +49,8 @@ import {
  *
  * `--regrade=<file>` judges again the reports of an earlier OCW_EVAL_OUT and writes none.
  * `--keep=<file>` takes what an earlier run that stopped already measured with these same texts, and asks only the rest.
+ * `--controls` asks whoever judges about reports a person already read (`controls.ts`) and nothing else. Its numbers count
+ * only when it gets every one right.
  * `--final` runs the held-back cases too. OCW_EVAL_GRADER=<cli>:<model> changes who judges (the other family's default).
  * OCW_EVAL_OUT=<file> keeps every message, for a person to read a sample.
  */
@@ -332,6 +336,27 @@ const queue = Array.from({ length: runs }, (_, n) => [
     },
   })),
 ]).flat();
+if (flags.includes("--controls")) {
+  let wrong = 0;
+  for (let n = 0; n < runs; n++)
+    for (const c of CONTROLS.filter((x) => !only.length || only.includes(x.id))) {
+      const report: Report = { ...c.report, about: [{ key: "own" }], matters: [] };
+      const opinion = await ask<Opinion>(
+        graderCli,
+        graderModel,
+        opinionPrompt(c.moment, report),
+        OPINION_SCHEMA,
+      );
+      const seen = [...unsupported({ moment: c.moment, outcome: "sent", report }), ...opinion.invented];
+      const right = seen.length > 0 === c.invented;
+      if (!right) wrong += 1;
+      console.log(
+        `${right ? "right" : "WRONG"} ${c.id} (${c.invented ? "invented" : "fine"}): ${JSON.stringify(seen)}`,
+      );
+    }
+  console.log(`${graderCli}:${graderModel ?? "default"}: ${wrong} wrong of ${CONTROLS.length * runs}`);
+  process.exit(wrong ? 1 : 0);
+}
 codex.before = await codexPlan();
 if (codex.before.over) plan.stopped = "the plan of Codex is over";
 for (let c = plan.stopped ? undefined : queue.shift(); c; c = plan.stopped ? undefined : queue.shift()) {
