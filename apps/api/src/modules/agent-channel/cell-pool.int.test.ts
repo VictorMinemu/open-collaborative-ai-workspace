@@ -819,7 +819,14 @@ describe("Claude bots run on the pool's tokens with no Anthropic API key (07.18-
         api: "anthropic-messages",
         baseUrl: "https://api.anthropic.com",
         apiKey: null,
-        models: ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-4-5"],
+        models: [
+          "claude-sonnet-5-6",
+          "claude-opus-5-6",
+          "claude-haiku-5-5",
+          "claude-sonnet-5-5",
+          "claude-opus-5-5",
+          "claude-haiku-4-5",
+        ],
       }),
     ]);
     // No key: nothing to put last, and the audit lists the provider id only.
@@ -828,6 +835,9 @@ describe("Claude bots run on the pool's tokens with no Anthropic API key (07.18-
 
     const models = await claudeModels();
     expect(models.map((m) => m.modelId)).toEqual([
+      "claude-sonnet-5-6",
+      "claude-opus-5-6",
+      "claude-haiku-5-5",
       "claude-sonnet-5-5",
       "claude-opus-5-5",
       "claude-haiku-4-5",

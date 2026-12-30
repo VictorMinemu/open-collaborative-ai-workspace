@@ -14066,3 +14066,29 @@ BEGIN
   GRANT EXECUTE ON FUNCTION app.due_work_pause_orgs(uuid) TO ocw_app;
 END
 $work_pause$;
+
+-- ADR-0187: the organizations with something to check (a provider that is on, or a Claude account in the pool) whose
+-- list was not read well in the last 20 hours. Ids only, like the listers above; the job decides everything again inside
+-- its organization's transaction. Guarded like the blocks above: upgrade tests install this file on older schemas.
+DO $model_checks$
+BEGIN
+  IF to_regclass('app.provider_model_lists') IS NULL THEN RETURN; END IF;
+  CREATE OR REPLACE FUNCTION app.due_model_checks(p_limit integer, p_now timestamptz)
+  RETURNS TABLE (organization_id uuid)
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+    SELECT DISTINCT s.organization_id FROM (
+      SELECT p.organization_id, p.provider FROM app.model_providers p
+      WHERE p.enabled AND p.provider IN ('anthropic','openai','openrouter','openai-codex')
+      UNION
+      SELECT a.organization_id, 'anthropic' FROM app.account_pool_accounts a
+      WHERE a.kind = 'token' AND a.enabled AND a.removed_at IS NULL
+    ) s
+    LEFT JOIN app.provider_model_lists l ON l.organization_id = s.organization_id AND l.provider = s.provider
+    WHERE l.last_ok_at IS NULL OR l.last_ok_at < coalesce(p_now, now()) - interval '20 hours'
+    ORDER BY s.organization_id
+    LIMIT least(greatest(p_limit, 1), 1000)
+  $fn$;
+  REVOKE ALL ON FUNCTION app.due_model_checks(integer, timestamptz) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.due_model_checks(integer, timestamptz) TO ocw_app;
+END
+$model_checks$;

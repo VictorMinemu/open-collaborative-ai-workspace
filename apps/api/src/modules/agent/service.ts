@@ -4,11 +4,11 @@ import {
   type AllowedModel,
   agentColorOf,
   CELL_CLAUDE_TOKENS,
+  CELL_NATIVE_MODELS,
   type CellAgent,
   type CellConfigChangedEvent,
   type CellProvider,
   type CellSubscription,
-  catalogEntry,
   cellTopic,
   DEFAULT_MODEL,
   DEFAULT_SUBSCRIPTION_MODEL,
@@ -17,8 +17,6 @@ import {
   MOCK_MODEL,
   type ModelProvider,
   type ModelProviderKind,
-  modelAcceptsImages,
-  modelLabel,
 } from "@ocw/contracts";
 import { agents, modelProviders, orgUnits, type Tx, tenantOf } from "@ocw/db";
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
@@ -27,6 +25,13 @@ import { MissingSecretError } from "../../lib/secret-store";
 import { listPoolAccounts, loadPoolPolicy, servesConsumer } from "../account-pool";
 import { invalidateUseBindings } from "../keychain";
 import { type AgentFacts, agentResource, createPermissionService } from "../organization";
+import {
+  cellModelInfo,
+  claudePoolModelIds,
+  type KnownModels,
+  loadKnownModels,
+  type ModelCheckPorts,
+} from "../provider-models";
 import { queueStartOnReady } from "./onboarding";
 import {
   modelRef,
@@ -190,15 +195,6 @@ export async function claudePoolServesBots(tx: Tx): Promise<boolean> {
 }
 
 /**
- * The Claude models bots run on through the pool alone (no usable Anthropic key): the admin's list on Settings › Models
- * when an `anthropic` row exists (its key missing or switched off), else the catalog's preselected models.
- */
-function claudePoolModelIds(row: ProviderRow | undefined): string[] {
-  if (row && row.allowedModels.length > 0) return row.allowedModels;
-  return (catalogEntry("anthropic")?.models ?? []).filter((m) => m.preselected).map((m) => m.id);
-}
-
-/**
  * Models of enabled providers with a key (and connected subscriptions), plus the mock model when the operator enabled
  * it. The Model Gateway checks AI chats' organization keys against this list, so it never includes the account pool
  * (ADR-0017); bots use `botModels`.
@@ -214,12 +210,14 @@ export async function botModels(core: Core, tx: Tx): Promise<AllowedModel[]> {
 
 async function modelList(core: Core, tx: Tx, opts: { claudePool: boolean }): Promise<AllowedModel[]> {
   const rows = await tx.select().from(modelProviders).orderBy(asc(modelProviders.createdAt));
+  const known = await loadKnownModels(tx);
   const out: AllowedModel[] = [];
-  const push = (provider: ModelProviderKind, modelId: string) =>
+  const push = (provider: ModelProviderKind, modelId: string, isNew = known.isNew(provider, modelId)) =>
     out.push({
       provider,
       modelId,
-      label: modelLabel(provider, modelId),
+      label: known.label(provider, modelId),
+      ...(isNew ? { isNew } : {}),
       isDefault:
         (provider === DEFAULT_MODEL.provider && modelId === DEFAULT_MODEL.modelId) ||
         (provider === DEFAULT_SUBSCRIPTION_MODEL.provider && modelId === DEFAULT_SUBSCRIPTION_MODEL.modelId),
@@ -229,8 +227,12 @@ async function modelList(core: Core, tx: Tx, opts: { claudePool: boolean }): Pro
   }
   // 07.18-19 R2.1 (D-15): with no usable Anthropic key, Claude bots run on the pool's subscriptions.
   if (opts.claudePool && !out.some((m) => m.provider === "anthropic")) {
-    for (const modelId of claudePoolModelIds(rows.find((r) => r.provider === "anthropic"))) {
-      push("anthropic", modelId);
+    const row = rows.find((r) => r.provider === "anthropic");
+    const chosen = !!row?.allowedModels.length;
+    for (const modelId of claudePoolModelIds(row, known.of("anthropic"))) {
+      // ADR-0187: nobody chose these; the ones that came after the first are offered, never picked by Auto.
+      const isNew = !chosen && !CELL_NATIVE_MODELS.has(`anthropic/${modelId}`);
+      push("anthropic", modelId, isNew || known.isNew("anthropic", modelId));
     }
   }
   if (core.env.OCW_MODEL_PROVIDER === "mock") {
@@ -265,6 +267,11 @@ export async function notifyCell(
     agentId,
   });
 }
+
+/** ADR-0187: what the daily model check asks of this module (injected in app.ts). */
+export const modelCheckPorts: ModelCheckPorts = {
+  notifyCell: (core, tx) => notifyCell(core, tx, "providers.updated", null),
+};
 
 /** Who may see one bot: its scope, owner and unit path (AGENT-01). */
 export interface AgentAudience {
@@ -411,13 +418,33 @@ export async function cellAgents(tx: Tx): Promise<CellAgent[]> {
  * 07.8-14 (D-14, WINDOWS #239): the provider's models that read images, so the cell declares them
  * `input: ["text", "image"]` and a tool's screenshot reaches them. Absent when none does (older cells ignore it).
  */
-function imageModelsOf(provider: string, models: readonly string[]): { imageModels?: string[] } {
-  const images = models.filter((m) => modelAcceptsImages(provider, m));
+function imageModelsOf(
+  known: KnownModels,
+  provider: string,
+  models: readonly string[],
+): { imageModels?: string[] } {
+  const images = models.filter((m) => known.images(provider, m));
   return images.length > 0 ? { imageModels: images } : {};
+}
+
+/**
+ * ADR-0187: a bot keeps its model after an administrator takes it off the list, and the cell still declares it, so what
+ * is known about it has to go too.
+ */
+async function modelsInUse(tx: Tx): Promise<(provider: string, allowed: readonly string[]) => string[]> {
+  const rows = await tx
+    .selectDistinct({ provider: agents.modelProvider, id: agents.modelId })
+    .from(agents)
+    .where(isNull(agents.deletedAt));
+  return (provider, allowed) => [
+    ...new Set([...allowed, ...rows.filter((r) => r.provider === provider).map((r) => r.id)]),
+  ];
 }
 
 export async function cellProviders(core: Core, tx: Tx): Promise<CellProvider[]> {
   const rows = await tx.select().from(modelProviders).orderBy(asc(modelProviders.createdAt));
+  const known = await loadKnownModels(tx);
+  const inUse = await modelsInUse(tx);
   const out: CellProvider[] = [];
   for (const p of rows.filter(usable)) {
     // Subscriptions have no key to deliver: see cellSubscriptions().
@@ -434,6 +461,7 @@ export async function cellProviders(core: Core, tx: Tx): Promise<CellProvider[]>
       core.log.warn({ provider: p.provider, ref: p.secretRef.provider }, "provider key reference unresolved");
       continue;
     }
+    const models = inUse(p.provider, p.allowedModels);
     out.push({
       id: OPENCLAW_PROVIDER_ID[p.provider],
       kind: p.provider,
@@ -441,7 +469,8 @@ export async function cellProviders(core: Core, tx: Tx): Promise<CellProvider[]>
       baseUrl,
       apiKey,
       models: p.allowedModels,
-      ...imageModelsOf(p.provider, p.allowedModels),
+      ...imageModelsOf(known, p.provider, models),
+      ...cellModelInfo(known, p.provider, models),
     });
   }
   if (core.env.OCW_MODEL_PROVIDER === "mock") {
@@ -452,7 +481,7 @@ export async function cellProviders(core: Core, tx: Tx): Promise<CellProvider[]>
       baseUrl: core.env.OCW_MOCK_MODEL_BASE_URL,
       apiKey: "mock-key-not-secret",
       models: [MOCK_MODEL.modelId],
-      ...imageModelsOf("mock", [MOCK_MODEL.modelId]),
+      ...imageModelsOf(known, "mock", [MOCK_MODEL.modelId]),
     });
   }
   return out;
@@ -466,8 +495,10 @@ export async function cellProviders(core: Core, tx: Tx): Promise<CellProvider[]>
 export async function cellPoolClaudeProvider(core: Core, tx: Tx): Promise<CellProvider | null> {
   const [row] = await tx.select().from(modelProviders).where(eq(modelProviders.provider, "anthropic"));
   const baseUrl = resolveBaseUrl("anthropic", row?.baseUrl, core.env.OCW_MOCK_MODEL_BASE_URL);
-  const models = claudePoolModelIds(row);
+  const known = await loadKnownModels(tx);
+  const models = claudePoolModelIds(row, known.of("anthropic"));
   if (!baseUrl || models.length === 0) return null;
+  const all = (await modelsInUse(tx))("anthropic", models);
   return {
     id: OPENCLAW_PROVIDER_ID.anthropic,
     kind: "anthropic",
@@ -475,13 +506,16 @@ export async function cellPoolClaudeProvider(core: Core, tx: Tx): Promise<CellPr
     baseUrl,
     apiKey: null,
     models,
-    ...imageModelsOf("anthropic", models),
+    ...imageModelsOf(known, "anthropic", all),
+    ...cellModelInfo(known, "anthropic", all),
   };
 }
 
 /** Connected subscription providers for the cell. No secret: the cell holds the credentials itself. */
 export async function cellSubscriptions(tx: Tx): Promise<CellSubscription[]> {
   const rows = await tx.select().from(modelProviders).orderBy(asc(modelProviders.createdAt));
+  const known = await loadKnownModels(tx);
+  const inUse = await modelsInUse(tx);
   const out: CellSubscription[] = [];
   for (const p of rows.filter(usable)) {
     if (!isSubscriptionProvider(p.provider)) continue;
@@ -490,6 +524,7 @@ export async function cellSubscriptions(tx: Tx): Promise<CellSubscription[]> {
       kind: p.provider,
       runtimeProvider: SUBSCRIPTION_RUNTIME_PROVIDER[p.provider],
       models: p.allowedModels,
+      ...cellModelInfo(known, p.provider, inUse(p.provider, p.allowedModels)),
       account: { email: p.account?.email ?? null },
     });
   }

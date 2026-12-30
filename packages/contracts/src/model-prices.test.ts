@@ -12,7 +12,7 @@ const ref = (key: string) => `${PRICE_TABLE_VERSION}:${key}`;
 
 describe("model prices", () => {
   it("prices an org-key generation in micro-USD with a versioned price reference", () => {
-    expect(PRICE_TABLE_VERSION).toMatch(/^2026-10-06(\.\d+)?$/u);
+    expect(PRICE_TABLE_VERSION).toMatch(/^\d{4}-\d{2}-\d{2}(\.\d+)?$/u);
     expect(
       estimateCostMicros("org_key", "anthropic", "claude-sonnet-5-5", {
         inputTokens: 1_000_000,

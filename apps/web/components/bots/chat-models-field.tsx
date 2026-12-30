@@ -85,6 +85,8 @@ export function ChatModelsField({
                 <span className="text-amber-700 text-xs dark:text-amber-300">
                   No longer allowed by your admin.
                 </span>
+              ) : m.isNew ? (
+                <span className="text-primary text-xs">New</span>
               ) : null}
             </label>
           );

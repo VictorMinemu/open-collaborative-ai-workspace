@@ -175,6 +175,8 @@ services:
       OCW_MCP_INTROSPECTION_SECRET:
       OCW_MCP_INTROSPECTION_SECRET_FILE: ${OCW_MCP_INTROSPECTION_SECRET_FILE:-}
       OCW_MCP_REGISTRY_URL: ${OCW_MCP_REGISTRY_URL:-https://registry.modelcontextprotocol.io}
+      # The public list the daily model check reads what OpenAI's own list leaves out (ADR-0187). off: nothing is asked.
+      OCW_MODEL_CATALOG_URL: ${OCW_MODEL_CATALOG_URL-https://openrouter.ai/api/v1/models}
       # The company's own Composio (advanced connections, ADR-0115 §4). Set to off to remove the feature.
       OCW_COMPOSIO_BASE_URL: ${OCW_COMPOSIO_BASE_URL-https://backend.composio.dev}
       OCW_INVENTORY_ENDPOINTS: ${OCW_INVENTORY_ENDPOINTS:-}

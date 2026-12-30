@@ -121,6 +121,7 @@ import {
   AgentChannelSubagentSendResponse,
   AgentChannelSubagentStop,
   AgentChannelSubagentStopResponse,
+  type AgentChannelSubscriptionModels,
   type AgentChannelTaskContinue,
   AgentChannelTaskContinueResponse,
   type AgentChannelTaskFinish,
@@ -929,6 +930,13 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
     /** 07.18-19 R2.2: the health of the Claude pool token profiles this cell holds (ids and flags, never a token). */
     async reportPoolHealth(report: AgentChannelPoolHealthReport, signal?: AbortSignal): Promise<void> {
       await request("POST", "/pool-health", report, signal, 3);
+    },
+    /** ADR-0187: the models of the ChatGPT plan signed in here (ids and what each declares, never a token). */
+    async reportSubscriptionModels(
+      report: AgentChannelSubscriptionModels,
+      signal?: AbortSignal,
+    ): Promise<void> {
+      await request("POST", "/subscription-models", report, signal, 3);
     },
     /**
      * 07.13.1.1.1 (D-03): the cell's self-heal after repeated agent-database identity errors, and whether the gateway
