@@ -35,6 +35,9 @@ export function readCodex(out: string): {
   spent: Omit<Spending, "listPrice">;
   limit: string | null;
   failed: boolean;
+  /** How many times Codex asked again by itself inside this call, and how long the service told it to wait. */
+  retried: number;
+  wait: number | null;
 } {
   const events = out
     .split("\n")
@@ -50,9 +53,45 @@ export function readCodex(out: string): {
   const u = events.filter((e) => e.type === "turn.completed").at(-1)?.usage;
   // Codex counts the cached ones inside the input; Claude Code apart.
   const cached = u?.cached_input_tokens ?? 0;
+  const seconds = /(?:try again in|retry after)\s*(\d+(?:\.\d+)?)\s*(ms|s|m)?/iu.exec(said);
+  const unit = { ms: 1, s: 1_000, m: 60_000 }[(seconds?.[2]?.toLowerCase() ?? "s") as "ms" | "s" | "m"];
   return {
     spent: { input: (u?.input_tokens ?? 0) - cached, cached, output: u?.output_tokens ?? 0 },
-    limit: /usage limit|rate limit|\b429\b/iu.test(said) ? said.slice(0, 200) : null,
+    limit: /usage limit/iu.test(said) ? said.slice(0, 200) : null,
     failed: !u,
+    retried: errors.filter((e) => /^reconnecting/iu.test(e.message ?? "")).length,
+    wait: seconds ? Math.ceil(Number(seconds[1]) * unit) : null,
   };
+}
+
+/** One question at a time, with a pause that grows after each 429 and never shrinks. */
+export const PACE = { pause: 3_000, inARow: 0, retried: 0, stop: false };
+const PAUSE_MAX = 180_000;
+const IN_A_ROW = 3;
+export function slower(p: typeof PACE, call: { retried: number; wait: number | null }): typeof PACE {
+  if (!call.retried) return { ...p, inARow: 0 };
+  const inARow = p.inARow + 1;
+  return {
+    pause: Math.max(call.wait ?? 0, Math.min(p.pause * 2, PAUSE_MAX)),
+    inARow,
+    retried: p.retried + 1,
+    stop: inARow >= IN_A_ROW,
+  };
+}
+
+interface Window {
+  usedPercent?: number;
+}
+/** What `account/rateLimits/read` of Codex says. An answer that cannot be read counts as nothing left. */
+export function planOf(answer: unknown): { used: number | null; over: boolean } {
+  const limits = (
+    answer as {
+      rateLimits?: { primary?: Window; secondary?: Window; rateLimitReachedType?: string | null };
+    } | null
+  )?.rateLimits;
+  const used = [limits?.primary, limits?.secondary].flatMap((w) =>
+    typeof w?.usedPercent === "number" ? [w.usedPercent / 100] : [],
+  );
+  const most = used.length ? Math.max(...used) : null;
+  return { used: most, over: most === null || most >= 1 || !!limits?.rateLimitReachedType };
 }

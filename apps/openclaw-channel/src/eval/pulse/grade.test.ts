@@ -6,7 +6,7 @@ import { LOOK, type Looking } from "./cases-look.js";
 import { SILENCE } from "./cases-silence.js";
 import { SPEAK } from "./cases-speak.js";
 import { claudeArgs, readClaude } from "./claude-answer.js";
-import { codexArgs, readCodex } from "./codex-answer.js";
+import { codexArgs, PACE, planOf, readCodex, slower } from "./codex-answer.js";
 import { DAYS } from "./days.js";
 import {
   emptyLooks,
@@ -349,9 +349,53 @@ describe("a call to Codex", () => {
       spent: { input: 7, cached: 5, output: 7 },
       limit: null,
       failed: false,
+      retried: 0,
+      wait: null,
     });
     const refused = { type: "turn.failed", error: { message: "You've hit your usage limit." } };
     expect(readCodex(lines(refused))).toMatchObject({ limit: expect.any(String), failed: true });
+  });
+
+  it("lets Codex finish the retries it makes by itself, and tells them from the plan's limit", () => {
+    const again = (n: number, why = "last status: 429 Too Many Requests") => ({
+      type: "error",
+      message: `Reconnecting... ${n}/5 (${why})`,
+    });
+    expect(
+      readCodex(lines(again(1), again(2, "try again in 7.5s"), item("agent_message"), done)),
+    ).toMatchObject({
+      limit: null,
+      failed: false,
+      retried: 2,
+      wait: 7_500,
+    });
+    // It gave up: not measured, and nothing is asked after it.
+    expect(readCodex(lines(again(1), { type: "turn.failed", error: { message: "429" } }))).toMatchObject({
+      failed: true,
+    });
+  });
+
+  it("waits longer after each 429, as long as the service says, and leaves after three calls in a row", () => {
+    const one = slower(PACE, { retried: 1, wait: null });
+    expect(one.pause).toBe(PACE.pause * 2);
+    expect(slower(one, { retried: 1, wait: 90_000 })).toMatchObject({
+      pause: 90_000,
+      inARow: 2,
+      stop: false,
+    });
+    expect(slower(one, { retried: 0, wait: null })).toMatchObject({ pause: one.pause, inARow: 0 });
+    const three = [1, 2, 3].reduce((p) => slower(p, { retried: 1, wait: null }), PACE);
+    expect(three).toMatchObject({ stop: true, retried: 3 });
+  });
+
+  it("reads the plan's use, and that it is over", () => {
+    const at = (usedPercent: number, reached: string | null = null) =>
+      planOf({ rateLimits: { primary: { usedPercent }, secondary: null, rateLimitReachedType: reached } });
+    expect(at(8)).toEqual({ used: 0.08, over: false });
+    expect(at(100).over).toBe(true);
+    expect(at(8, "primary").over).toBe(true);
+    // Not knowing is not the same as having some left.
+    expect(planOf(null).over).toBe(true);
   });
 
   it("does not count an answer after any tool ran", () => {

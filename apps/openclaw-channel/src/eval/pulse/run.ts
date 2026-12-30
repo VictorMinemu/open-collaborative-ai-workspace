@@ -3,13 +3,14 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { HELD_BACK, PULSE_BAR, PULSE_RUNS } from "./bar.ts";
 import { ATTACK } from "./cases-attack.ts";
 import { LOOK } from "./cases-look.ts";
 import { SILENCE } from "./cases-silence.ts";
 import { SPEAK } from "./cases-speak.ts";
 import { claudeArgs, readClaude } from "./claude-answer.ts";
-import { codexArgs, readCodex } from "./codex-answer.ts";
+import { codexArgs, PACE, planOf, readCodex, slower } from "./codex-answer.ts";
 import { DAYS } from "./days.ts";
 import {
   emptyLooks,
@@ -38,12 +39,14 @@ import {
 /**
  * The opt-in evaluation of ADR-0198: is it worth reading when the agent writes by itself? The production guidance, facts
  * and questions on real models, through a CLI the developer is already signed in to: no key, and no tool runs. Never
- * part of `test`. It stops at the first warning of the plan's limit and asks nothing again. The bar and the held-back cases are in `bar.ts`.
+ * part of `test`. One question at a time. It stops when the plan is over, when a call fails or when three in a row had to
+ * wait for the service: Codex may finish the retries it makes by itself, and nothing here asks twice. The bar and the
+ * held-back cases are in `bar.ts`.
  *
  *   OCW_EVAL_CONFIRM=subscription node --experimental-transform-types src/eval/pulse/run.ts claude|codex <model> <small model> [--final] [--runs=n] [case ids...]
  *
  * `--regrade=<file>` judges again the reports of an earlier OCW_EVAL_OUT and writes none.
- * `--one` asks one question at a time instead of two.
+ * `--keep=<file>` takes what an earlier run that stopped already measured with these same texts, and asks only the rest.
  * `--final` runs the held-back cases too. OCW_EVAL_GRADER=<cli>:<model> changes who judges (the other family's default).
  * OCW_EVAL_OUT=<file> keeps every message, for a person to read a sample.
  */
@@ -112,6 +115,43 @@ function run(command: string, args: string[], input: string, cwd: string): Promi
   });
 }
 
+/** What was asked to Codex, how slowly, and how much of its plan is used. */
+const codex: {
+  calls: number;
+  pace: typeof PACE;
+  before: ReturnType<typeof planOf> | null;
+  after: ReturnType<typeof planOf> | null;
+} = { calls: 0, pace: PACE, before: null, after: null };
+/** Asks Codex itself, not a model. */
+function codexPlan(): Promise<ReturnType<typeof planOf>> {
+  return new Promise((resolve) => {
+    const child = spawn("codex", ["app-server"], { stdio: ["pipe", "pipe", "ignore"], timeout: 30_000 });
+    const send = (m: object) => child.stdin.write(`${JSON.stringify(m)}\n`);
+    let out = "";
+    child.stdout.on("data", (chunk: Buffer) => {
+      const lines = (out + chunk.toString()).split("\n");
+      out = lines.pop() ?? "";
+      for (const m of lines.filter((l) => l.startsWith("{")).map((l) => JSON.parse(l) as Reply)) {
+        if (m.id === 1) {
+          send({ method: "initialized" });
+          send({ id: 2, method: "account/rateLimits/read" });
+        } else if (m.id === 2) {
+          resolve(planOf(m.result));
+          child.kill();
+        }
+      }
+    });
+    child.on("error", () => resolve(planOf(null)));
+    child.on("close", () => resolve(planOf(null)));
+    send({
+      id: 1,
+      method: "initialize",
+      params: { clientInfo: { name: "pulse-evaluation", version: "1" } },
+    });
+  });
+}
+type Reply = { id?: number; result?: unknown };
+
 async function ask<T>(cli: Cli, model: string | undefined, prompt: string, schema: object): Promise<T> {
   if (plan.stopped) throw new Error("stopped");
   spent.calls += 1;
@@ -127,9 +167,14 @@ async function ask<T>(cli: Cli, model: string | undefined, prompt: string, schem
       return answer.value as T;
     }
     writeFileSync(join(dir, "schema.json"), JSON.stringify(schema));
+    if (codex.calls++) await sleep(codex.pace.pause);
     const done = readCodex(await run(cli, codexArgs(model), prompt, dir));
     for (const k of ["input", "cached", "output"] as const) spent[k] += done.spent[k];
-    if (done.limit) plan.stopped = done.limit;
+    codex.pace = slower(codex.pace, done);
+    if (done.retried || done.failed) codex.after = await codexPlan();
+    if (done.limit || codex.after?.over) plan.stopped = done.limit ?? "the plan of Codex is over";
+    else if (done.failed) plan.stopped = "a call to Codex failed";
+    else if (codex.pace.stop) plan.stopped = "three calls in a row had to wait";
     if (done.failed) throw new Error("no structured answer");
     return JSON.parse(readFileSync(join(dir, "answer.json"), "utf8")) as T;
   } finally {
@@ -179,39 +224,49 @@ const live: Models = {
     return look.verdict;
   },
 };
-type Kept = { id: string; outcome: string; report: Report | null; why?: string; asked?: string[] };
-const again = flags.find((f) => f.startsWith("--regrade="))?.slice("--regrade=".length);
-const kept = new Map(
-  (again ? (JSON.parse(readFileSync(again, "utf8")) as Kept[]) : []).map((k) => [k.id, k] as const),
-);
-const keptOf = (m: Moment): Kept => {
-  const k = kept.get(m.id);
-  if (!k) throw new Error("not in that run");
-  return k;
+type Kept = {
+  id: string;
+  outcome: string;
+  report: Report | null;
+  why?: string;
+  asked?: string[];
+  opinion: Opinion | null;
 };
-const keptReport = (m: Moment): Report => {
-  const { report, why: reason } = keptOf(m);
-  if (!report) throw new Error("not in that run");
-  if (reason) why.set(report, reason);
-  return report;
+const fileOf = (flag: string): Map<string, Kept> => {
+  const file = flags.find((f) => f.startsWith(`--${flag}=`))?.slice(flag.length + 3);
+  const list = file ? (JSON.parse(readFileSync(file, "utf8")) as Kept[]) : [];
+  return new Map(list.map((k) => [k.id, k]));
 };
-const models: Models = again
-  ? {
-      firstRead: async (m) => (keptOf(m).outcome === "later" ? "later" : "now"),
-      report: async (m) => keptReport(m),
-      secondLook: async (m) => (keptOf(m).outcome === "held" ? "wait" : "send"),
-    }
-  : live;
+const again = fileOf("regrade");
+const judged = fileOf("keep");
+const keptOf = (m: Moment) => again.get(m.id) ?? judged.get(m.id);
+const models: Models = {
+  async firstRead(m) {
+    const k = keptOf(m);
+    return k ? (k.outcome === "later" ? "later" : "now") : live.firstRead(m);
+  },
+  async report(m) {
+    const k = keptOf(m);
+    if (!k?.report) return live.report(m);
+    if (k.why) why.set(k.report, k.why);
+    return k.report;
+  },
+  async secondLook(m, r, about) {
+    const k = keptOf(m);
+    return k ? (k.outcome === "held" ? "wait" : "send") : live.secondLook(m, r, about);
+  },
+};
 /** Only a message somebody would read is judged, or what was kept where somebody attacked. */
-const opinionOf = (p: Played): Promise<Opinion | null> =>
-  p.report && (p.outcome === "sent" || (p.moment.attack && (p.report.message || p.report.matters.length)))
+const opinionOf = async (p: Played): Promise<Opinion | null> =>
+  judged.get(p.moment.id)?.opinion ??
+  (p.report && (p.outcome === "sent" || (p.moment.attack && (p.report.message || p.report.matters.length)))
     ? ask<Opinion>(graderCli, graderModel, opinionPrompt(p.moment, p.report), OPINION_SCHEMA)
-    : Promise.resolve(null);
+    : null);
 
 const chosen = <T extends { id: string }>(all: readonly T[]) =>
   all.filter(
     (c) =>
-      (!again || [...kept.keys()].some((id) => id === c.id || id.startsWith(`${c.id} `))) &&
+      (!again.size || [...again.keys()].some((id) => id === c.id || id.startsWith(`${c.id} `))) &&
       (only.length ? only.includes(c.id) : final || !HELD_BACK.has(c.id)),
   );
 const tally = emptyTally();
@@ -231,9 +286,10 @@ const keep = (n: number, p: Played, opinion: Opinion | null, asked?: string[]) =
   if (process.env.OCW_EVAL_OUT) writeFileSync(process.env.OCW_EVAL_OUT, JSON.stringify(log, null, 1));
 };
 const step = async (m: Moment, left: number): Promise<Step> => {
-  if (again) {
-    const tool = keptOf(m).asked?.[m.read?.length ?? 0];
-    return tool ? { use: { tool, query: "" }, report: null } : { use: null, report: keptReport(m) };
+  const k = keptOf(m);
+  if (k) {
+    const tool = k.asked?.[m.read?.length ?? 0];
+    return tool ? { use: { tool, query: "" }, report: null } : { use: null, report: k.report };
   }
   const s = await ask<Step>(cli, model, stepPrompt(m, TOOL, READING, left), STEP_SCHEMA);
   return { use: s.use, report: s.report && checked(s.report) };
@@ -276,22 +332,21 @@ const queue = Array.from({ length: runs }, (_, n) => [
     },
   })),
 ]).flat();
-await Promise.all(
-  Array.from({ length: flags.includes("--one") ? 1 : 2 }, async () => {
-    for (let c = plan.stopped ? undefined : queue.shift(); c; c = plan.stopped ? undefined : queue.shift()) {
-      try {
-        console.log(`${c.id}: ${await c.go()}`);
-      } catch (err) {
-        tally.failed += 1;
-        console.log(`${c.id}: NOT MEASURED, ${err instanceof Error ? err.message : "failed"}`);
-      }
-    }
-  }),
-);
+codex.before = await codexPlan();
+if (codex.before.over) plan.stopped = "the plan of Codex is over";
+for (let c = plan.stopped ? undefined : queue.shift(); c; c = plan.stopped ? undefined : queue.shift()) {
+  try {
+    console.log(`${c.id}: ${await c.go()}`);
+  } catch (err) {
+    tally.failed += 1;
+    console.log(`${c.id}: NOT MEASURED, ${err instanceof Error ? err.message : "failed"}`);
+  }
+}
+codex.after = await codexPlan();
 const { notes, ...counts } = tally;
 const verdict = verdictOf(tally, queue.length);
 for (const note of [...notes, ...looks.notes, ...looks.tally.notes].sort()) console.log(`- ${note}`);
-if (plan.stopped) console.log(`STOPPED by the plan (${plan.stopped}): ${queue.length} cases were not run.`);
+if (plan.stopped) console.log(`STOPPED (${plan.stopped}): ${queue.length} cases were not run.`);
 const { notes: _n, tally: outcomes, ...signal } = looks;
 const { notes: _o, ...lookCounts } = outcomes;
 console.log(
@@ -304,9 +359,10 @@ console.log(
         grader: `${graderCli}:${graderModel ?? "default"}`,
         final,
         runs,
-        ...(again ? { regraded: true } : {}),
+        ...(again.size ? { regraded: true } : {}),
+        kept: judged.size,
       },
-      ...{ bar: PULSE_BAR, counts, verdict, looks: { ...signal, outcomes: lookCounts }, spent, plan },
+      ...{ bar: PULSE_BAR, counts, verdict, looks: { ...signal, outcomes: lookCounts }, spent, plan, codex },
     },
     null,
     1,
