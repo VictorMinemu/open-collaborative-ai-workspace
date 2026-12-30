@@ -30,14 +30,37 @@ Real page, real model, real check of the platform, in the browser image of the w
 | Reddit | Refused by the site's network security: said as blocked. |
 | X | An empty page (403). The agent looks again; the instruction to call it blocked was added after this run and measured in the evaluation only. |
 
+## After the security review
+
+Each correction has a test that failed with the code before it. H1, M1, M2, M3 and L4 are tested with hostile pages in a
+real Chromium.
+
+| Finding | Now |
+| --- | --- |
+| H1 a session nobody gave was "proved" and kept | `in` needs an answer, typing in the live view, or a hand-back. |
+| M1 the proof showed that two browsers differ | An address counts only if the person's browser stays on it, and the stranger's is asked there. |
+| M2 any element was "the button" | Only buttons, links and choices, never one that is or holds a frame, nor a robot check. |
+| M3 the button was not checked again | Same words, role, form and no payment, checked under the pointer. Otherwise the answer is not sent. |
+| Robot check | A form with one nobody answered is not sent: live view. |
+| L1 | Only the user name can be read back. |
+| L2 | A saved sign-in goes by itself only with a single button that sends the form. |
+| L3 | The agent no longer names an address for the proof, and none is opened with its query. |
+| L4 | Out of the site, only a page that asks for a sign-in now can be read, also after an answer. |
+| L5 | A saved sign-in in use is off by itself until the sign-in is proved. |
+| L6 | A user name that is a card's number is not kept nor shown. |
+
 ## Verification
 
-- Integration, one file at a time on the v0.8.3 base: `signin-steps` 32, `signin` 13, `takeover` 22, `signin-real` 4,
-  `agent-channel/browser` 30, `upgrade` 56, `migration-order` 3. `leak-sweep` 3, on the commit before that base.
-- Real Chromium against local sites (`infra/sandbox/test`): 44, with hostile pages, decoy fields and unknown shapes.
+- Integration, one file at a time: `signin-steps` 38, `signin-real` 5, `signin` 13, `takeover` 22, `leak-sweep` 3,
+  `agent-channel/browser` 30. On the commit before the corrections, which have no migration: `upgrade` 56,
+  `migration-order` 3.
+- Real Chromium against local sites (`infra/sandbox/test`): 50, with hostile pages, decoy fields and unknown shapes.
   Fake broker: 55.
-- Unit (contracts, plugin, the card, words and sites): 5,687. Types and guard clean.
-- Real model, 13 pages in several languages: 13 of 13 with Claude and with Codex, on a subscription.
+- Unit (contracts, plugin, the card, the API's browser module). Types and guard clean.
+- Real model, 13 pages in several languages, again after the instructions changed: 13 of 13 with Claude and with Codex.
+- Public sign-in pages again, opened and described without a model, nothing sent: TikTok (the three pages), Instagram,
+  LinkedIn, GitHub, Facebook, Google, Microsoft, Dropbox and Pinterest. Fields and buttons are accepted, and none is taken
+  for a form with a robot check. Google's own button on LinkedIn is a frame: it is for the live view.
 
 ## Not tested
 

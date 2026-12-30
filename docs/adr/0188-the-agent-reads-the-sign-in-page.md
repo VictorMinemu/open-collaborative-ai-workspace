@@ -40,9 +40,20 @@ of page to *understand* a sign-in any more.
 
 ### What the platform does, whatever the model says
 
-- **The elements are checked on the page.** They exist, are visible, are fields or buttons, and are the same ones when the
-  answer is written. A form that the page itself marks (the standard `autocomplete` values) as a payment, an address, a
-  birth date or a person's name, or that asks for two passwords, is refused, and so is any button where a payment is made.
+- **The elements are checked on the page.** They exist, are visible and are fields, buttons, links or choices (`radio`,
+  `option`, `tab`, menu items), by their tag or their role. A form that the page itself marks (the standard `autocomplete`
+  values) as a payment, an address, a birth date or a person's name, or that asks for two passwords, is refused, and so
+  is any button where a payment is made. A plain box that only a script makes clickable is no button: the person presses
+  it in the live view.
+- **Nothing that is or holds a frame is ever pressed**, nor what calls itself a robot check. What is inside a frame is
+  somebody else's: a robot check, a payment, a window that asks for permissions.
+- **All of it is checked again right before the press**, with the pointer already there: the same element with the same
+  role and the same words (a countdown in them may differ), no payment, no other data in the form, the same places it
+  sends to. A page can change while the person writes. If it did before the answer was written, nothing is written. If it
+  did after, the answer stays on the page **not sent**, the card says so, and the person finishes in the live view.
+- **A form with a robot check nobody answered is not sent** (ADR-0152's rule, kept). The check is known by its shape: a
+  visible frame in the form with an empty hidden answer next to it. A mark that floats over the page asks nothing. A check
+  that answers itself within two seconds lets the form go. Otherwise it is the person's, in the live view.
 - **The strictest reading of a field wins.** A field the page masks, or marks as a password or a code, is secret whatever
   the model called it. A text field called a password by the model is one too. Codes are never saved.
 - **Three voices, never mixed.** The site's address is the platform's own line. What the page calls a field or a button is
@@ -50,13 +61,27 @@ of page to *understand* a sign-in any more.
   name another site, in any spelling, nor hide or turn the text around them.
 - **Values travel as in ADR-0152:** from the card to the page, only at the `https` origin on the card, in the top document,
   only into a form that sends to its own site. The model never sees one.
-- **Signed in is a fact, not an opinion.** When the agent says `in`, the platform opens up to three addresses of the site
-  twice: in the person's browser and in a clean one that belongs to nobody. A site that asks the stranger to sign in
-  and not the person knows the person. Anything else ends as **unconfirmed**: the card and the agent say so plainly, and
-  a good saved session is not replaced.
+- **The user name is the only answer the agent may read back.** Any other one is hidden if the page repeats it, and so is
+  a user name that is a card's number by its own arithmetic (length and check digit). That one is not saved either.
+- **Out of the site it is locked to, the agent reads only a page that asks for a sign-in now**, before and after an answer
+  went in, as in ADR-0152. A provider's step that asks nothing (a list of accounts, a notice) is for the live view.
+- **Somebody has to sign in.** An answer on the card, a saved sign-in of the person's, typing in the live view, or having
+  had the page and given it back. Without one of these, `in` is refused, however well the page would prove. A link in a
+  message can bring the browser into its writer's own account, and that must never be kept as the person's.
+- **Signed in is a fact, not an opinion.** When the agent says `in`, the platform opens a few addresses of the site twice: in
+  the person's browser and in a clean one that belongs to nobody. An address counts only if the person's browser **stays**
+  on it and is not asked to sign in, and the stranger is asked there or sent to a page of this same sign-in. Two browsers
+  that look different prove nothing: a site that locked the account sends the person, and only them, to a page that asks
+  nothing. An address the person was sent to does not count either. Anything else ends as **unconfirmed**: the card and the
+  agent say so plainly, and a good saved session is not replaced.
+- **The addresses are the platform's:** the site's front page, the last two the agent opened before the sign-in, and the page
+  that asked, which can only speak against. The agent names none, so it can't point at one that does something, such as
+  signing out. None is opened with what followed its `?`, where one-use links carry their key.
 - **A saved sign-in goes by itself only into one form that is nothing but a sign-in:** user name and password in one
-  `<form>` with its own button. It ticks no box. Elsewhere, such as a page that asks only the password or builds its
-  fields without a form, the saved one is a tap away on the card.
+  `<form>` with a single button that sends it. It ticks no box. Elsewhere, such as a page that asks only the password,
+  has two buttons or builds its fields without a form, the saved one is a tap away on the card.
+- **A saved sign-in that goes in is no longer used by itself until it worked.** The proof gives it back. A site does not
+  always say in words that it refused a password, and a second try nobody asked for may lock the account.
 - A page in the clear (`http:`) is never written by the card. A sign-in there can be proved only where the person typed it
   themselves in the live view.
 
@@ -71,7 +96,10 @@ there never leaves the person without a card.
 | A page asks for an identity number in a plain field | Not told apart by code: some banks do sign people in with it. The person sees which site asks and in which words. It is written only there and never saved, unless it is the user name. |
 | The agent calls a secret field a plain one | The strictest reading wins. In doubt it is hidden and not saved. |
 | "You are in" without being in | The comparison with a clean browser. Otherwise unconfirmed, never sealed over a good session. |
+| A link signs the browser into somebody else's account | Without an answer, typing or a hand-back of the person's, nothing is kept. |
 | The page changes between the look and the answer | Nothing is written. The agent looks again. |
+| "Sign in" becomes "Pay" while the person writes | Checked again under the pointer. The answer is not sent and the person finishes on the page. |
+| The agent points at a robot check, a payment window or a permission as "the button" | Only buttons, links and choices without a frame are pressed. |
 | Endless steps | 5 refusals, 15 minutes per step, 60 per sign-in, and the bot's own limits. |
 
 ## What it costs
@@ -91,7 +119,14 @@ there never leaves the person without a card.
   on in the live view.
 - After an unconfirmed sign-in, the saved password is not used by itself and permission in the chat does not cover its
   destinations.
-- A site with a single address for its form and its application always ends unconfirmed: there is nothing to compare.
+- More sign-ins end unconfirmed than with a looser proof: a site with a single address for its form and its application,
+  one that shows its front page to everybody when the agent opened no other page before, one that sends members on from
+  every address tried. The tool asks the agent to open the page it needs before the sign-in page, which is the best proof.
+- What the proof can't tell: a site that shows its "account locked" notice **on its own front page**, at `/`, to the person
+  and a sign-in form there to a stranger.
+- What "somebody has to sign in" can't tell: a hostile page that signs the browser into another account **and** gets the
+  person to answer a card on that site. The card names the site, and the live view shows whose account it is.
+- A sign-in with a QR code alone needs the page handed back in the live view: nobody typed anything on the card.
 - A refused step is logged with its code and card id, without content.
 - `apps/openclaw-channel/src/eval/sign-in` measures the understanding with a real model, on a subscription and only when
   asked. The rules above are tested without a model, on pages with hostile text and shapes.
