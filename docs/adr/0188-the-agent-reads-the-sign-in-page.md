@@ -60,8 +60,8 @@ of page to *understand* a sign-in any more.
 - **An answer that was not sent is neither accepted nor refused.** The same question again says nothing about it. When the
   person sends it themselves and the agent reads that the site refused it, that is a refusal like any other. The next
   password they type replaces it, so the one that is saved is the one that worked.
-- **A choice sends nothing to another site either.** When it sends a form that an earlier card filled, the address is
-  checked as when the answer went in.
+- **A choice sends nothing to another site either.** While an earlier answer is still in the page, the address of its form
+  is checked as when the answer went in.
 - **The strictest reading of a field wins.** A field the page masks, or marks as a password or a code, is secret whatever
   the model called it. A text field called a password by the model is one too. Codes are never saved.
 - **Three voices, never mixed.** The site's address is the platform's own line. What the page calls a field or a button is
@@ -73,7 +73,8 @@ of page to *understand* a sign-in any more.
   a user name that is a card's number by its own arithmetic (length and check digit). That one is not saved either.
 - **At another company's address the agent reads only a page that asks for a sign-in now**, before and after an answer went
   in, the first time too. Its own site is the one it was locked to, or else the one the person was first asked on (or
-  given the page on, when they type by hand) and the address the agent had come to it by. When the first card is already at
+  given the page on) and the address the agent had come to it by. When the page moved to another site under their hands, it
+  is only what belongs to both. When the first card is already at
   the provider, the person was asked for that very site and the card says so, as if the agent had been told to sign in
   there. A provider's step that asks nothing (a number to tap on the phone, a list of accounts) is for the
   live view: with the person's answer in, the provider's other pages are open too, and a link can choose which one comes.
@@ -127,7 +128,7 @@ there never leaves the person without a card.
   limit is reached, the card stays and offers the page.
 - Between two steps the person waits for a turn: the model's answer took 4 to 7 seconds with one provider and 20 to 35
   with another, started from a command line, plus the write (1 to 3 seconds) and the start of the turn. The card says
-  that the agent is looking, and after a while that it is slow. The proof takes 2 to 6 seconds and at most 25.
+  that the agent is looking, and after a while that it is slow. The proof takes 4 to 8 seconds and at most 25.
 - To shorten it: carry the first snapshot in the turn that the answer starts, which saves one round of the model. Not
   built.
 
@@ -144,7 +145,8 @@ there never leaves the person without a card.
   page only, without a field, while it asks a stranger to sign in there. That includes one that sends every other address to
   its front page and shows the notice there, because many sites send members home from any address the same way. The site
   took the password in that case, so what is kept is the person's, for an account that is locked. A notice shown in place
-  of every page is told apart when two addresses show the same words. One with other words on each page is not.
+  of every page is told apart when two addresses show the same words. One with other words on each page is not, nor
+  one after a sign-in at another company that leaves the person on the front page, where there is nothing to compare.
 - A site whose sign-in page signs out whoever opens it ends unconfirmed, and the person is signed out there. Leaving that
   page closed would let a notice shown in place of every page pass for a sign-in, which is worse.
 - A robot check drawn as a plain button is not pressed, but a form that has one is sent: a passkey button looks the same.
