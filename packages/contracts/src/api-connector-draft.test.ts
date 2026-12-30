@@ -41,12 +41,14 @@ describe("the API drafting boundary", () => {
   it("binds each draft to exactly one target and keeps the current read for edits", () => {
     expect(apiOperationKey("get", "/v1/items")).toEqual(key);
     expect(API_DRAFT_LIMITS).toEqual({
-      stagedPerTurn: 1,
-      perDay: 10,
+      stagedPerTurn: 3,
+      perDay: 30,
       indexCallsPerTurn: 3,
       indexRows: 500,
       indexBytes: 32768,
-      include: 64,
+      include: 200,
+      callsPerTurn: 12,
+      droppedListed: 40,
       specBytes: 4194304,
       specMs: 20000,
       draftTtlDays: 14,
@@ -62,9 +64,22 @@ describe("the API drafting boundary", () => {
       AgentChannelApiDraft.safeParse({ ...current, request: undefined, connector: "m12345678" }).success,
     ).toBe(true);
   });
+  it("takes the whole document, and what only the documentation says: sign-in, address and version header", () => {
+    const source = {
+      ...include,
+      include: "all",
+      exclude: ["DELETE /items"],
+      auth: { kind: "api_key_header", header: "api_access_token" },
+      baseUrl: "https://support.example.com",
+      headers: { "Api-Version": "2026-01-01" },
+    };
+    expect(AgentChannelApiDraft.safeParse({ ...target, source }).success).toBe(true);
+  });
   it("refuses model-supplied addresses and operations, bad keys and excessive data", () => {
     for (const source of [
       ...["host", "baseUrl", "path", "method", "auth"].map((k) => ({ ...include, [k]: "outside" })),
+      { ...include, headers: { "Bad Name": "x" } },
+      { ...include, include: "every" },
       { ...index, url: "ftp://example.com" },
       { ...index, url: "https://x:y@example.com" },
       { ...index, url: url + "#fragment" },
@@ -72,10 +87,10 @@ describe("the API drafting boundary", () => {
       { ...include, keyCheck: "GET /other" },
       { ...include, include: [] },
       { ...include, include: ["GET /" + "x".repeat(601)] },
-      { ...include, include: Array(65).fill(key) },
+      { ...include, include: Array.from({ length: 201 }, (_, i) => `GET /items/${i}`) },
       { ...include, names: { "GET /unlisted": "bad" } },
       { ...include, descriptions: { [key]: "x".repeat(1025) } },
-      { kind: "definition", definition: "ñ".repeat(32768) },
+      { kind: "definition", definition: "ñ".repeat(131072) },
       { kind: "definition" },
     ]) {
       expect(AgentChannelApiDraft.safeParse({ ...target, source }).success).toBe(false);

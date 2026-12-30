@@ -5,7 +5,9 @@ import type { ApiConnectorDefinition, ApiJsonSchemaObject, ApiMethod, ApiSchemaF
 function valueSchema(field: ApiSchemaField): z.ZodType {
   const tag = Array.isArray(field.type) ? field.type[0] : field.type;
   let value: z.ZodType;
-  if ("properties" in field) value = subsetToZod({ ...field, type: "object" });
+  if ("additionalProperties" in field && field.additionalProperties === true)
+    value = z.record(z.string().max(256), z.unknown());
+  else if ("properties" in field) value = subsetToZod({ ...field, type: "object" });
   else if ("items" in field) value = z.array(valueSchema(field.items)).max(field.maxItems ?? 100);
   else if (tag === "boolean") value = z.boolean();
   else if (tag === "string") {
@@ -101,6 +103,11 @@ export function buildApiRequest(
     ...Object.fromEntries(definition.fixedHeaders.map((h) => [h.name, h.value])),
     accept: "application/json",
   };
+  for (const { name, value } of tool.headers ?? []) {
+    // One spelling per name: an action's own Accept replaces the usual one.
+    for (const key of Object.keys(headers)) if (key.toLowerCase() === name.toLowerCase()) delete headers[key];
+    headers[name] = value;
+  }
   const request: ApiRequest = { method: tool.method, url, headers };
   if (tool.method !== "GET" && tool.body.length) {
     request.body = JSON.stringify(

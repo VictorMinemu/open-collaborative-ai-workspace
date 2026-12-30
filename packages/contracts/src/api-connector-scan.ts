@@ -4,6 +4,8 @@ import { detectSensitive, hasBlockingFinding } from "./sensitive-data";
 import { scanTextField } from "./skill-scan";
 import { canonicalJson } from "./tool-approvals";
 
+/** ADR-0194: the most a definition may hold (the table checks say the same). */
+export const API_DEFINITION_BYTES = 262144;
 export const API_SCAN_BLOCKING_CODES = [
   "secret",
   "ascii_smuggling",
@@ -34,7 +36,7 @@ export const ApiScanFinding = z
     code: z.enum([...API_SCAN_BLOCKING_CODES, ...API_SCAN_WARNING_CODES]),
     severity: z.enum(["block", "warn"]),
     count: z.int().positive(),
-    tool: z.int().min(0).max(63).optional(),
+    tool: z.int().min(0).max(199).optional(),
   })
   .refine((f) => f.severity === severity(f.code));
 export type ApiScanFinding = z.infer<typeof ApiScanFinding>;
@@ -58,9 +60,28 @@ export const API_DROPPED_HEADERS = [
   "expect",
 ] as const;
 const dropped: ReadonlySet<string> = new Set(API_DROPPED_HEADERS);
+/** Headers that make a server run another method, path or host than the one the card shows. */
+const REWRITES: ReadonlySet<string> = new Set([
+  "x-http-method-override",
+  "x-http-method",
+  "x-method-override",
+  "x-original-url",
+  "x-rewrite-url",
+  "x-original-host",
+  "forwarded",
+]);
+/**
+ * One spelling per header for every comparison. Several servers (CGI, WSGI, Rack) read "_" and "-" as one, so
+ * "content_length" is refused like "content-length" and "X_Key" clashes with "X-Key".
+ */
+export const apiHeaderKey = (name: string) => name.toLowerCase().replaceAll("_", "-");
+const forbidden = (header: string) =>
+  dropped.has(header) ||
+  REWRITES.has(header) ||
+  header.startsWith("proxy-") ||
+  header.startsWith("x-forwarded-");
 export function isForbiddenApiAuthHeader(name: string) {
-  const header = name.toLowerCase();
-  return header.startsWith("proxy-") || (header !== "authorization" && dropped.has(header));
+  return name.toLowerCase() !== "authorization" && forbidden(apiHeaderKey(name));
 }
 // Match the short inline assignments that tool-approval/risk.ts also refuses.
 const INLINE_CREDENTIAL =
@@ -92,18 +113,21 @@ export function scanApiConnectorDefinition(definition: ApiConnectorDefinition): 
       }
     }
   }
-  if (new TextEncoder().encode(canonicalJson(definition)).length > 64 * 1024) add("too_large");
+  if (new TextEncoder().encode(canonicalJson(definition)).length > API_DEFINITION_BYTES) add("too_large");
   const { tools, ...rest } = definition;
   walk(rest);
-  const authHeader =
-    definition.auth.kind === "api_key_header" ? definition.auth.header.toLowerCase() : "authorization";
+  const authHeader = definition.auth.kind === "api_key_header" ? definition.auth.header : "authorization";
   if (isForbiddenApiAuthHeader(authHeader)) add("header_forbidden");
-  for (const { name } of definition.fixedHeaders) {
-    const header = name.toLowerCase();
-    if (dropped.has(header) || header.startsWith("proxy-") || header === authHeader) add("header_forbidden");
-  }
+  const refusedHeader = ({ name }: { name: string }) => {
+    const header = apiHeaderKey(name);
+    return forbidden(header) || header === apiHeaderKey(authHeader);
+  };
+  for (const pair of definition.fixedHeaders) if (refusedHeader(pair)) add("header_forbidden");
   tools.forEach((tool, index) => {
     walk(tool, index);
+    // The body's type follows from the body: an action never says another one.
+    for (const pair of tool.headers ?? [])
+      if (refusedHeader(pair) || apiHeaderKey(pair.name) === "content-type") add("header_forbidden", index);
     if (
       tool.method === "GET" &&
       (WRITE_VERB.test(tool.name) || tool.pathTemplate.split("/").some((segment) => WRITE_VERB.test(segment)))

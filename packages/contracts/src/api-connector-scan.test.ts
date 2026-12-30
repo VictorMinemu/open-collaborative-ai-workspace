@@ -51,7 +51,7 @@ const scan = (input: Partial<ApiConnectorDefinition>) => scanApiConnectorDefinit
 describe("the API definition scan", () => {
   it("accepts a clean definition and refuses a canonical definition over the byte cap", () => {
     expect(scan({})).toEqual([]);
-    expect(scan({ name: "ñ".repeat(33000) })).toContainEqual({
+    expect(scan({ name: "ñ".repeat(132000) })).toContainEqual({
       code: "too_large",
       severity: "block",
       count: 1,

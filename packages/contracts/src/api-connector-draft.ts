@@ -1,17 +1,20 @@
 import { z } from "zod";
-import { ApiConnectorDefinition, ApiMethod } from "./api-connector";
+import { API_CONNECTOR_LIMITS, ApiBaseUrl, ApiConnectorDefinition, ApiMethod } from "./api-connector";
 import { ApiScanWarningCode } from "./api-connector-scan";
 import { Id } from "./common";
 import { ConnectorSafeName, jsonBytes } from "./connectors";
 
 /** 07.44 D-02. The agent may select operations. Only the person can save them. */
 export const API_DRAFT_LIMITS = {
-  stagedPerTurn: 1,
-  perDay: 10,
+  stagedPerTurn: 3,
+  perDay: 30,
   indexCallsPerTurn: 3,
   indexRows: 500,
   indexBytes: 32768,
-  include: 64,
+  include: API_CONNECTOR_LIMITS.tools,
+  /** Refused attempts and index reads of one turn, together. */
+  callsPerTurn: 12,
+  droppedListed: 40,
   specBytes: 4194304,
   specMs: 20000,
   draftTtlDays: 14,
@@ -46,13 +49,22 @@ const selection = z
     kind: z.literal("openapi"),
     mode: z.literal("include"),
     url: specUrl,
-    include: z.array(operationKey).min(1).max(API_DRAFT_LIMITS.include),
+    /** Exact keys, or "all" for every operation of the document (the first `include` of them). */
+    include: z.union([z.literal("all"), z.array(operationKey).min(1).max(API_DRAFT_LIMITS.include)]),
+    exclude: z.array(operationKey).max(API_DRAFT_LIMITS.include).optional(),
+    /** How the key travels, from the documentation, when the document does not say it. */
+    auth: z.record(z.string(), z.unknown()).optional(),
+    /** The service's own address, when it is not the one in the document (self-hosted). The person confirms it. */
+    baseUrl: ApiBaseUrl.optional(),
+    /** Constant headers the documentation asks for and the document does not fix (an API version). */
+    headers: z.record(z.string().regex(/^[A-Za-z0-9_-]{1,64}$/u), draftText(256)).optional(),
     names: z.record(operationKey, z.string().regex(/^[a-z][a-z0-9_]{0,47}$/u)).optional(),
     descriptions: z.record(operationKey, draftText(1024)).optional(),
     keyCheck: operationKey.optional(),
     title: draftText(120).optional(),
   })
   .refine((v) => {
+    if (v.include === "all") return true;
     const selected = new Set(v.include);
     return (
       selected.size === v.include.length &&
@@ -62,7 +74,7 @@ const selection = z
   });
 const inlineDefinition = z.unknown().refine((v) => {
   const bytes = jsonBytes(v);
-  return bytes > 0 && bytes <= 65536;
+  return bytes > 0 && bytes <= API_CONNECTOR_LIMITS.definitionBytes;
 });
 export const ApiDraftSource = z.union([
   z.strictObject({
@@ -100,6 +112,7 @@ export const ApiDraftRefusal = z.enum([
   "spec_too_large",
   "unsupported_spec",
   "unsupported_auth",
+  "address_unknown",
   "spec_invalid",
   "parser_busy",
   "edit_conflict",
@@ -111,12 +124,15 @@ export const API_DRAFT_REFUSAL_SENTENCES = {
   not_editor: "You cannot edit this connection.",
   api_draft_turn_limit: "Wait for the next turn before drafting again.",
   api_draft_daily_limit: "You have reached today's limit for connection drafts.",
-  api_definition_invalid: "Correct the listed fields before drafting again.",
+  api_definition_invalid: "Correct the listed fields, then draft again in this turn.",
   api_definition_refused: "The draft failed a safety check. Remove secrets and check the service address.",
   spec_unreachable: "The document was unreachable. Ask for its final public address.",
   spec_too_large: "Ask for a smaller document.",
   unsupported_spec: "Ask for an OpenAPI 3 document or read the service documentation.",
-  unsupported_auth: "This sign-in method is unavailable.",
+  unsupported_auth:
+    "The document does not say a sign-in this workspace can use. Read how the key is sent in the documentation and pass it as auth.",
+  address_unknown:
+    "The document does not say the service's address. Pass it as baseUrl. If it runs on the company's own server, ask the person.",
   spec_invalid: "The document is invalid. Ask for a corrected document.",
   parser_busy: "The document reader is busy. Try again later.",
   edit_conflict: "The connection changed. Read the current version and try again.",
@@ -128,6 +144,21 @@ export const ApiOperation = z.strictObject({
   readOnlyCandidate: z.boolean(),
 });
 export type ApiOperation = z.infer<typeof ApiOperation>;
+/** Why one operation of the document was left out (ADR-0194). The rest of the connection stands. */
+export const ApiDropReason = z.enum([
+  "not_found",
+  "external_ref",
+  "ref_cycle",
+  "schema_unsupported",
+  "file_upload",
+  "header_parameter",
+  "other_sign_in",
+  "other_address",
+  "too_large",
+]);
+export type ApiDropReason = z.infer<typeof ApiDropReason>;
+export const ApiDropped = z.strictObject({ key: operationKey, reason: ApiDropReason });
+export type ApiDropped = z.infer<typeof ApiDropped>;
 const draftCode = z.string().regex(/^[a-z0-9_]{1,80}$/u);
 const draftWarnings = z.array(ApiScanWarningCode).max(256);
 export const AgentChannelApiDraftResponse = z.discriminatedUnion("status", [
@@ -142,8 +173,14 @@ export const AgentChannelApiDraftResponse = z.discriminatedUnion("status", [
   z.strictObject({
     status: z.literal("card_posted"),
     draftId: Id,
-    tools: z.int().min(1).max(64),
+    tools: z.int().min(1).max(API_CONNECTOR_LIMITS.tools),
     warnings: draftWarnings,
+    /** Where the key will go, so the agent can check it before the person does. */
+    host: draftHost.optional(),
+    /** How many operations the document has, and which asked ones were left out. */
+    total: z.int().positive().optional(),
+    dropped: z.array(ApiDropped).max(API_DRAFT_LIMITS.droppedListed).optional(),
+    droppedCount: z.int().nonnegative().optional(),
   }),
   z.strictObject({ status: z.literal("same_draft"), draftId: Id }),
   z.strictObject({
@@ -164,13 +201,14 @@ export const AgentChannelApiDraftResponse = z.discriminatedUnion("status", [
         .optional(),
       codes: z.array(draftCode).max(256).optional(),
       redirectHost: draftHost.optional(),
+      dropped: z.array(ApiDropped).max(API_DRAFT_LIMITS.droppedListed).optional(),
     })
     .refine((r) => !r.redirectHost || r.code === "spec_unreachable"),
 ]);
 export type AgentChannelApiDraftResponse = z.infer<typeof AgentChannelApiDraftResponse>;
 
 /** The asker sees a review of the stored definition, never a credential or a full request. */
-const changedTitles = z.array(draftText(120)).max(64);
+const changedTitles = z.array(draftText(120)).max(API_CONNECTOR_LIMITS.tools);
 export const ConnectApiPreview = z.strictObject({
   service: draftText(80),
   host: draftHost,
@@ -185,7 +223,9 @@ export const ConnectApiPreview = z.strictObject({
       }),
     )
     .min(1)
-    .max(64),
+    .max(API_CONNECTOR_LIMITS.tools),
+  /** How many operations the service's document has: the card never passes a part for the whole. */
+  total: z.int().positive().optional(),
   outsideContent: z.boolean(),
   sourceHost: draftHost.optional(),
   warnings: draftWarnings,

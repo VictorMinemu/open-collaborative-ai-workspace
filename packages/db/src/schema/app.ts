@@ -1567,7 +1567,7 @@ export const apiConnectorVersions = appSchema.table(
   },
   (t) => [
     check("api_connector_versions_hash_ck", sql`${t.definitionSha256} ~ '^[0-9a-f]{64}$'`),
-    check("api_connector_versions_definition_ck", sql`octet_length(${t.definition}::text)<=65536`),
+    check("api_connector_versions_definition_ck", sql`octet_length(${t.definition}::text)<=262144`),
     check("api_connector_versions_origin_ck", sql`${t.origin} in ('agent','import','editor')`),
     check("api_connector_versions_seq_ck", sql`${t.seq}>0`),
     unique("api_connector_versions_org_id_uq").on(t.organizationId, t.id),
@@ -18499,7 +18499,9 @@ export const apiConnectorDrafts = appSchema.table(
     payload: jsonb("payload").notNull(),
     draftSha256: text("draft_sha256").notNull(),
     scan: jsonb("scan").notNull().default([]),
-    source: jsonb("source").$type<{ kind: "openapi" | "docs" | "manual"; host: string | null }>().notNull(),
+    source: jsonb("source")
+      .$type<{ kind: "openapi" | "docs" | "manual"; host: string | null; total?: number }>()
+      .notNull(),
     outsideContent: boolean("outside_content").notNull(),
     state: text("state", { enum: ["staged", "saved", "superseded", "expired"] })
       .notNull()
@@ -18509,7 +18511,7 @@ export const apiConnectorDrafts = appSchema.table(
     expiresAt: ts("expires_at").notNull(),
   },
   (t) => [
-    check("api_connector_drafts_size_ck", sql`octet_length(${t.payload}::text)<=65536`),
+    check("api_connector_drafts_size_ck", sql`octet_length(${t.payload}::text)<=262144`),
     check("api_connector_drafts_hash_ck", sql`${t.draftSha256} ~ '^[0-9a-f]{64}$'`),
     check("api_connector_drafts_state_ck", sql`${t.state} in ('staged','saved','superseded','expired')`),
     check("api_connector_drafts_target_ck", sql`(${t.serverId} is null) = (${t.baseVersionId} is null)`),

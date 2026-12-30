@@ -79,10 +79,10 @@ const EN = {
   pill_connected: "Connected",
   api_host: "Your key is sent only to {host}.",
   api_sign_in: "Signing in gives access to {host}.",
-  api_count: "It can do {n} things. {w} change data.",
-  api_count_write: "It can do {n} things. 1 changes data.",
-  api_one_read: "It can do one thing. It only reads data.",
-  api_one_write: "It can do one thing. It changes data.",
+  api_reads: "Reads data: {n}",
+  api_writes: "Changes data: {n}",
+  api_partial: "It covers {n} of the {total} actions in the service's documentation.",
+  api_confirm: "I checked: {host} is the right address, and this is who it is for.",
   api_badge: "Changes data",
   api_details: "Details",
   api_show_all: "Show all {n}",
@@ -281,7 +281,10 @@ const EN = {
     "{service} is already connected. To add another account, call ocw_connect again with account: its address or a short name.",
   model_not_found: "I couldn't find a service called {service}.",
   model_has_api:
-    "Check ocw_connector_find for an official connection. If it has a different name, retry ocw_connect with that name. Only use ocw_api_draft with this request id if the documentation covers the requested task.",
+    "Check ocw_connector_find for an official connection under another name; if there is one, retry ocw_connect with it. If not, read the service's own documentation and use ocw_api_draft with this request id.",
+  // ADR-0194: unreviewed servers of a similar name are never hidden: the agent says they exist.
+  model_has_api_unreviewed:
+    'Tell the person: {count} unreviewed options have a similar name; way "public_list" shows them.',
   model_registry_off_ask_admin: "Ask an admin to add this service for your company.",
   model_has_api_not_yet: "{service} can't be connected by chat yet.",
   model_advanced_not_yet: "{service} needs advanced connections, which your company hasn't turned on yet.",
@@ -461,10 +464,10 @@ const ES: Readonly<Record<ConnectCopyKey, string>> = {
   pill_connected: "Conectado",
   api_host: "Tu clave solo se envía a {host}.",
   api_sign_in: "Al iniciar sesión das acceso a {host}.",
-  api_count: "Puede hacer {n} cosas. {w} cambian datos.",
-  api_count_write: "Puede hacer {n} cosas. 1 cambia datos.",
-  api_one_read: "Puede hacer una cosa. Solo lee datos.",
-  api_one_write: "Puede hacer una cosa. Cambia datos.",
+  api_reads: "Lee datos: {n}",
+  api_writes: "Cambia datos: {n}",
+  api_partial: "Cubre {n} de las {total} acciones de la documentación del servicio.",
+  api_confirm: "Lo he comprobado: {host} es la dirección correcta y es para quien dice aquí.",
   api_badge: "Cambia datos",
   api_details: "Detalles",
   api_show_all: "Ver las {n}",
@@ -645,7 +648,9 @@ const ES: Readonly<Record<ConnectCopyKey, string>> = {
     "{service} ya está conectado. Para añadir otra cuenta, llama otra vez a ocw_connect con account: su dirección o un nombre corto.",
   model_not_found: "No encontré ningún servicio llamado {service}.",
   model_has_api:
-    "Busca una conexión oficial con ocw_connector_find. Si tiene otro nombre, reintenta ocw_connect con ese nombre. Usa ocw_api_draft con este id solo si la documentación permite la tarea solicitada.",
+    "Busca con ocw_connector_find una conexión oficial con otro nombre; si la hay, reintenta ocw_connect con él. Si no, lee la documentación del servicio y usa ocw_api_draft con este id.",
+  model_has_api_unreviewed:
+    'Dile a la persona: hay {count} opciones sin revisar con nombre parecido. way "public_list" los enseña.',
   model_registry_off_ask_admin: "Pide a un administrador que añada este servicio para tu empresa.",
   model_has_api_not_yet: "{service} todavía no se puede conectar desde el chat.",
   model_advanced_not_yet: "{service} necesita conexiones avanzadas, que tu empresa aún no ha activado.",
@@ -788,6 +793,14 @@ export function connectText(
   return CONNECT_COPY[language][key].replace(/\{([a-z]+)\}/g, (whole, name: string) =>
     Object.hasOwn(vars, name) ? String(vars[name]) : whole,
   );
+}
+
+/** `has_api` for the model: build the company's own connection, and how many unreviewed servers were left out. */
+export function connectOwnApiSentence(language: ConnectLanguage, unreviewed = 0): string {
+  const next = connectModelSentence(language, "has_api");
+  return unreviewed > 0
+    ? `${next} ${connectText(language, "model_has_api_unreviewed", { count: unreviewed })}`
+    : next;
 }
 
 /** The sentence the model reads for an outcome or a refusal, in the call's language. */
