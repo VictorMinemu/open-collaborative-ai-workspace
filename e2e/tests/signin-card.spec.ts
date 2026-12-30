@@ -9,7 +9,7 @@ import {
 import { expectNoSeriousA11y } from "../support/a11y";
 import { apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
 import { freshTeamBot } from "../support/bot-tools";
-import { mentionOf as turnOf } from "../support/browser-signin";
+import { askSignIn, followSignIn, mentionOf as turnOf } from "../support/browser-signin";
 import { cellToken } from "../support/cell-token";
 import { postAs } from "../support/chat";
 import { FakeCellPlugin } from "../support/fake-cell-plugin";
@@ -26,11 +26,11 @@ import { ADMIN, API_URL } from "./env";
 /**
  * 07.8-26 (BRW-03, BRW-04; D-07, D-08, R1; UI-SPEC Surface 2; C-03): the platform's "Sign in needed" card against the
  * real API, the fake cell (driven by hand) and the fake sandboxd. Scout asks Sam to sign in to a site in Sam's DM; the
- * card shows the site from the page, the reason quoted, the assurance, the countdown and what the page asks (ADR-0152):
- * account, wrong password, code, choice, phone approval, all answered without leaving the chat; a captcha goes to the
- * live view. Doing it on the page instead takes control
- * in one step (the large view on desktop, the full sheet on phones); the test makes the fake page signed in; Hand back
- * seals the session, the card reads Signed in with the Keychain link and the toast says so. Not now, an expired card,
+ * card shows the site from the page, the reason quoted, the assurance, the countdown and what the bot says the page asks
+ * (ADR-0188): account, wrong password, code, choice, phone approval, all answered without leaving the chat, with one turn
+ * of the bot after each; a puzzle goes to the live view with its why. Doing it on the page instead takes control in one
+ * step (the large view on desktop, the full sheet on phones); the test makes the fake page signed in; after Hand back the
+ * bot looks, the session is sealed, the card reads Signed in with the Keychain link and the toast says so. Not now, an expired card,
  * a refused open, and the view of someone who is not the requester (a rewritten list, as a shared view would show it).
  * axe, named controls, 44 px targets and the reviewed screenshots (`signin-card-*`).
  */
@@ -91,6 +91,7 @@ async function scoutAsks(
   host: string,
   ask: string,
   flow: Flow = [{ kind: "credentials" }],
+  says: Record<string, unknown> = {},
 ): Promise<Locator> {
   await fakeSandboxd().signInFlow(host, flow);
   const asked = await postAs(samApi, dmId, ask);
@@ -99,9 +100,7 @@ async function scoutAsks(
   expect(await cell.browser(m, "ocw_browser_open", { url: `https://${host}/orders?id=7` })).toBe(
     `opened ${host}`,
   );
-  expect(await cell.browser(m, "ocw_browser_signin", { reason: REASON })).toBe(
-    `sign-in requested for ${host}`,
-  );
+  expect(await askSignIn(cell, m, { reason: REASON, ...says })).toBe(`sign-in requested for ${host}`);
   await cell.reply(m, `Please sign in to ${host} in the card (${ask}).`);
   const card = page
     .getByTestId("agent-card")
@@ -146,7 +145,7 @@ test("Sam signs in on the page instead: in control → signed in on the page →
   await expect(card.getByTestId("signin-host-host")).toHaveText(host);
   await expect(card.getByTestId("signin-why")).toHaveText(`“${REASON}”`);
   await expect(card.getByTestId("signin-assurance")).toHaveText(
-    `It goes encrypted to ${host} and nowhere else. ${BOT} never sees it.`,
+    `It goes encrypted to ${host} and nowhere else. ${BOT} never sees it. Continue presses “Continue” there.`,
   );
   await expect(card.getByTestId("signin-timer")).toHaveText(/^Expires in 1[45] min$/);
   await expect(card).not.toContainText("orders?id=7");
@@ -174,6 +173,8 @@ test("Sam signs in on the page instead: in control → signed in on the page →
   // Sam signs in on the page (the fake's page is now signed in), then hands back.
   await fakeSandboxd().signedIn(contextId);
   await page.getByTestId("live-hand-back").click();
+  await expect(card.getByTestId("signin-looking")).toBeAttached({ timeout: 15_000 });
+  expect(await followSignIn(cell)).toBe(`signed_in at ${host}`);
   await expect(
     page.locator("[data-sonner-toast]").filter({ hasText: `Signed in to ${host}. ${BOT} continues.` }),
   ).toBeVisible({
@@ -238,15 +239,21 @@ test("Sam signs in without leaving the chat: account, wrong password, how to ver
     await captureReview(page, `signin-steps-${name}-${w}`);
   };
 
-  // 1. The page's own fields. The first password is wrong: the card asks again with the site's words.
+  // 1. The page's own fields. The first password is wrong: the bot reads that and the card asks again.
   await expect(step).toHaveAttribute("data-step", "credentials");
   await card.getByLabel("Email or username").fill("sam@acme.test");
   await card.getByTestId("signin-field-password").fill(secrets.wrong);
   await expect(card.getByTestId("signin-save")).toBeChecked();
   await card.getByTestId("signin-submit").click();
-  await expect(card.getByTestId("signin-error")).toContainText("The email or password is incorrect.", {
+  await expect(card.getByTestId("signin-looking")).toContainText(`${BOT} is reading what the page asks now.`);
+  await review("1-looking");
+  await followSignIn(cell, { refused: true, message: "The site says that the password is wrong." });
+  await expect(card.getByTestId("signin-error")).toContainText(`${host} didn’t accept it.`, {
     timeout: 20_000,
   });
+  await expect(card.getByTestId("signin-said")).toContainText(
+    `${BOT}: “The site says that the password is wrong.”`,
+  );
   await expect(card.getByTestId("signin-field-password")).toHaveValue("");
   await expect(card.getByLabel("Email or username")).toHaveValue("sam@acme.test");
   await review("2-wrong-password");
@@ -254,19 +261,23 @@ test("Sam signs in without leaving the chat: account, wrong password, how to ver
   await card.getByTestId("signin-field-password").press("Enter");
 
   // 2. How to verify, 3. the code, 4. the approval on the phone, which goes on by itself.
+  await followSignIn(cell);
   await expect(step).toHaveAttribute("data-step", "choice", { timeout: 20_000 });
   await review("3-choice");
   await card.getByRole("button", { name: "Text a code to •••42" }).click();
+  await followSignIn(cell, { message: "They sent it to the phone ending in 42." });
   await expect(step).toHaveAttribute("data-step", "code", { timeout: 20_000 });
-  await expect(card.getByTestId("signin-hint")).toContainText("the phone ending in 42");
+  await expect(card.getByTestId("signin-said")).toContainText("the phone ending in 42");
   await expect(card.getByTestId("signin-save")).toHaveCount(0);
   await review("4-code");
   await card.getByTestId("signin-field-code").fill(secrets.code);
   await card.getByTestId("signin-submit").click();
+  await followSignIn(cell);
   await expect(step).toHaveAttribute("data-step", "approval", { timeout: 20_000 });
   await expect(card.getByTestId("signin-number")).toHaveText("42");
   await review("5-approval");
   await fakeSandboxd().approveSignIn();
+  await followSignIn(cell);
   await expect(card.getByTestId("agent-card-status")).toHaveText("Signed in", { timeout: 30_000 });
   await review("6-signed-in");
 
@@ -295,6 +306,7 @@ test("the sign-in moves to another address: the card names it before anything is
   await expect(card.getByTestId("signin-elsewhere")).toHaveCount(0);
   await card.getByLabel("Email or username").fill("sam@acme.test");
   await card.getByTestId("signin-submit").click();
+  await followSignIn(cell);
   await expect(card.getByTestId("signin-at")).toHaveText(`login.provider-${w}.test`, { timeout: 20_000 });
   await expect(card.getByTestId("signin-assurance")).toContainText(`encrypted to login.provider-${w}.test`);
   await invariants(page, `sign-in elsewhere ${w}`, card, await cardSelector(card));
@@ -302,22 +314,56 @@ test("the sign-in moves to another address: the card names it before anything is
   await captureReview(page, `signin-steps-9-elsewhere-${w}`);
   await card.getByTestId("signin-field-password").fill("e2e-Idp-Horse-2204");
   await card.getByTestId("signin-submit").click();
+  await followSignIn(cell);
   await expect(card.getByTestId("agent-card-status")).toHaveText("Signed in", { timeout: 20_000 });
 });
 
-test("a captcha can't be asked in the card: it offers the page itself", async ({ browser }, info) => {
+test("a puzzle can't be asked in the card: it says why and offers the page itself", async ({
+  browser,
+}, info) => {
   const project = info.project.name;
   const page = await signInAs(browser, project);
   await page.goto(`${BASE_URL}/chat/dm/${dmId}`);
   const w = widthOf(project);
-  const card = await scoutAsks(page, `captcha-${w}.test`, `Open the forum ${w}`, [{ kind: "captcha" }]);
-  await expect(card.getByTestId("signin-manual")).toBeVisible();
+  const card = await scoutAsks(page, `captcha-${w}.test`, `Open the forum ${w}`, [{ kind: "captcha" }], {
+    next: "page",
+    message: "It asks you to drag a puzzle piece.",
+  });
+  await expect(card.getByTestId("signin-step")).toContainText("Do this step on the page");
+  await expect(card.getByTestId("signin-said")).toContainText("It asks you to drag a puzzle piece.");
   await expect(card.locator("input")).toHaveCount(0);
   await expect(card.getByTestId("signin-open")).toHaveText("Open and sign in");
   await card.evaluate((el) => el.scrollIntoView({ block: "end" }));
   await captureReview(page, `signin-steps-8-captcha-${w}`);
   await card.getByTestId("signin-skip").click();
   await expect(card.getByTestId("agent-card-status")).toHaveText("Skipped");
+});
+
+test("a site that refuses the browser: the card says so and offers no more tries", async ({
+  browser,
+}, info) => {
+  const project = info.project.name;
+  const w = widthOf(project);
+  const page = await signInAs(browser, project);
+  await page.goto(`${BASE_URL}/chat/dm/${dmId}`);
+  const host = `closed-${w}.test`;
+  const asked = await postAs(samApi, dmId, `Open the closed one ${w}`);
+  const m = await mentionOf(asked.id);
+  await cell.browser(m, "ocw_browser_close", {});
+  await cell.browser(m, "ocw_browser_open", { url: `https://${host}/` });
+  expect(await askSignIn(cell, m, { next: "blocked", reason: REASON })).toBe(`blocked at ${host}`);
+  await cell.reply(m, `${host} does not let me in.`);
+  const card = page
+    .getByTestId("agent-card")
+    .filter({ has: page.getByTestId("agent-card-title").getByText(`Sign in to ${host}`, { exact: true }) })
+    .last();
+  await expect(card.getByTestId("agent-card-status")).toHaveText("Refused by the site", { timeout: 20_000 });
+  await expect(card.getByTestId("signin-state-line")).toContainText(
+    `${host} doesn’t let ${BOT}’s browser in.`,
+  );
+  await expect(card.getByTestId("signin-open")).toHaveCount(0);
+  await card.evaluate((el) => el.scrollIntoView({ block: "end" }));
+  await captureReview(page, `signin-steps-10-blocked-${w}`);
 });
 
 test("Not now: the card reads Skipped and the bot is told", async ({ browser }, info) => {

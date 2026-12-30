@@ -9,6 +9,7 @@ import {
 import { expectNoSeriousA11y } from "../support/a11y";
 import { apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
 import { freshTeamBot } from "../support/bot-tools";
+import { askSignIn } from "../support/browser-signin";
 import { cellToken } from "../support/cell-token";
 import { ALEX, freshChannel, postAs } from "../support/chat";
 import { FakeCellPlugin, type MentionPayload } from "../support/fake-cell-plugin";
@@ -366,7 +367,7 @@ test("07.8-21: Scout asks Sam to sign in; the step says â€œAsked you to sign inâ
     `opened ${host}`,
   );
   await fakeSandboxd().signInFlow(host, [{ kind: "credentials" }]);
-  expect(await cell.browser(m, "ocw_browser_signin", { reason: "The invoices need your account." })).toBe(
+  expect(await askSignIn(cell, m, { reason: "The invoices need your account." })).toBe(
     `sign-in requested for ${host}`,
   );
   const replyText = `Please sign in to ${host} in the card ${widthOf(project)}.`;

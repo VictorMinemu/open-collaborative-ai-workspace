@@ -862,6 +862,13 @@ test("6. Sam signs in for Guide by typing in the real page through the live view
     expect(journey.controllerFrames, "the controller sees the page").toBeGreaterThan(0);
 
     controller.send({ type: "release" });
+    // The bot looks at what he left and says that he is in; the platform compares it with what a stranger sees.
+    await ask(
+      sam,
+      journey.dm,
+      `go on ${call("ocw_browser_signin", { reason: "I need the orders dashboard", next: "in", check: `http://${PANEL}/app` })}`,
+      "ocw_browser_signin",
+    );
     await expect
       .poll(
         async () =>
