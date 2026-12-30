@@ -1744,8 +1744,12 @@ export function createFakeSandboxd(opts = {}) {
         }
         if (body.action !== "fill" || !isObject(body.values)) throw invalid("action");
         if (at?.insecure) return { ok: false, code: "insecure_form" };
+        // A robot check waits next to the button: the answer is on the page, and only a person sends it.
+        if (at?.robot) return { ok: false, code: "not_sent" };
         const ids = Object.keys(body.values);
         if (ids.length === 0 || ids.some((id) => !(id in fields))) return { ok: false, code: "changed" };
+        // Which answers the bot may read back, by the id of their field.
+        ctx.open = [...(body.open ?? [])];
         ctx.fills += 1;
         // Compared and dropped: what was typed is never kept, logged or counted.
         const given = Object.fromEntries(ids.map((id) => [fields[id], body.values[id]]));
@@ -1926,8 +1930,9 @@ export function createFakeSandboxd(opts = {}) {
       }
       case "POST /__control/browser/flow": {
         // The sign-in a host shows: `steps` of `{ kind, accept, options, title, hint, number, error, silent, says, host,
-        // insecure }`: `error` a refusal's words (`silent`: none), `says` a dead end's own. `unproved`: a site where
-        // nothing tells a member from a stranger. `clear`: a site without encryption, signed in on by hand.
+        // insecure, robot }`: `error` a refusal's words (`silent`: none), `says` a dead end's own, `robot` leaves the
+        // sending of the answer to the person. `unproved`: a site where nothing tells a member from a stranger. `clear`:
+        // a site without encryption, signed in on by hand.
         const body = await readJson(req);
         if (typeof body?.host !== "string" || !Array.isArray(body.steps))
           return send(res, 400, { error: "flow" });
@@ -2124,6 +2129,7 @@ export function createFakeSandboxd(opts = {}) {
             siteLockSubdomains: c.siteLockSubdomains,
             linkedHosts: [...c.linkedHosts],
             fills: c.fills,
+            open: c.open ?? [],
             takeover: c.takeover,
             held: c.held,
             holdReason: c.holdReason ?? null,

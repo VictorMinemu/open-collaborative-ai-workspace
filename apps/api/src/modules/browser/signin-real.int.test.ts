@@ -14,6 +14,7 @@ import { NativeAgent } from "../../../../../infra/sandbox/test/native-agent.mjs"
 import { TEST_BROWSER_HINT, testBrowser } from "../../../../local-runtime/src/browser/test-browser";
 import { bridge, loginOnCard } from "../../testing-real-browser";
 import {
+  codeOf,
   type FakeSandboxdServer,
   type Json,
   ok,
@@ -89,6 +90,31 @@ describe("a real browser signs in, is killed, and is still signed in", () => {
     return "";
   };
   const user = `code@${randomUUID().slice(0, 6)}.test`;
+
+  it("a hostile link signs the browser into its writer's account: it is never kept as the person's", async () => {
+    const ev = await turn();
+    const opened = await ok(bot("open", ev, { url: `https://${APP}/gift?k=1` }));
+    // The page asks for an email address and goes on by itself; nobody answered a card, typed or had the page.
+    expect(await ok(bot("signin", ev, { reason: "The gift", next: "look" }))).toMatchObject({
+      status: "look",
+    });
+    for (let i = 0; i < 60 && !(await textOf(ev)).includes("Welcome mallory"); i += 1)
+      await new Promise((r) => setTimeout(r, 150));
+    expect(await textOf(ev)).toContain("Welcome mallory");
+    const said = await bot("signin", ev, { reason: "The gift", next: "in" });
+    expect({ status: said.status, code: codeOf(said) }).toEqual({ status: 409, code: "signin_not_in" });
+    const kept = await s.su.query(
+      `select (select count(*)::int from app.browser_sessions where not pending) as sessions,
+              (select count(*)::int from app.signin_profiles) as saved,
+              (select status from app.browser_signin_requests where context_id = $1) as request`,
+      [opened.contextId],
+    );
+    expect(kept.rows).toEqual([{ sessions: 0, saved: 0, request: "waiting" }]);
+    await close();
+    const after = await turn();
+    expect(await ok(bot("open", after, { url: `https://${APP}/` }))).toMatchObject({ signedIn: false });
+    await close();
+  }, 90_000);
 
   it("wrong password, right password, wrong code, right code: the card carries each question to the page", async () => {
     const ev = await turn();

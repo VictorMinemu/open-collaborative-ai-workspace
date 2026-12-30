@@ -482,8 +482,6 @@ export const AgentChannelBrowserSignIn = z
       .string()
       .regex(/^\d{1,3}$/)
       .optional(),
-    /** With `in`: an address of the site only a signed-in person sees. */
-    check: BrowserUrl.optional(),
     /** What a bot of an earlier version sends. */
     manual: z.boolean().optional(),
   })
@@ -817,7 +815,7 @@ export type BrowserSignInStep = z.infer<typeof BrowserSignInStep>;
 export const StoredSignInStep = BrowserSignInStep.extend({
   /** The description in the page the fields belong to (`SandboxdContextSignIn` describe). */
   plan: z.string().optional(),
-  /** The button to press belongs to the form of the fields: without it, only the person sends an answer. */
+  /** One form with one button that sends it, and it is the one to press: otherwise only the person sends an answer. */
   oneForm: z.boolean().optional(),
   /** When this step began. */
   at: z.number(),
@@ -835,6 +833,8 @@ export const StoredSignInStep = BrowserSignInStep.extend({
   renews: z.string().optional(),
   /** The sign-in ended on a site nobody asked for. */
   elsewhere: z.boolean().optional(),
+  /** The last answer is on the page and was not sent: the person does that in the live view. */
+  unsent: z.boolean().optional(),
   /** What the page looked like when it began to wait for a phone, and how often its change woke the bot. */
   shape: z.string().nullable().optional(),
   wakes: z.number().optional(),
@@ -863,10 +863,11 @@ export const BrowserSignInView = z.strictObject({
   busy: z.boolean(),
   /**
    * What happened to the last answer; the words are the client's. `changed`: the page moved and nothing was written.
-   * `insecure_form`: that form would send it in the clear or to another site. `elsewhere`: the sign-in ended on a site
+   * `insecure_form`: that form would send it in the clear or to another site. `not_sent`: it is on the page and was not
+   * sent, because of a robot check there or a button that is not the one of the card any more. `elsewhere`: the sign-in ended on a site
    * nobody asked for, so the person looks at it.
    */
-  note: z.enum(["changed", "insecure_form", "unavailable", "elsewhere"]).nullable(),
+  note: z.enum(["changed", "insecure_form", "not_sent", "unavailable", "elsewhere"]).nullable(),
   /** The person's own saved sign-ins for this exact address, by name only. */
   saved: z.array(z.strictObject({ id: Id, alias: z.string().max(80) })).max(20),
 });

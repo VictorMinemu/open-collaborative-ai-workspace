@@ -287,7 +287,9 @@ describe("Agent Channel browser bodies (P-07: no script, selector, DOM or cookie
     expect(say({ next: "ask", fields: [field("username"), field("password")], submit: "e3" })).toBe(true);
     expect(say({ next: "ask", options: [way], refused: true })).toBe(true);
     expect(say({ next: "approve", number: "57", options: [way], message: "Tap 57 in the app" })).toBe(true);
-    expect(say({ next: "in", check: "https://example.com/me" })).toBe(true);
+    expect(say({ next: "in" })).toBe(true);
+    // The platform alone chooses the addresses of the proof.
+    expect(say({ next: "in", check: "https://example.com/logout" })).toBe(false);
     // A bot of an earlier version: the person does it on the page.
     expect(AgentChannelBrowserSignIn.parse({ ...turn, reason: "r", manual: true }).next).toBe("page");
     for (const bad of [

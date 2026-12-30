@@ -366,6 +366,11 @@ describe("SignInCardBody: the step the page is at (ADR-0152)", () => {
     expect(text(mine(view({}, { note: "changed", stepNo: 2 })))).toContain(
       "The page changed before the answer went in.",
     );
+    // The answer is on the page and nobody sent it: only the page goes on, and the card says why.
+    const held = mine(view({ kind: "unknown", fields: [] }, { note: "not_sent" }));
+    expect(text(held)).toContain("Your answer is on the page, but it was not sent");
+    expect(buttons(held)).toContain("Open and sign in");
+    expect(held).not.toContain("<input");
     const away = mine(view(null, { note: "elsewhere" }));
     expect(text(away)).toContain("The sign-in ended on another site.");
     expect(buttons(away)).toContain("Open and sign in");

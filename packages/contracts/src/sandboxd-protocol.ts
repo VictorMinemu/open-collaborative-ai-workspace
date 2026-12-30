@@ -794,7 +794,6 @@ export const SandboxdContextSignIn = z.discriminatedUnion("action", [
   ContextRef.extend({
     action: z.literal("prove"),
     site: SiteHost.optional(),
-    check: SandboxdUrl.optional(),
   }),
   ContextRef.extend({
     action: z.literal("fill"),
@@ -837,7 +836,7 @@ export const SandboxdSignInDescribed = z.strictObject({
     .max(BROWSER_SIGNIN_LIMITS.options),
   submit: PageWords.nullable(),
   remember: PageWords.nullable(),
-  /** The button belongs to the very form of the fields (or an Enter in the last of them sends it). */
+  /** All of it is one form with one button that sends it: the one described, or the one an Enter presses. */
   oneForm: z.boolean(),
 });
 export type SandboxdSignInDescribed = z.infer<typeof SandboxdSignInDescribed>;
@@ -855,9 +854,10 @@ export const SandboxdSignInProof = z.strictObject({
 });
 export type SandboxdSignInProof = z.infer<typeof SandboxdSignInProof>;
 /**
- * `ok: false`: nothing was written. `not_field`, `not_signin`: the bot pointed at something else than a field, or the
- * form asks for something else than a sign-in. `origin`, `changed`: the page is not the one the person saw.
- * `insecure_form`: it posts in the clear or to another site.
+ * `ok: false`: nothing was written, but for `not_sent`: the answer is on the page and the button was not pressed, because a
+ * robot check waits there or because it is not the button that was described any more. `not_field`, `not_signin`: the bot
+ * pointed at something that is no field or button, or the form asks for something else than a sign-in. `origin`, `changed`:
+ * the page is not the one the person saw. `insecure_form`: it posts in the clear or to another site.
  */
 export const SandboxdSignInResult = z.union([
   SandboxdSignInDescribed,
@@ -872,7 +872,7 @@ export const SandboxdSignInResult = z.union([
   z.strictObject({ ok: z.literal(true) }),
   z.strictObject({
     ok: z.literal(false),
-    code: z.enum(["origin", "changed", "insecure_form", "not_field", "not_signin"]),
+    code: z.enum(["origin", "changed", "insecure_form", "not_sent", "not_field", "not_signin"]),
   }),
 ]);
 export type SandboxdSignInResult = z.infer<typeof SandboxdSignInResult>;

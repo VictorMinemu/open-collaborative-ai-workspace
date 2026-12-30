@@ -81,16 +81,7 @@ export interface SignInTurn {
 
 export type Ask = Pick<
   AgentChannelBrowserSignIn,
-  | "reason"
-  | "next"
-  | "fields"
-  | "options"
-  | "submit"
-  | "remember"
-  | "message"
-  | "refused"
-  | "number"
-  | "check"
+  "reason" | "next" | "fields" | "options" | "submit" | "remember" | "message" | "refused" | "number"
 >;
 
 type Status = AgentChannelBrowserSignInResponse["status"];
@@ -273,7 +264,7 @@ async function askPerson(
       },
     );
     if (written === "changed") return done("look");
-    if (written !== "insecure_form") return done("filled");
+    if (written === "ok" || written === "unavailable") return done("filled");
   }
   const posted = await core.db.withTenant(t, (tx) => postCard(tx, core, turn, request.id));
   if (!posted) throw gone();
@@ -447,8 +438,8 @@ const withoutState = (s: StoredSignInStep) => {
 /**
  * The person's own saved sign-in for exactly this address, once for each thing it can answer. Nobody sees this one go, so
  * it goes only where a sign-in is all it can be: the page asks who they are (here, or before in this same sign-in), and
- * the button is the form's own. A password asked alone may confirm something else ("type it to delete the account"): the
- * card asks them, with the saved one a tap away.
+ * the form has one button that sends it, so nobody had to choose between two. A password asked alone may confirm something
+ * else ("type it to delete the account"): the card asks them, with the saved one a tap away.
  */
 async function savedAnswer(core: Core, tx: Tx, r: SignInRequest, agentId: string) {
   const { step } = r;
@@ -576,35 +567,13 @@ async function blocked(deps: SignInDeps, t: SignInTenant, p: Call): Promise<Begu
 const proofOf = (out: Awaited<ReturnType<typeof askPage>>): SandboxdSignInProof | null =>
   out?.ok && "visited" in out ? out : null;
 
-/** The page the bot would look at to see whether they are in: one of this site, and nothing an address could ask it to do. */
-export function checkOf(
-  check: string | undefined,
-  page: Pick<LoadedContext, "host" | "secure">,
-): string | null {
-  const url = check && URL.canParse(check) ? new URL(check) : null;
-  if (!url || !(url.protocol === "https:" || (!page.secure && url.protocol === "http:"))) return null;
-  return inSite(siteOf(page.host), url.host) ? url.origin + url.pathname : null;
-}
-
 /** "They are in", says the bot. */
 async function finish(deps: SignInDeps, t: SignInTenant, p: Call, now: SignInRequest): Promise<Begun> {
   const { core, client } = deps;
-  const { context, ask, turn } = p;
+  const { context, turn } = p;
   const at = { ...targetOf(t, turn), contextId: context.id };
   const site = siteOfOrigin(`https://${context.host}`);
-  const check = checkOf(ask.check, context);
-  const proof = proofOf(
-    await askPage(
-      client,
-      at,
-      {
-        action: "prove",
-        ...site,
-        ...(check ? { check } : {}),
-      },
-      PROVE_TIMEOUT_MS,
-    ),
-  );
+  const proof = proofOf(await askPage(client, at, { action: "prove", ...site }, PROVE_TIMEOUT_MS));
   if (!proof) return refused("timeout");
   const landing = validHost(hostOfOrigin(proof.origin));
   // A page in the clear: only the person signs in there, by hand. The card never writes on one.
@@ -612,9 +581,10 @@ async function finish(deps: SignInDeps, t: SignInTenant, p: Call, now: SignInReq
     return refused("signin_not_in");
   const confirmed = proof.state === "proved";
   const step = now.step;
-  // Nobody gave the page anything: there is no sign-in to end here, whatever it looks like.
-  if (!confirmed && now.typedHosts.length === 0 && !step?.byHand && !proof.byHand)
-    return refused("signin_not_in");
+  // Nobody gave the page anything, so it is nobody's sign-in, proved or not: a link can bring the bot into somebody
+  // else's account, and that would be kept as the person's. Having had the page and given it back counts with a proof.
+  const theirs = now.typedHosts.length > 0 || step?.byHand || proof.byHand || (confirmed && !!step?.seen);
+  if (!theirs) return refused("signin_not_in");
   type Verdict = { no: BrowserRefusal } | { request: SignInRequest } | "elsewhere";
   const verdict = await core.db.withTenant(t, async (tx): Promise<Verdict> => {
     const { waiting } = await requestsOf(tx, context.id);

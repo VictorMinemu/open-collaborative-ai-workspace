@@ -32,7 +32,7 @@ import {
   type SignInRequest,
   type SignInTenant,
 } from "./signin-complete";
-import { draftTyped, writeDraft } from "./signin-vault";
+import { draftSaved, draftTyped, looksLikeCard, writeDraft } from "./signin-vault";
 import { askedOf, stepAfter } from "./signin-words";
 import { announce } from "./takeover";
 
@@ -235,12 +235,13 @@ export async function lookNext(
   return now;
 }
 
-export type Written = "ok" | "changed" | "insecure_form" | "unavailable";
+export type Written = "ok" | "changed" | "insecure_form" | "not_sent" | "unavailable";
 
 /**
  * One answer into the page, and the bot's look after it. The claim ends here whatever happened. `unavailable`: nobody
  * knows whether it was written, so the bot looks. A form that would send it in the clear or away keeps its card, for the
- * person to see why.
+ * person to see why. `not_sent`: it is on the page and only the person may press what is there now, so the step is theirs
+ * in the live view.
  */
 export async function writeAnswer(
   deps: SignInDeps,
@@ -253,6 +254,7 @@ export async function writeAnswer(
   const { step } = r;
   if (!step?.plan) throw moved();
   const { plan, origin, fields } = step;
+  const values: Values = "values" in answer ? answer.values : {};
   const at = { ...targetOf(t, r), contextId: r.contextId };
   const ids = (is: (f: (typeof fields)[number]) => boolean) => fields.filter(is).map((f) => f.id);
   const out = await askPage(
@@ -264,10 +266,11 @@ export async function writeAnswer(
           plan,
           origin,
           ...siteOfOrigin(origin),
-          values: answer.values,
+          values,
           // By itself it fills and sends, and nothing else: a box the bot pointed at is ticked only by a person's answer.
           remember: r.save && action !== "auto",
-          open: ids((f) => !f.secret),
+          // The bot may read back who they are, never another answer, nor a card's number written as a name.
+          open: ids((f) => f.kind === "username" && !f.secret && !looksLikeCard(values[f.id] ?? "")),
           once: ids((f) => f.kind === "code"),
         }
       : { action: "choose", plan, origin, optionId: answer.optionId },
@@ -280,8 +283,8 @@ export async function writeAnswer(
     ? "unavailable"
     : out.ok
       ? "ok"
-      : out.code === "insecure_form"
-        ? "insecure_form"
+      : out.code === "insecure_form" || out.code === "not_sent"
+        ? out.code
         : "changed";
   if (written === "unavailable") core.log.warn({ contextId: r.contextId }, "sign-in answer not confirmed");
   const host = hostOfOrigin(origin) ?? r.host;
@@ -305,18 +308,23 @@ export async function writeAnswer(
     const given = [
       ...new Set([...(step.given ?? []), ...("values" in answer ? fields.map((f) => f.kind) : [])]),
     ];
+    const typedHosts = [...new Set([...now.typedHosts, host])].slice(-6);
+    if (written === "not_sent") {
+      const { secure } = step;
+      const theirs = { kind: "unknown", origin, secure, answered, given, unsent: true } as const;
+      await moveTo(tx, core, now, stepAfter(step, theirs), { typedHosts });
+      return;
+    }
     await lookNext(
       tx,
       core,
       now,
       action === "auto" ? null : written === "ok" ? "answered" : "changed",
       written === "changed" ? {} : { answered, given },
-      written !== "changed" && !now.typedHosts.includes(host)
-        ? { typedHosts: [...now.typedHosts, host].slice(-6) }
-        : {},
+      written === "changed" ? {} : { typedHosts },
     );
   });
-  if (written === "ok") await holdInSandboxd(core, client, { ...at, hold: true });
+  if (written === "ok" || written === "not_sent") await holdInSandboxd(core, client, { ...at, hold: true });
   return written;
 }
 
@@ -335,7 +343,7 @@ export async function claimSaved(
   const pending = await ensurePending(tx, core, await claimIn(tx, r));
   return {
     values,
-    request: await writeDraft(core, tx, pending, { profileId: profile.id, stepNo: pending.stepNo }),
+    request: await draftSaved(core, tx, pending, profile),
   };
 }
 
@@ -387,7 +395,7 @@ export async function viewOf(
     expiresAt: new Date(String(r.expiresAt)).toISOString(),
     save: r.save,
     busy: waiting && claimLive(r),
-    note: note ?? (waiting && r.step?.elsewhere ? "elsewhere" : null),
+    note: note ?? (!waiting ? null : r.step?.elsewhere ? "elsewhere" : r.step?.unsent ? "not_sent" : null),
     saved: usesSaved ? (await ownSignInsFor(tx, step.origin)).map((s) => ({ id: s.id, alias: s.alias })) : [],
   };
 }
@@ -437,7 +445,7 @@ export async function answerStep(
     if (!values) throw moved();
     const pending = await ensurePending(tx, core, now);
     return {
-      request: await writeDraft(core, tx, pending, { profileId: profile.id, stepNo: pending.stepNo }),
+      request: await draftSaved(core, tx, pending, profile),
       answer: { values },
     };
   });

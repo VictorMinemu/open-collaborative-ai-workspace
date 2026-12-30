@@ -67,6 +67,8 @@ const NOTES: Record<NonNullable<BrowserSignInView["note"]>, string> = {
   changed: "The page changed before the answer went in. Check what it asks now.",
   insecure_form:
     "This page would send your answer without encryption or to another site, so nothing was written.",
+  not_sent:
+    "Your answer is on the page, but it was not sent: there is a robot check, or the button changed. Open the page, finish there and hand it back.",
   unavailable: "The page didn’t answer in time. Check what it asks now.",
   elsewhere:
     "The sign-in ended on another site. Open the page and check where it is before you hand it back.",
@@ -111,7 +113,7 @@ export function SignInSteps({
   const at = step ? hostOf(step.origin) : null;
   if (view.status !== "waiting" && view.status !== "signing_in") return null;
   const byHand = !step || !at || step.kind === "unknown" || step.kind === "captcha";
-  if (byHand && view.note !== "elsewhere" && !step?.message && !step?.refused && at === host)
+  if (byHand && !view.note && !step?.message && !step?.refused && at === host)
     return <Unread openPage={openPage} />;
   if (!step || !at) return <Unread note={view.note} insecure={!!step} openPage={openPage} />;
   if (step.kind === "none")

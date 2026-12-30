@@ -4,7 +4,7 @@ import { eq } from "drizzle-orm";
 import { z } from "zod";
 import type { Core } from "../../core";
 import type { SandboxdClient } from "../sandbox";
-import { openProfile } from "./profile-seal";
+import { openProfile, type ProfileRow } from "./profile-seal";
 import { saveTypedSignIn, signInRefused, signInWorked } from "./profiles";
 
 /**
@@ -17,7 +17,12 @@ import { saveTypedSignIn, signInRefused, signInWorked } from "./profiles";
 type Request = typeof browserSigninRequests.$inferSelect;
 
 const Draft = z.union([
-  z.strictObject({ profileId: z.uuid(), stepNo: z.number().int() }),
+  z.strictObject({
+    profileId: z.uuid(),
+    stepNo: z.number().int(),
+    /** The bots that used it by themselves before this sign-in (`draftSaved`). */
+    auto: z.array(z.uuid()).optional(),
+  }),
   z.strictObject({
     username: z.string().optional(),
     /** The address the password was typed at: the only one it may ever be written to again. */
@@ -90,6 +95,33 @@ export async function refuseDraft(core: Core, tx: Tx, r: Request, stepNo: number
 }
 
 /**
+ * The saved sign-in `p` goes into the page. Until the sign-in works nobody uses it by itself: a site that refuses it does
+ * not always say so in a way anyone reads, the request may end in any other way, and a second try alone may lock the
+ * account. `keepDraft` gives it back.
+ */
+export async function draftSaved(core: Core, tx: Tx, r: Request, p: ProfileRow): Promise<Request> {
+  const before = await draftOf(core, tx, r);
+  const again = before && "profileId" in before && before.profileId === p.id ? before.auto : undefined;
+  const auto = again ?? p.autoAgentIds;
+  await signInRefused(tx, p.id);
+  return writeDraft(core, tx, r, { profileId: p.id, stepNo: r.stepNo, auto });
+}
+
+/**
+ * A card's number by its own arithmetic (13 to 19 digits that add up, ISO/IEC 7812), however it is spaced: never kept as
+ * somebody's name, nor shown to the bot. A phone number written with its `+` is none.
+ */
+export function looksLikeCard(value: string): boolean {
+  const digits = value.replace(/[\s.-]/gu, "");
+  if (!/^\d{13,19}$/.test(digits)) return false;
+  const sum = [...digits].reverse().reduce((total, d, i) => {
+    const n = Number(d) * (i % 2 ? 2 : 1);
+    return total + (n > 9 ? n - 9 : n);
+  }, 0);
+  return sum % 10 === 0;
+}
+
+/**
  * The person answered `step` with `values`: the username and the password among them join the draft. A second password
  * the site asks for after it took the first one (a memorable word) does not replace it.
  */
@@ -105,6 +137,7 @@ export async function draftTyped(
   const passwords = of("password");
   const password = passwords.length === 1 ? passwords[0] : undefined;
   if (!username && !password) return r;
+  if (username && looksLikeCard(username)) return writeDraft(core, tx, r, null);
   const before = await draftOf(core, tx, r);
   let draft: Exclude<Draft, { profileId: string }> = {};
   if (before && "profileId" in before) {
@@ -136,7 +169,9 @@ export async function keepDraft(
   if (!draft) return;
   const sure = confirmed && (r.step?.byHand !== true || r.step.taken === true);
   const agentId = r.save && sure ? r.agentId : null;
-  if ("profileId" in draft) return confirmed ? signInWorked(tx, draft.profileId, agentId) : undefined;
+  // Not proved, or not by it: it stays theirs to pick.
+  if ("profileId" in draft)
+    return confirmed ? signInWorked(tx, draft.profileId, agentId, sure ? (draft.auto ?? []) : []) : undefined;
   const { origin, username, password } = draft;
   if (r.save && origin && username && password)
     await saveTypedSignIn(core, tx, client, { origin, username, password }, agentId);

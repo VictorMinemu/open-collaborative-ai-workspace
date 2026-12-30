@@ -305,6 +305,90 @@ describe("what the bot says is a claim (ADR-0188)", () => {
     ).toEqual([]);
   });
 
+  it("a page that signs somebody in by itself is nobody's sign-in, proved or not", async () => {
+    const HOST = "app.steps-by-itself.test";
+    // A link in what the bot read signs the browser into its writer's own account, whatever the card is doing.
+    const link = (contextId: string) =>
+      t.control("/browser/signed-in", { contextId, cookieValue: `not-theirs-${randomUUID()}` });
+    for (const over of [{ next: "look" }, { next: "approve" }, { next: "page" }]) {
+      await t.flow(HOST, [{ kind: "identifier" }]);
+      const a = await t.ask(HOST, undefined, undefined, { fields: undefined, submit: undefined, ...over });
+      expect(a.answer.status, over.next).toBe(over.next === "look" ? "look" : "posted");
+      await link(a.contextId);
+      expect(await t.say(a.ev, undefined, { next: "in" }), over.next).toEqual({ refused: "signin_not_in" });
+      expect(await t.requestOf(a.contextId)).toMatchObject({ status: "waiting", typed_hosts: [] });
+    }
+    expect(
+      await t.rows("select id from app.browser_sessions where site_key = $1 and not pending", [
+        "steps-by-itself.test",
+      ]),
+    ).toEqual([]);
+  });
+
+  it("an answer is shown to nobody again, but for the name of an account", async () => {
+    const HOST = "app.steps-open.test";
+    const CARD_NUMBER = "4242 4242 4242 4242";
+    const open = async (kind: string, value: string) => {
+      await t.control("/browser/expire");
+      await t.flow(HOST, [{ kind: "identifier" }]);
+      const a = await t.ask(HOST, undefined, undefined, {
+        fields: [{ ref: "f-username", kind, label: "Your answer" }],
+      });
+      const { stepNo, step } = await card(a.messageId);
+      expect(await t.submit(a.messageId, stepNo, { [step.fields[0].id]: value })).toMatchObject({
+        status: "signed_in",
+      });
+      return t.fake(a.contextId)?.open;
+    };
+    expect(await open("username", ANA.username)).toEqual(["username"]);
+    // The name of their first pet, and a card's number written where a name goes.
+    expect(await open("text", "Rover")).toEqual([]);
+    expect(await open("username", CARD_NUMBER)).toEqual([]);
+  });
+
+  it("a card's number is no user name: it is not kept, with the password or without it", async () => {
+    const HOST = "app.steps-card-number.test";
+    await t.flow(HOST, [{ kind: "credentials" }]);
+    const a = await t.ask(HOST);
+    expect(await reply(a.messageId, { username: "4242-4242-4242-4242", password: PASS })).toMatchObject({
+      status: "signed_in",
+    });
+    expect(await profilesOf(`https://${HOST}`)).toEqual([]);
+    await t.flow(HOST, [{ kind: "identifier" }, { kind: "password" }]);
+    await t.control("/browser/expire");
+    const b = await t.ask(HOST);
+    const second = await reply(b.messageId, { username: "4242424242424242" });
+    expect(await t.submit(b.messageId, second.stepNo, { password: PASS })).toMatchObject({
+      status: "signed_in",
+    });
+    expect(await profilesOf(`https://${HOST}`)).toEqual([]);
+  });
+
+  it("an answer that is on the page and was not sent is the person's to send, in the live view", async () => {
+    const HOST = "app.steps-robot.test";
+    await t.flow(HOST, [{ kind: "credentials", accept: ANA, robot: true }]);
+    const a = await t.ask(HOST);
+    const { stepNo } = await card(a.messageId);
+    const v = await ok(t.answer(a.messageId, { action: "submit", stepNo, values: ANA, save: true }));
+    expect(v).toMatchObject({
+      status: "waiting",
+      note: "not_sent",
+      busy: false,
+      step: { kind: "unknown", fields: [] },
+    });
+    // The bot has nothing to do meanwhile, and the card says the same when it is read again.
+    expect(await t.wakes(a.messageId)).toEqual([]);
+    expect(await card(a.messageId)).toMatchObject({ note: "not_sent", step: { kind: "unknown" } });
+    expect((await stepAudits((await t.requestOf(a.contextId)).id)).at(-1)?.metadata).toMatchObject({
+      outcome: "not_sent",
+    });
+    // They finished there: the bot sees them in, and what they typed on the card is what worked.
+    await t.control("/browser/signed-in", { contextId: a.contextId, cookieValue: `sent-${randomUUID()}` });
+    expect(
+      await t.answered(a.messageId, { action: "check", stepNo: v.stepNo }, { next: "in" }),
+    ).toMatchObject({ status: "signed_in" });
+  });
+
   it("where nothing tells a member from a stranger it ends as “not confirmed”, and never over a session that works", async () => {
     const HOST = "app.steps-unproved.test";
     await t.flow(HOST, [{ kind: "credentials", accept: ANA }], { unproved: true });
@@ -472,6 +556,49 @@ describe("what was saved", () => {
 
     await t.control("/browser/expire");
     expect((await t.ask(HOST)).answer).toMatchObject({ posted: false, status: "signed_in" });
+  });
+
+  it("a saved one that did not end in a proved sign-in is not used by itself again, whatever the site said", async () => {
+    const auto = async () => (await profilesOf(origin))[0]?.auto_agent_ids;
+    await l.s.su.query("update app.signin_profiles set auto_agent_ids = $2 where origin = $1", [
+      origin,
+      [ops.id, l.s.scoutId],
+    ]);
+    // The site takes it to a page that asks nothing and does not say that it refused it.
+    await t.control("/browser/expire");
+    await t.flow(HOST, [{ kind: "credentials" }, { kind: "none", says: "Something went wrong" }]);
+    const a = await t.ask(HOST);
+    expect(t.fake(a.contextId)?.fills).toBe(1);
+    expect(a.answer).not.toMatchObject({ status: "signed_in" });
+    expect(await auto()).toEqual([]);
+    // Nor in the next conversation: they are asked, with the saved one a tap away.
+    await t.control("/browser/expire");
+    const b = await t.ask(HOST);
+    expect(b.answer).toMatchObject({ status: "posted" });
+    expect(t.fake(b.contextId)?.fills ?? 0).toBe(0);
+    expect((await card(b.messageId)).saved).toHaveLength(1);
+
+    // It works: the bot that used it has it again, and so has the other one, whose use this try had stopped too.
+    await t.flow(HOST, [{ kind: "credentials", accept: { password: "New-Password-9" } }]);
+    await l.s.su.query("update app.signin_profiles set auto_agent_ids = $2 where origin = $1", [
+      origin,
+      [ops.id, l.s.scoutId],
+    ]);
+    await t.control("/browser/expire");
+    expect((await t.ask(HOST)).answer).toMatchObject({ posted: false, status: "signed_in" });
+    expect([...((await auto()) as string[])].sort()).toEqual([ops.id, l.s.scoutId].sort());
+  });
+
+  it("goes in by itself, but a robot check there leaves the sending to the person", async () => {
+    await t.control("/browser/expire");
+    await t.flow(HOST, [{ kind: "credentials", accept: { password: "New-Password-9" }, robot: true }]);
+    const a = await t.ask(HOST);
+    expect(a.answer).toMatchObject({ status: "posted" });
+    expect(await card(a.messageId)).toMatchObject({ note: "not_sent", step: { kind: "unknown" } });
+    await l.s.su.query("update app.signin_profiles set auto_agent_ids = $2 where origin = $1", [
+      origin,
+      [l.s.scoutId],
+    ]);
   });
 
   it("is only used at the exact address it was typed at", async () => {
@@ -834,7 +961,10 @@ describe("the other questions a sign-in asks", () => {
     const b = await t.ask(HOST);
     const v = await card(b.messageId);
     expect(v.step.kind).toBe("code");
-    await t.submit(b.messageId, v.stepNo, { code: "000000" });
+    const again = await t.submit(b.messageId, v.stepNo, { code: "000000" });
+    // Half way it is used by itself nowhere; once they are in, it is as before.
+    expect((await profilesOf(`https://${HOST}`))[0]).toMatchObject({ auto_agent_ids: [] });
+    expect(await t.submit(b.messageId, again.stepNo, { code: CODE })).toMatchObject({ status: "signed_in" });
     expect((await profilesOf(`https://${HOST}`))[0]).toMatchObject({ auto_agent_ids: [l.s.scoutId] });
   });
 
