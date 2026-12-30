@@ -3,8 +3,10 @@ import {
   capabilityKindOf,
   WHATSAPP_DRAFT_FLAGS,
   WHATSAPP_LIMITS,
+  WHATSAPP_MESSAGE_KINDS_V1,
   WHATSAPP_READ_FLAGS,
   WHATSAPP_SENTENCES,
+  WHATSAPP_VIEW_HEADER,
   type WhatsAppChatView,
   WhatsAppDraftRequest,
   WhatsAppDraftResponse,
@@ -34,6 +36,7 @@ import {
   listChatNames,
   readMessages,
   readNew,
+  readStatus,
   searchMessages,
 } from "../messaging/personal-read";
 import { proposePersonalSend } from "../messaging/personal-send";
@@ -208,11 +211,23 @@ type ReadAnswer = {
   nextCursor: number | null;
 };
 
+/**
+ * ADR-0190: a plugin that sends `WHATSAPP_VIEW_HEADER: 2` reads every kind and the link's status. One from before
+ * it accepts only the four older kinds and no status: a voice note, sticker or other item reaches it as a `file`
+ * without text, which it accepts.
+ */
+function olderView(m: WhatsAppMessageView): WhatsAppMessageView {
+  return (WHATSAPP_MESSAGE_KINDS_V1 as readonly string[]).includes(m.kind)
+    ? m
+    : { ...m, kind: "file", text: "" };
+}
+
 async function read(
   tx: Tx,
   d: Deps,
   cell: CellPrincipal,
   p: WhatsAppReadRequest,
+  view: 1 | 2 = 1,
 ): Promise<WhatsAppReadResponse | null> {
   const { core } = d;
   const { eventId, agentId } = p;
@@ -340,7 +355,17 @@ async function read(
       bytes,
     },
   });
-  return { ok: true, action: p.action, ...answer, bytes, untrusted: true };
+  if (view === 1)
+    return {
+      ok: true,
+      action: p.action,
+      ...answer,
+      messages: answer.messages.map(olderView),
+      bytes,
+      untrusted: true,
+    };
+  const status = await readStatus(tx, link.id);
+  return { ok: true, action: p.action, ...answer, bytes, untrusted: true, ...(status ? { status } : {}) };
 }
 
 const POSTED_SENTENCE = "The WhatsApp card is in this chat for your owner to decide. Nothing was sent.";
@@ -544,8 +569,9 @@ export function registerPersonalWhatsAppRoutes(app: App, d: Deps) {
       const cell = cellOf(req);
       const userId = await turnHuman(core, cell, req.body, READ);
       if (!userId) throw unknown();
+      const view = req.headers[WHATSAPP_VIEW_HEADER] === "2" ? 2 : 1;
       const result = await core.db.withTenant({ organizationId: cell.organizationId, userId }, (tx) =>
-        read(tx, d, cell, req.body),
+        read(tx, d, cell, req.body, view),
       );
       if (!result) throw unknown();
       return result;

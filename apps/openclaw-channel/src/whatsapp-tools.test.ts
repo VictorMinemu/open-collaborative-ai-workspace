@@ -167,6 +167,42 @@ describe("ocw_whatsapp_read: relays to /whatsapp/read, wraps untrusted content, 
     expect(tainted()).toBe(true);
   });
 
+  it("says where the link stands before the envelope, and keeps voice notes and stickers by kind (ADR-0190)", async () => {
+    const quiet = (kind: "audio" | "sticker" | "other", n: number) => ({
+      ...(READ as Extract<WhatsAppReadResponse, { ok: true }>).messages[0]!,
+      messageRef: `0199a6f0-0000-7000-8000-00000000d10${n}`,
+      kind,
+      text: "",
+    });
+    const withStatus: WhatsAppReadResponse = {
+      ...(READ as Extract<WhatsAppReadResponse, { ok: true }>),
+      messages: [quiet("audio", 1), quiet("sticker", 2), quiet("other", 3)],
+      status: {
+        historyDays: 14,
+        history: "unavailable",
+        oldestAt: "2026-12-28T09:00:00.000Z",
+        contactNames: false,
+      },
+    };
+    const { tool, begin } = recording(async () => withStatus);
+    begin();
+    const out = text(await tool(WHATSAPP_READ_TOOL_NAME).execute("1", { action: "read", chatRef: CHAT }));
+    const [line, rest] = [out.slice(0, out.indexOf("\n")), out.slice(out.indexOf("\n") + 1)];
+    expect(line).toBe(
+      "You can read messages from 2026-12-28 on in the chats you may read. WhatsApp did not send older messages for these chats: only messages from the link on are here. Contact names have not come from the phone yet, so some chats have no name. Linking WhatsApp again does not bring older messages back: do not suggest it for that.",
+    );
+    expect(rest).toMatch(/^WhatsApp \(outside content/u);
+    const inner = rest.slice(
+      rest.indexOf("<untrusted_content>") + 19,
+      rest.lastIndexOf("</untrusted_content>"),
+    );
+    expect(JSON.parse(inner).messages.map((m: { kind: string }) => m.kind)).toEqual([
+      "audio",
+      "sticker",
+      "other",
+    ]);
+  });
+
   it("a refusal returns the API's sentence and does not taint", async () => {
     const { tool, begin, tainted } = recording(async () => ({
       ok: false,
