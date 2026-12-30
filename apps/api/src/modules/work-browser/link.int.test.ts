@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { DEVICE_LINK_MAX_DEVICE_FRAME_BYTES } from "@ocw/contracts";
+import { DEVICE_LINK_MAX_DEVICE_FRAME_BYTES, WORK_BROWSER_FRAME_KIND } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { RedisBus } from "../../lib/redis";
@@ -146,7 +146,7 @@ describe("07.13-08 Task 2: binary frames bypass the JSON chain", () => {
   it("30 binary frames of 100 KiB, then an ack: the ack is applied and the handler saw 30 buffers", async () => {
     const id = await pendingCommand();
     seen.set(dId, []);
-    for (let i = 0; i < 30; i++) await d.sendBinary(Buffer.alloc(100 * 1024, i));
+    for (let i = 0; i < 30; i++) await d.sendBinary(Buffer.alloc(100 * 1024, WORK_BROWSER_FRAME_KIND));
     d.ack(id);
     await eventually(async () => (await commandStatus(id)) === "acked", 5000);
     await eventually(async () => seen.get(dId)!.length === 30);
