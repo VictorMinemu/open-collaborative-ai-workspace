@@ -44,9 +44,10 @@ export async function companyServiceState(
 }
 
 /**
- * The owner's yes to one service in their private chat with this agent: the tools it has now become the agent's
- * selection, or, for an agent they made themselves, the switch-off is forgotten so new tools come too. Never a stored
- * grant: unattended work gets nothing from it. Null when the caller may not configure the agent (any more).
+ * The owner's yes to one service in their private chat with this agent. For an agent they made themselves the switch-off
+ * is forgotten, so new tools come too; for one somebody else designed, the tools it has now become its selection. It
+ * never widens a narrower choice: stored grants and a shorter list stay as they are. Never a stored grant: unattended
+ * work gets nothing from it. Null when the caller may not configure the agent (any more).
  */
 export async function turnOnService(
   core: Core,
@@ -68,7 +69,13 @@ export async function turnOnService(
   const pinned = (await loadGrants(tx, bot.id)).some(
     (g) => g.sourceKind === "mcp" && g.sourceId === p.serverId,
   );
-  if (madeByOwner(bot) && !pinned) delete selections[p.serverId];
+  const chosen = selectionOf(bot, p.serverId);
+  const off = chosen !== undefined && chosen.length === 0;
+  // A service each person signs in to is there with their account: only a switch-off is ever undone.
+  const companyHeld =
+    source.authMode !== undefined && (isOrgCredentialMode(source.authMode) || rendersInCell(source.authMode));
+  if (pinned || (!off && (chosen !== undefined || madeByOwner(bot) || !companyHeld))) return true;
+  if (madeByOwner(bot) || !companyHeld) delete selections[p.serverId];
   else selections[p.serverId] = source.tools.map((t) => t.name);
   await tx
     .update(agents)

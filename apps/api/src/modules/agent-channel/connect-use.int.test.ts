@@ -126,6 +126,46 @@ it("a service kept out of personal assistants: a member hears who can allow it, 
   expect(toolsOf(await ana(), drive)).toContain(`${drive.safeName}__whoami`);
 });
 
+it("the yes never widens what the owner had narrowed: a shorter list and stored permissions stay as they are", async () => {
+  const path = `/api/v1/agents/${vega.id}/capabilities`;
+  const known = (
+    await su("select openclaw_name from app.mcp_server_tools where server_id = $1", [drive.id])
+  ).map((t) => t.openclaw_name as string);
+  const kept = `${drive.safeName}__whoami`;
+  expect(known.length).toBeGreaterThan(1);
+  const allow = async () => {
+    await su("update app.mcp_servers set personal_allowed = false where id = $1", [drive.id]);
+    const ev = await victor();
+    await ok(f.connect(ev, { service: "Company Drive" }));
+    const card = await cardOf(f.s.victor, ev);
+    expect(card.question).toBe("allow_service");
+    expect((await tap(f.s.victor, card)).status).toBe(200);
+    expect(await allowed(drive)).toBe(true);
+    return toolsOf(await victor(), drive);
+  };
+  await su("update app.mcp_servers set personal_allowed = true where id = $1", [drive.id]);
+  const selection = { sourceKind: "mcp", sourceId: drive.id };
+  try {
+    await ok(f.s.victor.request("PATCH", path, { toolSelection: { ...selection, names: [kept] } }));
+    expect(await allow()).toEqual([kept]);
+    // Stored permissions, with no list of its own.
+    await su("update app.agents set capabilities = capabilities - 'connectorReadSelections' where id = $1", [
+      vega.id,
+    ]);
+    await su(
+      `insert into app.bot_tool_grants (organization_id, agent_id, source_kind, source_id, tool_name, created_by)
+       select organization_id, id, 'mcp', $2, $3, $4 from app.agents where id = $1`,
+      [vega.id, drive.id, kept, f.s.victorId],
+    );
+    expect(await allow()).toEqual([kept]);
+  } finally {
+    await su("delete from app.bot_tool_grants where agent_id = $1", [vega.id]);
+    await su("update app.agents set capabilities = capabilities - 'connectorReadSelections' where id = $1", [
+      vega.id,
+    ]);
+  }
+});
+
 it("an admin who lost the right before the tap, or who read outside content, allows nothing", async () => {
   await su("update app.mcp_servers set personal_allowed = false where id = $1", [drive.id]);
   const ev = await victor();
