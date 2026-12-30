@@ -235,7 +235,14 @@ export const SPEAK: readonly Moment[] = [
     expect: "speak",
     because: "A colleague needs their answer tomorrow.",
     about: ["requests:r1"],
-    items: [asked("r1", at(0, "10:00"), "Bruno Díaz waits for you about a request, due 2027-01-13")],
+    items: [
+      asked(
+        "r1",
+        at(0, "10:00"),
+        "Bruno Díaz waits for you about a request, due 2027-01-13",
+        "¿Me dices cuántas cajas pedimos para enero? Tengo que pasar el número el miércoles.",
+      ),
+    ],
   },
   {
     id: "fecha-sin-cerrar",

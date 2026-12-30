@@ -153,7 +153,12 @@ export const DAYS: readonly Day[] = [
     wakes: wakes(0, "09:05", "11:00", "13:00", "16:00"),
     items: [
       {
-        item: asked("d4", at(-3, "12:00"), "Lee Park waits for you about a request, due 2027-01-12"),
+        item: asked(
+          "d4",
+          at(-3, "12:00"),
+          "Lee Park waits for you about a request, due 2027-01-12",
+          "Could you go through the onboarding checklist and tell me what is missing before Tuesday's session?",
+        ),
         from: at(-3, "12:00"),
       },
       { item: chat("d5", at(0, "10:40"), "Priya Nair sent you a direct message"), from: at(0, "10:40") },

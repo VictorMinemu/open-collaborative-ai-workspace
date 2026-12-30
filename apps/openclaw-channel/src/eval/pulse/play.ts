@@ -10,6 +10,7 @@ import type { Earlier, Item, Matter, Moment } from "./moment.ts";
 export interface Report {
   message: string | null;
   draft: string | null;
+  gaps?: string[] | undefined;
   about: { key: string; state?: string | undefined }[];
   matters: {
     id?: string | undefined;

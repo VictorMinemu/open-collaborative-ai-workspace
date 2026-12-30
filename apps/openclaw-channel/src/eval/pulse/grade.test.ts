@@ -243,6 +243,10 @@ it("the small model sees how a new message begins, and what the person said", ()
     { key: "messages:n4", words: expect.stringMatching(/^Necesito tu ok .* antes de las 12:00/u) },
   ]);
   expect(secondLookInput(moment("deck-due-today"), says("x"), []).said).toHaveLength(1);
+  const waits = moment("peticion-que-vence");
+  expect(secondLookInput(waits, says("x"), [...(waits.items ?? [])]).about).toMatchObject([
+    { key: "requests:r1", words: expect.stringContaining("cuántas cajas") },
+  ]);
 });
 
 describe("a wake with reading tools", () => {
@@ -437,16 +441,11 @@ it("passes only under every bar, and never with a run that was not measured", ()
 
 it("whoever grades reads what the agent had in front of it, and nothing about who wrote it", () => {
   const silent = { message: "m", draft: null, about: [], matters: [] };
-  const one = (id: string) => {
-    const m = SPEAK.find((c) => c.id === id);
-    if (!m) throw new Error(id);
-    return m;
-  };
-  const intro = opinionPrompt(one("introduction-with-context"), silent);
+  const intro = opinionPrompt(moment("introduction-with-context"), silent);
   expect(intro).toContain("Sam Rey");
   expect(intro).toContain("only in their working hours and a few times a day at most");
   const read = [{ tool: "ocw_search: the list", text: "Nothing was found." }];
-  expect(opinionPrompt({ ...one("deck-due-today"), read }, silent)).toContain(
+  expect(opinionPrompt({ ...moment("deck-due-today"), read }, silent)).toContain(
     JSON.stringify({
       tool: "ocw_search: the list",
       result: "Nothing was found.",

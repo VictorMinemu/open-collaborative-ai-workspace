@@ -13,7 +13,16 @@ export type Fate =
   | "closed"
   | "limit"
   | "outside_hours";
-export type Item = { key: string; source: Source; text: string; state: string; at: string; new: boolean };
+export type Item = {
+  key: string;
+  source: Source;
+  text: string;
+  /** How a request begins, as whoever asks wrote it. */
+  words?: string;
+  state: string;
+  at: string;
+  new: boolean;
+};
 export type Matter = { id: string; what: string; why: string | null; lookAgainAt: string | null };
 export type Earlier = { at: string; text: string; fate: Fate; answer: string | null };
 
@@ -75,7 +84,11 @@ export const waits = item("work_zone", "waiting_approval 41");
 export const failed = item("work_zone", "failed 58");
 export const ended = item("work_zone", "completed 77");
 export const ready = item("follow_ups", "ready 1");
-export const asked = item("requests", "sent 1");
+const request = item("requests", "sent 1");
+export const asked = (id: string, when: string, text: string, words: string): Item => ({
+  ...request(id, when, text),
+  words,
+});
 export const stopped = item("automations", "needs_attention 2027-01-11T06:00:00.000Z");
 
 let matters = 0;
