@@ -5629,6 +5629,8 @@ export const messageCards = appSchema.table(
         "person_request",
         // ADR-0151: the receipt of a trust level set by chat.
         "person_trust",
+        // ADR-0185: the platform-owned card where the owner connects a computer or chooses a folder on it.
+        "computer",
       ],
     }).notNull(),
     title: text("title").notNull(),
@@ -5662,6 +5664,10 @@ export const messageCards = appSchema.table(
   },
   (t) => [
     index("message_cards_conv_idx").on(t.organizationId, t.conversationId),
+    // ADR-0185: a computer that connects looks for its owner's waiting cards; almost no card is one.
+    index("message_cards_computer_open_idx")
+      .on(t.organizationId)
+      .where(sql`${t.kind} = 'computer' and ${t.status} in ('pending','running')`),
     check(
       "message_cards_status_label_len_check",
       sql`${t.statusLabel} is null or char_length(${t.statusLabel}) between 1 and 24`,
@@ -5676,7 +5682,7 @@ export const messageCards = appSchema.table(
     ),
     check(
       "message_cards_kind_check",
-      sql`${t.kind} in ('work_zone','approval','report','artifact','automation','deployment','pr','generic','browser','task','hr','question','profile','connector_offer','connector_setup','skill_draft','work_project','work_project_update','mini_app_draft','mini_app','connect','skill_suggestion','whatsapp','person_request','person_trust')`,
+      sql`${t.kind} in ('work_zone','approval','report','artifact','automation','deployment','pr','generic','browser','task','hr','question','profile','connector_offer','connector_setup','skill_draft','work_project','work_project_update','mini_app_draft','mini_app','connect','skill_suggestion','whatsapp','person_request','person_trust','computer')`,
     ),
     check(
       "message_cards_status_check",
