@@ -148,9 +148,20 @@ export async function noteNewThread(tx: Tx, deps: Pick<WorkSessionDeps, "realtim
   });
 }
 
+/** ADR-0200: a turn that goes on in the conversation that already read its request, and the history that came with it. */
+async function goesOn(tx: Tx, sessionId: string, promptId: string): Promise<boolean> {
+  const { rows } = await tx.execute(sql`
+    select 1 from app.work_prompts p
+      join app.work_sessions s on s.organization_id=p.organization_id and s.id=p.work_session_id
+     where p.organization_id=${tenantOf(tx).organizationId}::uuid and p.work_session_id=${sessionId}::uuid
+       and p.id=${promptId}::uuid and (p.pause->>'continues')::boolean
+       and not coalesce((p.pause->>'fresh')::boolean,false) and s.runtime_session_id is not null`);
+  return rows.length > 0;
+}
+
 /**
  * The history the prompt about to be sent carries, or "". Only the first real prompt after a move gets it (and gets it
- * again when that same prompt is delivered again); a `/` command goes to the agent as it was typed.
+ * again when that same prompt is delivered again before it ran); a `/` command goes to the agent as it was typed.
  */
 export async function sessionHistory(
   tx: Tx,
@@ -160,6 +171,7 @@ export async function sessionHistory(
 ): Promise<string> {
   const move = await lastMove(tx, sessionId);
   if (!move || text.startsWith("/") || (await ranSince(tx, sessionId, move.seq, promptId))) return "";
+  if (await goesOn(tx, sessionId, promptId)) return "";
   const org = tenantOf(tx).organizationId;
   const topic = `ws:${sessionId}`;
   const max = HISTORY_LIMITS.itemBytes;
@@ -179,12 +191,14 @@ export async function sessionHistory(
      where e.organization_id=${org}::uuid and e.stream_id=${topic} and e.seq<${move.seq}
        and e.type='work_session.event' and e.payload->'event'->>'type'='assistant.message'
     union all
-    select min(e.seq), 'user', case when p.source_session_id is null then p.author_user_id::text end, p.body from app.stream_events e
+    select min(e.seq), 'user',
+           -- What an agent wrote is never told as the words of the person it works for.
+           case when p.source_session_id is null and p.author_agent_id is null then p.author_user_id::text end, p.body from app.stream_events e
       join app.work_prompts p on p.organization_id=e.organization_id and p.work_session_id=${sessionId}::uuid
         and p.id::text=e.payload->'event'->>'promptId'
      where e.organization_id=${org}::uuid and e.stream_id=${topic} and e.seq<${move.seq}
        and e.type='work_session.event' and e.payload->'event'->>'type' in ('prompt.started','prompt.steered')
-     group by p.id, p.author_user_id, p.source_session_id, p.body`;
+     group by p.id, p.author_user_id, p.author_agent_id, p.source_session_id, p.body`;
   const { rows } = await tx.execute<{
     role: "user" | "assistant";
     author: string | null;

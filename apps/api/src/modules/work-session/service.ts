@@ -7195,8 +7195,10 @@ export class WorkSessionService implements DeviceSessionHandler {
           return;
         }
         if (ev.runtimeSessionId && ev.runtimeSessionId !== s.runtimeSessionId) {
-          // ADR-0200: Codex answers a resume with the same thread, or with a new one when it never saved the old.
-          if (s.runtime === "codex" && s.runtimeSessionId) await this.inNewThread(tx, s);
+          // ADR-0200: Codex answers a resume with the same thread, or with a new one when it never saved the old. It says
+          // so before it gets a prompt: with a turn at work, it only opened a thread that nothing had run in again.
+          if (s.runtime === "codex" && s.runtimeSessionId && !(await this.hasInFlight(tx, s.id)))
+            await this.inNewThread(tx, s);
           await tx
             .update(workSessions)
             .set({ runtimeSessionId: ev.runtimeSessionId })

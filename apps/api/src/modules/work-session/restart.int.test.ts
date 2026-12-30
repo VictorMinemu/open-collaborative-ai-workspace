@@ -86,6 +86,9 @@ afterAll(async () => {
 let n = 0;
 async function computer(options: Connect = {}): Promise<Computer> {
   n += 1;
+  // A computer for each test is more pairings than the sign-in limit lets through in a minute.
+  const redis = stack.built.core.bus.pub;
+  for (const key of await redis.keys("ocw:rl:*")) await redis.del(key);
   const { token, deviceId } = await pairDevice(stack, owner, `Computer ${n}`);
   const all = { recovery: true, ...options };
   const linked = await connectWithProject(
@@ -164,6 +167,12 @@ async function up(c: Computer, id: string) {
   });
   await deviceBarrier(c.device);
   return cmd.payload;
+}
+/** The same for Codex, with the thread it really has: `started`, `idle` and then the answer, as the daemon sends them. */
+function codexUp(c: Computer, id: string, commandId: string, threadId: string) {
+  c.device.event(id, { type: "session.started", runtime: "codex", runtimeSessionId: threadId });
+  c.device.event(id, { type: "session.state", status: "idle" });
+  c.device.ack(commandId);
 }
 /** What the API does every minute, also after its own restart: nothing of it lives in memory. */
 async function sweep() {
@@ -519,9 +528,15 @@ describe("a turn that must not go on", () => {
 });
 
 describe("a colleague's session on this computer", () => {
+  const mayNotWrite = (userId: string) =>
+    su.query(
+      `insert into app.permission_rules(id,organization_id,subject_kind,subject_id,permission,effect)
+       values($1,$2,'user',$3,'work_session.prompt','deny')`,
+      [randomUUID(), org, userId],
+    );
   /** The computer's project belongs to a team, and its owner said yes to the colleague's sessions there. */
   async function team(options: Connect = {}) {
-    const c = await computer(options);
+    const c = await computer({ permissionModes: ["default", "acceptEdits"], ...options });
     const mate = await invite(stack, admin, `mate-${n}@restart.example.test`, "Mate", "developer");
     const { unitId } = await createTeamProject(stack, admin, {
       name: `Restart team ${n}`,
@@ -601,11 +616,7 @@ describe("a colleague's session on this computer", () => {
     });
     expect(waiting.status, JSON.stringify(waiting.body)).toBe(200);
     const theirs = String(waiting.body!.id);
-    await su.query(
-      `insert into app.permission_rules(id,organization_id,subject_kind,subject_id,permission,effect)
-       values($1,$2,'user',$3,'work_session.prompt','deny')`,
-      [randomUUID(), org, mate.userId],
-    );
+    await mayNotWrite(mate.userId);
     // The failed turn frees the queue, which refuses that message before the device says that the process ended.
     await finish(c, id, promptId, { isError: true });
     expect(await promptRow(theirs)).toMatchObject({ status: "failed", execution_grant: null });
@@ -615,26 +626,31 @@ describe("a colleague's session on this computer", () => {
     expect(await take(c, id)).toMatchObject({ promptId, text: expect.stringMatching(GO_ON) });
   });
 
-  it("asks for the owner's yes from whoever presses Continue now, as a message does", async () => {
-    const { c, mate } = await team();
-    const { id, promptId } = await working(c, "Rename the parser", { visibility: { kind: "project" } });
+  it("asks of whoever presses Continue now what it asks of a message", async () => {
+    const { c, mate, consent, revoke, theirs } = await team();
+    const grant = await consent("acceptEdits");
+    const { id, promptId } = await theirs();
     await restart(c);
     c.device.ack((await starting(c, id)).id, false, "checkout_unavailable");
     await deviceBarrier(c.device);
-    const refused = await mate.client.request("POST", `${root}/${id}/continue`);
-    expect([refused.status, errorCode(refused)]).toEqual([409, "host_admission_required"]);
+    await revoke(grant);
+    const message = { operationId: randomUUID(), body: "Go on" };
+    const refused = [
+      await mate.client.request("POST", `${root}/${id}/continue`),
+      await mate.client.request("POST", `${root}/${id}/prompts`, message),
+    ];
+    expect(refused.map((res) => [res.status, errorCode(res)])).toEqual(
+      Array(2).fill([409, "host_admission_required"]),
+    );
     await quiet(c, "session.start");
     expect((await promptRow(promptId)).pause.free ?? false).toBe(false);
-    expect((await owner.request("POST", `${root}/${id}/continue`)).status).toBe(200);
-    await up(c, id);
-    expect((await take(c, id)).promptId).toBe(promptId);
   });
 
   it.each([true, false])(
     "decides a turn that waits for the person who wrote it when the session gets another owner (still allowed: %s)",
     async (allowed) => {
-      const { c, mate, consent, revoke, theirs } = await team({ host: "service" });
-      const grant = await consent("acceptEdits");
+      const { c, mate, consent, theirs } = await team({ host: "service" });
+      await consent("acceptEdits");
       const { id, promptId } = await theirs();
       await restart(c);
       c.device.ack((await starting(c, id)).id, false, "checkout_unavailable");
@@ -643,7 +659,7 @@ describe("a colleague's session on this computer", () => {
       expect(taken.status, JSON.stringify(taken.body)).toBe(200);
       expect(await sessionRow(id)).toMatchObject({ created_by: ownerId, status: "provisioning" });
       expect((await promptRow(promptId)).status).toBe("queued");
-      if (!allowed) await revoke(grant);
+      if (!allowed) await mayNotWrite(mate.userId);
 
       const mine = await ask(id, "Then the docs");
       await up(c, id);
@@ -693,7 +709,10 @@ describe("sessions come back a few at a time", () => {
       for (const f of starts) await up(c, String(f.sessionId));
       for (const f of c.device.pending("prompt")) {
         const id = String(f.sessionId);
-        expect(await take(c, id)).toEqual({ promptId: left.get(id), text: expect.stringMatching(GO_ON) });
+        // What another session's agent asked says so first.
+        const { promptId, text } = await take(c, id);
+        expect(promptId).toBe(left.get(id));
+        expect(text).toMatch(/^(The message below is .*\n\n)?Go on with the request above/s);
         atWork.push(id);
         order.push(id);
       }
@@ -945,11 +964,12 @@ describe("a CLI that ends by itself", () => {
     const { id, promptId } = await working(c);
     const next = await ask(id, "Afterwards");
     await finish(c, id, promptId, { isError: true });
+    // The queue moved on before the device said that the process had ended: nobody reads this one.
+    const unread = (await c.device.command("prompt", id)) as Command;
+    expect(unread.payload.promptId).toBe(next);
     c.device.event(id, { type: "session.state", status: "failed" });
     await deviceBarrier(c.device);
     await up(c, id);
-    const queued = c.device.pending("prompt").filter((f) => f.sessionId === id);
-    for (const f of queued.slice(0, -1)) await c.device.next((x) => x === f);
     const on = await take(c, id);
     expect(on).toMatchObject({ promptId, text: expect.stringMatching(GO_ON) });
     await finish(c, id, promptId);
@@ -1010,13 +1030,42 @@ describe("a CLI that ends by itself", () => {
     await restart(c);
     const start = await starting(c, id);
     expect(start.payload.resumeRuntimeSessionId).toBe(`rt-${id}`);
-    c.device.ack(start.id);
-    c.device.event(id, { type: "session.started", runtime: "codex", runtimeSessionId: `new-${id}` });
+    // The daemon says which thread it has before it answers the command.
+    codexUp(c, id, start.id, `new-${id}`);
     await deviceBarrier(c.device);
     expect(await renewed(id)).toEqual(["codex"]);
     const on = await take(c, id);
     expect(on.promptId).toBe(promptId);
     expect(parts(on.text).asked).toContain("The request was:\n\nRename the parser");
+
+    // Cut again: that thread has it all now, so neither the history nor the request is sent twice.
+    await restart(c);
+    const again = await starting(c, id);
+    expect(again.payload.resumeRuntimeSessionId).toBe(`new-${id}`);
+    codexUp(c, id, again.id, `new-${id}`);
+    await deviceBarrier(c.device);
+    const once = await take(c, id);
+    expect(once.promptId).toBe(promptId);
+    expect(once.text).toMatch(GO_ON);
+    expect(once.text).not.toContain("Rename the parser");
+    expect(await renewed(id)).toEqual(["codex"]);
+  });
+
+  it("keeps the thread that Codex opens for its first turn, when its tools changed in between", async () => {
+    const c = await computer({ codexLoggedIn: true });
+    const { id, promptId } = await working(c, "Rename the parser", { runtime: "codex" });
+    c.device.event(id, { type: "session.started", runtime: "codex", runtimeSessionId: `first-${id}` });
+    await deviceBarrier(c.device);
+    expect(await renewed(id)).toEqual([]);
+    await restart(c);
+    const start = await starting(c, id);
+    expect(start.payload.resumeRuntimeSessionId).toBe(`first-${id}`);
+    codexUp(c, id, start.id, `first-${id}`);
+    await deviceBarrier(c.device);
+    const on = await take(c, id);
+    expect(on.promptId).toBe(promptId);
+    expect(on.text).toMatch(GO_ON);
+    expect(on.text).not.toContain("Rename the parser");
   });
 
   it("asks again after a crash between turns too, once a message brings the session back", async () => {

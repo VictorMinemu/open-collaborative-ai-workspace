@@ -372,6 +372,8 @@ export class FakeDevice {
       controlTargets?: 1 | false;
       /** Offers a bound checkout observation and native thread resume, only on request. */
       recovery?: boolean;
+      /** The modes a `recovery` peer says its runtimes run (default: `default` only). */
+      permissionModes?: string[];
     } = {},
   ): Promise<FakeDevice> {
     const d = await FakeDevice.openPaired(baseUrl, deviceToken);
@@ -379,7 +381,15 @@ export class FakeDevice {
       const supportsSteer = opts.steer === 1 || opts.steer?.runtimes.includes(id) === true;
       return {
         ...(supportsSteer ? { steer: 1 } : {}),
-        ...(opts.recovery ? { capabilities: { ...resumeCapabilities, supportsSteer } } : {}),
+        ...(opts.recovery
+          ? {
+              capabilities: {
+                ...resumeCapabilities,
+                supportsSteer,
+                ...(opts.permissionModes ? { supportsPermissionModes: opts.permissionModes } : {}),
+              },
+            }
+          : {}),
       };
     };
     d.send({
