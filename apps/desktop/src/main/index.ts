@@ -189,10 +189,12 @@ import {
   readDaemonFullAccess,
   readDaemonProjectsRoot,
   readDaemonRuntimeUpdates,
+  readDaemonTerminal,
   writeDaemonBrowser,
   writeDaemonFullAccess,
   writeDaemonProjectsRoot,
   writeDaemonRuntimeUpdates,
+  writeDaemonTerminal,
 } from "./runtime-config";
 import { LocalRuntimeUnavailable } from "./runtime-unavailable";
 import { hardenedPreferences, installGlobalGuards, isTrustedSender, restrictNavigation } from "./security";
@@ -275,6 +277,7 @@ const powerStatus = new PowerStatus();
 let localFullAccess = false;
 /** runtime.json's browser opt-in as last read here (07.13, D-10); the menu shows it, web content never sees it. */
 let localBrowser = false;
+let localTerminal = false;
 /** runtime.json's runtime updates level as last read here (shown while the daemon is unreachable). */
 let localUpdatesLevel: DesktopRuntimeUpdatesLevel = "automatic";
 /** What the menu last showed about runtime updates: they are not part of DesktopStatus (web content never sees them). */
@@ -2120,6 +2123,79 @@ function browserItem(): MenuItemConstructorOptions {
   };
 }
 
+// ADR-0203: what the owner allows, in plain words, before terminals are turned on.
+const TERMINAL_WARNING =
+  "You can open terminals on this computer from your own Work Zone, on any device where you are signed in. A terminal " +
+  "can do anything your user account can. Only you can open, see or type in them. Turning this off closes them.";
+
+/** `OCW_ALLOW_TERMINAL` in this app's environment reaches the daemon it starts and wins over runtime.json. */
+function terminalEnv(): boolean | null {
+  if (externalDaemon) return null;
+  const raw = process.env.OCW_ALLOW_TERMINAL?.trim().toLowerCase();
+  if (raw === "1" || raw === "true") return true;
+  if (raw === "0" || raw === "false") return false;
+  return null;
+}
+
+async function readLocalTerminal(): Promise<void> {
+  try {
+    localTerminal = await readDaemonTerminal(ocwHome);
+  } catch {
+    localTerminal = false; // a malformed runtime.json is reported when the owner tries to change it
+  }
+}
+
+/**
+ * The device owner's terminals opt-in (ADR-0203), beside the organization's rule. On needs the native confirmation
+ * (Cancel is the default); off is immediate and ends every open terminal. Main-process menu only: never reachable from
+ * web content or the preload API.
+ */
+async function setTerminal(on: boolean): Promise<void> {
+  if (on) {
+    const { response } = await dialog.showMessageBox({
+      type: "warning",
+      buttons: ["Allow terminals", "Cancel"],
+      defaultId: 1,
+      cancelId: 1,
+      message: "Allow terminals on this computer?",
+      detail: TERMINAL_WARNING,
+    });
+    if (response !== 0) {
+      refreshChrome(); // the checkbox flipped itself on click; put it back
+      return;
+    }
+  }
+  try {
+    await writeDaemonTerminal(ocwHome, on);
+    localTerminal = on;
+  } catch (err) {
+    dialog.showErrorBox(
+      "The terminals setting was not changed",
+      err instanceof Error ? err.message : "The runtime configuration could not be written.",
+    );
+    refreshChrome();
+    return;
+  }
+  await controlRequest(socketPath, { cmd: "reloadConfig" }).catch(() => undefined); // daemon down: read at start
+  log(`terminals ${on ? "allowed" : "turned off"} on this computer`);
+  await pollStatus();
+  refreshChrome();
+}
+
+function terminalItem(): MenuItemConstructorOptions {
+  const fromEnv = terminalEnv();
+  return {
+    label:
+      fromEnv === null
+        ? "Allow terminals on this computer…"
+        : "Allow terminals on this computer… (set by OCW_ALLOW_TERMINAL)",
+    type: "checkbox",
+    checked: fromEnv ?? localTerminal,
+    enabled: fromEnv === null,
+    click: () => void setTerminal(!localTerminal),
+  };
+}
+
 /** ADR-0162: an unpaired computer's own updates level (null once paired: its runtime reports the effective one). */
 function unpairedLevel(): DesktopRuntimeUpdatesLevel | null {
   if (store.storageState() !== "unpaired") return null;
@@ -2307,6 +2383,7 @@ function runtimeItems(s: DesktopStatus): MenuItemConstructorOptions[] {
     { type: "separator" },
     fullAccessItem(s),
     browserItem(),
+    terminalItem(),
     ...runtimeUpdatesItems(),
   ];
 }
@@ -2495,6 +2572,7 @@ async function main(): Promise<void> {
   await store.migrate().catch(() => log("Protected storage needs attention"));
   await readLocalFullAccess();
   await readLocalBrowser();
+  await readLocalTerminal();
   await readLocalUpdatesLevel();
 
   supervisor = new DaemonSupervisor({

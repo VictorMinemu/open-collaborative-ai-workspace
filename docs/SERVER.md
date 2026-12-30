@@ -604,6 +604,30 @@ does not start), and the doctor reports it as a warning.
 server's owner, and programs running as the runtime's account, can reach the browser. Members are told so; give the
 runtime's account to nobody else.
 
+## Terminals on this server
+
+The person who paired this server can open terminals on it from their Work Zone
+([ADR-0203](adr/0203-terminals-in-the-work-zone.md)): a login shell of the account the runtime runs as, in a project's
+folder or in a session's own copy of it. **Only that person**, and only while nobody else uses this server: once it is
+shared, terminals are closed and refused, for its owner too.
+
+**Two switches, both off by default.** An admin turns on **Allow terminals in the Work Zone** in Settings › Work Zone
+policy, and the owner runs this here (the workspace can never turn it on):
+
+```bash
+ocw-runtime terminal on        # this server's opt-in, in ~/.ocw/runtime.json (the running runtime reloads it)
+ocw-runtime terminal off       # off again: every open terminal closes, with what was started in it
+ocw-runtime terminal status    # Terminals: on (config)
+```
+
+- **`OCW_ALLOW_TERMINAL`** (`1`/`true` or `0`/`false`) in the runtime's environment overrides `runtime.json`.
+- **Nothing is kept.** What you type and see passes through the workspace and is never stored there. The last 2,000
+  lines of each terminal stay in this server's memory, so that a reload shows them again.
+- **They end** when you close them, when either switch goes off, when the runtime stops, and after 12 hours at the
+  prompt with nobody looking (72 with a program running). A program that detaches itself on purpose (`tmux`, `setsid`)
+  goes on, as in any terminal.
+- **Alpine and other musl systems** have no build of the terminal component: terminals say so, the rest works.
+
 ## Behind a proxy
 
 The pairing and download routes are rate limited per client IP, per route and per API instance:
