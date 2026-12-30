@@ -13,7 +13,7 @@ import { ADMIN } from "./env";
  * which is what a markup test cannot do: heights, overlaps, touch targets, and a phone with its keyboard open.
  */
 const TITLE =
-  "Sign in to Work Zone from the desktop app and keep the session after a restart, with the new consent screen";
+  "Sign in to Work Zone from the desktop app and keep the session after a restart, with the new consent screen, for every person of the company on their own computer";
 const TEXT =
   "Please review how the sign-in flow keeps its state between restarts. Check the cookie, the device key and the redirect, explain what fails today and then propose the smallest change that fixes it.";
 const PHONES = [

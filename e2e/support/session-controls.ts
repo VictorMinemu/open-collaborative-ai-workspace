@@ -90,10 +90,12 @@ export async function inOptions(page: Page, look: () => Promise<unknown>): Promi
   await hideOptions(page);
 }
 
-/** Opens a panel from the menu behind ⋯. */
+/** Opens a panel from the menu behind ⋯. A wide screen may have brought it back by itself: pressing again would close it. */
 export async function openPanel(page: Page, tab: Tab): Promise<void> {
   await showDetails(page);
-  await details(page).getByTestId(OPENER[tab]).click();
+  const opener = details(page).getByTestId(OPENER[tab]);
+  if ((await opener.getAttribute("aria-expanded")) === "true") await hideDetails(page);
+  else await opener.click();
   await expect(details(page)).toHaveCount(0);
   await expect(page.getByTestId("session-panel")).toHaveAttribute("data-panel", tab);
 }
