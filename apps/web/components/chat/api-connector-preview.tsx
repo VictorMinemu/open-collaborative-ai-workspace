@@ -11,6 +11,47 @@ import { BODY, copyNodes, HINT } from "./connect-parts";
 
 const DISCLOSURE = "min-h-11 lg:min-h-8 justify-self-start px-0";
 const VISIBLE = 5;
+/** A whole service has up to 200 actions: the list scrolls inside the card, never the chat with it. */
+const LONG_LIST = "max-h-72 overflow-y-auto overscroll-contain";
+
+/**
+ * ADR-0194: the address came from a model that read a page, so the person says it is right, and who it is for, before
+ * the key or the sign-in goes there.
+ */
+export function ApiConnectorConfirm({
+  host,
+  language,
+  checked,
+  disabled,
+  onChange,
+}: {
+  host: string;
+  language: ConnectLanguage;
+  checked: boolean;
+  disabled: boolean;
+  onChange: (checked: boolean) => void;
+}) {
+  const [before, after] = CONNECT_COPY[language].api_confirm.split("{host}");
+  return (
+    <label className={cn(BODY, "flex min-h-11 min-w-0 cursor-pointer items-start gap-3 py-2 lg:min-h-8")}>
+      <input
+        type="checkbox"
+        data-testid="api-confirm"
+        className="mt-0.5 size-4 shrink-0 accent-primary"
+        checked={checked}
+        disabled={disabled}
+        onChange={(e) => onChange(e.target.checked)}
+      />
+      <span className="min-w-0">
+        {before}
+        <span dir="ltr" className="font-mono break-all">
+          {host}
+        </span>
+        {after}
+      </span>
+    </label>
+  );
+}
 
 /** Render only the server's per-viewer preview. Action names and descriptions come from outside the workspace. */
 export function ApiConnectorPreview({
@@ -28,7 +69,6 @@ export function ApiConnectorPreview({
   const w = actions.filter((a) => a.changesData).length;
   const [prefix, suffix] =
     CONNECT_COPY[language][api.auth === "company_sign_in" ? "api_sign_in" : "api_host"].split("{host}");
-  const count = n === 1 ? (w ? "api_one_write" : "api_one_read") : w === 1 ? "api_count_write" : "api_count";
   return (
     <div data-testid="api-connector-preview" className={cn(BODY, "grid min-w-0 gap-2")}>
       <p data-testid="api-host">
@@ -38,8 +78,14 @@ export function ApiConnectorPreview({
         </span>
         {suffix}
       </p>
-      <p>{copyNodes(language, count, { n, w })}</p>
-      <ul id={id} className="grid min-w-0 gap-1">
+      <p data-testid="api-counts" className="flex flex-wrap gap-x-4 gap-y-1">
+        <span>{copyNodes(language, "api_reads", { n: n - w })}</span>
+        <span>{copyNodes(language, "api_writes", { n: w })}</span>
+      </p>
+      {api.total && api.total > n ? (
+        <p data-testid="api-partial">{copyNodes(language, "api_partial", { n, total: api.total })}</p>
+      ) : null}
+      <ul id={id} className={cn("grid min-w-0 gap-1", all && LONG_LIST)}>
         {(all ? actions : actions.slice(0, VISIBLE)).map((action) => (
           <li
             key={action.method + action.path + action.title}
@@ -79,7 +125,7 @@ export function ApiConnectorPreview({
       </div>
       <div id={id + "-details"} hidden={!details}>
         {details ? (
-          <ul className="grid min-w-0 gap-1">
+          <ul className={cn("grid min-w-0 gap-1", LONG_LIST)}>
             {actions.map((action) => (
               <li key={action.method + action.path + action.title} className="min-w-0 font-mono text-xs">
                 <UntrustedText mono text={action.method + " " + action.path} />

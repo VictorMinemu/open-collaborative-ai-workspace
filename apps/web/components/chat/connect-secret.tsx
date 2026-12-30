@@ -10,7 +10,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Tooltip } from "@/components/ui/tooltip";
 import { type ConnectHost, useConnectSecretSubmit } from "@/lib/connect-queries";
 import { cn } from "@/lib/utils";
-import { ApiConnectorPreview } from "./api-connector-preview";
+import { ApiConnectorConfirm, ApiConnectorPreview } from "./api-connector-preview";
 import {
   ACTION,
   audienceLine,
@@ -56,17 +56,28 @@ export function ConnectSecret({
   const code = local ?? serverError?.code ?? null;
   const canRetry = serverError === null || serverError.retryable || local !== null;
   const opens = view.opensServer === "company";
+  // Bound to what the card says now: a new draft on the same card is confirmed again.
+  const [confirmedHash, setConfirmedHash] = useState("");
+  const confirmed = confirmedHash === view.actionHash;
+  const mustConfirm = view.confirm === true && view.api !== undefined;
   return (
     <SealedKeyField
       language={language}
       compact={compact}
       opens={opens}
       busy={busy}
+      blocked={mustConfirm && !confirmed}
       canRetry={canRetry}
       label={connectText(language, "secret_field", { service: view.service })}
       cta={connectText(language, "secret_cta")}
       error={code !== null ? copyNodes(language, errorKey(code), { service: view.service }) : null}
-      onSubmit={(value) => secret.submit(value, { requestId: view.requestId, actionHash: view.actionHash })}
+      onSubmit={(value) =>
+        secret.submit(value, {
+          requestId: view.requestId,
+          actionHash: view.actionHash,
+          ...(mustConfirm && confirmed ? { confirmed: true } : {}),
+        })
+      }
       lead={(audienceId, opensId) => (
         <>
           <p tabIndex={-1} className={cn(BODY, "outline-none")}>
@@ -92,6 +103,15 @@ export function ConnectSecret({
               {copyNodes(language, "opens_to_company", { service: view.service })}
             </p>
           ) : null}
+          {mustConfirm && view.api && canRetry ? (
+            <ApiConnectorConfirm
+              host={view.api.host}
+              language={language}
+              checked={confirmed}
+              disabled={busy}
+              onChange={(on) => setConfirmedHash(on ? view.actionHash : "")}
+            />
+          ) : null}
         </>
       )}
     />
@@ -102,6 +122,7 @@ export function SealedKeyField({
   language,
   compact = false,
   busy,
+  blocked = false,
   canRetry = true,
   advanced = false,
   opens = false,
@@ -115,6 +136,8 @@ export function SealedKeyField({
   /** The chat's compact frame already insets it (`bodyOf`). */
   compact?: boolean;
   busy: boolean;
+  /** Something above the field must be confirmed first (ADR-0194): the key stays in the field until then. */
+  blocked?: boolean;
   canRetry?: boolean;
   advanced?: boolean;
   opens?: boolean;
@@ -144,7 +167,7 @@ export function SealedKeyField({
 
   const submit = () => {
     const input = field.current;
-    if (!input || busy) return;
+    if (!input || busy || blocked) return;
     const value = input.value.trim();
     input.value = "";
     setFilled(false);
@@ -233,7 +256,7 @@ export function SealedKeyField({
               aria-describedby={
                 advanced ? storeId : [audienceId, opens ? opensId : null].filter(Boolean).join(" ")
               }
-              disabled={busy || !filled}
+              disabled={busy || blocked || !filled}
               onClick={submit}
               className={ACTION}
             >

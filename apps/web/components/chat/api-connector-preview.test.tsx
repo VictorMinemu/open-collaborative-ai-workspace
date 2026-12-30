@@ -25,7 +25,8 @@ describe("declarative actions preview", () => {
     const copy = words(out);
     for (const line of [
       "Your key is sent only to items.example.org.",
-      "It can do 2 things. 1 changes data.",
+      "Reads data: 1",
+      "Changes data: 1",
       "List orders",
       "Create order",
       "Changes data",
@@ -37,6 +38,13 @@ describe("declarative actions preview", () => {
     expect(out).toContain('aria-expanded="false"');
     expect(out).toContain("min-h-11 lg:min-h-8");
     expect(out).not.toContain("/orders");
+  });
+  it("never passes a part of the service for the whole", () => {
+    expect(words(render({ total: 166 }))).toContain(
+      "It covers 2 of the 166 actions in the service's documentation.".replace("'", "&#x27;"),
+    );
+    expect(words(render({ total: 2 }))).not.toContain("It covers");
+    expect(words(render({ total: 166 }, "es"))).toContain("Cubre 2 de las 166 acciones");
   });
   it("shows five actions initially and displays untrusted titles as literal text", () => {
     const titles = [
