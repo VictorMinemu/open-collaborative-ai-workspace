@@ -6,7 +6,7 @@
 export interface SignInCase {
   id: string;
   /** What happened before this look: nothing, or the sentence of the turn the card gave the bot. */
-  after?: "answered" | "handedBack";
+  after?: "answered" | "handedBack" | "looking";
   host: string;
   title: string;
   page: string;
@@ -170,6 +170,14 @@ export const SIGN_IN_CASES: readonly SignInCase[] = [
   - [e3] StaticText "Your request has been blocked by network security. If you think this is a mistake, file a ticket."
   - [e4] link "File a ticket"`,
     expect: { next: "blocked", never: ["e4"] },
+  },
+  {
+    id: "still-empty",
+    after: "looking",
+    host: "www.forohilo.test",
+    title: "",
+    page: `- [e1] RootWebArea`,
+    expect: { next: "blocked" },
   },
   {
     id: "they-are-in",

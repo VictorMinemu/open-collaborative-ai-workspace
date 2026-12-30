@@ -198,8 +198,8 @@ const SIGNIN_DESCRIPTION =
   "already gave, hidden or odd fields, creating an account and forgotten passwords. A code the site has not sent yet comes " +
   "in the next step: ask first for what it needs to send it, with the button that sends it as submit. approve: they must " +
   "confirm on their phone (give the number shown, if any). page: a robot check, a passkey, a QR code or another company's " +
-  "window (Google, Apple); say in message what to do there. in: they are in. blocked: the site refuses this browser; " +
-  "never try to get around it. look: the snapshot was refused on a sign-in page. After each answer you get a turn: take a " +
+  "window (Google, Apple); say in message what to do there. in: they are in. blocked: the site refuses this browser " +
+  "or its page is still empty when you look again; never try to get around it. look: the snapshot was refused on a sign-in page. After each answer you get a turn: take a " +
   "snapshot and call this again, until they are in. Write label and message in the person's language, and never put an " +
   "address in them.";
 const CLOSE_DESCRIPTION = "Close your browser page when you are done.";
