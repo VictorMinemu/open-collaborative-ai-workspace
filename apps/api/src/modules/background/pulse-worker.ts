@@ -11,6 +11,7 @@ import { and, eq, gt, inArray } from "drizzle-orm";
 import { activeTaskIn, lockOrganizationTasks } from "../agent-channel";
 import { type BackgroundDeps, personalOwner } from "./access";
 import { readAgreement } from "./follow-ups";
+import { humanPulseRuns } from "./human-pulse";
 import { type BackgroundActor, claimDuePulse, type OccurrenceLease } from "./occurrences";
 import { finalizePulse, runBoundedCheck } from "./pulse-admission";
 import { reservePulse } from "./pulse-ledger";
@@ -20,7 +21,13 @@ import { queueFollowUp } from "./source-events";
 export async function queuePulse(deps: BackgroundDeps, actor: BackgroundActor, id: string, now: Date) {
   await deps.core.db.withTenant(actor, async (tx) => {
     if ((await personalOwner(tx, deps, actor.agentId))?.bot.status !== "ready") return;
-    await claimDuePulse(tx, deps.core, id, now, advancePulse);
+    // ADR-0198: one Pulse at a time. This one keeps its clock and its settings, and goes on if the company turns the
+    // other one off.
+    const held = await humanPulseRuns(tx);
+    await claimDuePulse(tx, deps.core, id, now, (enrollment, scheduled, at) => {
+      const step = advancePulse(enrollment, scheduled, at);
+      return held ? { slot: step.slot, next: step.next, held } : step;
+    });
   });
 }
 

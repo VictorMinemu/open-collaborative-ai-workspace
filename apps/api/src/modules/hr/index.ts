@@ -17,6 +17,7 @@ import { registerHrRoutes } from "./routes";
 import { hrSettingsArea } from "./settings-chat";
 import { registerHrTimeRoutes } from "./time-routes";
 
+export { isAway } from "./absences";
 export {
   decideHr,
   hrAccess,

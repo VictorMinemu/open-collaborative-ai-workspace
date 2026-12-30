@@ -279,6 +279,8 @@ const COMPUTER_CARD = "20270204090000_computer_card";
 const PROVIDER_MODELS = "20270205090000_provider_model_lists";
 /** ADR-0190: a sealed newest-message key per personal chat, and messages kept by kind. */
 const WHATSAPP_ANCHORS = "20270207100000_personal_whatsapp_anchors";
+/** ADR-0198: the company's Pulse switch, one row per person and per wake, and which old stops were the person's. */
+const HUMAN_PULSE = "20270211090000_human_pulse";
 const POST_MIGRATE = join(
   dirname(fileURLToPath(import.meta.url)),
   "../../../packages/db/sql/post-migrate.sql",
@@ -446,6 +448,7 @@ const HEAD_ONLY = [
   COMPUTER_CARD,
   PROVIDER_MODELS,
   WHATSAPP_ANCHORS,
+  HUMAN_PULSE,
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -2741,6 +2744,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         COMPUTER_CARD,
         PROVIDER_MODELS,
         WHATSAPP_ANCHORS,
+        HUMAN_PULSE,
       ]);
       const client = new pg.Client({ connectionString: urls.migrator });
       await client.connect();

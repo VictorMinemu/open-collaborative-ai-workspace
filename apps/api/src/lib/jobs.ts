@@ -335,6 +335,8 @@ export const JOB_QUEUES = {
   // ADR-0187: which models each provider has today. The tick reads `app.due_model_checks`; ids only.
   "provider_models.tick": Empty,
   "provider_models.check": z.object({ organizationId: Id }).strict(),
+  // ADR-0198: one person's look for something new. The tick is `background.tick`; ids only.
+  "pulse.look": z.strictObject({ organizationId: Id, pulseId: Id }),
 } as const satisfies Record<JobQueueName, z.ZodType>;
 
 export type QueueName = keyof typeof JOB_QUEUES;

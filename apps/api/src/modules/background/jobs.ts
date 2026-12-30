@@ -1,5 +1,6 @@
 import type { Core } from "../../core";
 import type { JobData } from "../../lib/jobs";
+import { pulseActor } from "./human-pulse";
 import { type BackgroundActor, dueBackground, resolveActor } from "./occurrences";
 
 type Job = (owner: BackgroundActor, id: string, now: Date) => Promise<void>;
@@ -12,6 +13,8 @@ export interface BackgroundHandlers {
   execution: Job;
   helper?: Job;
   inspectHelper?: Job;
+  /** ADR-0198: sign-ups and due looks of the Pulse like a person, and one look. */
+  humanPulse?: { tick: (now: Date) => Promise<void>; look: Job };
 }
 
 export async function tickBackground(core: Core, handlers: BackgroundHandlers, now: Date) {
@@ -49,7 +52,20 @@ export function registerBackgroundJobs(
     if (owner) await work(owner, id, now());
   };
   const jobs = core.jobs;
-  jobs.work("background.tick", () => tickBackground(core, handlers, now()));
+  const human = handlers.humanPulse;
+  jobs.work("background.tick", async () => {
+    await tickBackground(core, handlers, now());
+    await human?.tick(now());
+  });
+  if (human)
+    jobs.work(
+      "pulse.look",
+      async ({ organizationId, pulseId }) => {
+        const owner = await pulseActor(core, organizationId, pulseId);
+        if (owner) await human.look(owner, pulseId, now());
+      },
+      { localConcurrency: 4 },
+    );
   jobs.schedule("background.tick", "* * * * *");
   jobs.work("background.source", (data) => handlers.source(data, now()));
   jobs.work(

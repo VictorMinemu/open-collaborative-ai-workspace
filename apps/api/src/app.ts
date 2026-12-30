@@ -105,7 +105,7 @@ import {
   purgeSavedFilesOf,
   registerPublicDelivery,
 } from "./modules/files";
-import { createHrModule } from "./modules/hr";
+import { createHrModule, isAway } from "./modules/hr";
 import {
   confirmPrivateAction,
   createAuth,
@@ -1040,7 +1040,13 @@ export async function buildApp(
     sandbox.module, // Phase 07.8: kill switch, settings, files, the events consumer (05, 11); packages from 18
     browser.module, // Phase 07.8-14: browser contexts (the bots' routes are the Agent Channel's)
     automation.module, // Phase 07.6: automations (AUTO-01 … AUTO-03)
-    createBackgroundModule({ core, perms, memory, modelLabel: (ref) => modelGateway.labelOf(ref) }),
+    createBackgroundModule({
+      core,
+      perms,
+      memory,
+      modelLabel: (ref) => modelGateway.labelOf(ref),
+      away: isAway, // ADR-0198: no Pulse on a day off
+    }),
     createWatchedModule(core, { perms }), // Phase 07.6: watched records (AUTO-04)
     // Phase 07.6: the personal digest (AUTO-05), a `digest` automation
     createDigestModule(core, {

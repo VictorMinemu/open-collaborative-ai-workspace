@@ -98,12 +98,12 @@ export async function claimDuePulse(
     enrollment: Enrollment,
     scheduledAt: Date,
     now: Date,
-  ) => { slot: string; next: Date; skip?: PulseOutcome },
+  ) => { slot: string; next: Date; skip?: PulseOutcome; held?: boolean },
 ) {
   const [e] = await tx.select().from(pulseEnrollments).where(eq(pulseEnrollments.id, id)).for("update");
   if (!e?.enabled || !e.nextDueAt || new Date(e.nextDueAt) > now) return null;
   const scheduledAt = new Date(e.nextDueAt);
-  const { slot, next, skip } = advance(e, scheduledAt, now);
+  const { slot, next, skip, held } = advance(e, scheduledAt, now);
   if (!(next > now)) throw new Error("Pulse schedule did not advance");
   const [limit] = await tx.select().from(pulseLimits).where(eq(pulseLimits.userId, e.userId));
   if (!limit) return null;
@@ -115,7 +115,7 @@ export async function claimDuePulse(
       ...(skip ? { lastResult: skip, lastCheckedAt: now.toISOString() } : {}),
     })
     .where(and(eq(pulseEnrollments.id, e.id), eq(pulseEnrollments.version, e.version)));
-  if (skip || slot === e.lastSlot) return null;
+  if (skip || held || slot === e.lastSlot) return null;
   return queueOccurrence(
     tx,
     core,

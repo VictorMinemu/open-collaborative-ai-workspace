@@ -37,6 +37,7 @@ import {
   halvesOf,
   hrToday,
   liveAbsenceType,
+  liveHolidays,
   type PersonDays,
   personDaysOf,
 } from "./absence-policies";
@@ -81,6 +82,35 @@ export async function lockPersonAbsences(tx: Tx, personId: string): Promise<void
 export async function loadAbsence(tx: Tx, id: string): Promise<AbsenceRow | null> {
   const [row] = await tx.select().from(hrAbsences).where(eq(hrAbsences.id, id)).limit(1);
   return row ?? null;
+}
+
+/**
+ * ADR-0198: whether `day` is a whole day off for the person of this account: approved time off, not the half day it
+ * starts or ends on, or a holiday of their calendar. Read as that person. Somebody HR does not know is never away.
+ */
+export async function isAway(tx: Tx, userId: string, day: string): Promise<boolean> {
+  const [person] = await tx
+    .select({ id: hrPeople.id })
+    .from(hrPeople)
+    .where(eq(hrPeople.userId, userId))
+    .limit(1);
+  const days = person && (await personDaysOf(tx, person.id));
+  if (!days) return false;
+  const [off] = await tx
+    .select({ id: hrAbsences.id })
+    .from(hrAbsences)
+    .where(
+      and(
+        eq(hrAbsences.personId, days.personId),
+        eq(hrAbsences.status, "approved"),
+        lte(hrAbsences.fromDate, day),
+        gte(hrAbsences.toDate, day),
+        sql`not (${hrAbsences.halfStart} and ${hrAbsences.fromDate} = ${day}::date)`,
+        sql`not (${hrAbsences.halfEnd} and ${hrAbsences.toDate} = ${day}::date)`,
+      ),
+    )
+    .limit(1);
+  return !!off || (await liveHolidays(tx, days.calendarId, day, day)).has(day);
 }
 
 export const rangeOf = (row: AbsenceRow): DayRange => ({

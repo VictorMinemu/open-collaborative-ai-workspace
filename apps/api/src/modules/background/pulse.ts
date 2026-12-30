@@ -138,7 +138,7 @@ export async function confirmPulse(
     if (!current?.enabled) throw stale();
     [updated] = await tx
       .update(E)
-      .set({ version: current.version + 1, enabled: false, nextDueAt: null })
+      .set({ version: current.version + 1, enabled: false, nextDueAt: null, stoppedAt: now.toISOString() })
       .where(eq(E.id, current.id))
       .returning();
   } else {
@@ -160,6 +160,7 @@ export async function confirmPulse(
     const bound = preview.model && resolvePulseBound(core.env, preview.model, now);
     const values = {
       enabled: true,
+      stoppedAt: null,
       settings,
       nextDueAt,
       meterHash: bound ? pulseMeterHash(bound) : null,

@@ -6,7 +6,13 @@ import { agentFacts, findAgent } from "../agent";
 import { canCreate } from "../automation";
 import { agentResource, type PermissionService } from "../organization";
 
-export type BackgroundDeps = { core: Core; perms: PermissionService; req?: FastifyRequest };
+export type BackgroundDeps = {
+  core: Core;
+  perms: PermissionService;
+  req?: FastifyRequest;
+  /** ADR-0198: whether the person has that whole day off (`YYYY-MM-DD`). HR answers, as that person. */
+  away?: (tx: Tx, userId: string, day: string) => Promise<boolean>;
+};
 /** Impersonation is unavailable, even for workspace managers. This is the same
  * personal bot and resolver used for scheduling. Jobs supply no request. */
 export async function personalOwner(

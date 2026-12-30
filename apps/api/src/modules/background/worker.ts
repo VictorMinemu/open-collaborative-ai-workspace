@@ -3,6 +3,7 @@ import { and, eq, inArray, lte } from "drizzle-orm";
 import { cancelPrivateEvents, dispatchHelper, lockOrganizationTasks, recoverHelper } from "../agent-channel";
 import type { BackgroundDeps } from "./access";
 import { backgroundNow } from "./clock";
+import { lookPulse, tickHumanPulse } from "./human-pulse";
 import { type BackgroundHandlers, registerBackgroundJobs } from "./jobs";
 import { type BackgroundActor, reconcileOccurrence } from "./occurrences";
 import { reconcilePulseCharge } from "./pulse-admission";
@@ -67,6 +68,10 @@ export function startBackground(deps: BackgroundDeps) {
       if (x?.occurrenceId) await recoverReview(deps, actor, x.occurrenceId, now);
       else if (x) await recoverHelper(deps, actor, { executionId: id }, now);
     },
+  };
+  handlers.humanPulse = {
+    tick: (now) => tickHumanPulse(deps, now),
+    look: (actor, id, now) => lookPulse(deps, actor, id, backgroundNow(core, actor, now)),
   };
   registerBackgroundJobs(core, handlers);
   return handlers;

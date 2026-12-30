@@ -57,6 +57,7 @@ function fromRow(row: PolicyRow | undefined): BotPolicy {
     conversations: conversations.success ? conversations.data : { ...DEFAULT_BOT_POLICY.conversations },
     memberRegistryInstalls: row.memberRegistryInstalls,
     personMessages: row.personMessages,
+    pulseEnabled: row.pulseEnabled,
     updatedAt: new Date(row.updatedAt).toISOString(),
   };
 }
@@ -138,6 +139,7 @@ function changedKeys(before: BotPolicy, after: BotPolicy): string[] {
   }
   if (before.memberRegistryInstalls !== after.memberRegistryInstalls) out.push("memberRegistryInstalls");
   if (before.personMessages !== after.personMessages) out.push("personMessages");
+  if (before.pulseEnabled !== after.pulseEnabled) out.push("pulseEnabled");
   return out;
 }
 
@@ -166,6 +168,7 @@ export async function savePolicy(
     conversations: { ...before.conversations, ...patch.conversations },
     memberRegistryInstalls: patch.memberRegistryInstalls ?? before.memberRegistryInstalls,
     personMessages: patch.personMessages ?? before.personMessages,
+    pulseEnabled: patch.pulseEnabled ?? before.pulseEnabled,
     updatedAt: before.updatedAt,
   };
   if (patch.searchProvider && patch.searchProvider !== before.searchProvider) {
@@ -192,6 +195,7 @@ export async function savePolicy(
     conversationFreshSessionOnFailure: next.conversations.freshSessionOnFailure,
     memberRegistryInstalls: next.memberRegistryInstalls,
     personMessages: next.personMessages,
+    pulseEnabled: next.pulseEnabled,
     updatedBy: actorUserId,
     updatedAt: now,
   };
