@@ -377,7 +377,7 @@ describe("Session recovery", () => {
     // ADR-0200: the turn that was cut goes on in the same conversation, without the approval of before.
     const on = await peer.command("prompt", active);
     expect(on.payload).toMatchObject({
-      promptId: running.prompt.id,
+      promptId: sentAgain(running.prompt.id),
       text: expect.stringMatching(/^Go on with the request above/),
     });
     peer.ack(on.id);

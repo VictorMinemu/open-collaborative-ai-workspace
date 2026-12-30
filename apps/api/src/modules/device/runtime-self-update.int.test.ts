@@ -697,7 +697,7 @@ describe("07.17.1-09 Task 3: a prompt held while the device restarts runs after 
     wz.ack(start.id);
     const on = await wz.command("prompt", sessionId);
     expect(on.payload).toMatchObject({
-      promptId,
+      promptId: sentAgain(promptId),
       text: expect.stringMatching(/^Go on with the request above/),
     });
     expect(on.payload.text).not.toContain("was running");

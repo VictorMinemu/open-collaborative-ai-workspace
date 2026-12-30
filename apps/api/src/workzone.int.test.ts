@@ -11,7 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack, WEB_ORIGIN } from "./testing";
 import { type ConvSubscription, subscribeTopic } from "./testing-ai";
-import { eventually, FakeDevice, registerTestDevice, sleep } from "./testing-device";
+import { eventually, FakeDevice, registerTestDevice, sentAgain, sleep } from "./testing-device";
 import { pairSignedDevice } from "./testing-device-grant";
 import { moveToNewOrganization } from "./testing-dictation";
 import {
@@ -721,7 +721,7 @@ describe("work sessions", () => {
     expect((await detail(id)).prompts[0]!.status).toBe("queued");
     device.ack(start.id);
     const on = await device.command("prompt", id);
-    expect(on.payload.promptId).toBe(cmd.payload.promptId);
+    expect(on.payload.promptId).toEqual(sentAgain(String(cmd.payload.promptId)));
     expect(on.payload.text).toMatch(/^Go on with the request above/);
     device.ack(on.id);
     device.emitTurn(id, { promptId: on.payload.promptId as string, text: "done" });

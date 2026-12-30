@@ -10,7 +10,7 @@ import {
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startTestStack, type TestClient, type TestStack } from "../../testing";
-import { eventually, FakeDevice, resumeCapabilities } from "../../testing-device";
+import { eventually, FakeDevice, resumeCapabilities, sentAgain } from "../../testing-device";
 import { setupAdmin } from "../../testing-dictation";
 import { connectWithProject, invite, pairDevice, startSession } from "../../testing-workzone";
 import { childResultOperation } from "./child-sessions";
@@ -392,7 +392,7 @@ describe("child sessions (ADR-0158)", () => {
     // The other tests' turns still fill this computer, so the child would wait for its place.
     expect((await owner.request("POST", `/api/v1/work-sessions/${child.id}/continue`)).status).toBe(200);
     const again = await run(child.id);
-    expect(again.promptId).toBe(first.promptId);
+    expect(again.promptId).toEqual(sentAgain(first.promptId));
     expect(again.text).toContain("\n\nGo on with the request above");
     await finish(child.id, again.promptId, "The parser is right.");
     await drain();
