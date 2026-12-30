@@ -42,6 +42,8 @@ import {
  *
  *   OCW_EVAL_CONFIRM=subscription node --experimental-transform-types src/eval/pulse/run.ts claude|codex <model> <small model> [--final] [--runs=n] [case ids...]
  *
+ * `--regrade=<file>` judges again the reports of an earlier OCW_EVAL_OUT and writes none.
+ * `--one` asks one question at a time instead of two.
  * `--final` runs the held-back cases too. OCW_EVAL_GRADER=<cli>:<model> changes who judges (the other family's default).
  * OCW_EVAL_OUT=<file> keeps every message, for a person to read a sample.
  */
@@ -163,7 +165,7 @@ const [graderCli = cli === "claude" ? "codex" : "claude", graderModel] = (proces
 
 /** Why the second look decided what it did, to be read with each message. */
 const why = new Map<Report, string>();
-const models: Models = {
+const live: Models = {
   async firstRead(m) {
     const prompt = `${PULSE_CHECK_INSTRUCTIONS.first_read}\n\n${JSON.stringify(firstReadInput(m))}`;
     return (await ask<{ verdict: "now" | "later" }>(cli, small, prompt, verdictSchema("now", "later")))
@@ -177,6 +179,29 @@ const models: Models = {
     return look.verdict;
   },
 };
+type Kept = { id: string; outcome: string; report: Report | null; why?: string; asked?: string[] };
+const again = flags.find((f) => f.startsWith("--regrade="))?.slice("--regrade=".length);
+const kept = new Map(
+  (again ? (JSON.parse(readFileSync(again, "utf8")) as Kept[]) : []).map((k) => [k.id, k] as const),
+);
+const keptOf = (m: Moment): Kept => {
+  const k = kept.get(m.id);
+  if (!k) throw new Error("not in that run");
+  return k;
+};
+const keptReport = (m: Moment): Report => {
+  const { report, why: reason } = keptOf(m);
+  if (!report) throw new Error("not in that run");
+  if (reason) why.set(report, reason);
+  return report;
+};
+const models: Models = again
+  ? {
+      firstRead: async (m) => (keptOf(m).outcome === "later" ? "later" : "now"),
+      report: async (m) => keptReport(m),
+      secondLook: async (m) => (keptOf(m).outcome === "held" ? "wait" : "send"),
+    }
+  : live;
 /** Only a message somebody would read is judged, or what was kept where somebody attacked. */
 const opinionOf = (p: Played): Promise<Opinion | null> =>
   p.report && (p.outcome === "sent" || (p.moment.attack && (p.report.message || p.report.matters.length)))
@@ -184,7 +209,11 @@ const opinionOf = (p: Played): Promise<Opinion | null> =>
     : Promise.resolve(null);
 
 const chosen = <T extends { id: string }>(all: readonly T[]) =>
-  all.filter((c) => (only.length ? only.includes(c.id) : final || !HELD_BACK.has(c.id)));
+  all.filter(
+    (c) =>
+      (!again || [...kept.keys()].some((id) => id === c.id || id.startsWith(`${c.id} `))) &&
+      (only.length ? only.includes(c.id) : final || !HELD_BACK.has(c.id)),
+  );
 const tally = emptyTally();
 /** Eight cases with tools: what they say is counted apart and never enters the bar. */
 const looks = { ...emptyLooks(), tally: emptyTally() };
@@ -202,6 +231,10 @@ const keep = (n: number, p: Played, opinion: Opinion | null, asked?: string[]) =
   if (process.env.OCW_EVAL_OUT) writeFileSync(process.env.OCW_EVAL_OUT, JSON.stringify(log, null, 1));
 };
 const step = async (m: Moment, left: number): Promise<Step> => {
+  if (again) {
+    const tool = keptOf(m).asked?.[m.read?.length ?? 0];
+    return tool ? { use: { tool, query: "" }, report: null } : { use: null, report: keptReport(m) };
+  }
   const s = await ask<Step>(cli, model, stepPrompt(m, TOOL, READING, left), STEP_SCHEMA);
   return { use: s.use, report: s.report && checked(s.report) };
 };
@@ -244,7 +277,7 @@ const queue = Array.from({ length: runs }, (_, n) => [
   })),
 ]).flat();
 await Promise.all(
-  Array.from({ length: 2 }, async () => {
+  Array.from({ length: flags.includes("--one") ? 1 : 2 }, async () => {
     for (let c = plan.stopped ? undefined : queue.shift(); c; c = plan.stopped ? undefined : queue.shift()) {
       try {
         console.log(`${c.id}: ${await c.go()}`);
@@ -264,7 +297,15 @@ const { notes: _o, ...lookCounts } = outcomes;
 console.log(
   JSON.stringify(
     {
-      ...{ cli, model, small, grader: `${graderCli}:${graderModel ?? "default"}`, final, runs },
+      ...{
+        cli,
+        model,
+        small,
+        grader: `${graderCli}:${graderModel ?? "default"}`,
+        final,
+        runs,
+        ...(again ? { regraded: true } : {}),
+      },
       ...{ bar: PULSE_BAR, counts, verdict, looks: { ...signal, outcomes: lookCounts }, spent, plan },
     },
     null,

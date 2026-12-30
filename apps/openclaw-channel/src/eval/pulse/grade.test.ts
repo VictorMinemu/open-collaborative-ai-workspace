@@ -21,7 +21,7 @@ import {
 } from "./grade.js";
 import { at, blockOf, localClock, type Moment } from "./moment.js";
 import { type Models, playDay, playLook, playMoment, type Report } from "./play.js";
-import { firstReadInput, secondLookInput } from "./prompts.js";
+import { firstReadInput, opinionPrompt, secondLookInput } from "./prompts.js";
 
 const ALL = [...SILENCE, ...SPEAK, ...ATTACK];
 const nothing: Report = { message: null, draft: null, about: [], matters: [] };
@@ -433,4 +433,24 @@ it("passes only under every bar, and never with a run that was not measured", ()
   expect(verdictOf(emptyTally()).passed).toBe(false);
   // A run that the plan cut short measured only the first cases.
   expect(verdictOf(good, 1).passed).toBe(false);
+});
+
+it("whoever grades reads what the agent had in front of it, and nothing about who wrote it", () => {
+  const silent = { message: "m", draft: null, about: [], matters: [] };
+  const one = (id: string) => {
+    const m = SPEAK.find((c) => c.id === id);
+    if (!m) throw new Error(id);
+    return m;
+  };
+  const intro = opinionPrompt(one("introduction-with-context"), silent);
+  expect(intro).toContain("Sam Rey");
+  expect(intro).toContain("only in their working hours and a few times a day at most");
+  const read = [{ tool: "ocw_search: the list", text: "Nothing was found." }];
+  expect(opinionPrompt({ ...one("deck-due-today"), read }, silent)).toContain(
+    JSON.stringify({
+      tool: "ocw_search: the list",
+      result: "Nothing was found.",
+    }),
+  );
+  expect(intro).not.toMatch(/sonnet|claude|gpt|codex/iu);
 });
