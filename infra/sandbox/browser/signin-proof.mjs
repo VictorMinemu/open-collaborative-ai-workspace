@@ -1,17 +1,22 @@
 // Whether a person is signed in, by facts (ADR-0188). The bot says that the sign-in ended; a changed page or a new cookie
 // proves nothing (sites renew their cookies with nobody there), and a session that is not one must never be sealed.
 //
-// The proof is a comparison: an address of the site is opened in the person's browser and, at the same time, in a clean
-// one that belongs to nobody. It counts only when the person's browser STAYS on it without being asked to sign in, and the
+// The proof is a comparison: an address of the site is opened in the person's browser and in a clean one that belongs to
+// nobody. It counts only when the person's browser STAYS on that very address without being asked to sign in, and the
 // stranger's is asked, there or on a page of this same sign-in. Being sent somewhere is no sign: a site that took the
 // password and locked the account sends everybody on to one page, which asks nothing. For the same reason an address the
-// person was sent to from another one proves nothing, and the page the sign-in ended on (`here`) only when the page to
-// sign in on lets them through too. The addresses are the site's front page and the ones the bot had opened before anybody
-// signed in, never one a page or the bot names for the purpose.
+// person was sent to from another one proves nothing, nor the same page shown at two addresses, and the page the sign-in
+// ended on (`here`) only when the page to sign in on lets them through too.
+//
+// Opening an address can do something: a link in a message may sign whoever opens it into another account, or out. So the
+// person's browser goes to the site's front page and to the page that asked, and only when that settles nothing to one of
+// the last addresses the bot had opened before, once the clean browser was asked to sign in there: whoever is asked was not
+// let in by the address itself. That one has to hold twice, because the first visit may have ended the session. No page
+// and no bot names an address for this, and none is opened with what followed its `?`.
 //
 // One address where the person is still asked outweighs any other, unless it asks everybody the very same: a form that is
 // shown to members too says nothing. Anything else is "unconfirmed", which is not a no: it is said as it is. Nothing is
-// typed, pressed or kept; both pages close at once.
+// typed, pressed or kept; every page closes at once.
 import { createSignInDriver } from "./signin-form.mjs";
 import { hostInSite } from "./site.mjs";
 import { createWorld } from "./world.mjs";
@@ -43,9 +48,12 @@ async function visit(context, url, { site, door, placeOf, until, schemes }) {
     if (!schemes.includes(new URL(at).protocol)) return null;
     return {
       place: placeOf(at),
+      // A route or a query it was given on the way is another page: an app can lock somebody out in either.
+      stayed: placeOf(at) === placeOf(url) && !new URL(at).search && !/^#./.test(new URL(at).hash),
       inSite: hostInSite(site, true, new URL(at).host),
       asks: await driver.asks(door),
       looks: await driver.shape(true),
+      says: await driver.shape(true, true),
       drawn: await driver.drawn(DRAWN),
     };
   } catch {
@@ -64,50 +72,68 @@ async function visit(context, url, { site, door, placeOf, until, schemes }) {
 export async function proveSignIn(facts) {
   const { person, stranger, site, front, here, opened, door, asked, placeOf, schemes } = facts;
   const tried = [];
-  for (const url of [front, ...opened, ...(door ? [door.url] : [])]) {
+  for (const url of [front, ...(door ? [door.url] : []), ...opened]) {
     if (!URL.canParse(url)) continue;
     const { protocol, host, origin, pathname } = new URL(url);
     if (!schemes.includes(protocol) || !hostInSite(site, true, host)) continue;
     const start = placeOf(url);
+    const kind = url === front ? "front" : url === door?.url ? "door" : "opened";
     if (!tried.some((a) => a.start === start))
-      tried.push({ start, url: origin + pathname, front: url === front, mine: null, theirs: null });
+      tried.push({ start, url: origin + pathname, kind, mine: null, theirs: null });
   }
   if (tried.length === 0) return "unconfirmed";
-  const nobody = await stranger();
   const how = { site, door: door?.marks ?? [], placeOf, schemes, until: Date.now() + PROOF_MS };
-  try {
-    const looks = tried.map(async (a) => {
-      const [mine, theirs] = await Promise.all([visit(person, a.url, how), visit(nobody, a.url, how)]);
-      Object.assign(a, { mine, theirs });
-    });
-    await Promise.race([Promise.all(looks), sleep(PROOF_MS)]);
-  } finally {
-    await nobody.close().catch(() => {});
-  }
-  const refused = tried.some(
-    ({ mine, theirs }) => mine?.inSite && mine.asks && !(theirs?.asks && theirs.looks === mine.looks),
-  );
+  const refused = () =>
+    tried.some(
+      ({ mine, theirs }) => mine?.inSite && mine.asks && !(theirs?.asks && theirs.looks === mine.looks),
+    );
+  const others = (a) => tried.filter((b) => b !== a && b.mine);
   // Members are sent home from the page to sign in on: that alone says nothing against the front page.
   const sentTo = (a) =>
-    tried.some((b) => b.mine?.place === a.start && b.start !== a.start && !(a.front && asked.has(b.start)));
+    others(a).some((b) => b.mine.place === a.start && !(a.kind === "front" && asked.has(b.start)));
   // Somewhere else too the person was seen, and at the door they are let through when this is where they were left.
   const elsewhere = (a) => {
-    if (a.front) return true;
-    if (a.start !== placeOf(here)) return tried.some((b) => b !== a && b.mine);
+    if (a.kind === "front") return true;
+    if (a.start !== placeOf(here)) return others(a).length > 0;
     const at = door && tried.find((b) => b.start === placeOf(door.url));
     return !!at?.mine && !at.mine.asks;
   };
-  const proved = tried.some(
-    (a) =>
-      a.mine?.drawn &&
-      a.mine.inSite &&
-      a.mine.place === a.start &&
-      !a.mine.asks &&
-      !asked.has(a.start) &&
-      a.theirs &&
-      (a.theirs.asks || asked.has(a.theirs.place)) &&
-      elsewhere(a) &&
-      !sentTo(a),
-  );
-  return proved && !refused ? "proved" : "unconfirmed";
+  const strangerAsked = (a) => !!a.theirs && (a.theirs.asks || asked.has(a.theirs.place));
+  const proves = (a) =>
+    !!a.mine?.drawn &&
+    a.mine.inSite &&
+    a.mine.stayed &&
+    !a.mine.asks &&
+    !asked.has(a.start) &&
+    strangerAsked(a) &&
+    elsewhere(a) &&
+    !sentTo(a) &&
+    // The same page at another address of its own, in place of what each should show.
+    !others(a).some((b) => b.mine.stayed && b.mine.says === a.mine.says);
+  // One stranger for each: an address may sign its visitor in.
+  const clean = await Promise.all(tried.map(() => stranger()));
+  const look = async () => {
+    await Promise.all(
+      tried.map(async (a, i) => {
+        const mine = a.kind === "opened" ? null : visit(person, a.url, how);
+        [a.theirs, a.mine] = await Promise.all([visit(clean[i], a.url, how), mine]);
+      }),
+    );
+    if (refused()) return false;
+    if (tried.some(proves)) return true;
+    for (const a of tried.filter((x) => x.kind === "opened" && strangerAsked(x))) {
+      for (let times = 0; times < 2; times += 1) {
+        a.mine = await visit(person, a.url, how);
+        if (refused()) return false;
+        if (!proves(a)) break;
+        if (times === 1) return true;
+      }
+    }
+    return false;
+  };
+  try {
+    return (await Promise.race([look(), sleep(PROOF_MS)])) === true ? "proved" : "unconfirmed";
+  } finally {
+    await Promise.all(clean.map((c) => c.close().catch(() => {})));
+  }
 }

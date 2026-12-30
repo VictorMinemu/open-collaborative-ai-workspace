@@ -306,13 +306,24 @@ const closedToBot = (ctx) => {
     outside(ctx, host)
   );
 };
-const outside = (ctx, host) =>
-  ctx.linkedHosts.length > 0 &&
-  !hostInSite(ctx.siteLock, ctx.siteLockSubdomains, host) &&
-  ctx.approvedHost !== host;
+/**
+ * With a provider's state in the browser, any host out of its site. While the first sign-in runs there is no such state
+ * yet, and what the person just gave a provider opens its other pages all the same: then it is any host but the site they
+ * were first asked on and the ones the bot had opened.
+ */
+const outside = (ctx, host) => {
+  if (ctx.approvedHost === host || hostInSite(ctx.siteLock, ctx.siteLockSubdomains, host)) return false;
+  if (ctx.linkedHosts.length > 0) return true;
+  if (!ctx.signingIn || !ctx.began) return false;
+  const own = [ctx.signInHost, ...ctx.opened.map(hostOf)].filter(Boolean);
+  return (
+    !hostInSite(ctx.began.site, ctx.began.subdomains, host) &&
+    !own.some((h) => h === host || h.endsWith(`.${host}`) || host.endsWith(`.${h}`))
+  );
+};
 /** What `read` found on a page that was the bot's throughout, or null: a page that moved meanwhile is read again. */
 async function readOpenPage(ctx, read) {
-  if (ctx.linkedHosts.length === 0) return read();
+  if (ctx.linkedHosts.length === 0 && !ctx.signingIn) return read();
   for (let attempt = 0; attempt < 4; attempt += 1) {
     const at = ctx.navCount;
     if (closedToBot(ctx)) return null;
@@ -329,6 +340,9 @@ const CLOSED_PAGE = {
   text: 'This page is outside the site you are signed in to, so it is not shown. If the site asks for a sign-in again, call ocw_browser_signin with next "look", then take a snapshot. To read this page, open its address: the person is asked first.',
   truncated: false,
 };
+
+const CLOSED_STEP =
+  'This page belongs to another company than the site they are signing in to and has no field to sign in with, so it is not shown. If the sign-in goes on there, call ocw_browser_signin with next "page": the person does that step on the page. If it is on its way back to the site, look again.';
 
 /** What a person typed that the bot must not read back; not what the bot wrote itself (`knownFrom`). */
 const hiddenFrom = (ctx) => new Set([...ctx.typed].filter((s) => !ctx.known.has(s)));
@@ -494,6 +508,8 @@ async function contextOpen(input) {
     linkedHosts,
     signInHost: siteLock,
     signingIn: false,
+    /** ADR-0188: the site the person was first asked on in this sign-in. */
+    began: null,
     typed: new Set(),
     typedCodes: new Set(),
     /** The fields of the last card whose answers are hidden, whatever the caller says of them. */
@@ -680,7 +696,7 @@ async function redactedSnapshot(ctx) {
     const state = await readFieldState(ctx);
     return { ...state, ...(await ctx.cdp.send("Accessibility.getFullAXTree")) };
   });
-  if (!read) return CLOSED_PAGE;
+  if (!read) return ctx.signingIn ? { ...CLOSED_PAGE, text: CLOSED_STEP } : CLOSED_PAGE;
   const { facts, marks, secrets, nodes } = read;
   // What the page keeps in a closed shadow root is in no list of its fields: asked one by one.
   for (const n of nodes) {
@@ -1629,6 +1645,7 @@ async function contextLock(input) {
     ctx.approvedHost = null;
     ctx.signInHost = lock;
     ctx.signingIn = false;
+    ctx.began = null;
     // A used code is worth nothing now, and hiding every number of its length would blank the page's own.
     for (const code of ctx.typedCodes) ctx.typed.delete(code);
     ctx.typedCodes.clear();
@@ -1738,6 +1755,8 @@ async function contextSignIn(input) {
     if (!/^https:\/\/[^/@?#\s]+$/.test(origin)) fail("invalid_request", "an https origin");
     const plan = String(input.plan ?? "");
     ctx.signingIn = true;
+    const site = siteOfInput(input);
+    ctx.began ??= { site: site ?? hostOf(origin), subdomains: site !== null };
     ctx.humanInput = true;
     ctx.framesMutedUntil = Date.now() + LIMITS.signInFramesMutedMs;
     if (action === "choose") return driver.choose({ plan, origin, optionId: String(input.optionId) });
@@ -1756,7 +1775,7 @@ async function contextSignIn(input) {
         if (once.has(id)) ctx.typedCodes.add(v);
       }
     }
-    return driver.fill({ plan, origin, values, remember: input.remember === true, site: siteOfInput(input) });
+    return driver.fill({ plan, origin, values, remember: input.remember === true, site });
   });
 }
 

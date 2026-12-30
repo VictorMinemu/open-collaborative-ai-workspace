@@ -309,28 +309,52 @@ export function installSignInWorld() {
     return el && mayPress(el, frames) ? el : null;
   };
   /**
-   * A robot check in the form of `el` that nobody answered: a frame drawn there next to a hidden answer that is empty, or
-   * letters to copy that nobody wrote. By its structure, not by whose it is. A mark that floats over the page (`fixed`)
-   * asks nothing. One without an answer field is taken for unanswered when it calls itself a check.
+   * The hidden answer that belongs to `mark` (a frame, a box to tick) in `group`: true when there is one and it is empty,
+   * false when it is filled, null when there is none. It is looked for around the mark, up to the form itself.
+   */
+  const emptyAnswer = (mark, group) => {
+    for (
+      let n = mark;
+      n && n !== group && n !== document.body;
+      n = n.parentElement ?? n.getRootNode()?.host
+    ) {
+      const inside = all(n);
+      // This is the form itself, not the check in it.
+      if (inside.some((x) => isTextInput(x) && visible(x))) return null;
+      const answers = inside.filter(
+        (x) =>
+          (x.localName === "textarea" && !visible(x)) || (x.localName === "input" && x.type === "hidden"),
+      );
+      if (answers.length > 0) return answers.every((x) => !x.value);
+    }
+    return null;
+  };
+  const isBox = (el) =>
+    (el.localName === "input" && el.type === "checkbox") || el.getAttribute("role") === "checkbox";
+  const ticked = (el) => el.checked === true || el.getAttribute("aria-checked") === "true";
+  /** A mark that floats over the page (`fixed`) asks nothing. */
+  const floats = (el, group) => {
+    for (let n = el; n && n !== group && n !== document.body; n = n.parentElement ?? n.getRootNode()?.host)
+      if (styleOf(n).position === "fixed") return true;
+    return false;
+  };
+  /**
+   * A robot check in the form of `el` that nobody answered: a frame drawn there, or a box nobody ticked, next to a hidden
+   * answer that is empty, or letters to copy that nobody wrote. By its structure, not by whose it is. A frame without an
+   * answer field is taken for unanswered when it calls itself a check.
    */
   const unanswered = (el, frames) => {
     const group = groupOf(el);
     const inputs = groupInputs(el);
     if (inputs.some((x) => visible(x, REAL_PX) && !x.value && CAPTCHA.test(wordsOf(x)))) return true;
+    const boxes = (group === document ? all() : all(group)).filter(
+      (x) => isBox(x) && visible(x) && !ticked(x),
+    );
+    if (boxes.some((x) => emptyAnswer(x, group) === true)) return true;
     return frames.some((f) => {
       if (!contains(group, f) || !present(f) || f.getBoundingClientRect().height < REAL_PX) return false;
-      for (let n = f; n && n !== group && n !== document.body; n = n.parentElement ?? n.getRootNode()?.host) {
-        if (styleOf(n).position === "fixed") return false;
-        const inside = all(n);
-        // This is the form itself, not the check in it.
-        if (inside.some((x) => isTextInput(x) && visible(x))) break;
-        const answers = inside.filter(
-          (x) =>
-            (x.localName === "textarea" && !visible(x)) || (x.localName === "input" && x.type === "hidden"),
-        );
-        if (answers.length > 0) return answers.every((x) => !x.value);
-      }
-      return CAPTCHA.test(`${f.src ?? ""} ${f.title ?? ""}`);
+      if (floats(f, group)) return false;
+      return emptyAnswer(f, group) ?? CAPTCHA.test(`${f.src ?? ""} ${f.title ?? ""}`);
     });
   };
 
@@ -385,15 +409,18 @@ export function installSignInWorld() {
     const remember = spec.remember ? elementOf(nodes.shift()) : null;
     if ((spec.submit && !elementOf(button)?.isConnected) || (spec.remember && !remember?.isConnected))
       return { ok: false, code: "gone" };
-    const submit = spec.submit ? pressable(button, BUTTONS, frames) : null;
-    if (spec.submit && !submit) return { ok: false, code: "not_field" };
-    if (submit && !present(submit)) return { ok: false, code: "gone" };
+    const form = fields[0]?.els[0].form ?? null;
+    // The bot named no button: it is the one an Enter in the form presses, and the person reads which one that is.
+    const first = submittersOf(form)[0] ?? null;
+    const submit = spec.submit ? pressable(button, BUTTONS, frames) : first;
+    if ((spec.submit && !submit) || (submit && !mayPress(submit, frames)))
+      return { ok: false, code: "not_field" };
+    if (spec.submit && !present(submit)) return { ok: false, code: "gone" };
     if (submit && pays(submit)) return { ok: false, code: "not_signin" };
     const box = remember?.control ?? remember;
-    const form = fields[0]?.els[0].form ?? null;
     // One way to send it, and it is the one the bot means: with two, only a person tells them apart.
     const sends = submittersOf(form);
-    const only = submit ? sends.filter((el) => visible(el)) : sends;
+    const only = spec.submit ? sends.filter((el) => visible(el)) : sends;
     const oneForm =
       !!form &&
       fields.every((f) => f.els.every((el) => el.form === form)) &&
@@ -402,8 +429,8 @@ export function installSignInWorld() {
       (!box || box.form === form || contains(form, box));
     if (
       remember &&
-      ((!(box.localName === "input" && box.type === "checkbox") && box.getAttribute("role") !== "checkbox") ||
-        !mayPress(box, frames))
+      // A box with an empty hidden answer of its own is a robot check, whatever it is called.
+      (!isBox(box) || !mayPress(box, frames) || emptyAnswer(box, groupOf(box)) === true)
     )
       return { ok: false, code: "not_field" };
     for (const f of fields) if (f.secret) for (const el of f.els) known.add(el);
@@ -457,12 +484,13 @@ export function installSignInWorld() {
     );
   /**
    * A mark of what the page looks like, to tell when it changed: never read for a meaning, never leaves the browser as
-   * text. `anyone`: the same for two visitors who see the same page.
+   * text. `anyone`: the same for two visitors who see the same page. `anywhere`: the same for two addresses that show it.
    */
-  const shape = (anyone = false) => {
+  const shape = (anyone = false, anywhere = false) => {
     const nodes = all();
     const seen = nodes.filter((el) => /^(input|button|a|iframe|select)$/.test(el.localName) && visible(el));
-    const text = `${anyone ? location.host : doc} ${location.pathname} ${clip(document.body?.innerText, 6000).replace(/\d+/g, "")} ${seen.map((el) => el.localName + (el.disabled ? "-" : "+")).join("")}`;
+    const where = anywhere ? "" : `${anyone ? location.host : doc} ${location.pathname}`;
+    const text = `${where} ${clip(document.body?.innerText, 6000).replace(/\d+/g, "")} ${seen.map((el) => el.localName + (el.disabled ? "-" : "+")).join("")}`;
     let h = 0xcbf29ce484222325n;
     for (const c of text) h = BigInt.asUintN(64, (h ^ BigInt(c.codePointAt(0))) * 0x100000001b3n);
     return h.toString(36);
@@ -531,8 +559,7 @@ export function installSignInWorld() {
       else for (const [at, el] of f.els.entries()) write(el, [...value][at] ?? "");
     }
     const box = plan.remember;
-    if (remember && box?.isConnected && !(box.checked || box.getAttribute("aria-checked") === "true"))
-      box.click();
+    if (remember && box?.isConnected && !ticked(box) && emptyAnswer(box, groupOf(box)) !== true) box.click();
     press.el = plan.submit;
     press.words = plan.words;
     press.last = given.at(-1).els.at(-1);
@@ -579,20 +606,30 @@ export function installSignInWorld() {
       (press.site === undefined || [...forms].every((form) => postsSafely(form ?? null, submit, press.site)))
     );
   };
+  /** What a real click at the point would reach is this frame, however many shadow roots it lies in. */
+  const frameAt = (frames, x, y) =>
+    frames.some((f) => f.isConnected && f.getRootNode().elementFromPoint?.(x, y) === f);
   /**
    * Where to click: the button's centre, `hit` when nothing covers it; null when there is none. `held`: not to be pressed
-   * by a program (it is not the button of the card any more, or a frame lies over it). `wait`: not yet.
+   * by a program (it is not the button of the card any more, or a frame lies over it). `wait`: not yet, the button sleeps
+   * (`off`) or a robot check waits (`check`).
    */
   function target(...frames) {
     const { el } = press;
     if (!el?.isConnected) return null;
+    // Asleep it can't be pressed, whatever it says: many say "One moment" while what was typed is on its way.
+    if (el.disabled || el.getAttribute("aria-disabled") === "true") return { wait: "off" };
     if (!sameButton(el, press.words, frames) || !sameForm(el)) return { held: true };
-    if (el.disabled || el.getAttribute("aria-disabled") === "true" || unanswered(el, frames))
-      return { wait: true };
+    // A way out of the form, such as "Continue with …", does not send it.
+    if ((press.last || submittersOf(el.form).includes(el)) && unanswered(el, frames))
+      return { wait: "check" };
+    // The button an Enter presses may have no place on the page.
+    if (press.last && !present(el)) return null;
     el.scrollIntoView({ block: "center", inline: "center" });
     const r = el.getBoundingClientRect();
     const x = r.left + r.width / 2;
     const y = r.top + r.height / 2;
+    if (frameAt(frames, x, y)) return { held: true };
     let top = document.elementFromPoint(x, y);
     while (top?.shadowRoot?.elementFromPoint(x, y) && top.shadowRoot.elementFromPoint(x, y) !== top)
       top = top.shadowRoot.elementFromPoint(x, y);
@@ -600,6 +637,8 @@ export function installSignInWorld() {
       return { held: true };
     return { x, y, hit: !!top && (contains(el, top) || contains(top, el)) };
   }
+  /** What was answered is no longer on the page. */
+  const left = () => (press.last ? !present(press.last) : !press.el?.isConnected);
   /** A click by the document itself, for a button something else covers. */
   const click = (...frames) => {
     const at = target(...frames);
@@ -614,7 +653,7 @@ export function installSignInWorld() {
     const el = press.last;
     if (!el?.isConnected) return false;
     const [first] = submittersOf(el.form);
-    const other = first && press.words !== null && !sameButton(first, press.words, frames);
+    const other = first ? press.words === null || !sameButton(first, press.words, frames) : false;
     if (other || pays(el) || !sameForm(first ?? null) || unanswered(el, frames)) return "held";
     el.focus();
     return el.getRootNode().activeElement === el;
@@ -639,6 +678,7 @@ export function installSignInWorld() {
     signsIn,
     shape,
     target,
+    left,
     click,
     focusLast,
     doc: () => doc,
@@ -783,16 +823,29 @@ export function createSignInDriver({ cdp, world, click, enter, loading }) {
     }
   }
 
+  /** Whether the page goes on by itself: many send a code at its last digit, and say so on their button. */
+  async function movesOn(doc) {
+    for (let i = 0; i < 8; i += 1) {
+      if (loading() || (await call("doc").catch(() => null)) !== doc) return true;
+      if (await call("left").catch(() => true)) return true;
+      await sleep(200);
+    }
+    return false;
+  }
+
   /** "held": what is there is not the card's button any more, or a robot check waits: nothing was pressed. */
   async function press() {
     const doc = await call("doc");
+    const held = async () => ((await movesOn(doc)) ? null : "held");
+    let waits = null;
     for (let i = 0; i < 12; i += 1) {
       if ((await call("doc").catch(() => null)) !== doc) return null;
       const at = await call("target", [], frames).catch(() => null);
+      waits = at?.wait ?? null;
       if (at === null) break;
-      if (at.held) return "held";
+      if (at.held) return held();
       if (!at.wait) {
-        if (!at.hit) return (await call("click", [], frames))?.held ? "held" : null;
+        if (!at.hit) return (await call("click", [], frames))?.held ? held() : null;
         // Proved once more under the pointer: a page can answer to it.
         let now = at;
         const pressed = await click(at.x, at.y, async () => {
@@ -806,13 +859,16 @@ export function createSignInDriver({ cdp, world, click, enter, loading }) {
           },
         );
         if (pressed) return null;
-        if (now?.held) return "held";
+        if (now?.held) return held();
       }
       // A framework enables the button once it saw the values, and some checks answer themselves.
       await sleep(200);
     }
+    if (waits === "check") return held();
+    // Asleep to the end: there is nothing to press, and an Enter would do nothing either.
+    if (waits === "off") return null;
     const ready = await call("focusLast", [], frames).catch(() => false);
-    if (ready === "held") return "held";
+    if (ready === "held") return held();
     if (ready) await enter();
     return null;
   }
@@ -846,7 +902,7 @@ export function createSignInDriver({ cdp, world, click, enter, loading }) {
       }
       return false;
     },
-    shape: (anyone = false) => steady("shape", [anyone]),
+    shape: (anyone = false, anywhere = false) => steady("shape", [anyone, anywhere]),
     drawn: (min) => call("drawn", [min]),
   };
 }

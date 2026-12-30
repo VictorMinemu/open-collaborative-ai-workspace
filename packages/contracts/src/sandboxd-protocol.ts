@@ -811,6 +811,8 @@ export const SandboxdContextSignIn = z.discriminatedUnion("action", [
     action: z.literal("choose"),
     plan: Id,
     origin: HttpsOrigin,
+    /** As in `fill`: which pages belong to this sign-in while it runs. */
+    site: SiteHost.optional(),
     optionId: BrowserSignInOptionId,
   }),
 ]);
