@@ -5,8 +5,9 @@
 //   --check       print the current and the newest release, change nothing
 //   --yes         do not ask (required when stdin is not a terminal)
 // Steps: fetch the tag → `ocw backup --consistent` into backups/pre-<tag>-<time> → `git checkout <tag>` →
-// OCW_IMAGE_TAG=<tag> (the previous images stay for a rollback) → `ocw setup --add-missing` → `docker compose up -d
-// --build --wait` (the one-shot migrate service upgrades the schema). Never moves backwards: a rollback is a restore.
+// OCW_IMAGE_TAG=<tag> (the previous images stay for a rollback) → `ocw setup --add-missing` → build, stop the agents'
+// cell cleanly (ADR-0192), then `docker compose up -d --wait` (the one-shot migrate service upgrades the schema).
+// Never moves backwards: a rollback is a restore.
 // docs/self-hosting/backup-restore.md
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -55,21 +56,63 @@ export function stableReleases(lsRemote) {
   return [...new Set(tags)].sort((a, b) => compareReleases(b, a));
 }
 
-// Same operator role as the backup. Only the busy bit leaves PostgreSQL. Queued
-// prompts survive a restart, but a dispatched turn may already be executing.
-export function workZoneBusy(envFile, projectDir) {
-  const run = backupRunner(envFile, { projectDir });
-  const sql = `SELECT EXISTS (SELECT 1 FROM app.work_prompts WHERE status IN ('dispatched', 'running'))
-    OR EXISTS (SELECT 1 FROM app.work_sessions WHERE status IN ('running', 'waiting_approval'))`;
+// Same operator role as the backup. Only the busy bit leaves PostgreSQL.
+function askDatabase(envFile, projectDir, what, sql) {
   const { stdout } = must(
-    run,
-    "checking Work Zone activity",
+    backupRunner(envFile, { projectDir }),
+    `checking ${what} activity`,
     asMigrator("psql", ["-XAt", "-v", "ON_ERROR_STOP=1", "-c", sql]),
     { capture: true, env: { PGPASSWORD: readEnv(envFile).values.get("OCW_DB_MIGRATOR_PASSWORD") ?? "" } },
   );
   const answer = stdout.trim();
-  if (answer !== "t" && answer !== "f") throw new Error("Cannot determine Work Zone activity");
+  if (answer !== "t" && answer !== "f") throw new Error(`Cannot determine ${what} activity`);
   return answer === "t";
+}
+
+// Queued prompts survive a restart, but a dispatched turn may already be executing.
+export function workZoneBusy(envFile, projectDir) {
+  return askDatabase(
+    envFile,
+    projectDir,
+    "Work Zone",
+    `SELECT EXISTS (SELECT 1 FROM app.work_prompts WHERE status IN ('dispatched', 'running'))
+    OR EXISTS (SELECT 1 FROM app.work_sessions WHERE status IN ('running', 'waiting_approval'))`,
+  );
+}
+
+// A turn nobody ever closed must not count for ever: only those of the last half hour do.
+export function agentTurnsRunning(envFile, projectDir) {
+  return askDatabase(
+    envFile,
+    projectDir,
+    "agent",
+    `SELECT EXISTS (SELECT 1 FROM app.agent_turns WHERE done_at IS NULL AND stopped_at IS NULL AND lost_at IS NULL
+      AND created_at > now() - interval '30 minutes')`,
+  );
+}
+
+const AGENT_TURNS_WAIT_MS = 180_000;
+
+/**
+ * Gives agents a moment to finish before their cell stops (ADR-0192). Unlike the Work Zone's, this wait is short and
+ * never blocks the upgrade: the stopping cell ends its own turns, and the next cell answers what was left.
+ */
+async function waitForAgentTurns(envFile, projectDir, deps, log) {
+  const step = 5000;
+  try {
+    for (let waited = 0; (deps.agentTurnsRunning ?? agentTurnsRunning)(envFile, projectDir); waited += step) {
+      if (waited === 0) log("Waiting up to 3 minutes for agents to finish their turns.");
+      if (waited >= AGENT_TURNS_WAIT_MS) {
+        log(
+          "An agent's turn is still running. It is answered again after the restart if it does not finish.",
+        );
+        return;
+      }
+      await (deps.sleep ?? sleep)(step);
+    }
+  } catch (err) {
+    log(`${err.message}. Continuing without waiting for agents.`);
+  }
 }
 
 async function waitForIdle(envFile, projectDir, deps, log) {
@@ -112,7 +155,7 @@ export async function main(argv, deps = {}) {
     log(
       readFileSync(new URL(import.meta.url), "utf8")
         .split("\n")
-        .slice(1, 9)
+        .slice(1, 10)
         .join("\n")
         .replace(/^\/\/ ?/gm, ""),
     );
@@ -194,9 +237,11 @@ export async function main(argv, deps = {}) {
 
   const backupDir = path.join(projectDir, "backups", `pre-${target}-${timestamp(deps.now ?? new Date())}`);
   log(`Upgrade ${currentLabel} → ${target}`);
-  log(`  1. wait for Work Zone turns, then backup (api, web and openclaw stop meanwhile) into ${backupDir}`);
+  log(
+    `  1. wait for Work Zone and agent turns, then backup (api, web and openclaw stop meanwhile) into ${backupDir}`,
+  );
   log(`  2. git checkout ${target}, images tagged ${target}, new keys added to the env file`);
-  log("  3. build images, wait for Work Zone turns, then start services and migrate");
+  log("  3. build images, wait for the turns again, then start services and migrate");
   if (!opts.yes) {
     const tty = deps.isTTY ?? Boolean(process.stdin.isTTY);
     if (!tty) throw usageError("Nothing was changed; re-run with --yes to proceed.");
@@ -207,6 +252,7 @@ export async function main(argv, deps = {}) {
   }
 
   await waitForIdle(envFile, projectDir, deps, log);
+  await waitForAgentTurns(envFile, projectDir, deps, log);
   const backupStatus = await (deps.backup ?? backupMain)(["--consistent", "--out", backupDir, ...envArgs], {
     log,
   });
@@ -241,6 +287,9 @@ export async function main(argv, deps = {}) {
   } catch (err) {
     return fail(err.message);
   }
+  await waitForAgentTurns(envFile, projectDir, deps, log);
+  // The cell goes first, while the API still takes its last answers (ADR-0192). `up` stops it too if this fails.
+  compose(envFile, ["stop", "openclaw"]);
   const up = compose(envFile, ["up", "-d", "--no-build", "--wait"]);
   if (up !== 0) return fail("docker compose up failed (docker compose logs migrate api)");
 

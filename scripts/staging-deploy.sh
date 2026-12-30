@@ -46,6 +46,8 @@ if [ "$backup" = 1 ]; then
 fi
 
 docker compose --env-file .env build
+# The cell first, while the API still takes its last answers (ADR-0192).
+docker compose --env-file .env stop openclaw
 docker compose --env-file .env up -d --wait
 
 # Bind the tested checkout to the actual running containers. A failed deploy or
