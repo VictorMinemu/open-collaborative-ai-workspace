@@ -15,7 +15,7 @@ import type { ApprovalService } from "../approval";
 import { type ConversationAccess, loadDirectory } from "../chat";
 import { NOTIFIABLE_KINDS, visibleNotifications } from "../notification";
 import { orgResource, type PermissionService, type ResourceFacts } from "../organization";
-import { projectNamedFor, type SessionProject, sessionFacts } from "../work-session";
+import { heuristicTitle, projectNamedFor, type SessionProject, sessionFacts } from "../work-session";
 import { DIGEST_SECTION_MAX, type DigestItem } from "./compose";
 
 /**
@@ -260,14 +260,12 @@ export async function workZoneSessions(
       createdBy: workSessions.createdBy,
       deviceId: workSessions.deviceId,
       title: workSessions.title,
-      // A typed title does not say who typed it, and an automatic one comes from every prompt of the session. What an
-      // agent wrote carries its sponsor as the author, so each prompt must be one the person wrote (`humanAuthor`).
-      own: sql<boolean>`${workSessions.createdBy} = ${userId} and ${workSessions.titleSource} <> 'user'
-        and ${workSessions.startedByAgentId} is null
-        and not ${workSessions.mcpTainted} and ${workSessions.taintedAt} is null and not exists (
-          select 1 from app.work_prompts p where p.work_session_id = ${workSessions.id}
-            and (p.tainted or p.author_user_id <> ${userId} or p.author_agent_id is not null
-              or p.proposed_by_agent_id is not null or p.source_session_id is not null))`,
+      // The person's own first words in it. The title does not say who wrote it: people, the session's agent and a small
+      // model all set one. What an agent wrote carries its sponsor as the author (`humanAuthor`).
+      asked: sql<string | null>`(select p.body from app.work_prompts p
+        where p.work_session_id = ${workSessions.id} and p.author_user_id = ${userId} and not p.tainted
+          and p.author_agent_id is null and p.proposed_by_agent_id is null and p.source_session_id is null
+        order by p.created_at, p.id limit 1)`,
       status: workSessions.status,
       lastLocalSeq: workSessions.lastLocalSeq,
       updatedAt: workSessions.updatedAt,
@@ -320,7 +318,7 @@ export async function workZoneSessions(
       ref: {
         id: r.id,
         state: `${r.status} ${r.lastLocalSeq}`,
-        own: r.own,
+        asked: heuristicTitle(r.asked ?? undefined),
       },
     });
   }

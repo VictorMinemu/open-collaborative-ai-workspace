@@ -55,38 +55,37 @@ it("reads what waits for the person from every source, without anybody's prose",
      values ($1,uuidv7(),$2,$3,'SECRET SUBJECT','request','requested') returning id`,
     [s.orgA, s.alexId, s.samId],
   );
-  const [session] = await p.rows(
-    "insert into app.work_sessions(organization_id,title,title_source,created_by,status,last_local_seq) values ($1,'Fix the build','heuristic',$2,'failed',7) returning id",
-    [s.orgA, s.samId],
-  );
-  // A title that outside content or a colleague may have written never reaches the wake as if it were the person's.
-  const others = await p.rows(
-    `insert into app.work_sessions(organization_id,title,created_by,status,last_local_seq,mcp_tainted,title_source)
-     values ($1,'SECRET TITLE',$2,'failed',3,true,'auto'),($1,'SECRET RENAME',$2,'failed',4,false,'user') returning id`,
-    [s.orgA, s.samId],
-  );
-  // An automatic title from a prompt somebody else wrote: a colleague, an agent they sponsor, a proposal, another
-  // session's agent; and a session an agent started.
-  const seeded = [
-    { author: s.alexId },
-    { agent: p.actor.agentId },
-    { proposed: p.actor.agentId },
-    { source: session?.id },
-    { starter: p.actor.agentId },
-  ];
-  for (const by of seeded) {
-    const [o] = await p.rows(
-      `insert into app.work_sessions(organization_id,title,title_source,created_by,status,last_local_seq,started_by_agent_id)
-       values ($1,'SECRET PROMPT','heuristic',$2,'failed',5,$3) returning id`,
-      [s.orgA, s.samId, by.starter ?? null],
+  // A session goes by the person's own first words, never by its title, which others and its agent write too.
+  type By = { body?: string; author?: string; agent?: string; proposed?: string; source?: string };
+  const sessionAsked = async (by: By & { tainted?: boolean }) => {
+    const [made] = await p.rows(
+      "insert into app.work_sessions(organization_id,title,title_source,created_by,status,last_local_seq) values ($1,'SECRET TITLE','auto',$2,'failed',7) returning id",
+      [s.orgA, s.samId],
     );
     await p.rows(
-      `insert into app.work_prompts(organization_id,work_session_id,body,position,status,completed_at,author_user_id,author_agent_id,proposed_by_agent_id,source_session_id)
-       values ($1,$2,'SECRET PROMPT',1,'failed',now(),$3,$4,$5,$6)`,
-      [s.orgA, o?.id, by.author ?? s.samId, by.agent ?? null, by.proposed ?? null, by.source ?? null],
+      `insert into app.work_prompts(organization_id,work_session_id,position,status,completed_at,body,tainted,author_user_id,author_agent_id,proposed_by_agent_id,source_session_id)
+       values ($1,$2,1,'failed',now(),$3,$4,$5,$6,$7,$8)`,
+      [
+        s.orgA,
+        made?.id,
+        by.body ?? "SECRET PROMPT",
+        by.tainted ?? false,
+        by.author ?? s.samId,
+        by.agent ?? null,
+        by.proposed ?? null,
+        by.source ?? null,
+      ],
     );
-    others.push(...(o ? [o] : []));
-  }
+    return made?.id as string;
+  };
+  const session = await sessionAsked({ body: "Fix the build\nThen tell me" });
+  const others = [
+    await sessionAsked({ author: s.alexId }),
+    await sessionAsked({ agent: p.actor.agentId }),
+    await sessionAsked({ proposed: p.actor.agentId }),
+    await sessionAsked({ source: session }),
+    await sessionAsked({ tainted: true }),
+  ];
   const asked = await s.turnOf(s.sam, f.get().dm, p.actor.agentId);
   await ok(
     s.cell("/questions", {
@@ -111,17 +110,17 @@ it("reads what waits for the person from every source, without anybody's prose",
   expect(by("requests")).toMatchObject([
     { key: `requests:${request?.id}`, text: "Alex Kim waits for you about a request" },
   ]);
-  expect(by("work_zone")).toHaveLength(3);
+  expect(by("work_zone")).toHaveLength(1 + others.length);
   expect(by("work_zone")).toEqual(
     expect.arrayContaining([
       expect.objectContaining({
-        key: `work_zone:${session?.id}`,
+        key: `work_zone:${session}`,
         text: "Fix the build: Failed",
         state: "failed 7",
-        href: `/work-zone/${session?.id}`,
+        href: `/work-zone/${session}`,
       }),
-      ...others.map((o) =>
-        expect.objectContaining({ key: `work_zone:${o.id}`, text: "A Work Zone session: Failed" }),
+      ...others.map((id) =>
+        expect.objectContaining({ key: `work_zone:${id}`, text: "A Work Zone session: Failed" }),
       ),
     ]),
   );
@@ -135,7 +134,7 @@ it("reads what waits for the person from every source, without anybody's prose",
     { ...p.actor, organizationId: s.orgB, userId: s.eveId },
   ])
     expect((await read(undefined, who)).things.filter((t) => mine.has(t.key))).toEqual([]);
-  await p.rows("delete from app.work_sessions where id=any($1)", [[session?.id, ...others.map((o) => o.id)]]);
+  await p.rows("delete from app.work_sessions where id=any($1)", [[session, ...others]]);
   await p.rows("delete from app.agent_questions");
 });
 

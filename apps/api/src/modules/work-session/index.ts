@@ -216,6 +216,7 @@ export type {
   WorkSessionStartOptions,
   WorkSessionStartResult,
 } from "./start";
+export { heuristicTitle } from "./title";
 export { mayReadTranscript, transcriptEvent } from "./transcript";
 // 07.6-13 (D-11): the digest names a session's team project with the same per-viewer decision (07.10, PD-04).
 export { projectNamedFor, type SessionProject, type ViewerFilter } from "./viewer-fields";

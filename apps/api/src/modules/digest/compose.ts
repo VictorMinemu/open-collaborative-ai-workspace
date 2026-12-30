@@ -27,8 +27,8 @@ export interface DigestItem {
     state: string;
     conversationId?: string;
     actorId?: string | null;
-    /** The title comes from the person's own prompts alone, and nothing from outside entered the session. */
-    own?: boolean;
+    /** Of a Work Zone session: the first line the person themselves wrote in it. */
+    asked?: string | undefined;
   };
 }
 

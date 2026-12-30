@@ -122,12 +122,12 @@ function readers(deps: BackgroundDeps): Record<PulseSource, Reader> {
 
     async work_zone(tx, { userId, now }) {
       const lines = await workZoneSessions(tx, deps.perms, userId, new Date(now.getTime() - FRESH_MS));
-      return lines.flatMap(({ ref, title, detail, at, href }) =>
+      return lines.flatMap(({ ref, detail, at, href }) =>
         ref
           ? [
               thing("work_zone", ref.id, {
-                // A title may be words of a colleague, or of what the session read.
-                text: `${ref.own ? title : "A Work Zone session"}: ${detail ?? ref.state}`,
+                // Never its title, which may be words of a colleague or of what the session read.
+                text: `${ref.asked ?? "A Work Zone session"}: ${detail ?? ref.state}`,
                 state: ref.state,
                 at,
                 href,
