@@ -173,7 +173,7 @@ export function PoolSections({
       <ProviderSection
         provider="claude"
         pool={view.claude}
-        botsUseApiKey={!cellClaudeTokens}
+        botsUseApiKey={!cellClaudeTokens || view.claudeBotsUseKey === true}
         onAdd={() => setAdding({ provider: "claude", replacing: null })}
         onReplaceToken={(a) => setAdding({ provider: "claude", replacing: a })}
         onReconnect={(a) => setAdding(reconnectTarget(a))}
