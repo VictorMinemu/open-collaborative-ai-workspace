@@ -617,6 +617,9 @@ describe("downgrades (ADR-0012)", () => {
     mac.ack(cmd.id);
     // The Full access turn in flight does not keep running at a mode nobody may use any more.
     const interrupt = (await mac.command("interrupt", s1)) as Cmd;
+    // ADR-0200: should the computer restart now, this turn stays ended.
+    const { rows: noted } = await su.query("select pause from app.work_prompts where id=$1", [id]);
+    expect(noted[0].pause).toMatchObject({ stopped: true });
     mac.ack(interrupt.id);
     mac.event(s1, {
       type: "prompt.completed",

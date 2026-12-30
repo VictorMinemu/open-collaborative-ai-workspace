@@ -8,7 +8,8 @@ import {
   type WorkPrompt,
   WorkSessionDetail,
 } from "@ocw/contracts";
-import { sql } from "drizzle-orm";
+import { workSessions } from "@ocw/db";
+import { eq, sql } from "drizzle-orm";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { startTestStack, type TestClient, type TestStack } from "../../testing";
@@ -27,6 +28,7 @@ import {
   shareDevice,
   startSession,
 } from "../../testing-workzone";
+import { noteStopped } from "./restart";
 import { WorkSessionService } from "./service";
 
 /**
@@ -910,26 +912,60 @@ describe("a CLI that ends by itself", () => {
     expect(c.device.pending("approval.resolve")).toEqual([]);
   });
 
-  it("stays ended when the platform itself had stopped the turn", async () => {
+  it("asks again after a crash between turns too, once a message brings the session back", async () => {
     const c = await computer();
     const { id, promptId } = await working(c);
-    const { core, deviceHub } = stack.built;
-    await core.db.withTenant({ organizationId: org, userId: null }, (tx) =>
-      deviceHub.enqueue(tx, {
-        deviceId: c.deviceId,
-        workSessionId: id,
-        kind: "interrupt",
-        payload: { policyStop: true },
-      }),
-    );
-    c.device.ack((await c.device.command("interrupt", id)).id);
-    await finish(c, id, promptId, { isError: true });
+    const approvalId = randomUUID();
+    c.device.emitApproval(id, { approvalId, tool: "Edit", paths: [] });
+    await deviceBarrier(c.device);
+    const yes = await owner.request("POST", `${root}/${id}/approvals/${approvalId}`, { decision: "session" });
+    expect(yes.status, JSON.stringify(yes.body)).toBe(200);
+    c.device.ack((await c.device.command("approval.resolve", id)).id);
+    c.device.event(id, { type: "approval.resolved", approvalId, decision: "once" });
+    await finish(c, id, promptId);
     c.device.event(id, { type: "session.state", status: "failed" });
     await deviceBarrier(c.device);
-    expect((await prompt(id, promptId)).status).toBe("failed");
-    await quiet(c, "session.start");
     expect((await session(id)).status).toBe("failed");
+
+    const next = await ask(id, "Now the docs");
+    await up(c, id);
+    expect((await take(c, id)).promptId).toBe(next);
+    const again = randomUUID();
+    c.device.emitApproval(id, { approvalId: again, tool: "Edit", paths: [] });
+    await deviceBarrier(c.device);
+    expect((await detail(id)).approvals.find((a) => a.id === again)?.status).toBe("pending");
+    expect(c.device.pending("approval.resolve")).toEqual([]);
   });
+
+  it.each(["the CLI ends", "the computer restarts"])(
+    "stays ended, and says why, when the platform had stopped the turn before %s",
+    async (how) => {
+      const c = await computer();
+      const { id, promptId } = await working(c);
+      const { db } = stack.built.core;
+      await db.withTenant({ organizationId: org, userId: null }, async (tx) => {
+        const [s] = await tx.select().from(workSessions).where(eq(workSessions.id, id)).for("update");
+        await noteStopped(tx, s!);
+      });
+      if (how === "the CLI ends") {
+        await finish(c, id, promptId, { isError: true });
+        c.device.event(id, { type: "session.state", status: "failed" });
+        await deviceBarrier(c.device);
+        await quiet(c, "session.start");
+        expect((await session(id)).status).toBe("failed");
+      } else {
+        await restart(c);
+        await up(c, id);
+        await quiet(c, "prompt");
+        expect((await session(id)).lastError).toMatch(/what it was allowed to do had changed/);
+        // A second restart, before anybody wrote, does not take the sentence away.
+        await restart(c);
+        await up(c, id);
+        expect((await session(id)).lastError).toMatch(/what it was allowed to do had changed/);
+      }
+      expect((await prompt(id, promptId)).status).toBe("failed");
+    },
+  );
 
   it("stays failed when nothing was running", async () => {
     const c = await computer();

@@ -228,7 +228,9 @@ import { type PromptAuthor, publishQueue, queuedPromptOf, queueOrder, waitingFor
 import {
   awaitsReturn,
   cutTurn,
+  keptNote,
   nextReturn,
+  noteStopped,
   ranUntilEnd,
   resumingOf,
   retryingStart,
@@ -2184,8 +2186,7 @@ export class WorkSessionService implements DeviceSessionHandler {
 
   /** ADR-0200: the LOCKED session has no process and waits for a start; `note` = what its person must know. */
   private async holdStart(tx: Tx, s: SessionRow, note: string | null) {
-    // A second loss before the start has nothing new to say, and the first sentence still holds.
-    const lastError = note ?? (s.startWait?.at ? s.lastError : null);
+    const lastError = note ?? keptNote(s);
     // A start that failed for a moment keeps the time of its next try through a new link.
     if (!retryingStart(s)) {
       s.startWait = { count: s.startWait?.count ?? 0, at: new Date().toISOString(), code: null };
@@ -3279,7 +3280,9 @@ export class WorkSessionService implements DeviceSessionHandler {
           permissionMode: mode,
           executionGrant,
           executionMode: next.requestedMode === "interrupt" ? null : "queue",
-          ...(next.pause ? { pause: { ...next.pause, reason: null, until: null, retryAt: null } } : {}),
+          ...(next.pause
+            ? { pause: { ...next.pause, reason: null, until: null, retryAt: null, stopped: false } }
+            : {}),
         })
         .where(eq(workPrompts.id, next.id))
         .returning();
@@ -3773,6 +3776,7 @@ export class WorkSessionService implements DeviceSessionHandler {
           kind: "interrupt",
           payload: { policyStop: true },
         });
+        await noteStopped(tx, s);
         interruptSent = true;
       }
     }
@@ -3831,6 +3835,7 @@ export class WorkSessionService implements DeviceSessionHandler {
       kind: "interrupt",
       payload: { policyStop: true },
     });
+    await noteStopped(tx, s);
     await this.deps.audit.record(tx, {
       ...actor,
       action: "work_session.interrupted",
@@ -5839,6 +5844,7 @@ export class WorkSessionService implements DeviceSessionHandler {
             reason: "restart",
           });
           await publishQueue(tx, this, s, [p]);
+          await this.endAllowances(tx, s);
           if (s.status !== "host_offline") await this.restart(tx, s, "retry");
           return;
         }
@@ -7537,12 +7543,16 @@ export class WorkSessionService implements DeviceSessionHandler {
       });
     await publishQueue(tx, this, s, unstarted);
     await this.failInFlight(tx, s, "The session's process ended");
-    // As on a new inventory: what was allowed "for this session" ended with the process that asked.
-    const { pending } = await this.reconcileApprovals(tx, s, true);
-    if (pending) await confirmRetirement(tx, this.deps, s, pending, "ended");
+    await this.endAllowances(tx, s);
     // Also from `host_offline`: a report that was kept through a lost link is the last one, and no inventory follows it.
     await this.holdStart(tx, s, null);
     return true;
+  }
+
+  /** As on a new inventory: what was allowed "for this session" ended with the process that asked. */
+  private async endAllowances(tx: Tx, s: SessionRow) {
+    const { pending } = await this.reconcileApprovals(tx, s, true);
+    if (pending) await confirmRetirement(tx, this.deps, s, pending, "ended");
   }
 
   private async applyDeviceState(tx: Tx, s: SessionRow, status: WorkSessionStatus): Promise<void> {
@@ -7550,6 +7560,7 @@ export class WorkSessionService implements DeviceSessionHandler {
     if (status === "failed" || status === "completed") {
       await this.requeueUnjoinedSteers(tx, s);
       await this.failInFlight(tx, s, status === "failed" ? "The session failed" : "The session ended");
+      await this.endAllowances(tx, s);
     }
     await this.setStatus(tx, s, status, {}, false, s.status === "host_offline" ? "retained" : "device");
     if (status === "idle") await this.tryDispatch(tx, s);

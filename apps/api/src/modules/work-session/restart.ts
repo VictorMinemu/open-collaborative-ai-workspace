@@ -5,8 +5,8 @@ import {
   PROJECT_FOLDER_UNAVAILABLE_MESSAGE,
   type WorkSession,
 } from "@ocw/contracts";
-import { deviceCommands, devices, type Tx, tenantOf, workPrompts } from "@ocw/db";
-import { and, eq, gte, isNull, sql } from "drizzle-orm";
+import { devices, type Tx, tenantOf, workPrompts } from "@ocw/db";
+import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { requeueCut } from "./continuity";
 import { matchesIssuedAttempt } from "./execution-grant";
 import { launchTurnAllowed } from "./launch-context";
@@ -87,9 +87,16 @@ const CUT_TEXT = {
   owner: `${CUT} The session has another owner now, so it did not go on. Send a message to continue.`,
   agent: `${CUT} A change of agent was waiting, so it did not go on. Send a message to continue.`,
   outside: `${CUT} It came from outside content, so it runs only once. Send a message to continue.`,
+  stopped:
+    "This turn was stopped because what it was allowed to do had changed, so it did not go on. Send a message to continue.",
   off: `${CUT} Send a message to continue.`,
   often: "This turn was cut three times within an hour, so it stopped. Send a message to continue.",
 } as const;
+const CUT_TEXTS: ReadonlySet<string | null> = new Set(Object.values(CUT_TEXT));
+
+/** What the LOCKED session's person still has to read when it loses its process again before it said anything new. */
+export const keptNote = (s: Pick<SessionRow, "startWait" | "lastError">) =>
+  s.startWait?.at || CUT_TEXTS.has(s.lastError) ? s.lastError : null;
 
 /**
  * The session is LOCKED and the process of its turn `p` is gone. The turn waits at the head of the queue and goes on
@@ -105,7 +112,7 @@ export async function cutTurn(
   stopped: boolean,
 ): Promise<string | null> {
   if (stopped || s.folderPreparationId || p.steeredInto || !ACTIVE_STATES.includes(s.status)) return "";
-  if (await policyStopped(tx, s, p)) return "";
+  if (p.pause?.stopped) return CUT_TEXT.stopped;
   // The device never said that it began, so nobody knows whether it ran. A continuation can be sent again: it checks.
   if (p.status === "dispatched" && !p.pause?.continues) return CUT_TEXT.unsure;
   if (p.executionGrant?.ownerId !== s.createdBy || !matchesIssuedAttempt(s, p, p.executionGrant))
@@ -134,24 +141,20 @@ export const ranUntilEnd = (p: Prompt): NonNullable<Prompt["pause"]> => ({
   ran: true,
 });
 
-/** The platform itself asked the device to stop turn `p` (a mode or a right was withdrawn). */
-async function policyStopped(tx: Tx, s: SessionRow, p: Prompt) {
-  if (!p.dispatchedAt) return false;
-  const [stop] = await tx
-    .select({ id: deviceCommands.id })
-    .from(deviceCommands)
+/** The platform asks the device to stop the LOCKED session's turn (a mode or a right was withdrawn): it never goes on. */
+export async function noteStopped(tx: Tx, s: SessionRow) {
+  const none = JSON.stringify({ reason: null, until: null, retryAt: null, count: 0, continues: false });
+  await tx
+    .update(workPrompts)
+    .set({ pause: sql`coalesce(${workPrompts.pause},${none}::jsonb) || '{"stopped":true}'::jsonb` })
     .where(
       and(
-        eq(deviceCommands.organizationId, s.organizationId),
-        eq(deviceCommands.deviceId, s.deviceId),
-        eq(deviceCommands.workSessionId, s.id),
-        eq(deviceCommands.kind, "interrupt"),
-        sql`${deviceCommands.payload} ? 'policyStop'`,
-        gte(deviceCommands.createdAt, p.dispatchedAt),
+        eq(workPrompts.organizationId, s.organizationId),
+        eq(workPrompts.workSessionId, s.id),
+        inArray(workPrompts.status, ["dispatched", "running"]),
+        isNull(workPrompts.steeredInto),
       ),
-    )
-    .limit(1);
-  return !!stop;
+    );
 }
 
 /** The turn that ended with an error just before the LOCKED session's process did: that end is what cut it. */
@@ -164,12 +167,13 @@ export async function turnOfDeadProcess(tx: Tx, s: SessionRow): Promise<Prompt |
         eq(workPrompts.organizationId, s.organizationId),
         eq(workPrompts.workSessionId, s.id),
         isNull(workPrompts.steeredInto),
-        sql`${workPrompts.completedAt} is not null`,
+        isNotNull(workPrompts.completedAt),
+        // One that the platform refused after it never ran.
+        isNotNull(workPrompts.executionGrant),
       ),
     )
     .orderBy(sql`${workPrompts.completedAt} desc`)
     .limit(1);
-  // A refusal of the platform is `failed` too, and never ran.
   if (last?.status !== "failed" || !last.pause?.ran || last.pause.reason) return;
   return Date.now() - Date.parse(last.completedAt!) < 10_000 ? last : undefined;
 }
