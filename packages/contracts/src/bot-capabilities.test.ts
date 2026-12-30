@@ -1934,9 +1934,12 @@ describe("Phase 34 personal WhatsApp tools (D-03)", () => {
     expect(WHATSAPP_DRAFT_FLAGS).toEqual({ untrustedOutput: false, sideEffecting: true });
   });
 
-  it("the descriptions say reads are outside content and drafting never sends", () => {
+  it("the descriptions say reads are outside content and a send goes out only on the owner's words or tap", () => {
     expect(WHATSAPP_READ_TOOL_DESCRIPTION).toMatch(/outside content/i);
-    expect(WHATSAPP_DRAFT_TOOL_DESCRIPTION).toMatch(/never sends/i);
+    // ADR-0189: the owner's own words or their tap on the card approve one send; nothing else does.
+    expect(WHATSAPP_DRAFT_TOOL_DESCRIPTION).toMatch(
+      /goes out only when your owner's own words or their tap/i,
+    );
     for (const d of [WHATSAPP_READ_TOOL_DESCRIPTION, WHATSAPP_DRAFT_TOOL_DESCRIPTION]) {
       expect(d).not.toMatch(/[{}]/);
       expect(d.length).toBeLessThanOrEqual(600);
