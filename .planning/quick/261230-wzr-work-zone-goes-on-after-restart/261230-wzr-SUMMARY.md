@@ -23,6 +23,10 @@ code on screen, and none went on.
 a lost conversation; fixed with a test. The manual probe `apps/local-runtime/scripts/probe-resume-approvals.ts` drove the
 pinned CLIs offline: both ask again after a resume.
 
+**Depends on the quick `261230-rmi`.** Claude Code silently drops a message whose id it has already had, so a turn that
+goes on would have hung. With it, the whole path with the real CLI (API, daemon, adapter, a new daemon process) goes on in
+the same conversation and ends once: `repeated-message.int.test.ts`, red without that fix.
+
 **Not checked on a real computer**
 
 - A real restart of a Mac with several Claude Code and Codex sessions at work.

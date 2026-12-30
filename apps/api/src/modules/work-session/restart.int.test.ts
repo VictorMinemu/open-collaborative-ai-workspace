@@ -13,7 +13,7 @@ import { eq, sql } from "drizzle-orm";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { startTestStack, type TestClient, type TestStack } from "../../testing";
-import { eventually, FakeDevice } from "../../testing-device";
+import { eventually, FakeDevice, sentAgain } from "../../testing-device";
 import { moveToNewOrganization, setupAdmin } from "../../testing-dictation";
 import { deviceBarrier, grantSessionActions } from "../../testing-work-session-core";
 import {
@@ -123,13 +123,17 @@ const promptRow = async (id: string) =>
 const sessionRow = async (id: string) =>
   (await su.query("select * from app.work_sessions where id=$1", [id])).rows[0] as Json;
 
+/** Every id a computer was sent a prompt with: a runtime drops one it has already had (`device/delivery-id.ts`). */
+const sentIds = new Set<string>();
 /** The device takes the session's next prompt and says that it began. */
 async function take(c: Computer, id: string) {
   const cmd = (await c.device.command("prompt", id)) as Command;
+  expect(sentIds).not.toContain(cmd.payload.promptId);
+  sentIds.add(String(cmd.payload.promptId));
   c.device.ack(cmd.id);
   c.device.event(id, { type: "prompt.started", promptId: cmd.payload.promptId });
   await deviceBarrier(c.device);
-  return { promptId: String(cmd.payload.promptId), text: String(cmd.payload.text) };
+  return { promptId: String(cmd.payload.promptId).toLowerCase(), text: String(cmd.payload.text) };
 }
 async function working(c: Computer, body = "Rename the parser", options: Json = {}) {
   const id = await open(c, options);
@@ -274,7 +278,8 @@ describe("a turn that a restart cut", () => {
     await restart(c);
     await up(c, id);
     const sent = (await c.device.command("prompt", id)) as Command;
-    expect(sent.payload.promptId).toBe(promptId);
+    expect(sent.payload.promptId).toEqual(sentAgain(promptId));
+    sentIds.add(String(sent.payload.promptId));
     // The link is lost with the continuation unanswered. It only asks to look and go on, so it can be sent again.
     await restart(c);
     await up(c, id);

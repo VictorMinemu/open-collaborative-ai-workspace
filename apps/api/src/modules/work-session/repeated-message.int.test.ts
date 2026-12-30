@@ -35,6 +35,8 @@ let admin: TestClient;
 let org: string;
 let home: string;
 let daemon: Daemon | undefined;
+/** A new process of the same computer. */
+let bootDaemon: () => Promise<Daemon>;
 let projectId: string;
 
 beforeAll(async () => {
@@ -105,25 +107,28 @@ async function signedDaemon() {
     },
   };
   const { deviceId } = await pairByDeviceCode(enrollment);
-  const runtime = new ClaudeCodeRuntime({
-    claudePath: realClaudeCli(),
-    detect: async () => ({
-      id: "claude-code",
-      installed: true,
-      version: PINNED_RUNTIME_VERSIONS["claude-code"].cli,
-      loggedIn: false,
-    }),
-  });
-  const made = await Daemon.create({
-    home: join(home, "profile"),
-    env: { CODEX_HOME: join(home, "codex") },
-    authority,
-    config: { serverUrl: stack.baseUrl, deviceId, deviceKeyRef: authority.context.reference },
-    controlSocket: false,
-    runtimes: [runtime],
-    logger: { info() {}, warn() {}, debug() {}, error() {} },
-    link: { backoffMinMs: 50, backoffMaxMs: 100 },
-  });
+  bootDaemon = () =>
+    Daemon.create({
+      home: join(home, "profile"),
+      env: { CODEX_HOME: join(home, "codex") },
+      authority,
+      config: { serverUrl: stack.baseUrl, deviceId, deviceKeyRef: authority.context.reference },
+      controlSocket: false,
+      runtimes: [
+        new ClaudeCodeRuntime({
+          claudePath: realClaudeCli(),
+          detect: async () => ({
+            id: "claude-code",
+            installed: true,
+            version: PINNED_RUNTIME_VERSIONS["claude-code"].cli,
+            loggedIn: false,
+          }),
+        }),
+      ],
+      logger: { info() {}, warn() {}, debug() {}, error() {} },
+      link: { backoffMinMs: 50, backoffMaxMs: 100 },
+    });
+  const made = await bootDaemon();
   const tree = join(home, `tree-${randomUUID()}`);
   mkdirSync(tree);
   const local = await made.registry.add(tree);
@@ -171,17 +176,21 @@ async function goOn() {
   await jobs.drain("work_session.pause_scan");
 }
 
+async function openSession() {
+  const { id } = await ok(
+    admin.request("POST", "/api/v1/work-sessions", { projectId, runtime: "claude-code" }),
+  );
+  await eventually(
+    async () => (await rows("select status from app.work_sessions where id = $1", id))[0]?.status === "idle",
+    30_000,
+  );
+  return id as string;
+}
+
 it.each<Cut>(["usage", "access"])(
   "a turn cut twice (%s) goes on in the same conversation and ends once",
   async (cut) => {
-    const { id } = await ok(
-      admin.request("POST", "/api/v1/work-sessions", { projectId, runtime: "claude-code" }),
-    );
-    await eventually(
-      async () =>
-        (await rows("select status from app.work_sessions where id = $1", id))[0]?.status === "idle",
-      30_000,
-    );
+    const id = await openSession();
     await cutTurns(cut);
     const body = "Say the word walnut.";
     const prompt = await ok(admin.request("POST", `/api/v1/work-sessions/${id}/prompts`, { body }));
@@ -228,3 +237,41 @@ it.each<Cut>(["usage", "access"])(
   },
   120_000,
 );
+
+it("a turn cut by a restart of the computer goes on in the same conversation and ends once (ADR-0200)", async () => {
+  const id = await openSession();
+  // Something is saved before the cut, as in every session but a brand-new one.
+  const first = await ok(
+    admin.request("POST", `/api/v1/work-sessions/${id}/prompts`, { body: "Say hazel." }),
+  );
+  await status(first.id, "completed");
+  fake.reset();
+  // It waits for a person at a command, so the computer restarts with the turn at work.
+  const body = 'Say the word walnut. [[call Bash {"command":"echo walnut > note.txt"}]]';
+  const prompt = await ok(admin.request("POST", `/api/v1/work-sessions/${id}/prompts`, { body }));
+  const asked = () => fake.requests().filter((r) => JSON.stringify(r).includes("walnut")).length;
+  const approvals = (state: string) =>
+    rows("select id from app.work_approvals where work_session_id = $1 and status = $2", id, state);
+  await eventually(async () => (await approvals("pending")).length === 1, 20_000);
+  expect(asked()).toBe(1);
+  expect((await promptRow(prompt.id)).status).toBe("running");
+  await daemon!.stop();
+  daemon = await bootDaemon();
+  await daemon.start();
+  await eventually(async () => (await promptRow(prompt.id)).status === "completed", 40_000);
+  // The model is asked once more, in the conversation that has the request; the command never ran.
+  expect(asked()).toBe(2);
+  expect(await approvals("pending")).toEqual([]);
+  expect(await approvals("expired")).toHaveLength(1);
+  const seen = await rows(
+    `select payload->'event'->>'type' type, payload->'event'->>'runtimeSessionId' conversation,
+            payload->'event'->>'promptId' prompt from app.stream_events
+      where stream_id = $1 and payload->'event'->>'type' in ('session.started', 'prompt.completed') order by seq`,
+    `ws:${id}`,
+  );
+  expect(new Set(seen.filter((e) => e.type === "session.started").map((e) => e.conversation)).size).toBe(1);
+  expect(seen.filter((e) => e.prompt === prompt.id)).toHaveLength(1);
+  expect(await rows("select id from app.work_prompts where work_session_id = $1", id)).toHaveLength(2);
+  const next = await ok(admin.request("POST", `/api/v1/work-sessions/${id}/prompts`, { body: "And now?" }));
+  await status(next.id, "completed");
+}, 120_000);
