@@ -490,10 +490,16 @@ export async function pulseFacts(
     messages: history.messages,
     unread,
   };
-  // The oldest words go first, then the oldest things: what is open and what was said before always fits.
-  while (bytes(facts) > LIMITS.factsBytes && (facts.said.length || facts.items.length))
-    (facts.said.length ? facts.said : facts.items).pop();
-  while (bytes(facts) > LIMITS.factsBytes && facts.messages.length) facts.messages.pop();
+  // Their oldest words go first, then why the last matters are open, then the oldest things and messages. What is open is
+  // the last to go: fifty matters with their reasons are more than the whole size.
+  const over = () => bytes(facts) > LIMITS.factsBytes;
+  while (over() && facts.said.length) facts.said.pop();
+  for (const matter of [...facts.matters].reverse()) {
+    if (!over()) break;
+    matter.why = null;
+  }
+  for (const list of [facts.items, facts.messages, facts.closed, facts.matters])
+    while (over() && list.length) list.pop();
   return {
     facts: PulseFacts.parse(facts),
     tainted:

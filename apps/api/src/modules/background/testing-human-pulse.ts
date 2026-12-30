@@ -80,7 +80,9 @@ export function humanPulse(f: ReturnType<typeof useBackground>) {
       await s.su.query("delete from app.agent_onboarding where owner_user_id=$1", [s.samId]);
       await s.su.query("update app.agents set status='ready',deleted_at=null where id=$1", [personal]);
       await s.su.query("update app.agent_turns set done_at=now() where done_at is null");
-      await s.su.query("update app.agent_chats set tainted=false");
+      // What another case left would be news here: a chat of Pulse with its answers, and requests with their words.
+      await s.su.query("update app.agent_chats set tainted=false,open_key=null");
+      await s.su.query("delete from app.coordination_cases");
       await s.su.query(
         "insert into app.person_preferences(organization_id,user_id,time_zone) values ($1,$2,'UTC') on conflict (organization_id,user_id) do update set time_zone='UTC'",
         [s.orgA, s.samId],

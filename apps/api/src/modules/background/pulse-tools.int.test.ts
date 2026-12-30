@@ -289,8 +289,9 @@ describe("more, where outside content was read (the exception to ADR-0161)", () 
     expect(ev.turn.tools).toEqual(
       expect.arrayContaining([BUILTIN_TOOLS.pulse, BUILTIN_TOOLS.settings] as string[]),
     );
-    for (const name of [BUILTIN_TOOLS.approvalAnswer, BUILTIN_TOOLS.automationManage])
-      expect(ev.turn.tools).not.toContain(name);
+    // As in any chat with marks from before (ADR-0181): a yes there may only start a session, never accept this change.
+    expect(ev.turn.tools).toContain(BUILTIN_TOOLS.approvalAnswer);
+    expect(ev.turn.tools).not.toContain(BUILTIN_TOOLS.automationManage);
     const both = {
       action: "change",
       changes: [...change(more).changes, { op: "me.daily_summary", values: { digestEnabled: true } }],

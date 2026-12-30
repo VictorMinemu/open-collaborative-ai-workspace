@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { useBackground } from "../../testing-background";
-import { type Json, ok, type Res } from "../../testing-sandbox";
+import { codeOf, type Json, ok, type Res } from "../../testing-sandbox";
 import { humanPulse } from "./testing-human-pulse";
 
 /** ADR-0198: the person's page of Pulse, its standing card and its pop-up, on real PostgreSQL. */
@@ -118,14 +118,14 @@ describe("the page", () => {
       ),
     ).toEqual([invoice?.id]);
     const old = await p.put(seen.version, { kind: "close", matterId: invoice?.id, as: "dropped" });
-    expect([old.status, old.body?.code]).toEqual([409, "pulse_changed"]);
+    expect([old.status, codeOf(old)]).toEqual([409, "pulse_changed"]);
     const { version } = (await p.read()).pulse;
-    const day = await p.put(version, { kind: "pause", until: "2027-01-04" });
-    expect([day.status, day.body?.code]).toEqual([400, "invalid_day"]);
+    const day = await p.put(version, { kind: "pause", until: "2026-01-05" });
+    expect([day.status, codeOf(day)]).toEqual([400, "invalid_day"]);
     const same = await p.put(version, { kind: "hours", ...HOURS, end: HOURS.start });
-    expect([same.status, same.body?.code]).toEqual([400, "invalid_hours"]);
+    expect([same.status, codeOf(same)]).toEqual([400, "invalid_hours"]);
     const off = (await p.change({ kind: "off" })).pulse.version;
-    expect((await p.put(off, { kind: "hours", ...HOURS })).body?.code).toBe("pulse_off");
+    expect(codeOf(await p.put(off, { kind: "hours", ...HOURS }))).toBe("pulse_off");
   });
 
   it("is only its owner's, and nobody else's agent opens it", async () => {

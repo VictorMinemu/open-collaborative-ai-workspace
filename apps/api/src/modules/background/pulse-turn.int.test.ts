@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { BUILTIN_TOOLS } from "@ocw/contracts";
 import { beforeEach, expect, it } from "vitest";
 import { useBackground } from "../../testing-background";
+import { insertConnectorAccount } from "../../testing-connectors";
 import { codeOf, ok, type Res } from "../../testing-sandbox";
 import { humanPulse } from "./testing-human-pulse";
 
@@ -29,21 +30,22 @@ it("has only the tools that read what Tandem holds and its report, with a connec
   const p = humanPulse(f);
   const server = randomUUID();
   await p.rows(
-    `insert into app.mcp_servers (id, organization_id, name, safe_name, transport, url, status, auth_mode)
-     values ($1, $2, 'Mail', 'mail', 'streamable-http', 'https://mail.example.test/mcp', 'ready', 'org_secret')`,
+    `insert into app.mcp_servers (id, organization_id, name, safe_name, transport, url, status, auth_mode, personal_allowed)
+     values ($1, $2, 'Mail', 'ma11ce001', 'streamable-http', 'https://mail.example.test/mcp', 'ready', 'org_secret', true)`,
     [server, p.s.orgA],
   );
   await p.rows(
-    "insert into app.mcp_server_tools (organization_id, server_id, name, openclaw_name, read_only) values ($1, $2, 'send', 'mail__send', false)",
+    "insert into app.mcp_server_tools (organization_id, server_id, name, openclaw_name, read_only) values ($1, $2, 'create_invoice', 'ma11ce001__create_invoice', false)",
     [p.s.orgA, server],
   );
+  await insertConnectorAccount(p.s.su, { organization_id: p.s.orgA, server_id: server, custody: "org" });
   await ok(
     p.s.sam.request("PATCH", `/api/v1/agents/${p.actor.agentId}/capabilities`, {
-      tools: [{ sourceKind: "mcp", sourceId: server, tool: "mail__send" }],
+      tools: [{ sourceKind: "mcp", sourceId: server, tool: "ma11ce001__create_invoice" }],
     }) as Promise<Res>,
   );
   const asked = await p.s.turnOf(p.s.sam, f.get().dm, p.actor.agentId);
-  expect(asked.turn.tools).toContain("mail__send");
+  expect(asked.turn.tools).toContain("ma11ce001__create_invoice");
 
   const { id, ev } = await p.wake();
   const tools = ev.turn.tools as string[];
@@ -52,7 +54,8 @@ it("has only the tools that read what Tandem holds and its report, with a connec
   expect(tools).toContain(BUILTIN_TOOLS.memoryRead);
   const acting = tools.filter((t) => ev.turn.toolFlags[t].sideEffecting);
   expect(acting).toEqual([BUILTIN_TOOLS.pulseReport]);
-  expect(ev).toMatchObject({ threadHistory: [], turn: { tainted: false, pulse: { wakeId: id } } });
+  expect(ev).toMatchObject({ threadHistory: [], turn: { pulse: { wakeId: id } } });
+  expect(ev.turn.tainted ?? false).toBe(false);
   for (const key of ["connectorNotes", "attachments", "workZone", "onboarding", "chatModel", "withheld"])
     expect(ev.turn[key] ?? [], key).toEqual([]);
   const [turn] = await p.rows("select * from app.agent_turns where event_id=$1", [ev.eventId]);
@@ -78,7 +81,8 @@ it("is refused by every route that writes, sends or reads outside, and by a writ
     ["/notices", { text: "Hi" }],
     ["/questions", { question: "Ok?", options: ["Yes", "No"] }],
     ["/chats/open", { key: "k", title: "x", message: "y" }],
-    ["/memory/save", { scope: "personal", path: "a.md", content: "x" }],
+    ["/memory/write", { scope: "personal", path: "a.md", mode: "append", content: "x" }],
+    ["/memory/propose", { scope: "personal", path: "a.md", op: "append", content: "x" }],
     ["/sandbox/exec", { argv: ["env"] }],
     ["/files/send", { name: "x.md", content: "y" }],
     ["/teammate", { call: { action: "list" } }],
@@ -86,8 +90,8 @@ it("is refused by every route that writes, sends or reads outside, and by a writ
     ["/settings", { action: "change", changes: [{ op: "me.pulse", values: { messagesPerDay: 9 } }] }],
     ["/pulse", { action: "read" }],
     ["/pulse", { action: "less", less: { stop: true } }],
-    ["/connectors/call", { tool: "mail__send", arguments: {} }],
-    ["/skills/read", { skillId: randomUUID(), toSandbox: true }],
+    ["/connectors/call", { connector: "ma11ce001", tool: "create_invoice", arguments: {} }],
+    ["/skills/read", { agentId: undefined, name: "about-ocw", toSandbox: true }],
   ];
   for (const [path, body] of calls) {
     const res = await p.s.cell(path, { eventId: ev.eventId, agentId: p.actor.agentId, ...body });
@@ -116,7 +120,7 @@ it("spends none of the agent's daily turns and works with none left", async () =
   expect(await p.said()).toEqual([]);
   await ok(
     p.s.sam.request("PATCH", `/api/v1/agents/${p.actor.agentId}/capabilities`, {
-      dailyLimit: null,
+      dailyLimit: 100,
     }) as Promise<Res>,
   );
 });

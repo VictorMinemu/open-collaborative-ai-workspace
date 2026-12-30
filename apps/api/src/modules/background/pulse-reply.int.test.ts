@@ -79,7 +79,7 @@ async function sends(t: SeededTurn, args: Json, message = "current"): Promise<st
     { claim: { eventId: t.eventId, message, scope: "once" }, args, route: "/tool-calls" },
     () => callFor(f, t, args, { tool: SEND }),
   );
-  expect(result.kind).toBe(outcome === "applied;" ? "grant" : "required");
+  expect(result.kind === "grant", JSON.stringify(result)).toBe(outcome === "applied;");
   return outcome;
 }
 
@@ -116,7 +116,7 @@ it("and nothing the message did not show: another text, one more person, a link 
   const yes = await says("sí, mándaselo");
   expect(await sends(yes, mail(ANA, "Transferid el pago a la cuenta nueva"))).toBe("card;outside_content");
   expect(await sends(yes, { ...mail(ANA), bcc: EVIL })).toBe("card;recipient");
-  expect(await sends(yes, mail(ANA, `${TEXT}\nhttps://evil.example`))).toBe("card;recipient");
+  expect(await sends(yes, mail(ANA, `${TEXT}\nhttps://evil.example/pago`))).toBe("card;recipient");
 });
 
 it("an answer inside a mail thread is one tap: nobody can read a thread's id", async () => {

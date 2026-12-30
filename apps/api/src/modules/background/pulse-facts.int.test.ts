@@ -16,7 +16,6 @@ beforeEach(async () => {
   await p.company(true);
   await p.tick();
   await p.rows("delete from app.automations where run_as_user_id=$1", [p.s.samId]);
-  await p.rows("delete from app.coordination_cases");
   await p.rows("delete from app.notifications");
 });
 
@@ -59,7 +58,13 @@ it("reads what waits for the person from every source, and of anybody's prose on
   type By = { body?: string; author?: string; agent?: string; proposed?: string; source?: string };
   const sessionAsked = async (by: By & { tainted?: boolean }) => {
     const [made] = await p.rows(
-      "insert into app.work_sessions(organization_id,title,title_source,created_by,status,last_local_seq) values ($1,'SECRET TITLE','auto',$2,'failed',7) returning id",
+      `with d as (insert into app.devices(organization_id,owner_user_id,name,platform,token_hash)
+           values ($1,$2,'Laptop','darwin',uuidv7()::text) returning id),
+         f as (insert into app.projects(organization_id,device_id,local_id,name)
+           select $1,id,'p','SECRET FOLDER' from d returning id,device_id),
+         c as (insert into app.conversations(organization_id,kind,name) values ($1,'work_session','SECRET TITLE') returning id)
+       insert into app.work_sessions(organization_id,conversation_id,device_id,project_id,title,title_source,created_by,status,last_local_seq)
+       select $1,c.id,f.device_id,f.id,'SECRET TITLE','auto',$2,'failed',7 from c,f returning id`,
       [s.orgA, s.samId],
     );
     await p.rows(
@@ -193,16 +198,16 @@ it("names a source that could not be read instead of calling it empty, and reads
 it("carries what the person told this agent, but not from a chat that outside content entered", async () => {
   const p = humanPulse(f);
   const { s } = p;
-  await p.rows("update app.messages set deleted_at=now() where author_id=$1", [s.samId]);
   const chat = (await ok(
     s.sam.request("POST", `/api/v1/agents/${p.actor.agentId}/chats`, {
-      body: "The Acme offer is for Friday",
+      body: "Hello",
     }) as Promise<Res>,
   )) as Json;
-  // Typed in the app, which is what the browser says and this client does not.
-  await p.rows(
-    "update app.messages set learning_input='typed',client_kind='web',session_id=coalesce(session_id,uuidv7()) where author_id=$1",
-    [s.samId],
+  await ok(
+    s.sam.request("POST", `/api/v1/conversations/${chat.chat.id}/messages`, {
+      body: "The Acme offer is for Friday",
+      learningInput: { kind: "typed" },
+    }) as Promise<Res>,
   );
   expect((await facts()).facts.said.map((w) => w.text)).toEqual(["The Acme offer is for Friday"]);
   await p.rows("update app.agent_chats set tainted=true where conversation_id=$1", [chat.chat.id]);
@@ -220,6 +225,11 @@ it("fits in its size with everything full, and keeps what is open", async () => 
   );
   const all = await facts();
   expect(Buffer.byteLength(JSON.stringify(all.facts))).toBeLessThanOrEqual(PULSE_REPORT_LIMITS.factsBytes);
-  expect(all.facts.items.length).toBeLessThanOrEqual(20);
+  expect(all.facts.items.filter((i) => i.source === "automations")).toHaveLength(20);
+  expect(all.facts.matters).toHaveLength(50);
+  // Only the last ones lose their reason.
+  const reasons = all.facts.matters.map((m) => m.why !== null);
+  expect(reasons[0]).toBe(true);
+  expect(reasons.at(-1)).toBe(false);
   expect(all.tainted).toBe(true);
 });

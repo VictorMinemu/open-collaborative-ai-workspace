@@ -1,3 +1,4 @@
+import { MENTION_TOKEN_RE } from "@ocw/contracts";
 import { beforeEach, describe, expect, it } from "vitest";
 import { useBackground } from "../../testing-background";
 import { type Json, ok, type Res } from "../../testing-sandbox";
@@ -115,7 +116,9 @@ describe("a message", () => {
     await p.look();
     const [text = ""] = await p.said();
     expect(text).not.toMatch(/\]\(https|\(https:\/\//u);
-    expect(text).not.toMatch(/(^|[^\\])@sam/u);
+    // Read as the chat reads mentions.
+    expect(text).toContain("@sam");
+    expect([...text.matchAll(MENTION_TOKEN_RE)]).toEqual([]);
     expect(text).toContain(`\`\`\`\`text\n${draft}\n\`\`\`\``);
     const mentions = await p.rows(
       "select 1 from app.notifications n join app.messages m on m.id=n.message_id where m.conversation_id=$1 and n.kind like '%mention%'",
