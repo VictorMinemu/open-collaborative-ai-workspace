@@ -5,6 +5,7 @@ import {
   closeSync,
   constants,
   fstatSync,
+  fsyncSync,
   lstatSync,
   openSync,
   readFileSync,
@@ -16,6 +17,7 @@ import { dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { LocalControlAuthority } from "@ocw/contracts/local-control-proof";
 import { z } from "zod";
+import { type Boot, currentBoot, fromEarlierBoot } from "../../../local-runtime/src/boot-session.js";
 import {
   assertControlPresent,
   reserveInstallation,
@@ -31,7 +33,12 @@ import {
 
 const pid = z.int().positive().max(0x7fffffff);
 const legacy = z.strictObject({ pid, startedAt: z.iso.datetime() });
-const receipt = legacy.extend({ phase: z.enum(["claim", "daemon"]), instanceId: z.uuid() });
+const receipt = legacy.extend({
+  phase: z.enum(["claim", "daemon"]),
+  instanceId: z.uuid(),
+  /** The start of the system it was written in (ADR-0199). Absent in older records or when the system does not say. */
+  boot: z.string().min(1).max(64).optional(),
+});
 const record = z.union([receipt, legacy]);
 type RecordFile = z.infer<typeof record>;
 const scopeSchema = z.strictObject({
@@ -52,6 +59,17 @@ export type OwnerProbe =
    * installation, generation and device, positively verified. Never adopted; only retired through an idle hold. */
   | { state: "other_version"; owner: VerifiedDaemon; report: DaemonStatusPayload }
   | { state: "absent" | "unavailable" | "locked" | "external" | "starting" };
+
+/** ADR-0199: why nothing was started, as a fixed code for the log and the menu. Never an error's own text or a path. */
+export type StartRefusal =
+  /** The launch record cannot be read or is not private. */
+  | "launch_record_unreadable"
+  /** The process in the launch record is alive, or cannot be checked, and does not answer. */
+  | "process_not_answering"
+  /** Something else is at the control endpoint, or a socket without a launch record. */
+  | "endpoint_unverified"
+  /** The installation's lock was not granted. */
+  | "installation_lock_refused";
 
 const unknown = () => new Error("Runtime ownership unavailable");
 const unix = process.platform !== "win32";
@@ -107,7 +125,14 @@ function replace(path: string, before: RecordFile | null, after: z.infer<typeof 
   const root = directory(path);
   const temp = join(dirname(path), `desktop-pid-${randomUUID()}`);
   const body = `${JSON.stringify(receipt.parse(after))}\n`;
-  writeFileSync(temp, body, { mode: 0o600, flag: "wx" });
+  const fd = openSync(temp, "wx", 0o600);
+  try {
+    writeFileSync(fd, body);
+    // A power cut must not leave an empty record: it would stop every later start.
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
   try {
     const parent = directory(path);
     if (parent.ino !== root.ino || parent.dev !== root.dev || !same(before, readPidfile(path)))
@@ -169,15 +194,25 @@ interface Inputs {
   home: string;
   control: LocalControlAuthority["control"];
   scope: () => DesktopScope | null;
+  boot?: () => Boot;
 }
 
 export class DesktopOwnership {
   private readonly file: string;
   private readonly socket: string;
   private launched: VerifiedDaemon | undefined;
+  /** Of the last `probe` or `claim`: null when it was not refused. */
+  refusal: StartRefusal | null = null;
   constructor(private readonly deps: Inputs) {
     this.file = pidfilePath(deps.home);
     this.socket = controlSocketPath(deps.home);
+  }
+
+  /** Whether the recorded process may still be there. A number from an earlier start of the system belongs to another
+   * program or to none, so it vetoes nothing (ADR-0199). It never proves an owner: the lock and the endpoint do. */
+  private recorded(file: RecordFile) {
+    const boot = (this.deps.boot ?? currentBoot)();
+    return fromEarlierBoot(file, boot) ? "dead" : processState(file.pid);
   }
 
   private current(): DesktopScope | null {
@@ -196,10 +231,17 @@ export class DesktopOwnership {
   /** Retirement may target the positively verified pre-pairing instance only
    * while the same protected installation and application still authorize it. */
   async probe(previous?: VerifiedDaemon, retiring = false): Promise<OwnerProbe> {
+    this.refusal = null;
     try {
       const before = this.current();
       if (!before) return { state: "locked" };
-      const file = readPidfile(this.file);
+      let file: RecordFile | null;
+      try {
+        file = readPidfile(this.file);
+      } catch {
+        this.refusal = "launch_record_unreadable";
+        return { state: "unavailable" };
+      }
       if (previous && !pointsAt(file, previous)) return { state: "unavailable" };
       // A fast approval can finish before the first poll. The launching
       // shell also knows the exact public identity it handed to this PID.
@@ -224,16 +266,18 @@ export class DesktopOwnership {
         );
       } catch (error) {
         if (!same(file, readPidfile(this.file))) return { state: "unavailable" };
-        const live = file ? processState(file.pid) : null;
+        const live = file ? this.recorded(file) : null;
         if (error instanceof ControlAbsent) {
           if (live === "live") return { state: previous ? "unavailable" : "starting" };
           if (live !== "unknown") return { state: "absent" };
         }
         if (error instanceof ControlRefused && live === "dead" && expectedId) return { state: "absent" };
+        this.refusal = live === null || live === "dead" ? "endpoint_unverified" : "process_not_answering";
         // A private, witnessed endpoint with no desktop receipt belongs outside
         // this supervisor. This classification never grants control or reports it online.
         if (unix && !file && !previous && !(error instanceof ControlRefused)) {
           assertControlPresent(this.socket);
+          this.refusal = null;
           return { state: "external" };
         }
         return { state: "unavailable" };
@@ -280,24 +324,32 @@ export class DesktopOwnership {
     allowed: () => boolean,
   ): Promise<boolean> {
     const instanceId = randomUUID();
+    const { session } = (this.deps.boot ?? currentBoot)();
     const marker = {
       phase: "claim" as const,
       pid: process.pid,
       instanceId,
       startedAt: new Date().toISOString(),
+      ...(session ? { boot: session } : {}),
     };
     let before: DesktopScope | null;
     let prior: RecordFile | null;
+    this.refusal = "launch_record_unreadable";
     try {
       before = this.current();
-      if (!before || !allowed()) return false;
+      if (!before || !allowed()) {
+        this.refusal = null;
+        return false;
+      }
       prior = readPidfile(this.file);
-      if (prior && processState(prior.pid) !== "dead") return false;
+      this.refusal = "process_not_answering";
+      if (prior && this.recorded(prior) !== "dead") return false;
+      this.refusal = "installation_lock_refused";
       const lease = await reserveInstallation(this.deps.home);
       try {
         lease.check();
         const now = this.current();
-        if (!allowed() || !now || !matches(now, before) || (prior && processState(prior.pid) !== "dead"))
+        if (!allowed() || !now || !matches(now, before) || (prior && this.recorded(prior) !== "dead"))
           return false;
         lease.check();
         replace(this.file, prior, marker);
@@ -307,6 +359,7 @@ export class DesktopOwnership {
     } catch {
       return false;
     }
+    this.refusal = null;
     let launched = false;
     try {
       const now = this.current();
@@ -327,13 +380,13 @@ export class DesktopOwnership {
   async retire(owner?: VerifiedDaemon): Promise<boolean> {
     try {
       const file = readPidfile(this.file);
-      if ((owner && !pointsAt(file, owner)) || (file && processState(file.pid) !== "dead")) return false;
+      if ((owner && !pointsAt(file, owner)) || (file && this.recorded(file) !== "dead")) return false;
       const lease = await reserveInstallation(this.deps.home);
       try {
         lease.check();
         if (!same(file, readPidfile(this.file))) return false;
         if (file) {
-          if (processState(file.pid) !== "dead") return false;
+          if (this.recorded(file) !== "dead") return false;
           lease.check();
           unlinkSync(this.file);
         }

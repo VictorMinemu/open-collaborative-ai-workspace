@@ -1524,7 +1524,7 @@ describe("verified Git projections", () => {
     const { projectLocalId, sessionId, cwd, stop } = await admitted(true);
     await stop();
     const dir = join(home, "checkout-bindings");
-    unlinkSync(join(dir, readdirSync(dir)[0]!));
+    for (const name of readdirSync(dir)) unlinkSync(join(dir, name));
     const moved = `${cwd}-moved`;
     renameSync(cwd, moved);
     await request(sessionId, projectLocalId, false);
@@ -1537,7 +1537,7 @@ describe("verified Git projections", () => {
     const { projectLocalId, sessionId, stop } = await admitted(false);
     await stop();
     const dir = join(home, "checkout-bindings"),
-      record = join(dir, readdirSync(dir)[0]!);
+      record = join(dir, readdirSync(dir).find((name) => name.endsWith(".json"))!);
     const unrelated = JSON.stringify({
       ...JSON.parse(readFileSync(record, "utf8")),
       subject: "0".repeat(64),
@@ -1613,7 +1613,7 @@ describe("checkout recovery", () => {
     vi.spyOn(runtime, "start").mockImplementationOnce(async (options, sink) => {
       before =
         existsSync(join(home, "checkout-bindings")) &&
-        readdirSync(join(home, "checkout-bindings")).length === 1;
+        readdirSync(join(home, "checkout-bindings")).filter((name) => name.endsWith(".json")).length === 1;
       return original(options, sink);
     });
     await daemon.start();
@@ -1643,7 +1643,14 @@ describe("checkout recovery", () => {
     expect(await server.frame("ack", (f) => f.commandId === later, 10_000)).toMatchObject({ ok: true });
     expect(runtime.started.map((s) => s.cwd)).toEqual([join(project, ".ocw-worktrees", sessionId)]);
     const saved = JSON.parse(
-      readFileSync(join(home, "checkout-bindings", readdirSync(join(home, "checkout-bindings"))[0]!), "utf8"),
+      readFileSync(
+        join(
+          home,
+          "checkout-bindings",
+          readdirSync(join(home, "checkout-bindings")).find((name) => name.endsWith(".json"))!,
+        ),
+        "utf8",
+      ),
     );
     expect(saved.admission).toBeNull();
   }, 20_000);
@@ -1660,7 +1667,7 @@ describe("checkout recovery", () => {
     expect(await server.frame("ack", (f) => f.commandId === failed)).toMatchObject({ ok: false });
     const dir = join(home, "checkout-bindings");
     expect(existsSync(dir)).toBe(true);
-    const record = join(dir, readdirSync(dir)[0]!);
+    const record = join(dir, readdirSync(dir).find((name) => name.endsWith(".json"))!);
     const before = readFileSync(record);
     const retry = randomUUID();
     server.send({ kind: "session.start", sessionId, id: retry, payload });

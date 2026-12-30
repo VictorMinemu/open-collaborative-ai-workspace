@@ -44,7 +44,17 @@ export function registerServiceControlProvider(resolve: Supervisor) {
   supervisor = resolve;
 }
 
-export function installation(home: string, profile: ReturnType<typeof serviceHostProfile>) {
+/**
+ * What one local control record belongs to. ADR-0199: the record of an `account-file` host lives inside the installation
+ * itself, so its device number, which changes when the disk is mounted again, proves nothing and is left out. `mounted`
+ * gives the scope older versions wrote, with that number. The qualified Linux profile keeps it: its protected store
+ * and its reviewed release are sealed with it.
+ */
+export function installation(
+  home: string,
+  profile: ReturnType<typeof serviceHostProfile>,
+  mounted = profile.kind !== "account-file",
+) {
   const root = lstatSync(home, { bigint: true });
   if (
     !root.isDirectory() ||
@@ -59,7 +69,7 @@ export function installation(home: string, profile: ReturnType<typeof serviceHos
   return createHash("sha256")
     .update(
       JSON.stringify([
-        "ocw.service.control.v1",
+        mounted ? "ocw.service.control.v1" : "ocw.service.control.v2",
         process.platform,
         profile.manager,
         profile.account,
@@ -68,7 +78,7 @@ export function installation(home: string, profile: ReturnType<typeof serviceHos
         profile.isolation,
         profile.executionUid ?? null,
         realpathSync.native(home),
-        root.dev.toString(),
+        ...(mounted ? [root.dev.toString()] : []),
         root.ino.toString(),
       ]),
     )

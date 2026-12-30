@@ -6,7 +6,13 @@ import { constants } from "node:fs";
 import { appendFile, lstat, mkdir, open, readFile, realpath } from "node:fs/promises";
 import { devNull } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { DIFF_FILE_LIMIT, DiffFile, NO_GIT_WORKTREE_MESSAGE, safeDiffHeaders } from "@ocw/contracts";
+import {
+  CHECKOUT_GONE,
+  DIFF_FILE_LIMIT,
+  DiffFile,
+  NO_GIT_WORKTREE_MESSAGE,
+  safeDiffHeaders,
+} from "@ocw/contracts";
 import { reserveCheckout, withCheckoutAllocation } from "./checkout.js";
 import { sanitizeDiffPatch } from "./diff-frame.js";
 import { redact } from "./sanitize.js";
@@ -600,6 +606,13 @@ export async function ensureSessionWorktree(
       branch !== selectedBranch(sessionId.replaceAll("-", "").slice(0, 12))
     )
       throw unavailable();
+    // ADR-0199: the copy of an existing session is never allocated again. Another folder in its place is not it. If the
+    // place where it was is on another disk now, a disk may not be mounted there, so nothing is proven.
+    if (expected) {
+      const copy = (await exists(path)) ? await directoryId(path) : null;
+      if ((copy ?? top.id).split(":")[0] !== expected.root.split(":")[0]) throw unavailable();
+      if (copy !== expected.root) throw new GitError(CHECKOUT_GONE, null);
+    }
     return await withCheckoutAllocation(common.path, async (check) => {
       const current = async () => {
         await check();
@@ -691,6 +704,7 @@ export async function ensureSessionWorktree(
     if (
       error instanceof GitError &&
       (error.message === NO_GIT_WORKTREE_MESSAGE ||
+        error.message === CHECKOUT_GONE ||
         error.message.startsWith("the repository has no commits yet"))
     )
       throw error;

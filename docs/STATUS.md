@@ -1237,3 +1237,6 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
 - **New models by themselves (ADR-0187):** every day each connected provider is asked for its models, by key or by ChatGPT
   plan, and the new ones appear in the pickers, reading images from the first moment. Settings › Models shows the last
   check, what is new and what is leaving. No bot changes its model. Not yet checked with a real account.
+- **The runtime after a crash or a power cut (ADR-0199):** it starts by itself when the restart gave the disk another
+  number or its process number to another program, and the sessions on the computer keep their folders. If it cannot
+  start it keeps trying, and the menu and the log say why. Not yet checked with a real restart or on real Windows.

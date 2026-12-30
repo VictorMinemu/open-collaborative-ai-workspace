@@ -38,17 +38,19 @@ async function parent(root: string, create: boolean) {
   return dir;
 }
 
-/** Never trust a stored path alone. Pin both the hierarchy and the original directory's identity on each use. */
+/** Never trust a stored path alone. Pin both the hierarchy and the original directory's identity on each use. The disk
+ * is its parent's, where it was made: the saved device number lasts only until the disk is mounted again (ADR-0199). */
 export async function scratchDirectory(registry: ProjectRegistry, root: string, id: string) {
   const saved = registry.get(scratchLocalId(id));
-  const path = join(await parent(root, false), id);
+  const dir = await parent(root, false);
+  const path = join(dir, id);
   const stat = await entry(path);
   if (
     !saved?.scratch ||
     saved.scratch.id !== id ||
     saved.path !== path ||
     !stat?.isDirectory() ||
-    String(stat.dev) !== saved.scratch.device ||
+    stat.dev !== (await entry(dir))?.dev ||
     String(stat.ino) !== saved.scratch.inode ||
     (await realpath(path)) !== path
   )

@@ -1158,6 +1158,15 @@ export const CHECKOUT_GONE_MESSAGE =
   "The folder this session worked in is no longer on the device, or another one is in its place. Start a new session to continue.";
 
 /**
+ * ADR-0199: the path-free code a device gives when it is shown that a session's own copy no longer exists, or that
+ * another folder is in the place of its folder or copy. Waiting does not bring it back, unlike `checkout_unavailable`,
+ * which may pass and is also the answer in any doubt. A runtime from before this code answers that one for both.
+ */
+export const CHECKOUT_GONE = "checkout_gone";
+export const CHECKOUT_GONE_MESSAGE =
+  "The folder this session worked in is no longer on the device, or another one is in its place. Start a new session to continue.";
+
+/**
  * Payloads of the durable events on stream `ws:<id>` (see EventTypes):
  * - `work_session.event` → WorkSessionEventPayload (runtime event from the device)
  * - `work_session.updated` → WorkSession

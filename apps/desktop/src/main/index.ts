@@ -29,7 +29,7 @@
 //   global `window.open` deny stays as it is.
 
 import { type ChildProcess, spawn } from "node:child_process";
-import { closeSync, mkdirSync, openSync, statSync, truncateSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, statSync, truncateSync, writeSync } from "node:fs";
 import { hostname } from "node:os";
 import { basename, join } from "node:path";
 import { Duplex } from "node:stream";
@@ -173,7 +173,7 @@ import {
   sweepLeftovers,
 } from "./mac-update";
 import { pairComputer } from "./pair-computer";
-import { DesktopOwnership, type DesktopScope, hasLaunchReceipt } from "./pidfile";
+import { DesktopOwnership, type DesktopScope, hasLaunchReceipt, type StartRefusal } from "./pidfile";
 import { channelSwitch, createPlatformUpdater, type UpdaterMode, updaterMode } from "./platform-updater";
 import { bindPower, PowerStatus } from "./power";
 import {
@@ -342,6 +342,19 @@ function openDaemonLog(): number | "ignore" {
     return openSync(file, "a", 0o600);
   } catch {
     return "ignore";
+  }
+}
+
+/** ADR-0199: a start refused before any process exists writes nothing itself. One line per reason, a fixed code only. */
+function logRefusedStart(code: StartRefusal): void {
+  const out = openDaemonLog();
+  if (out === "ignore") return;
+  try {
+    writeSync(out, `${new Date().toISOString()} WARN runtime not started (${code}); trying again\n`);
+  } catch {
+    // The menu still says it.
+  } finally {
+    closeSync(out);
   }
 }
 
@@ -612,6 +625,7 @@ function publishStatus(): void {
     folderMenuState(),
     runtimeUpdateLines(lastReport),
     runtimeUpdatesMenuModel(lastReport, localUpdatesLevel),
+    problem,
   ]);
   const statusChanged = !sameStatus(status, next);
   if (!statusChanged && updatesKey === updatesChromeKey) return;
@@ -645,6 +659,8 @@ function currentRuntimeProblem(): string | null {
     daemon: daemonState(),
     failures: supervisor.failures,
     lastExit: runtimeExit,
+    refusal: supervisor.refusal,
+    refusedMs: supervisor.refusedMs,
     waitedMs: Date.now() - runtimeSince,
     toolsKnown: !!lastReport?.runtimes,
   });
@@ -2256,8 +2272,15 @@ function runtimeItems(s: DesktopStatus): MenuItemConstructorOptions[] {
   const state = runtimeStorageState();
   const blocked = !protectedRuntimeState(state).start;
   const limited = folderMenuState();
+  const problem = currentRuntimeProblem();
   return [
     { label: `${statusDot(s)}  ${s.label}`, enabled: false },
+    ...(problem
+      ? [
+          { label: problem, enabled: false },
+          { label: "Retry now", enabled: !lifecycleAction, click: () => void retryRuntime() },
+        ]
+      : []),
     ...(s.deviceName ? [{ label: `This device: ${s.deviceName}`, enabled: false }] : []),
     { type: "separator" },
     ...pairingMenuItems(
@@ -2520,6 +2543,10 @@ async function main(): Promise<void> {
     externalDaemon = supervisor.state === "external";
     runtimeSince = Date.now();
     lastReport = supervisor.report;
+    publishStatus();
+  });
+  supervisor.on("refused", (code: StartRefusal | null) => {
+    if (code) logRefusedStart(code);
     publishStatus();
   });
   supervisor.on("restart-scheduled", (ms: number) => log(`daemon exited; restarting in ${ms} ms`));
