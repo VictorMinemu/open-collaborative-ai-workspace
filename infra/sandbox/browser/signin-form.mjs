@@ -72,6 +72,17 @@ export function installSignInWorld() {
     return t.length > n ? `${t.slice(0, n - 1)}…` : t;
   };
   const styleOf = (el) => getComputedStyle(el);
+  // Through the prototypes, here and below: a control named `parentNode` or `action` hides the form's own property, in
+  // this world too.
+  const parentNode = Object.getOwnPropertyDescriptor(Node.prototype, "parentNode").get;
+  const treeOf = (node) => Node.prototype.getRootNode.call(node);
+  /** What a node lies in, out of a shadow root too. */
+  const over = (node) => (node instanceof ShadowRoot ? node.host : parentNode.call(node));
+  /** The element that `el` lies in, out of a shadow root too; null at the top. */
+  const up = (el) => {
+    const parent = over(el);
+    return parent instanceof ShadowRoot ? parent.host : parent?.nodeType === 1 ? parent : null;
+  };
   /** Something a person sees; `min` pixels a side. */
   const visible = (el, min = 2) => {
     if (!el?.isConnected) return false;
@@ -80,22 +91,43 @@ export function installSignInWorld() {
     if (r.right + scrollX <= 0 || r.bottom + scrollY <= 0) return false;
     const cs = styleOf(el);
     if (cs.visibility !== "visible" || cs.display === "none") return false;
-    for (let n = el; n; n = n.parentElement ?? n.getRootNode()?.host ?? null) {
+    for (let n = el; n; n = up(n)) {
       const s = styleOf(n);
       if (s.display === "none" || Number(s.opacity) < 0.05) return false;
       if (n.getAttribute("aria-hidden") === "true" || n.hasAttribute("inert")) return false;
     }
     return true;
   };
+  /** Closed shadow roots by their host: no script can enter one by itself, so the agent hands them over (`seeing`). */
+  const closed = new WeakMap();
+  const shadowOf = (el) => el.shadowRoot ?? closed.get(el) ?? null;
+  const find = {
+    form: Element.prototype.querySelectorAll,
+    root: DocumentFragment.prototype.querySelectorAll,
+  };
+  const inside = (root) =>
+    (root === document
+      ? Document.prototype.querySelectorAll
+      : root instanceof DocumentFragment
+        ? find.root
+        : find.form
+    ).call(root, "*");
   const all = (root = document, out = []) => {
-    for (const el of root.querySelectorAll("*")) {
+    for (const el of inside(root)) {
       out.push(el);
-      if (el.shadowRoot) all(el.shadowRoot, out);
+      const shadow = shadowOf(el);
+      if (shadow) all(shadow, out);
     }
     return out;
   };
+  /**
+   * Every control of `form`, in the order of the page. From the tree the form lies in, closed or not: a form only has
+   * controls of its own tree, and its `elements` leaves out the buttons made of an image.
+   */
+  const controlsOf = (form) =>
+    form ? Array.from(inside(treeOf(form))).filter((el) => el.form === form) : [];
   const contains = (parent, el) => {
-    for (let n = el; n; n = n.parentNode ?? n.host ?? null) if (n === parent) return true;
+    for (let n = el; n; n = over(n)) if (n === parent) return true;
     return false;
   };
   const byIds = (el, attr) =>
@@ -163,7 +195,7 @@ export function installSignInWorld() {
   };
   const groupOf = (el) => {
     if (el.form) return el.form;
-    for (let n = el.parentElement; n; n = n.parentElement) {
+    for (let n = parentNode.call(el); n?.nodeType === 1; n = parentNode.call(n)) {
       if (
         n.getAttribute("role") === "form" ||
         n.getAttribute("role") === "dialog" ||
@@ -228,18 +260,12 @@ export function installSignInWorld() {
     /\b(cc-[a-z-]+|bday[a-z-]*|street-address|address-[a-z0-9-]+|postal-code|transaction-[a-z]+|given-name|family-name)\b/;
   /** A payment, by the same account: nothing is pressed for a sign-in where one is being made. */
   const PAYMENT = /\b(cc-[a-z-]+|transaction-[a-z]+)\b/;
-  const pays = (el) => {
-    const group = groupOf(el);
-    return (group === document ? all() : all(group)).some(
-      (x) => isTextInput(x) && visible(x, REAL_PX) && PAYMENT.test(autocomplete(x)),
-    );
-  };
+  const pays = (el) => groupInputs(el).some((x) => visible(x, REAL_PX) && PAYMENT.test(autocomplete(x)));
   /** Smaller than this, a password field is a page's trap for programs, not a question. */
   const REAL_PX = 8;
-  const groupInputs = (el) => {
-    const group = groupOf(el);
-    return (group === document ? all() : all(group)).filter(isTextInput);
-  };
+  /** What goes with `el`: what lies in its form, dialog or page, and the controls of the form wherever they lie. */
+  const around = (el) => [...new Set([...all(groupOf(el)), ...controlsOf(el.form)])];
+  const groupInputs = (el) => around(el).filter(isTextInput);
   /** The form of `el` asks for something else than a sign-in, or for a new password twice. */
   const asksOther = (el) => {
     const shown = groupInputs(el).filter((x) => visible(x, REAL_PX));
@@ -293,12 +319,10 @@ export function installSignInWorld() {
     return el.type === "radio" ? "radio" : null;
   };
   /**
-   * `frames`: every element of the page that shows another document, closed shadow roots included, and the boxes to tick
-   * in such a root (the agent finds them: from here a closed root cannot be entered).
+   * `frames`: every element of the page that shows another document, in closed shadow roots too (the agent finds them).
    */
   const isFrame = (el) => /^(iframe|frame|fencedframe|object|embed|portal)$/.test(el.localName);
-  const holdsFrame = (el, frames) =>
-    [el, ...all(el)].some(isFrame) || frames.some((f) => !isBox(f) && contains(el, f));
+  const holdsFrame = (el, frames) => [el, ...all(el)].some(isFrame) || frames.some((f) => contains(el, f));
   const isSubmitter = (el) =>
     (el.localName === "button" && el.type === "submit") ||
     (el.localName === "input" && /^(submit|image)$/.test(el.type));
@@ -316,7 +340,7 @@ export function installSignInWorld() {
     const waits = (x) => CAPTCHA.test(x.name) && x.value.length < 32;
     if (!found.empty && !found.answers.some(waits)) return false;
     const other = (x) => x !== el && !contains(el, x) && roleOf(x) === "button" && visible(x);
-    return !all(found.at).some(other) && (group === document ? all() : all(group)).some(other);
+    return !all(found.at).some(other) && around(el).some(other);
   };
   const mayPress = (el, frames) =>
     !holdsFrame(el, frames) && !CAPTCHA.test(`${wordsNow(el)} ${labelOf(el)}`) && !isCheck(el);
@@ -325,13 +349,12 @@ export function installSignInWorld() {
     let el = elementOf(node);
     if (isTextInput(el)) return null;
     if (el?.localName === "label" && el.control) el = el.control;
-    while (el && !roles.has(roleOf(el))) el = el.parentElement ?? el.getRootNode()?.host ?? null;
+    while (el && !roles.has(roleOf(el))) el = up(el);
     return el && mayPress(el, frames) ? el : null;
   };
   /** `el` lies in something that floats over the page (`fixed`) and does not hold `mark`: a badge, a chat. */
   const floatsApart = (el, mark) => {
-    for (let n = el; n && !contains(n, mark); n = n.parentElement ?? n.getRootNode()?.host)
-      if (styleOf(n).position === "fixed") return true;
+    for (let n = el; n && !contains(n, mark); n = up(n)) if (styleOf(n).position === "fixed") return true;
     return false;
   };
   /**
@@ -341,11 +364,7 @@ export function installSignInWorld() {
   const answerOf = (mark, group) => {
     // A box with a name of its own is an answer itself ("remember=on"): what lies beside the form's button is the form's.
     const name = isBox(mark) ? mark.getAttribute("name") : null;
-    for (
-      let n = mark;
-      n && n !== group && n !== document.body;
-      n = n.parentElement ?? n.getRootNode()?.host
-    ) {
+    for (let n = mark; n && n !== group && n !== document.body; n = up(n)) {
       const inside = all(n);
       // This is the form itself, not the check in it.
       if (inside.some((x) => isTextInput(x) && visible(x))) return null;
@@ -368,7 +387,7 @@ export function installSignInWorld() {
   const ticked = (el) => el.checked === true || el.getAttribute("aria-checked") === "true";
   /** A mark that floats over the page (`fixed`) asks nothing. */
   const floats = (el, group) => {
-    for (let n = el; n && n !== group && n !== document.body; n = n.parentElement ?? n.getRootNode()?.host)
+    for (let n = el; n && n !== group && n !== document.body; n = up(n))
       if (styleOf(n).position === "fixed") return true;
     return false;
   };
@@ -381,7 +400,7 @@ export function installSignInWorld() {
     const group = groupOf(el);
     const inputs = groupInputs(el);
     if (inputs.some((x) => visible(x, REAL_PX) && !x.value && CAPTCHA.test(wordsOf(x)))) return true;
-    const boxes = [...(group === document ? all() : all(group)), ...frames].filter(
+    const boxes = around(el).filter(
       (x) =>
         isBox(x) &&
         contains(group, x) &&
@@ -390,8 +409,7 @@ export function installSignInWorld() {
     );
     if (boxes.some((x) => emptyAnswer(x, group) === true)) return true;
     return frames.some((f) => {
-      if (isBox(f) || !contains(group, f) || !present(f) || f.getBoundingClientRect().height < REAL_PX)
-        return false;
+      if (!contains(group, f) || !present(f) || f.getBoundingClientRect().height < REAL_PX) return false;
       if (floats(f, group)) return false;
       return emptyAnswer(f, group) ?? CAPTCHA.test(`${f.src ?? ""} ${f.title ?? ""}`);
     });
@@ -489,7 +507,7 @@ export function installSignInWorld() {
     };
   }
   /** The buttons that send `form`, in the order of the page: an Enter presses the first one. */
-  const submittersOf = (form) => (form ? all().filter((el) => el.form === form && isSubmitter(el)) : []);
+  const submittersOf = (form) => controlsOf(form).filter(isSubmitter);
   const marksOf = (el) =>
     [el.getAttribute("type") ?? "", el.getAttribute("name") ?? "", autocomplete(el), labelOf(el)].join("|");
 
@@ -543,7 +561,6 @@ export function installSignInWorld() {
     el.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
     globalThis.__ocw?.mark(el);
   };
-  // Through the prototype: a control named `action` hides the form's own property, in this world too.
   const formAction = Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, "action").get;
   /**
    * Every address this form can post to is https and of the same site as the page (`site`, from the platform: this
@@ -558,8 +575,7 @@ export function installSignInWorld() {
   };
   const postsSafely = (form, submit, site) => {
     const addresses = form ? [formAction.call(form)] : [];
-    const submitters = form ? all().filter((el) => el.form === form) : [];
-    for (const el of [submit, ...submitters])
+    for (const el of [submit, ...controlsOf(form)])
       if (/^(button|input)$/.test(el?.localName) && el.hasAttribute("formaction"))
         addresses.push(el.formAction);
     return addresses.every((a) => /^javascript:/i.test(a) || (URL.canParse(a) && ofSite(a, site)));
@@ -643,16 +659,17 @@ export function installSignInWorld() {
     const fields = press.fields.filter((el) => el.isConnected);
     const forms = new Set(fields.map((el) => el.form));
     if (press.last) forms.add(submit?.form);
+    // The button itself, whatever it is, when it goes with an answer.
+    const sends = press.last || (submit?.form && forms.has(submit.form)) ? submit : null;
     return (
       !fields.some(asksOther) &&
       // A form without an answer of the card ("Continue with …") goes where the site sends it.
-      (press.fields.length === 0 ||
-        [...forms].every((form) => postsSafely(form ?? null, press.last ? submit : null, press.site)))
+      (press.fields.length === 0 || [...forms].every((form) => postsSafely(form ?? null, sends, press.site)))
     );
   };
   /** What a real click at the point would reach is this frame, however many shadow roots it lies in. */
   const frameAt = (frames, x, y) =>
-    frames.some((f) => !isBox(f) && f.isConnected && f.getRootNode().elementFromPoint?.(x, y) === f);
+    frames.some((f) => f.isConnected && treeOf(f).elementFromPoint?.(x, y) === f);
   /**
    * Where to click: the button's centre, `hit` when nothing covers it; null when there is none. `held`: not to be pressed
    * by a program (it is not the button of the card any more, or a frame lies over it). `wait`: not yet, the button sleeps
@@ -675,9 +692,12 @@ export function installSignInWorld() {
     const y = r.top + r.height / 2;
     if (frameAt(frames, x, y)) return { held: true };
     let top = document.elementFromPoint(x, y);
-    while (top?.shadowRoot?.elementFromPoint(x, y) && top.shadowRoot.elementFromPoint(x, y) !== top)
-      top = top.shadowRoot.elementFromPoint(x, y);
-    if (top && frames.some((f) => !isBox(f) && present(f) && contains(top, f) && !contains(top, el)))
+    for (let next = top; next; ) {
+      const inner = shadowOf(top)?.elementFromPoint(x, y);
+      next = inner && inner !== top ? inner : null;
+      top = next ?? top;
+    }
+    if (top && frames.some((f) => present(f) && contains(top, f) && !contains(top, el)))
       return { held: true };
     return { x, y, hit: !!top && (contains(el, top) || contains(top, el)) };
   }
@@ -701,7 +721,7 @@ export function installSignInWorld() {
     const other = first ? press.words === null || !sameButton(first, press.words, frames) : false;
     if (other || pays(el) || !sameForm(first ?? null) || unanswered(el, frames)) return "held";
     el.focus();
-    return el.getRootNode().activeElement === el;
+    return treeOf(el).activeElement === el;
   };
 
   /** A click that picks from such a list: an option of it, or the open list itself. */
@@ -712,21 +732,29 @@ export function installSignInWorld() {
 
   const drawn = (min) => (document.body?.innerText ?? "").trim().length >= min;
 
+  /** `fn` with the closed shadow roots among what the agent handed over learnt, and the rest as they came. */
+  const seeing =
+    (fn) =>
+    (...args) => {
+      for (const x of args) if (x instanceof ShadowRoot) closed.set(x.host, x);
+      return fn(...args.filter((x) => !(x instanceof ShadowRoot)));
+    };
+
   globalThis.__ocwSignIn = {
     secret,
     drawn,
     secretPick,
-    describe,
-    fill,
-    choose,
+    describe: seeing(describe),
+    fill: seeing(fill),
+    choose: seeing(choose),
     asks,
     asksFor,
     signsIn,
     shape,
-    target,
+    target: seeing(target),
     left,
-    click,
-    focusLast,
+    click: seeing(click),
+    focusLast: seeing(focusLast),
     doc: () => doc,
   };
 }
@@ -780,28 +808,17 @@ export function knownFrom(text, secrets) {
     return !/^\d+$/.test(compact) && flat.some((f) => f.includes(compact));
   });
 }
-/** Whether a node (CDP) is a box to tick. */
-function isTick(n) {
-  const of = (name) => {
-    const at = (n.attributes ?? []).findIndex((x, i) => i % 2 === 0 && x === name);
-    return at < 0 ? "" : n.attributes[at + 1].trim().toLowerCase();
-  };
-  return (/^input$/i.test(n.localName) && of("type") === "checkbox") || of("role") === "checkbox";
-}
-
 /**
- * The elements of a node tree (CDP, pierced) that show another document, wherever they are, and the boxes to tick in a
- * closed shadow root, which the page's own world can't list.
+ * The elements of a node tree (CDP, pierced) that show another document, wherever they are, and the closed shadow roots,
+ * which the page's own world can't enter.
  */
 function framesIn(root) {
   const found = [];
   const next = [root];
-  const shut = new Set();
   while (next.length > 0) {
     const n = next.pop();
     const inside = [...(n.children ?? []), ...(n.shadowRoots ?? [])];
-    if (shut.has(n) || n.shadowRootType === "closed") for (const x of inside) shut.add(x);
-    if (n.nodeType === 1 && shut.has(n) && isTick(n)) found.push(n.backendNodeId);
+    if (n.shadowRootType === "closed") found.push(n.backendNodeId);
     if (
       n.nodeType === 1 &&
       (n.frameId || n.contentDocument || /^(iframe|frame|object|embed)$/i.test(n.localName))
@@ -844,7 +861,7 @@ export function createSignInDriver({ cdp, world, click, enter, loading }) {
     }
   }
 
-  /** Every element that shows another document. One that went meanwhile is none. */
+  /** Every element that shows another document, and every closed shadow root. One that went meanwhile is none. */
   async function frames(resolve, contextId, objectGroup) {
     const { result } = await cdp.send("Runtime.evaluate", { contextId, expression: "document", objectGroup });
     const { node } = await cdp.send("DOM.describeNode", {
@@ -895,14 +912,18 @@ export function createSignInDriver({ cdp, world, click, enter, loading }) {
     return false;
   }
 
-  /** "held": what is there is not the card's button any more, or a robot check waits: nothing was pressed. */
+  /**
+   * "held": what is there is not the card's button any more, a robot check waits, or the page can't be checked: nothing was
+   * pressed.
+   */
   async function press() {
     const doc = await call("doc");
     const held = async () => ((await movesOn(doc)) ? null : "held");
     let waits = null;
     for (let i = 0; i < 12; i += 1) {
       if ((await call("doc").catch(() => null)) !== doc) return null;
-      const at = await call("target", [], frames).catch(() => null);
+      // No answer: the page moved on, or it can't be checked.
+      const at = await call("target", [], frames).catch(() => ({ wait: "lost" }));
       waits = at?.wait ?? null;
       if (at === null) break;
       if (at.held) return held();
@@ -911,7 +932,7 @@ export function createSignInDriver({ cdp, world, click, enter, loading }) {
         // Proved once more under the pointer: a page can answer to it.
         let now = at;
         const pressed = await click(at.x, at.y, async () => {
-          now = await call("target", [], frames);
+          now = await call("target", [], frames).catch(() => null);
           if (!now?.hit || Math.abs(now.x - at.x) > 2 || Math.abs(now.y - at.y) > 2) throw MOVED;
         }).then(
           () => true,
@@ -926,11 +947,11 @@ export function createSignInDriver({ cdp, world, click, enter, loading }) {
       // A framework enables the button once it saw the values, and some checks answer themselves.
       await sleep(200);
     }
-    if (waits === "check") return held();
+    if (waits === "check" || waits === "lost") return held();
     // Asleep to the end: nothing was pressed, and an Enter would do nothing either. Unless the page sends it by itself,
     // which takes as long as its network, many put it to sleep until a robot check or another box is answered.
     if (waits === "off") return (await movesOn(doc, 25)) ? null : "held";
-    const ready = await call("focusLast", [], frames).catch(() => false);
+    const ready = await call("focusLast", [], frames).catch(() => "held");
     if (ready === "held") return held();
     if (ready) await enter();
     return null;

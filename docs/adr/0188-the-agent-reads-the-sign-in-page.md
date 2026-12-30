@@ -45,6 +45,9 @@ of page to *understand* a sign-in any more.
   values) as a payment, an address, a birth date or a person's name, or that asks for two passwords, is refused, and so
   is any button where a payment is made. A plain box that only a script makes clickable is no button: the person presses
   it in the live view.
+- **A closed shadow root is checked like the rest of the page.** The agent hands those roots over, and the controls of a form
+  are read from the tree that the form lies in, so every button that can send it counts. A form that can't be checked is not
+  sent.
 - **Nothing that is or holds a frame is ever pressed**, nor what calls itself a robot check. What is inside a frame is
   somebody else's: a robot check, a payment, a window that asks for permissions.
 - **All of it is checked again right before the press**, with the pointer already there: the same element with the same

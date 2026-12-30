@@ -618,8 +618,9 @@ describe("sign-in forms", { concurrency: 6 }, () => {
   });
 
   test("a choice does not send what an earlier card wrote to another site", async () => {
-    for (const how of ["", "?div", "?radio", "?out", "?out-radio"]) {
-      const c = await open(`${SHAPE}/later-away${how}`);
+    const away = ["", "?div", "?radio", "?out", "?out-radio", "?image"].map((how) => `/later-away${how}`);
+    for (const how of [...away, "/shut?later", "/shut?later-image", "/shut?later-named"]) {
+      const c = await open(`${SHAPE}${how}`);
       const made = await card(c, { fields: { username: "Email", password: "Password" }, submit: "Next" });
       const given = { username: "later", password: "Later-Sentinel-1" };
       assert.deepEqual(await answer(c, made.plan, given, SHAPE), { ok: true });
@@ -629,6 +630,71 @@ describe("sign-in forms", { concurrency: 6 }, () => {
       assert.equal((await look(c)).host, SHAPES);
       await close(c);
     }
+  });
+
+  const shut = async (how, submit) => {
+    const c = await open(`${SHAPE}/shut?${how}`);
+    const made = await card(c, { fields: { username: "Email", password: "Password" }, submit });
+    return { c, made };
+  };
+  const given = { username: "shut", password: "Shut-Sentinel-1" };
+
+  test("in a closed shadow root: two buttons that send the form are two", async () => {
+    for (const [how, oneForm] of [
+      ["one", true],
+      ["two", false],
+      ["two-image", false],
+    ]) {
+      const { c, made } = await shut(how, "Log in");
+      assert.equal(made.oneForm, oneForm, how);
+      await close(c);
+    }
+  });
+
+  test("in a closed shadow root: an Enter whose first button sends the form away is not pressed", async () => {
+    for (const how of ["enter", "enter-image", "enter-later"]) {
+      const { c, made } = await shut(how);
+      const out = await answer(c, made.plan, given, SHAPE);
+      assert.equal(out.ok, false, how);
+      assert.match(out.code, /^(insecure_form|not_sent)$/, how);
+      assert.equal((await look(c)).host, SHAPES, how);
+      await close(c);
+    }
+  });
+
+  test("in a closed shadow root: a robot check nobody answered holds the form", async () => {
+    for (const how of ["letters", "frame", "loose", "light-letters"]) {
+      const { c, made } = await shut(how, "Log in");
+      const mine = { ...given, username: `shut-${how}` };
+      assert.deepEqual(await answer(c, made.plan, mine, SHAPE), { ok: false, code: "not_sent" }, how);
+      assert.ok(!site.shapes.state.posts.some((p) => p.user === mine.username), how);
+      await close(c);
+    }
+  });
+
+  test("a form that can't be checked any more is not sent, and that is what it says", async () => {
+    for (const submit of ["Log in", undefined]) {
+      const { c, made } = await shut("one-lost", submit);
+      const mine = { ...given, username: `lost-${submit}` };
+      assert.deepEqual(await answer(c, made.plan, mine, SHAPE), { ok: false, code: "not_sent" });
+      await close(c);
+    }
+  });
+
+  test("in a closed shadow root: a card's number beside the password is no sign-in", async () => {
+    for (const how of ["card", "light-card"]) {
+      const { c, made } = await shut(how, "Log in");
+      assert.deepEqual([made.ok, made.code], [false, "not_signin"], how);
+      await close(c);
+    }
+  });
+
+  test("in a closed shadow root: what covers the button is not pressed in its place", async () => {
+    const { c, made } = await shut("over", "Log in");
+    const before = site.shapes.state.pressed;
+    assert.deepEqual(await answer(c, made.plan, given, SHAPE), { ok: true });
+    assert.equal(site.shapes.state.pressed, before);
+    await close(c);
   });
 
   test("a hidden field of the page makes no robot check of its buttons", async () => {
