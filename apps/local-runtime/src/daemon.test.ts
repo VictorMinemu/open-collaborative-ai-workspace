@@ -372,7 +372,12 @@ class FakeServer {
   holdResumeAck = false;
   readonly http: Server;
   readonly wss: WebSocketServer;
-  readonly connections: Array<{ ws: WebSocket; req: IncomingMessage; frames: DeviceToServerFrame[] }> = [];
+  readonly connections: Array<{
+    ws: WebSocket;
+    req: IncomingMessage;
+    frames: DeviceToServerFrame[];
+    output: WorkTerminalOutput[];
+  }> = [];
   /** A request carrying a bearer to the old token route is always a failure. */
   readonly exchanges: IncomingHttpHeaders[] = [];
   exchangeStatus?: number;

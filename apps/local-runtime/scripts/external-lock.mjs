@@ -16,6 +16,16 @@ export const EXTERNAL_LOCK_FILE = "npm-shrinkwrap.json";
 export const EXTERNAL_LOCK_ROOT_NAME = "ocw-runtime-deps";
 const REGISTRY = "https://registry.npmjs.org";
 const EXACT_VERSION = /^\d+\.\d+\.\d+$/;
+/**
+ * ADR-0203: the terminal component's native builds for the platforms install.sh supports. Every daemon in the field
+ * installs this tree with `npm ci --omit=optional` (the SDK's 200 MB binaries are optional and unwanted), which would
+ * also leave out the one build its platform needs. They are small (about 400 KB for all four), so the lockfile lists
+ * them as ordinary dependencies without a platform, and Windows' (11 MB, desktop only) not at all.
+ */
+export const TERMINAL_COMPONENT = "@lydell/node-pty";
+export const TERMINAL_BUILDS = ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64"].map(
+  (target) => `${TERMINAL_COMPONENT}-${target}`,
+);
 
 function fail(message) {
   throw new Error(`build-bundle: ${message}`);
@@ -172,6 +182,14 @@ export function buildExternalLock({ pkgRoot, pins, pnpmLockText }) {
     if (dir) {
       meta = readJson(join(dir, "package.json"));
       if (meta.version !== version) fail(`${dir} holds ${meta.name}@${meta.version}, not ${version}`);
+      if (name === TERMINAL_COMPONENT) {
+        const { optionalDependencies: builds = {}, ...rest } = meta;
+        const missing = TERMINAL_BUILDS.find((build) => !EXACT_VERSION.test(builds[build] ?? ""));
+        if (missing) fail(`${name}@${version} no longer pins ${missing}`);
+        meta = { ...rest, dependencies: Object.fromEntries(TERMINAL_BUILDS.map((b) => [b, builds[b]])) };
+      }
+    } else if (TERMINAL_BUILDS.includes(name)) {
+      meta = { license: "MIT" };
     } else {
       // An optional platform package this machine did not install: what pnpm-lock.yaml records about it.
       meta = { ...(entry.os ? { os: entry.os } : {}), ...(entry.cpu ? { cpu: entry.cpu } : {}) };
@@ -202,6 +220,10 @@ export function buildExternalLock({ pkgRoot, pins, pnpmLockText }) {
         .map((n) => [n, meta.peerDependencies[n], false]),
     ].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
     for (const [depName, range, optionalEdge] of edges) {
+      if (TERMINAL_BUILDS.includes(depName)) {
+        place(depName, range, null, location, node.optional);
+        continue;
+      }
       const depDir = findInstalled(node.dir, depName);
       if (depDir) {
         const depVersion = readJson(join(depDir, "package.json")).version;

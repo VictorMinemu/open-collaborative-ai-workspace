@@ -2,6 +2,7 @@
 // as a closed terminal does, then with SIGKILL. Used by the terminal host, and by the daemon when the host died.
 
 import { execFile } from "node:child_process";
+import { readdir, readFile } from "node:fs/promises";
 
 export interface Proc {
   pid: number;
@@ -23,23 +24,51 @@ const run = (file: string, args: string[]) =>
     );
   });
 
+/** One `/proc/<pid>/stat`. The name, in parentheses, may hold anything; it is skipped, never read. */
+export function parseStat(pid: number, stat: string): Proc | null {
+  const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+  const [ppid, group, session, device, front] = fields.slice(1, 6).map(Number);
+  if (
+    ppid === undefined ||
+    group === undefined ||
+    session === undefined ||
+    device === undefined ||
+    front === undefined ||
+    [ppid, group, session, device, front].some((n) => !Number.isInteger(n))
+  )
+    return null;
+  // The kernel's device number: pseudo-terminals are majors 136 to 143, 256 each here, then the high bits.
+  const major = (device >>> 8) & 0xfff;
+  const minor = (device & 0xff) | ((device >>> 12) & 0xfff00);
+  const pts = major >= 136 && major <= 143 ? `pts/${(major - 136) * 256 + minor}` : "?";
+  return { pid, ppid, group, front, session, tty: pts };
+}
+
+/** Linux without `ps`, which small servers and containers often lack. */
+async function fromProc(): Promise<Proc[]> {
+  const pids = (await readdir("/proc").catch(() => [])).filter((name) => /^\d+$/.test(name));
+  const all = await Promise.all(
+    pids.map((pid) =>
+      readFile(`/proc/${pid}/stat`, "latin1").then(
+        (stat) => parseStat(Number(pid), stat),
+        () => null, // It ended meanwhile.
+      ),
+    ),
+  );
+  return all.filter((p) => p !== null);
+}
+
 /** Numbers and the tty only: no command line is ever read. Empty where there is no usable `ps`. */
 export async function processes(): Promise<Proc[]> {
   if (process.platform === "win32") return [];
-  const linux = process.platform === "linux";
-  const out = await run("ps", ["-A", "-o", `pid=,ppid=,pgid=,tpgid=,${linux ? "sid" : "pgid"}=,tty=`]);
+  if (process.platform === "linux") return fromProc();
+  const out = await run("ps", ["-A", "-o", "pid=,ppid=,pgid=,tpgid=,tty="]);
   const list: Proc[] = [];
   for (const line of out.split("\n")) {
-    const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(-?\d+)\s+(\d+)\s+(\S+)/.exec(line);
+    const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(-?\d+)\s+(\S+)/.exec(line);
     if (!m) continue;
-    const [pid, ppid, group, front, session] = m.slice(1, 6).map(Number) as [
-      number,
-      number,
-      number,
-      number,
-      number,
-    ];
-    list.push({ pid, ppid, group, front, session: linux ? session : null, tty: m[6] as string });
+    const [pid, ppid, group, front] = m.slice(1, 5).map(Number) as [number, number, number, number];
+    list.push({ pid, ppid, group, front, session: null, tty: m[5] as string });
   }
   return list;
 }

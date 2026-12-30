@@ -7,6 +7,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { shellEnv } from "./env.js";
 import { type HostSinks, TerminalHost, type TerminalHostOptions, type TerminalReport } from "./host.js";
 import { loadPty, type PtySpawn } from "./pty.js";
+import { parseStat } from "./tree.js";
 
 /** ADR-0203 with a real shell in a real PTY: open, type, resize, exit, close with its whole tree, reconnect, bounds. */
 
@@ -273,4 +274,20 @@ it.runIf(posix)("no shell of these tests is left", async () => {
     .split("\n")
     .filter((l) => l.trim().startsWith(`${process.pid} `) && !l.includes("ps -A"));
   expect(mine.filter((l) => /\/bin\/sh|sleep 300/.test(l))).toEqual([]);
+});
+
+describe("what Linux says about a process (ADR-0203)", () => {
+  it("reads parent, group, session, tty and what is in front, whatever the program is called", () => {
+    // Fields 4 to 8 after the name: parent, group, session, tty device (136 << 8 | 3), group in front.
+    expect(parseStat(42, "42 (a) b (c) R 7 40 30 34819 40 4194304 1 2 3")).toEqual({
+      pid: 42,
+      ppid: 7,
+      group: 40,
+      session: 30,
+      front: 40,
+      tty: "pts/3",
+    });
+    expect(parseStat(1, "1 (init) S 0 1 1 0 -1 4194560 1")?.tty).toBe("?");
+    expect(parseStat(1, "garbage")).toBeNull();
+  });
 });
