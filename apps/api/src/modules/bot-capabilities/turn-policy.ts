@@ -162,6 +162,7 @@ import {
   companyCellTools,
   connectedTools,
   servicesOwnersMayNotUse,
+  storedToolFlags,
   type TaskContinuation,
 } from "./connected-tools";
 import { delegationOffer } from "./delegation-offer";
@@ -2612,7 +2613,7 @@ export async function turnPolicy(
     conversationKind: p.conversationKind,
     messageId: p.messageId,
     tools: turn.tools,
-    toolFlags: turn.toolFlags,
+    toolFlags: storedToolFlags(turn.toolFlags, !broughtNothing),
     backgroundScopeHash: turn.tools.includes(BUILTIN_TOOLS.subagentLaunch)
       ? (task?.helperScope ?? null)
       : null,

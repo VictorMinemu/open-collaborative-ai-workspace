@@ -254,12 +254,32 @@ export async function connectedTools(
   return result;
 }
 
+/** Kept with the turn's stored tool flags, under a key no tool can have (a tool name holds no ":"). */
+const DELIVERY_KEY = "turn:delivery";
+
+/** The tool flags as the turn stores them, with whether its delivery itself brought content from outside (ADR-0191). */
+export function storedToolFlags(
+  flags: Readonly<Record<string, unknown>>,
+  broughtOutside: boolean,
+): Record<string, unknown> {
+  return { ...flags, [DELIVERY_KEY]: { broughtOutside } };
+}
+
 /**
- * ADR-0182: whether a turn stored with this origin may carry the company's services, for a decision at call time.
- * Delivery never offers them to unattended work; a call of such a turn must not find them either.
+ * ADR-0182: whether a stored turn may carry the company's services, for a decision at call time. Delivery never offers
+ * them to unattended work, nor to one that brings content from outside; a call of such a turn must not find them either.
+ * What the turn read later does not count: the person's own request opened it. A turn that did not store how it was
+ * delivered is judged by its marks, on the closed side.
  */
-export function companyServicesFor(originKind: string): boolean {
-  return !UNATTENDED_ORIGINS.has(originKind);
+export function companyServicesFor(turn: {
+  originKind: string;
+  toolFlags: Readonly<Record<string, unknown>>;
+  tainted: boolean;
+  taintInherited: boolean;
+}): boolean {
+  if (UNATTENDED_ORIGINS.has(turn.originKind)) return false;
+  const delivery = turn.toolFlags[DELIVERY_KEY] as { broughtOutside?: unknown } | undefined;
+  return delivery ? delivery.broughtOutside === false : !turn.tainted || turn.taintInherited;
 }
 const UNATTENDED_ORIGINS: ReadonlySet<string> = new Set([
   "automation",

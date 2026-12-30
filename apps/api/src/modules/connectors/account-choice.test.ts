@@ -319,6 +319,25 @@ describe("pickAccount: own default, then the most specific shared account (steps
     expect(chosen(pickAccount({ candidates, requestedLabel: "own 3" }))).toBe(own[3]?.accountId);
   });
 
+  it("ADR-0191: a made name never reaches an account called exactly so", () => {
+    const mine = cand("Info", "owner", { isDefault: true });
+    const shared = [cand("info", "units"), cand("info", "company"), cand("Info (shared)", "people")];
+    const candidates = [mine, ...shared];
+    const names = accountCallNames(candidates);
+    expect(new Set([...names.values()].map((n) => n.toLowerCase())).size).toBe(4);
+    expect(names.get(shared[2]?.accountId ?? "")).toBe("Info (shared)");
+    for (const [id, requestedLabel] of names)
+      expect(chosen(pickAccount({ candidates, requestedLabel }))).toBe(id);
+    // The same names whatever order they come in.
+    expect(accountCallNames([...candidates].reverse())).toEqual(names);
+    // Two long names cut to the same text stay apart.
+    const long = "a".repeat(60);
+    const cut = [cand(long, "owner"), cand(long, "units"), cand(long, "company")];
+    const cutNames = [...accountCallNames(cut).values()];
+    expect(new Set(cutNames).size).toBe(3);
+    expect(cutNames.every((n) => n.length <= 60)).toBe(true);
+  });
+
   it("no candidates means no account", () => {
     expect(pickAccount({ candidates: [] })).toEqual({ none: true });
   });

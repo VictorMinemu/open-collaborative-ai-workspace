@@ -49,10 +49,11 @@ export async function companyServiceState(
 /**
  * ADR-0191: the accounts of one service this personal agent may use for its owner in their private chat, by id. Null =
  * no limit of its own: a tool somebody chose for the agent, or a bot that is not this person's personal agent.
+ * `companyServices` = `companyServicesFor` the turn that asks, so this never names an account its calls would refuse.
  */
 export async function accountsOfferedTo(
   tx: Tx,
-  p: { agentId: string; userId: string; serverId: string },
+  p: { agentId: string; userId: string; serverId: string; companyServices: boolean },
 ): Promise<ReadonlySet<string> | null> {
   const bot = await findBot(tx, p.agentId);
   if (bot?.scope !== "personal" || bot.ownerUserId !== p.userId) return null;
@@ -61,7 +62,16 @@ export async function accountsOfferedTo(
   const explicit = await loadGrants(tx, bot.id);
   if (explicit.some(mine)) return null;
   const catalog = await loadCatalog(tx, { descriptions: false });
-  const defaults = await connectedTools(tx, bot, p.userId, catalog, explicit);
+  const defaults = await connectedTools(
+    tx,
+    bot,
+    p.userId,
+    catalog,
+    explicit,
+    undefined,
+    undefined,
+    p.companyServices,
+  );
   return new Set(defaults.enabled.filter(mine).flatMap((g) => [...(defaults.accounts.get(g.tool) ?? [])]));
 }
 

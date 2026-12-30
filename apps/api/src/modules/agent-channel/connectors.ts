@@ -351,7 +351,7 @@ async function decideNow(tx: Tx, perms: PermissionService, core: Core, turn: Age
       humanUserId: turn.userId,
       conversationKind: turn.conversationKind,
       conversationId: turn.conversationId,
-      companyServices: companyServicesFor(turn.originKind),
+      companyServices: companyServicesFor(turn),
       ...(turn.taskId && (turn.originKind === "task" || turn.originKind === "work_session")
         ? { unattended: true, taskContinuation: { taskId: turn.taskId, eventId: turn.eventId } }
         : {}),

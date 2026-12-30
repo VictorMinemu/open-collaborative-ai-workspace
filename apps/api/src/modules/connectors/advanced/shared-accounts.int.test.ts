@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
 import { completeHostedSignIn } from "../../../testing-advanced";
 import { type Json, ok } from "../../../testing-connectors";
@@ -12,7 +13,7 @@ import {
   startOutlook,
   teamOf,
 } from "../../../testing-outlook";
-import { computeTurn } from "../../bot-capabilities/turn-policy";
+import { computeTurn, turnPolicy } from "../../bot-capabilities/turn-policy";
 import { createPermissionService } from "../../organization";
 import { accountCandidates } from "../account-store";
 
@@ -242,6 +243,71 @@ it("shared accounts stay out of unattended work, a colleague's request and conte
     expect(JSON.stringify(call.body), origin).not.toContain("info@shop.test");
   }
   expect(reached()).toEqual([]);
+}, 90_000);
+
+it("a delivery that brought outside content never reaches a shared account later in its turn", async () => {
+  const [server] = (
+    await o.s.su.query("select safe_name from app.mcp_servers where provider_toolkit='outlook'")
+  ).rows as { safe_name: string }[];
+  const read = async (ev: Json) =>
+    o.f.cell("/connectors/call", {
+      eventId: ev.eventId,
+      agentId: ben.agentId,
+      connector: server?.safe_name,
+      tool: READ,
+      arguments: {},
+      account: "info@shop.test",
+    });
+  const { core } = o.s.stack.built;
+  const stored = async (eventId: string) =>
+    (
+      await o.s.su.query(
+        "select tool_flags, message_id, tools, tainted from app.agent_turns where event_id=$1",
+        [eventId],
+      )
+    ).rows[0];
+  // The same message delivered again as the platform does when it carries something from outside.
+  const fromOutside = async (): Promise<Json> => {
+    const { message_id } = await stored((await inPrivate(ben)).eventId);
+    const eventId = randomUUID();
+    await core.db.withTenant({ organizationId: o.s.orgA, userId: ben.userId }, async (tx) => {
+      const decision = await turnPolicy(tx, core, createPermissionService(core), {
+        agentId: ben.agentId,
+        humanUserId: ben.userId,
+        conversationId: ben.dm,
+        conversationKind: "dm",
+        messageId: message_id,
+        eventId,
+        taintedAtStart: true,
+      });
+      expect(decision.deliver).toBe(true);
+    });
+    return { eventId, agent: { id: ben.agentId } };
+  };
+  const change = async (sql: string): Promise<Json> => {
+    const ev = await inPrivate(ben);
+    await o.s.su.query(`update app.agent_turns set ${sql} where event_id=$1`, [ev.eventId]);
+    return ev;
+  };
+  // What a delivery stores by itself, and a turn that only read something outside later: the shared account answers.
+  const later = await change("tainted=true");
+  expect((await stored(later.eventId)).tool_flags["turn:delivery"]).toEqual({ broughtOutside: false });
+  expect((await read(later)).status).toBe(200);
+  const sofar = reached().length;
+
+  // Brought with the delivery, or not known: the call is refused, and no answer names the account.
+  const brought = await fromOutside();
+  expect((await stored(brought.eventId)).tool_flags["turn:delivery"]).toEqual({ broughtOutside: true });
+  // The service itself is there: it is his own account's.
+  expect((await stored(brought.eventId)).tools.some((t: string) => t.endsWith(READ))).toBe(true);
+  for (const ev of [brought, await change("tainted=true, tool_flags=tool_flags - 'turn:delivery'")]) {
+    const call = await read(ev);
+    expect(call.status).not.toBe(200);
+    expect(JSON.stringify(call.body)).not.toContain("info@shop.test");
+    const asked = await o.f.connect(ev, outlook({}));
+    expect(JSON.stringify(asked.body)).not.toContain("info@shop.test");
+  }
+  expect(reached().length).toBe(sofar);
 }, 90_000);
 
 /** Adds copies of the person's own account, past what connecting allows; answers how to take them away. */

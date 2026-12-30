@@ -94,11 +94,11 @@ export function accountName(a: { label: string; address?: string | null }): {
   return address && connectorLabelKey(address) !== connectorLabelKey(name) ? { name, address } : { name };
 }
 
-const SHARED_SUFFIX = " (shared)";
-
 /**
  * ADR-0191: the name that reaches each account in a call, by account id. It is the account's own name, except for a
- * shared account called like one of the person's own accounts (or like its address): the plain name is theirs.
+ * shared account called like one of the person's own accounts (or like its address): the plain name is theirs, and the
+ * shared one gets " (shared)", numbered while any other account answers to that name, so a name made here never reaches
+ * an account called exactly so.
  */
 export function accountCallNames(candidates: readonly AccountCandidate[]): Map<string, string> {
   const own = new Set(
@@ -107,13 +107,27 @@ export function accountCallNames(candidates: readonly AccountCandidate[]): Map<s
       .flatMap((c) => [c.label, ...(c.address ? [c.address] : [])])
       .map(connectorLabelKey),
   );
-  return new Map(
-    candidates.map((c) => {
-      const { name } = accountName({ label: c.label });
-      const taken = c.audienceKind !== "owner" && own.has(connectorLabelKey(c.label));
-      return [c.accountId, taken ? name.slice(0, 60 - SHARED_SUFFIX.length) + SHARED_SUFFIX : name];
-    }),
+  const used = new Set(
+    candidates.flatMap((c) => [c.label, ...(c.address ? [c.address] : [])]).map(connectorLabelKey),
   );
+  const free = (name: string): string => {
+    for (let n = 1; ; n++) {
+      const suffix = n === 1 ? " (shared)" : ` (shared ${n})`;
+      const made = name.slice(0, 60 - suffix.length).trimEnd() + suffix;
+      const key = connectorLabelKey(made);
+      if (used.has(key)) continue;
+      used.add(key);
+      return made;
+    }
+  };
+  // In one order whatever list they come in, so a name means the same account in the listing and in the call.
+  const names = new Map<string, string>();
+  for (const c of [...candidates].sort((a, b) => (a.accountId < b.accountId ? -1 : 1))) {
+    const { name } = accountName({ label: c.label });
+    const taken = c.audienceKind !== "owner" && own.has(connectorLabelKey(c.label));
+    names.set(c.accountId, taken ? free(name) : name);
+  }
+  return names;
 }
 
 const SHARED: ReadonlySet<ConnectorAccountAudienceKind> = new Set(["company", "units", "people"]);
@@ -123,8 +137,8 @@ const byLabel = (a: AccountCandidate, b: AccountCandidate) =>
   a.label.localeCompare(b.label) || a.accountId.localeCompare(b.accountId);
 const byRank = (a: AccountCandidate, b: AccountCandidate) => b.rank - a.rank || byLabel(a, b);
 /** Every one of them: whoever shows the names says how many it leaves out (ADR-0191). */
-const labelsOf = (cs: readonly AccountCandidate[]) => {
-  const names = accountCallNames(cs);
+const labelsOf = (cs: readonly AccountCandidate[], all = cs) => {
+  const names = accountCallNames(all);
   return cs.map((c) => names.get(c.accountId) ?? c.label);
 };
 
@@ -228,7 +242,10 @@ function decide(input: PickAccountInput): Decided {
 }
 
 export function pickAccount(input: readonly AccountCandidate[] | PickAccountInput): AccountPick {
-  return decide(isInput(input) ? input : { candidates: input }).pick;
+  const { candidates, ...rest } = isInput(input) ? input : { candidates: input };
+  const { pick, tie } = decide({ candidates, ...rest });
+  // Named as the next call will read them: beside every account, not only the tied ones.
+  return "refused" in pick && tie.length ? { ...pick, accounts: labelsOf(tie, candidates) } : pick;
 }
 
 /**

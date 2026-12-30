@@ -35,7 +35,9 @@ set, so what is listed can be called.
 - A change names its account (ADR-0166), and the person's permission is asked as before.
 - The company's rule goes with the account, not with the service: a change through a shared account always asks,
   whatever the person's own account of that service would do. The own ones keep their rule.
-- Shared accounts stay out of unattended work, colleagues' requests and deliveries that bring outside content.
+- Shared accounts stay out of unattended work, colleagues' requests and deliveries that bring outside content. The
+  turn stores whether its delivery brought any, and every later call of it reads that, never the turn's present marks:
+  a mail the turn read since does not close them.
 
 **No list of accounts is cut in silence.** Every account shows, or the answer says how many do not and that any of them
 works by its exact name. A stored choice card holds 50 and says the same. The limit of five own accounts per service stays.
@@ -54,7 +56,8 @@ before the provider is contacted, and again when the account is saved. The card 
 Signing in again to an account that stopped working still goes on at the limit.
 
 **Two accounts with one name stay apart.** A shared account called like one of the person's own is named with
-"(shared)" after it, and the name without it keeps meaning their own.
+"(shared)" after it, and the name without it keeps meaning their own. A name made this way is numbered when another
+account already answers to it, so a name never reaches the wrong account.
 
 ## Consequences
 

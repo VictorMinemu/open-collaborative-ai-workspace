@@ -5,6 +5,7 @@ import {
   accountGroupCheck,
   accountsOfferedTo,
   accountsUsableHere,
+  companyServicesFor,
   conversationReaders,
   memberAccountFacts,
 } from "../bot-capabilities";
@@ -121,6 +122,7 @@ export async function accountsForRequest(
     agentId: turn.agentId,
     userId: turn.userId,
     serverId: server.id,
+    companyServices: companyServicesFor(turn),
   });
   return {
     accounts: offered ? kept.filter((a) => offered.has(a.accountId)) : kept,

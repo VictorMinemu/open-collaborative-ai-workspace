@@ -108,8 +108,9 @@ function accountsOf(mode: ConnectorAuthMode, candidates: readonly AccountCandida
     const names = accountCallNames(rows);
     const ownIds = new Set(own.map((c) => c.accountId));
     const labelOf = (c: AccountCandidate) => {
-      const label = cardTitle(names.get(c.accountId) ?? c.label);
-      const told = ownIds.has(c.accountId) || label.endsWith(" (shared)");
+      const name = names.get(c.accountId) ?? c.label;
+      const label = cardTitle(name);
+      const told = ownIds.has(c.accountId) || name !== c.label || label.endsWith(" (shared)");
       return { label: told ? label : `${label} (shared)`, isDefault: c.isDefault };
     };
     const status = !rows.length
