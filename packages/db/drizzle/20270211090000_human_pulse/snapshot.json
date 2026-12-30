@@ -1,7 +1,7 @@
 {
   "version": "8",
   "dialect": "postgres",
-  "id": "1b51ded2-0561-4d21-9763-dd2d657dcee0",
+  "id": "00fae668-fe4f-412f-91b9-8e98fbf1d091",
   "prevIds": [
     "2d192e4d-eb98-4b08-a308-ad7712dba894",
     "db498294-cf03-4aca-bfe5-128d8a38a2c2"
@@ -2351,6 +2351,12 @@
     },
     {
       "isRlsEnabled": true,
+      "name": "pulse_matters",
+      "entityType": "tables",
+      "schema": "app"
+    },
+    {
+      "isRlsEnabled": true,
       "name": "pulse_people",
       "entityType": "tables",
       "schema": "app"
@@ -2358,6 +2364,12 @@
     {
       "isRlsEnabled": true,
       "name": "pulse_reservations",
+      "entityType": "tables",
+      "schema": "app"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "pulse_told",
       "entityType": "tables",
       "schema": "app"
     },
@@ -68156,6 +68168,175 @@
       "name": "id",
       "entityType": "columns",
       "schema": "app",
+      "table": "pulse_matters"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "organization_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "pulse_matters"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "user_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "pulse_matters"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "pulse_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "pulse_matters"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "what",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "pulse_matters"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "why",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "pulse_matters"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "look_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "pulse_matters"
+    },
+    {
+      "type": "boolean",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tainted",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "pulse_matters"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "'open'",
+      "generated": null,
+      "identity": null,
+      "name": "state",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "pulse_matters"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "expires_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "pulse_matters"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "closed_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "pulse_matters"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "created_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "pulse_matters"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "updated_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "pulse_matters"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "uuidv7()",
+      "generated": null,
+      "identity": null,
+      "name": "id",
+      "entityType": "columns",
+      "schema": "app",
       "table": "pulse_people"
     },
     {
@@ -68263,6 +68444,19 @@
       "table": "pulse_people"
     },
     {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "card_message_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "pulse_people"
+    },
+    {
       "type": "timestamp with time zone",
       "typeSchema": null,
       "notNull": false,
@@ -68284,6 +68478,58 @@
       "generated": null,
       "identity": null,
       "name": "wake_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "pulse_people"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "news_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "pulse_people"
+    },
+    {
+      "type": "date",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "reads_day",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "pulse_people"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "0",
+      "generated": null,
+      "identity": null,
+      "name": "reads",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "pulse_people"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "0",
+      "generated": null,
+      "identity": null,
+      "name": "failures",
       "entityType": "columns",
       "schema": "app",
       "table": "pulse_people"
@@ -68533,6 +68779,97 @@
       "name": "id",
       "entityType": "columns",
       "schema": "app",
+      "table": "pulse_told"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "organization_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "pulse_told"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "user_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "pulse_told"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "pulse_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "pulse_told"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "key_hash",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "pulse_told"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "state_hash",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "pulse_told"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "told_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "pulse_told"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "uuidv7()",
+      "generated": null,
+      "identity": null,
+      "name": "id",
+      "entityType": "columns",
+      "schema": "app",
       "table": "pulse_wakes"
     },
     {
@@ -68605,7 +68942,7 @@
       "typeSchema": null,
       "notNull": true,
       "dimensions": 0,
-      "default": "'queued'",
+      "default": "'running'",
       "generated": null,
       "identity": null,
       "name": "state",
@@ -68622,6 +68959,71 @@
       "generated": null,
       "identity": null,
       "name": "reason",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "pulse_wakes"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "event_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "pulse_wakes"
+    },
+    {
+      "type": "boolean",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tainted",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "pulse_wakes"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "pending",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "pulse_wakes"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "verdict",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "pulse_wakes"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "message_id",
       "entityType": "columns",
       "schema": "app",
       "table": "pulse_wakes"
@@ -89329,6 +89731,41 @@
       "nameExplicit": true,
       "columns": [
         {
+          "value": "organization_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "user_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "look_at",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": "state='open'",
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "pulse_matters_open_idx",
+      "entityType": "indexes",
+      "schema": "app",
+      "table": "pulse_matters"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
           "value": "look_at",
           "isExpression": false,
           "asc": true,
@@ -89414,7 +89851,7 @@
         }
       ],
       "isUnique": true,
-      "where": "state in ('queued','running')",
+      "where": "state in ('running','reported')",
       "with": "",
       "method": "btree",
       "concurrently": false,
@@ -111892,6 +112329,63 @@
       ],
       "onUpdate": "NO ACTION",
       "onDelete": "CASCADE",
+      "name": "pulse_matters_organization_id_organization_id_fkey",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "pulse_matters"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "organization_id",
+        "user_id"
+      ],
+      "schemaTo": "app",
+      "tableTo": "org_members",
+      "columnsTo": [
+        "organization_id",
+        "user_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "pulse_matters_owner_fk",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "pulse_matters"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "organization_id",
+        "user_id",
+        "pulse_id"
+      ],
+      "schemaTo": "app",
+      "tableTo": "pulse_people",
+      "columnsTo": [
+        "organization_id",
+        "user_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "pulse_matters_person_fk",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "pulse_matters"
+    },
+    {
+      "nameExplicit": false,
+      "columns": [
+        "organization_id"
+      ],
+      "schemaTo": "auth",
+      "tableTo": "organization",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
       "name": "pulse_people_organization_id_organization_id_fkey",
       "entityType": "fks",
       "schema": "app",
@@ -111995,6 +112489,63 @@
       "entityType": "fks",
       "schema": "app",
       "table": "pulse_reservations"
+    },
+    {
+      "nameExplicit": false,
+      "columns": [
+        "organization_id"
+      ],
+      "schemaTo": "auth",
+      "tableTo": "organization",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "pulse_told_organization_id_organization_id_fkey",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "pulse_told"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "organization_id",
+        "user_id"
+      ],
+      "schemaTo": "app",
+      "tableTo": "org_members",
+      "columnsTo": [
+        "organization_id",
+        "user_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "pulse_told_owner_fk",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "pulse_told"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "organization_id",
+        "user_id",
+        "pulse_id"
+      ],
+      "schemaTo": "app",
+      "tableTo": "pulse_people",
+      "columnsTo": [
+        "organization_id",
+        "user_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "pulse_told_person_fk",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "pulse_told"
     },
     {
       "nameExplicit": false,
@@ -117270,6 +117821,16 @@
         "id"
       ],
       "nameExplicit": false,
+      "name": "pulse_matters_pkey",
+      "schema": "app",
+      "table": "pulse_matters",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
       "name": "pulse_people_pkey",
       "schema": "app",
       "table": "pulse_people",
@@ -117283,6 +117844,16 @@
       "name": "pulse_reservations_pkey",
       "schema": "app",
       "table": "pulse_reservations",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "name": "pulse_told_pkey",
+      "schema": "app",
+      "table": "pulse_told",
       "entityType": "pks"
     },
     {
@@ -122422,6 +122993,31 @@
       "columns": [
         "organization_id",
         "user_id",
+        "key_hash"
+      ],
+      "nullsNotDistinct": false,
+      "name": "pulse_told_key_uq",
+      "entityType": "uniques",
+      "schema": "app",
+      "table": "pulse_told"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "organization_id",
+        "event_id"
+      ],
+      "nullsNotDistinct": false,
+      "name": "pulse_wakes_event_uq",
+      "entityType": "uniques",
+      "schema": "app",
+      "table": "pulse_wakes"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "organization_id",
+        "user_id",
         "agent_id",
         "template_id"
       ],
@@ -123821,7 +124417,7 @@
       "table": "agent_turns"
     },
     {
-      "value": "\"origin_kind\" in ('mention','reply_mode','automation','automation_item','consult','work_session','workspace_mcp','task','chat_open','question_answer','onboarding','import','person_request')",
+      "value": "\"origin_kind\" in ('mention','reply_mode','automation','automation_item','consult','work_session','workspace_mcp','task','chat_open','question_answer','onboarding','import','person_request','pulse')",
       "name": "agent_turns_origin_kind_check",
       "entityType": "checks",
       "schema": "app",
@@ -123954,7 +124550,7 @@
       "table": "ai_usage_daily"
     },
     {
-      "value": "(\"kind\" in ('chat','title') and \"generation_id\" is not null and \"conversation_id\" is not null)\n        or (\"kind\" in ('memory_review','skill_evaluation') and \"subject_id\" is not null and \"generation_id\" is null and \"conversation_id\" is null and (\"backend\" in ('org_key','mock') or (\"backend\" = 'pool_chatgpt' and \"pool_account_id\" is not null)))\n        or (\"kind\" in ('digest','session_summary','invocation','start_check') and \"subject_id\" is not null and \"generation_id\" is null)\n        or (\"kind\" = 'work_zone' and \"subject_id\" is not null and \"work_session_id\" is not null and \"generation_id\" is null and \"conversation_id\" is null)\n        or (\"kind\" = 'agent_turn' and \"subject_id\" is not null and \"generation_id\" is null and \"conversation_id\" is not null)\n        or (\"kind\" = 'agent_chat_title' and \"subject_id\" is not null and \"generation_id\" is null)",
+      "value": "(\"kind\" in ('chat','title') and \"generation_id\" is not null and \"conversation_id\" is not null)\n        or (\"kind\" in ('memory_review','skill_evaluation') and \"subject_id\" is not null and \"generation_id\" is null and \"conversation_id\" is null and (\"backend\" in ('org_key','mock') or (\"backend\" = 'pool_chatgpt' and \"pool_account_id\" is not null)))\n        or (\"kind\" in ('digest','session_summary','invocation','start_check','pulse_check') and \"subject_id\" is not null and \"generation_id\" is null)\n        or (\"kind\" = 'work_zone' and \"subject_id\" is not null and \"work_session_id\" is not null and \"generation_id\" is null and \"conversation_id\" is null)\n        or (\"kind\" = 'agent_turn' and \"subject_id\" is not null and \"generation_id\" is null and \"conversation_id\" is not null)\n        or (\"kind\" = 'agent_chat_title' and \"subject_id\" is not null and \"generation_id\" is null)",
       "name": "ai_usage_records_kind_check",
       "entityType": "checks",
       "schema": "app",
@@ -128084,7 +128680,7 @@
       "table": "messages"
     },
     {
-      "value": "\"origin_kind\" is null or \"origin_kind\" in ('mention','reply_mode','automation','automation_item','consult','work_session','workspace_mcp','task','chat_open','question_answer','onboarding','import','person_request')",
+      "value": "\"origin_kind\" is null or \"origin_kind\" in ('mention','reply_mode','automation','automation_item','consult','work_session','workspace_mcp','task','chat_open','question_answer','onboarding','import','person_request','pulse')",
       "name": "messages_origin_kind_check",
       "entityType": "checks",
       "schema": "app",
@@ -131444,6 +132040,13 @@
       "table": "pulse_limits"
     },
     {
+      "value": "state in ('open','done','dropped') and (state='open')=(closed_at is null)\n and char_length(what) between 1 and 200 and (why is null or char_length(why) between 1 and 300)",
+      "name": "pulse_matters_state_ck",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "pulse_matters"
+    },
+    {
       "value": "version>0 and decided_by in ('default','person') and case state\n when 'off' then decided_by='person' and look_at is null and wake_at is null\n when 'waiting' then agent_id is not null and look_at is not null\n when 'on' then agent_id is not null and look_at is not null\n else false end",
       "name": "pulse_people_state_ck",
       "entityType": "checks",
@@ -131465,7 +132068,14 @@
       "table": "pulse_reservations"
     },
     {
-      "value": "cause in ('introduction','planned','news') and state in ('queued','running','done','failed','cancelled')\n and ((state in ('done','failed','cancelled'))=(finished_at is not null)) and (reason is null or reason ~ '^[a-z_]{1,40}$')",
+      "value": "key_hash ~ '^[0-9a-f]{64}$' and (state_hash is null or state_hash ~ '^[0-9a-f]{64}$')",
+      "name": "pulse_told_hash_ck",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "pulse_told"
+    },
+    {
+      "value": "cause in ('introduction','planned','news') and state in ('running','reported','done','failed','cancelled')\n and ((state in ('done','failed','cancelled'))=(finished_at is not null)) and (reason is null or reason ~ '^[a-z_]{1,40}$')\n and (state<>'reported' or pending is not null) and (verdict is null or verdict in ('send','wait','unchecked'))\n and (pending is null or octet_length(pending::text)<=32768)",
       "name": "pulse_wakes_state_ck",
       "entityType": "checks",
       "schema": "app",
@@ -131563,7 +132173,7 @@
       "table": "private_sessions"
     },
     {
-      "value": "producer in ('chat','title','agent_chat_title','session_summary','digest','agent_turn','work_zone','private','meeting_minutes','meeting_brief','start_check') and ordinal > 0 and char_length(model_id) between 1 and 256",
+      "value": "producer in ('chat','title','agent_chat_title','session_summary','digest','agent_turn','work_zone','private','meeting_minutes','meeting_brief','start_check','pulse_check') and ordinal > 0 and char_length(model_id) between 1 and 256",
       "name": "usage_attempts_producer_ck",
       "entityType": "checks",
       "schema": "app",
@@ -131926,6 +132536,19 @@
       "name": "background_owner",
       "entityType": "policies",
       "schema": "app",
+      "table": "pulse_matters"
+    },
+    {
+      "as": "RESTRICTIVE",
+      "for": "ALL",
+      "roles": [
+        "ocw_app"
+      ],
+      "using": "user_id=nullif(current_setting('app.user_id',true),'')::uuid and exists (\n select 1 from app.org_members m where m.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid\n and m.user_id=nullif(current_setting('app.user_id',true),'')::uuid and m.deactivated_at is null)",
+      "withCheck": "user_id=nullif(current_setting('app.user_id',true),'')::uuid and exists (\n select 1 from app.org_members m where m.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid\n and m.user_id=nullif(current_setting('app.user_id',true),'')::uuid and m.deactivated_at is null)",
+      "name": "background_owner",
+      "entityType": "policies",
+      "schema": "app",
       "table": "pulse_people"
     },
     {
@@ -131953,6 +132576,19 @@
       "entityType": "policies",
       "schema": "app",
       "table": "pulse_reservations"
+    },
+    {
+      "as": "RESTRICTIVE",
+      "for": "ALL",
+      "roles": [
+        "ocw_app"
+      ],
+      "using": "user_id=nullif(current_setting('app.user_id',true),'')::uuid and exists (\n select 1 from app.org_members m where m.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid\n and m.user_id=nullif(current_setting('app.user_id',true),'')::uuid and m.deactivated_at is null)",
+      "withCheck": "user_id=nullif(current_setting('app.user_id',true),'')::uuid and exists (\n select 1 from app.org_members m where m.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid\n and m.user_id=nullif(current_setting('app.user_id',true),'')::uuid and m.deactivated_at is null)",
+      "name": "background_owner",
+      "entityType": "policies",
+      "schema": "app",
+      "table": "pulse_told"
     },
     {
       "as": "RESTRICTIVE",
