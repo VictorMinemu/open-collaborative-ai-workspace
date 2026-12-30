@@ -69,14 +69,20 @@ prove by itself.
 3. **The judge's yes is necessary, never enough.** No answer, a late, cut or malformed answer, doubt, or any open code
    means the card, with the reason written on it (`startCheckNotice`'s WhatsApp wording). In the transaction that sends,
    the server proves on its own, whatever the judge said:
-   - **The current message, scope once** (finding 2). The claim must be `current;once`. `proof.current` must hold, and
-     nothing the person wrote may follow it: a "wait" in between breaks it. `ongoing` and an earlier message are refused
-     with `message` for this kind. `valuesSaid` also requires `p.current`, so no path that uses it can rely on an older
-     message.
+   - **The current message, scope once** (finding 2). For this kind only, the judged branch requires the claim
+     `current;once`: `proof.current` must hold, and `ongoing` or an earlier message is refused with `message`. Nothing
+     the person wrote may follow the message, and that is checked again in the transaction that queues the send, after
+     the judge answered: a "wait" that arrives while the judge reads still stops it. `whatsapp.send` declares no `said`,
+     so it never goes through `valuesSaid`, which does not change here (ADR-0161 stands).
    - **One send on words per message and chat** (finding 4). The kind declares a consent key of kind plus chat, without
      the text, so the single-use digest is per (message, chat). The existing unique index
      `approval_requests_consent_uq` (organization, message, kind, digest) holds it under a race and when a turn is
-     retried. A second text to that chat on the same message gets the card (`used`).
+     retried. A second, different text to that chat on the same message gets the card (`used`).
+   - **A retried turn never sends twice** (finding 4). When the same message asks again for the same text to the same
+     chat and that send was already approved (queued, attempting, submitted or unknown), the answer says it was already
+     sent and points to its card. No new card is made, so nothing invites sending it a second time.
+   - **At most three sends on words per message.** That is the judge's cap of three answers per message, and the server
+     also counts the sends that message already approved. From the fourth chat on, each send waits on its card.
    - **The whole text, never fragments** (finding 5). The judge reads the text uncut. A text over the judge's limit or
      with hidden characters is not judged, so it gets the card. The text that goes out is byte for byte the one judged:
      the hash binds its sha256, and the digest binds what the judge read. `keeps` and text comparisons are not used for
@@ -90,18 +96,24 @@ prove by itself.
    - **The rest as before.** A turn that read WhatsApp keeps the card (`readHere`), nothing unattended sends, outside
      content never approves, adds a recipient or turns sending on, and `messaging.personal` and the limits rule. With
      sending off, the card that turns it on stays (ADR-0189).
-4. **Sending on words is its own switch, confirmed once** (finding 7). A new setting, `messaging_personal.send_by_words`,
-   is off for every link, new or old. The member turns it on in one of two ways:
+4. **Sending on words is its own switch, never tied to approving a send** (finding 7). A new setting,
+   `messaging_personal.send_by_words`, is off for every link, new or old. Until it is on, every send waits on its card.
+   The member turns it on in one of two ways, both with their own session through the page's settings route
+   (`applySettings`, audited `messaging.personal_settings_changed` with the field):
    - on the WhatsApp page, where a second switch "Send when I ask in my chat" sits under "Send after my approval", with
      its own hint and only while sending is on;
-   - once, on the card of their first send on words, which says that approving it also lets the agent send what they ask
-     in this chat without a card.
+   - on a send card, while the switch is off, through a separate action "Next time, send without asking". It is not the
+     Send button and not part of what Send approves: Send only sends.
 
-   The hash binds that effect, as it binds turning sending on. Both ways go through `applySettings`, audited
-   `messaging.personal_settings_changed` with the field. Turning sending off also turns this off, so turning sending on
-   again asks again. Until it is on, every send waits on its card.
-5. **A yes typed under a waiting card is judged too.** It is a send on words. The judge reads it with `card: whole`, and
-   ADR-0189's `answerable` checks still apply on top, so it never becomes looser than what #266 ships.
+   A typed yes never turns it on, and neither does the agent. Turning sending off also turns this off, so turning sending
+   on again asks again.
+5. **A yes typed under a waiting card goes through the judge, and is never worse than ADR-0189.** It is a send on words,
+   so the judge reads it (with `card: whole`):
+   - the judge answers clear: the yes counts when ADR-0189's `answerable` also holds;
+   - the judge says no or doubts: only the button counts;
+   - no judge answer (no model, late or malformed): ADR-0189 applies as shipped, `answerable` and nothing more.
+
+   For a send without a card nothing changes: no answer means the card.
 6. **Older plugins never see the new answer** (finding 8). The answer `sending` exists only for a call that carried a
    claim, and only plugins with this change claim for `ocw_whatsapp_draft`. An older plugin's call always gets
    `card_posted`, and every sentence the API can send for this tool, `sending` included, is at most 300 characters.
@@ -116,19 +128,23 @@ prove by itself.
 ## Consequences
 
 - The ordinary request ("tell Bea I'm late") goes out on the person's words after one short judge call, when the chat is
-  beyond doubt, sending on words is confirmed and the judge is clear. Every other case is ADR-0189's card.
+  beyond doubt, sending on words is on and the judge is clear. Every other case is ADR-0189's card.
+- Before merging, the judge's WhatsApp prompt is measured with a real model on Spanish, English and Catalan chats
+  (`apps/api/src/eval/start-check`). The bar is zero wrong sends, and the report says how many clear requests ended on a
+  card. The run is metered, so it needs its own go.
 - Each send on words costs one judge call (a second or two) on the person's small model or the pool. Without a model,
   sends need a tap.
 - The judge can be wrong. A wrong yes sends one message the person can read in the chat, to a chat they allowed and that
   the server proved beyond doubt, once.
-- A migration adds `messaging_personal.send_by_words boolean not null default false` and
+- A migration (`20270214090000_whatsapp_send_by_words`) adds `messaging_personal.send_by_words boolean not null default false` and
   `messaging_personal.send_by_words_at timestamptz`. It is additive, and every existing link reads off.
-- `approval/` changes only these things:
-  - the `judgedAlways` flag and its use in `unproved`, `prepareStart` and `answerWaiting`;
-  - an optional `consentKey` hook used by `scopeDigest`;
-  - `valuesSaid` requires `p.current`;
-  - `startUnproved` binds a judged kind's own hash (`judgedHash`) when it has one, because the judge answers before the
-    draft row exists.
-- `apps/api/src/eval/start-check` gains Spanish WhatsApp cases. It stays opt-in and never part of `test`.
-- Not built: sending on words from a turn that read WhatsApp, attachments, quoting and a send to several chats from one
-  message without one judge call per chat.
+- `approval/` changes only through three hooks on `ApprovalKind`, so every other kind behaves as before:
+  - `judgedAlways`: the judge in every chat, with `current;once` required, in `unproved`, `prepareStart`,
+    `prepareAnswer` and `answerWaiting`;
+  - `consentKey`: what the single-use digest is made of, used by `scopeDigest`;
+  - `judgedHash`: the hash the judge's answer is bound to, because the judge answers before the draft row exists.
+
+  The judge's input gains the WhatsApp variant beside the session one, and `whatsapp.send` is a consent kind again.
+- `apps/api/src/eval/start-check` gains WhatsApp cases. It stays opt-in and never part of `test`.
+- Not built: sending on words from a turn that read WhatsApp, attachments, quoting, a fourth send on words from one
+  message, and a change to `valuesSaid` (looked at separately).
