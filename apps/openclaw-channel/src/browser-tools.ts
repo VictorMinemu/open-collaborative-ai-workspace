@@ -193,8 +193,10 @@ const SIGNIN_DESCRIPTION =
   "Sign the person you are talking to in to the open page. You read the page, whatever its language or design, and say " +
   "what it asks; the workspace asks them on a card, puts the answer in the page and never shows it to you. First take an " +
   "ocw_browser_snapshot of the site's own sign-in page. Then say what comes next. ask: point at the fields to fill and " +
-  "their submit button, or at the ways to sign in as options, or both (a Send code button is an option). Only what the " +
-  "page needs now: leave out hidden or odd fields, creating an account and forgotten passwords. approve: they must " +
+  "their submit button, or at the ways to sign in as options, or both. Ask everything the page needs now, the password " +
+  "too when it is there ([redacted] hides a field, it does not mean it is filled); leave out what an earlier answer " +
+  "already gave, hidden or odd fields, creating an account and forgotten passwords. A code the site has not sent yet comes " +
+  "in the next step: ask first for what it needs to send it, with the button that sends it as submit. approve: they must " +
   "confirm on their phone (give the number shown, if any). page: a robot check, a passkey, a QR code or another company's " +
   "window (Google, Apple); say in message what to do there. in: they are in. blocked: the site refuses this browser; " +
   "never try to get around it. look: the snapshot was refused on a sign-in page. After each answer you get a turn: take a " +
@@ -362,7 +364,7 @@ function signInBody(p: Record<string, unknown>): { body: Record<string, unknown>
   return { body };
 }
 
-const BROWSER_SPECS = [
+export const BROWSER_SPECS = [
   {
     name: "ocw_browser_open",
     label: "Open a page",
