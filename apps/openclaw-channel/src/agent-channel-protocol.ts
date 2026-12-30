@@ -1805,6 +1805,8 @@ export const TurnPulse = z.object({
       z.object({ at: z.string(), text: z.string(), fate: z.string(), answer: z.string().nullable() }),
     ),
     unread: z.array(z.string()),
+    /** Matters the person closed themselves lately. */
+    closed: z.array(z.string()).default([]),
   }),
 });
 export type TurnPulse = z.infer<typeof TurnPulse>;
@@ -3018,6 +3020,58 @@ export const AgentChannelPulseReportResponse = z.discriminatedUnion("ok", [
   z.object({ ok: z.literal(false), code: OpenCode, sentence: z.string().max(300) }),
 ]);
 export type AgentChannelPulseReportResponse = z.infer<typeof AgentChannelPulseReportResponse>;
+
+/**
+ * Mirror of the contracts' `pulse-own.ts` (`ocw_pulse`); parity: pulse-tool.test.ts. The API compares `less` with what
+ * is saved, so the ranges here only spare a round trip.
+ */
+const pulseClock = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/u);
+export const PulseLess = z
+  .strictObject({
+    stop: z.literal(true),
+    pauseUntil: z.iso.date(),
+    messagesPerDay: z.number().int().min(1).max(10),
+    days: z.array(z.number().int().min(0).max(6)).min(1).max(7),
+    start: pulseClock,
+    end: pulseClock,
+    close: z.array(Id).min(1).max(20),
+  })
+  .partial()
+  .refine((less) => Object.values(less).some((v) => v !== undefined));
+export type PulseLess = z.infer<typeof PulseLess>;
+export type AgentChannelPulse = { eventId: string; agentId: string } & (
+  | { action: "read" }
+  | { action: "less"; less: PulseLess }
+);
+const pulseSettings = { state: z.string(), when: z.string(), pausedUntil: z.string().nullable() };
+/** For the model alone: a state, a fate or a refusal of a newer API passes as it comes. */
+export const AgentChannelPulseResponse = z.union([
+  z.object({
+    ok: z.literal(true),
+    action: z.literal("read"),
+    pulse: z.object({
+      ...pulseSettings,
+      matters: z.array(
+        z.object({
+          id: Id,
+          what: z.string(),
+          why: z.string().nullable(),
+          lookAgainAt: z.string().nullable(),
+        }),
+      ),
+      messages: z.array(z.object({ at: z.string(), text: z.string(), fate: z.string() })),
+    }),
+    outside: z.boolean(),
+  }),
+  z.object({ ok: z.literal(true), action: z.literal("less"), pulse: z.object(pulseSettings) }),
+  z.object({ ok: z.literal(false), code: OpenCode, sentence: z.string().max(500) }),
+]);
+export type AgentChannelPulseResponse = z.infer<typeof AgentChannelPulseResponse>;
+/** Contracts `PULSE_OWN_FLAGS`. */
+export const PULSE_OWN_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
+/** Contracts `PULSE_OWN_TOOL_DESCRIPTION`. */
+export const PULSE_OWN_TOOL_DESCRIPTION =
+  "The person's Pulse: when you write to them on your own. read: its state, days, hours and messages a day, what you have on your mind and your last messages with what came of each. less, applied at once: stop, pauseUntil (YYYY-MM-DD, the first day it works again), messagesPerDay, days [0-6, 0 = Sunday], start, end (HH:MM), or close with the ids of matters they do not want to hear about. It only reduces.";
 
 // ---------------------------------------------------------------- file send (Phase 07.25)
 

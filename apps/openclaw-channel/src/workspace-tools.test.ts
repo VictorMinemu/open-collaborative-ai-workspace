@@ -553,3 +553,24 @@ it("after outside content only a watch's rhythm or a pause reaches the API, whic
   }
   expect(calls.filter((c) => c.path.endsWith("/automations/manage"))).toHaveLength(sent);
 });
+
+it("after outside content only a change of Pulse reaches the settings route, which decides (ADR-0198)", async () => {
+  const proposed = { ok: true, action: "change", status: "proposed", approvalId };
+  const { begin, calls, guard, tool } = setup(proposed);
+  begin([configure], true);
+  const check = (params: Record<string, unknown>) =>
+    guard.beforeToolCall({ toolName: configure, params, toolCallId: "test" }, ctx);
+  const more = { op: "me.pulse", values: { messagesPerDay: 8 } };
+  const only = { action: "change", changes: [more] };
+  expect(await check(only)).toBeUndefined();
+  expect((await tool(configure)?.execute("1", only))?.details).toMatchObject({ ok: true });
+  for (const params of [
+    { action: "change", changes: [more, { op: "me.notifications", values: {} }] },
+    { action: "change", changes: [setTimeZone] },
+    { action: "read", area: "me" },
+  ]) {
+    expect(await check(params), JSON.stringify(params)).toMatchObject({ block: true });
+    expect((await tool(configure)?.execute("2", params))?.details).toMatchObject({ code: "tainted" });
+  }
+  expect(calls.filter((c) => c.path.endsWith("/settings"))).toHaveLength(1);
+});

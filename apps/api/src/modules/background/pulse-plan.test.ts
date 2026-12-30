@@ -1,8 +1,8 @@
-import { PULSE_PLAN_DEFAULTS } from "@ocw/contracts";
+import { PULSE_PLAN_DEFAULTS, type PulsePlan } from "@ocw/contracts";
 import { expect, it } from "vitest";
-import { introduceAt, nextOpening, nextPlanned } from "./pulse-plan";
+import { introduceAt, isLess, nextOpening, nextPlanned } from "./pulse-plan";
 
-const plan = { ...PULSE_PLAN_DEFAULTS, timeZone: "Europe/Madrid" };
+const plan: PulsePlan = { ...PULSE_PLAN_DEFAULTS, timeZone: "Europe/Madrid" };
 const at = (iso: string) => new Date(iso);
 
 it("plans the opening of the day and its middle, and nothing outside working days", () => {
@@ -45,4 +45,40 @@ it("a window that crosses midnight is one window", () => {
   // Tuesday 00:30 local belongs to Monday's window and has an hour and a half left.
   expect(introduceAt(night, at("2026-03-23T23:30Z"), 0).toISOString()).toBe("2026-03-23T23:30:00.000Z");
   expect(introduceAt(night, at("2026-03-24T00:30Z"), 0).toISOString()).toBe("2026-03-30T20:00:00.000Z");
+});
+
+it("less is fewer days, hours or messages inside the ones they had, in the same zone", () => {
+  const less = (next: Partial<PulsePlan>) => isLess(plan, { ...plan, ...next });
+  for (const next of [
+    {},
+    { days: [1, 3] },
+    { messagesPerDay: 1 },
+    { start: "10:00" },
+    { end: "12:00" },
+    { start: "11:00", end: "13:00" },
+  ])
+    expect(less(next), JSON.stringify(next)).toBe(true);
+  for (const next of [
+    { days: [1, 6] },
+    { messagesPerDay: plan.messagesPerDay + 1 },
+    { wakesPerDay: plan.wakesPerDay + 1 },
+    { start: "08:00" },
+    { end: "18:00" },
+    // As long as before, at other hours.
+    { start: "10:00", end: "18:00" },
+    { start: "18:00", end: "19:00" },
+    { start: "16:00", end: "09:00" },
+    { timeZone: "America/Bogota" },
+    // One thing less does not pay for another that is more.
+    { messagesPerDay: 1, end: "18:00" },
+  ])
+    expect(less(next), JSON.stringify(next)).toBe(false);
+});
+
+it("less inside a night stays in the evening it belongs to", () => {
+  const night = { ...plan, days: [1], start: "22:00", end: "02:00" };
+  expect(isLess(night, { ...night, start: "23:00" })).toBe(true);
+  expect(isLess(night, { ...night, end: "23:30" })).toBe(true);
+  // After midnight the same hours would be Monday's early morning, not its night.
+  expect(isLess(night, { ...night, start: "00:30" })).toBe(false);
 });

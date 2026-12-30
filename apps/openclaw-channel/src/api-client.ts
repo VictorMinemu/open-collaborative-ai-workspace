@@ -83,8 +83,10 @@ import {
   type AgentChannelProfilePropose,
   AgentChannelProfileProposeResponse,
   type AgentChannelProviderAuthReport,
+  type AgentChannelPulse,
   type AgentChannelPulseReport,
   AgentChannelPulseReportResponse,
+  AgentChannelPulseResponse,
   type AgentChannelReact,
   AgentChannelReactResponse,
   type AgentChannelRecall,
@@ -1540,6 +1542,11 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
     ): Promise<AgentChannelPulseReportResponse> {
       const raw = await request("POST", "/pulse-reports", body, signal, 1, NOTICE_REQUEST_TIMEOUT_MS);
       return AgentChannelPulseReportResponse.parse(raw);
+    },
+    /** `ocw_pulse` (ADR-0198). One attempt: less may be applied even when its answer was lost. */
+    async pulse(body: AgentChannelPulse, signal?: AbortSignal): Promise<AgentChannelPulseResponse> {
+      const raw = await request("POST", "/pulse", body, signal, 1, NOTICE_REQUEST_TIMEOUT_MS);
+      return AgentChannelPulseResponse.parse(raw);
     },
     /**
      * `ocw_file_send` (07.25 D-06, D-46): the turn's ids, the file's name and its text; the API re-decides the turn, the

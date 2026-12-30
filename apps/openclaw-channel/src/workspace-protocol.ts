@@ -370,6 +370,13 @@ export const settingsInput = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("read"), area, search: settingsSearch.optional() }),
   z.strictObject({ action: z.literal("change"), changes }),
 ]);
+/** ADR-0198: the one settings change that may be proposed after outside content, in the chat of their own Pulse. */
+export const changesOnlyPulse = (params: unknown): boolean => {
+  const call = settingsInput.safeParse(params);
+  return (
+    call.success && call.data.action === "change" && call.data.changes.every(({ op }) => op === "me.pulse")
+  );
+};
 export type AgentChannelSettings = z.infer<typeof settingsInput> & { eventId: string; agentId: string };
 export const AgentChannelSettingsResponse = z.union([
   refused,

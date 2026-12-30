@@ -93,6 +93,8 @@ export const NOTICE_TOOL = "ocw_notice";
 export const WATCH_REPORT_TOOL = "ocw_watch_report";
 /** ADR-0198: `ocw_pulse_report`, offered only on a wake of Pulse; never in `GET /cell`. */
 export const PULSE_REPORT_TOOL = "ocw_pulse_report";
+/** ADR-0198: `ocw_pulse`, the person's own Pulse read and reduced, on their private turns; never in `GET /cell`. */
+export const PULSE_TOOL = "ocw_pulse";
 /**
  * 07.25 (D-06, D-46): `ocw_file_send`, offered by 07.25-16 on every turn of a bot that may post in the conversation
  * (personal and team, also after outside content, never on the HR-locked turn); never in `GET /cell`. Same value as the mirror's `FILE_SEND_TOOL` (agent-channel-protocol.ts), declared here without
@@ -265,6 +267,7 @@ export function withTurnScopedTools(tools: readonly string[] | undefined): strin
     NOTICE_TOOL,
     WATCH_REPORT_TOOL,
     PULSE_REPORT_TOOL,
+    PULSE_TOOL,
     FILE_SEND_TOOL,
     CONTEXT_READ_TOOL_NAME,
     WHATSAPP_READ_TOOL_NAME,

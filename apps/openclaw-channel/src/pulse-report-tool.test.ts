@@ -53,6 +53,7 @@ const PULSE = {
     matters: [],
     messages: [],
     unread: ["work_zone"],
+    closed: ["The offer to Ana"],
   },
 };
 const TURN = {
@@ -233,6 +234,7 @@ describe("a wake", () => {
       localTime: PULSE.localTime,
       items: PULSE.facts.items,
       unread: ["work_zone"],
+      closed: ["The offer to Ana"],
     });
   });
 

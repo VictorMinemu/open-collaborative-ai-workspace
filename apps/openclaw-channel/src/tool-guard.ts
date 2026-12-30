@@ -63,6 +63,7 @@ import {
   PERSONAL_WORK_TOOL_NAMES,
   PROFILE_TOOL_NAME,
   PULSE_REPORT_TOOL,
+  PULSE_TOOL,
   REACT_TOOL,
   REMINDER_CANCEL_TOOL,
   REMINDER_CREATE_TOOL,
@@ -91,6 +92,7 @@ import {
   WORK_ZONE_SESSIONS_TOOL,
   type WorkSessionToolName,
 } from "./turn-scoped-tools.js";
+import { changesOnlyPulse } from "./workspace-protocol.js";
 // work-zone-tools.ts imports from this module too; the sentence is only called while a call runs (see the note there).
 
 /**
@@ -331,8 +333,9 @@ const SELF_VALIDATED_TOOLS: ReadonlySet<string> = new Set([
   // ADR-0157: `/watch-reports` re-decides the turn, the run and the tool on it, claims the call on its own budget and
   // audits it; never `/tool-calls`.
   WATCH_REPORT_TOOL,
-  // ADR-0198: `/pulse-reports` does the same for a wake.
+  // ADR-0198: `/pulse-reports` does the same for a wake, and `/pulse` for the person's own turns.
   PULSE_REPORT_TOOL,
+  PULSE_TOOL,
   // 07.25 (D-06, D-46): `/files/send` re-decides the turn, the tool on it, the caps (5 a turn, 50 a day, 10 files a
   // message) and the file, claims the call and audits it; never `/tool-calls` (it would count twice, and the name and
   // the content would leave the cell for a decision the route makes anyway).
@@ -429,8 +432,9 @@ const ROUTE_DECIDES_TAINT: ReadonlySet<string> = new Set([
   NOTICE_TOOL,
   // ADR-0157: a watch always reads outside content first; its report goes to its owner's own chat, which it never names.
   WATCH_REPORT_TOOL,
-  // ADR-0198: so may a wake; the API marks what it says.
+  // ADR-0198: so may a wake; the API marks what it says. The person's own Pulse can only be reduced there.
   PULSE_REPORT_TOOL,
+  PULSE_TOOL,
   // 07.25 (D-06): the route allows sending a file on a tainted turn (it lands in the turn's own reply, like posting a
   // message; never a target the model names) and claims with `outsideContent`.
   FILE_SEND_TOOL,
@@ -484,6 +488,8 @@ const SESSION_OUTPUT_EXEMPT: ReadonlySet<string> = new Set([
   WORK_ZONE_CONTROL_TOOL,
   // ADR-0185: a card the person acts on, never a write.
   COMPUTER_TOOL,
+  // ADR-0198: it only takes away.
+  PULSE_TOOL,
 ]);
 /**
  * 07.17 (D-12, PD-11): side-effecting calls that, after a session read, still reach their route, which decides the
@@ -512,6 +518,8 @@ const ASK_NOTICE_FLAGS: Readonly<Record<string, TurnToolFlags>> = {
   [NOTICE_TOOL]: { untrustedOutput: false, sideEffecting: true },
   [WATCH_REPORT_TOOL]: { untrustedOutput: false, sideEffecting: true },
   [PULSE_REPORT_TOOL]: { untrustedOutput: false, sideEffecting: true },
+  // Contracts `PULSE_OWN_FLAGS`: a read with other people's words taints the turn when it returns (pulse-tool.ts).
+  [PULSE_TOOL]: { untrustedOutput: false, sideEffecting: true },
 };
 /**
  * Contracts `FILE_SEND_FLAGS` (07.25 D-06, D-46): it posts a file into the conversation, so it is side-effecting; the
@@ -1108,7 +1116,9 @@ export function createToolGuard(
       // 07.17 open tool (D-05) and the board tool (D-06).
       // ADR-0157: a change of a watch's rhythm too (numbers and times, on a card the owner decides).
       const rhythm = tool === AUTOMATION_MANAGE_TOOL && changesOnlyWatch(event.params);
-      if (t.tainted && !ROUTE_DECIDES_TAINT.has(tool) && !rhythm) return taintedBlock();
+      // ADR-0198: and more of their Pulse in its own chat, always on a card. The route refuses it anywhere else.
+      const pulse = tool === SETTINGS_TOOL && changesOnlyPulse(event.params);
+      if (t.tainted && !ROUTE_DECIDES_TAINT.has(tool) && !rhythm && !pulse) return taintedBlock();
     }
     const selfValidated = confined || SELF_VALIDATED_TOOLS.has(tool);
     // The arguments a flagged call is decided on (the API canonicalizes them; the connector tools send their own).

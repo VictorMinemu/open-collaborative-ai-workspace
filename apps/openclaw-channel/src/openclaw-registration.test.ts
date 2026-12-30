@@ -145,6 +145,7 @@ describe("OpenClaw 2026.9.7 registration of the real entry", () => {
       "ocw_notice",
       "ocw_watch_report",
       "ocw_pulse_report",
+      "ocw_pulse",
       "ocw_file_send",
       "ocw_profile_propose",
       "ocw_skill_read",

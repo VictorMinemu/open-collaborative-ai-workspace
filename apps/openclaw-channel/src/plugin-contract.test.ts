@@ -2508,6 +2508,7 @@ const PLUGIN_TOOLS = [
   "ocw_notice",
   "ocw_watch_report",
   "ocw_pulse_report",
+  "ocw_pulse",
   // 07.25 (D-06, D-46): any bot attaches a text file it wrote to its reply, turn-scoped.
   "ocw_file_send",
   // 07.26 (D-06, D-22, D-25, D-36): the profile proposal, the skill read and the connector search, turn-scoped.
@@ -2690,6 +2691,7 @@ describe("board tool (07.1-13, BOARD-02): a board turn → ocw_board_card → PO
         "ocw_notice",
         "ocw_watch_report",
         "ocw_pulse_report",
+        "ocw_pulse",
         "ocw_file_send",
         "ocw_context_read",
         "ocw_whatsapp_read",
@@ -8413,7 +8415,7 @@ describe("07.45 skill find mirror (07.45-06 ↔ skills.ts, bot-capabilities.ts; 
     expect(withTurnScopedTools(["web_search"])).toEqual(["web_search"]);
     // D-36: the reserve is 72 (with the six personal work tools and ocw_teammate); Phase 34 (D-03) the two personal
     // WhatsApp tools make it 74 and the catalog maximum 54 of the provider's 128.
-    expect(caps.TURN_PLATFORM_RESERVE).toBe(77);
+    expect(caps.TURN_PLATFORM_RESERVE).toBe(78);
     expect(caps.TURN_CATALOG_TOOLS_MAX).toBe(51);
     expect(caps.TURN_CATALOG_TOOLS_MAX + caps.TURN_PLATFORM_RESERVE).toBe(caps.TURN_TOOLS_MAX);
     expect({ ...m.SKILL_FIND_FLAGS }).toEqual(caps.SKILL_FIND_FLAGS);

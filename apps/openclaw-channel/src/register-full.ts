@@ -29,6 +29,7 @@ import { registerMiniAppTools } from "./mini-app-tools.js";
 import { registerNoticeTool } from "./notice-tool.js";
 import { registerProfileTool } from "./profile-tool.js";
 import { registerPulseReportTool } from "./pulse-report-tool.js";
+import { registerPulseTool } from "./pulse-tool.js";
 import { registerReactTool } from "./react-tool.js";
 import { registerRecordTool } from "./record-tool.js";
 import { registerReminderTools } from "./reminder-tools.js";
@@ -106,6 +107,7 @@ export function registerFull(
   // ADR-0157: a watch's run says what it found; the API decides what is told.
   registerWatchReportTool(api, { guard, client });
   registerPulseReportTool(api, { guard, client });
+  registerPulseTool(api, { guard, client });
   // 07.25 (D-06, D-46): any bot attaches a text file it wrote to its reply. The API decides.
   registerFileSendTool(api, { guard, client });
   // 07.26 (D-06, D-22, D-25, D-36): personal agents propose their owner's profile card; any bot reads OCW's listed skills

@@ -83,6 +83,9 @@ it("is refused by every route that writes, sends or reads outside, and by a writ
     ["/files/send", { name: "x.md", content: "y" }],
     ["/teammate", { call: { action: "list" } }],
     ["/settings", { action: "read", area: "me" }],
+    ["/settings", { action: "change", changes: [{ op: "me.pulse", values: { messagesPerDay: 9 } }] }],
+    ["/pulse", { action: "read" }],
+    ["/pulse", { action: "less", less: { stop: true } }],
     ["/connectors/call", { tool: "mail__send", arguments: {} }],
     ["/skills/read", { skillId: randomUUID(), toSandbox: true }],
   ];

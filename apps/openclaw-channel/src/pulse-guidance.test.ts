@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { pulseGuidance } from "./pulse-guidance.js";
+import { pulseChatGuidance, pulseGuidance } from "./pulse-guidance.js";
 
 const SETTINGS = "ocw_settings";
 const WATCH = "ocw_automation_propose";
@@ -58,4 +58,27 @@ it("tells reminder, follow-up, Pulse and watch apart, naming only the tools of t
   const alone = pulseGuidance([SETTINGS]) ?? "";
   expect(alone).not.toContain(REMINDER);
   expect(alone).not.toContain("- A watch");
+});
+
+const PULSE = "ocw_pulse";
+
+it("for a person whose agent writes by itself: less at once, more as a setting, and nothing to offer or turn on", () => {
+  const text = pulseGuidance([SETTINGS, PULSE, MEMORY, WATCH]) ?? "";
+  expect(text).toContain("call ocw_pulse with action less at once and without asking");
+  expect(text).toContain("op me.pulse");
+  expect(text).toContain("exactly what that message showed");
+  for (const other of ["Offer Pulse", "intervalMinutes", "followUps is 0", "once a day at that time"])
+    expect(text).not.toContain(other);
+  // Their follow-ups stay as they were.
+  expect(text).toContain("follow_ups.create");
+});
+
+it("after outside content: more is a card in the chat of Pulse, and is not offered anywhere else", () => {
+  expect(pulseChatGuidance([SETTINGS])).toBeNull();
+  const here = pulseChatGuidance([PULSE, SETTINGS]) ?? "";
+  expect(here).toContain("always waits for their tap on a card");
+  expect(here).toContain("do not propose it again");
+  const elsewhere = pulseChatGuidance([PULSE]) ?? "";
+  expect(elsewhere).toContain("action less at once");
+  expect(elsewhere).not.toContain("ocw_settings");
 });

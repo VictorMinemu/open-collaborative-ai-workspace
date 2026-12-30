@@ -75,7 +75,7 @@ describe("the wake's turn", () => {
     localTime: "2027-02-11T09:00 Thursday",
     timeZone: "Europe/Madrid",
     messagesLeft: 5,
-    facts: { items: [], said: [], matters: [], messages: [], unread: ["approvals"] },
+    facts: { items: [], said: [], matters: [], messages: [], unread: ["approvals"], closed: ["The offer"] },
   };
 
   it("carries the facts, and what could not be read", () => {
