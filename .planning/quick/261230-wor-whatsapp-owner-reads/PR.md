@@ -1,0 +1,77 @@
+# fix: the owner's WhatsApp questions read fresh messages, and an unavailable action says what works
+
+## Why
+
+Two production reports on v0.8.2, both in an owner's private chat with their personal agent:
+
+- **B:** "any new message?" became one `ocw_whatsapp_read` call with `action: "new"`. Owner turns did not offer `new`,
+  so `personal-whatsapp.ts` answered `not_owner_turn`. That sentence says WhatsApp works only "in your owner's own
+  chats", and the agent told its owner the chat was not recognised as private.
+- **A:** "what did people write today?" listed the allowed chats, then every read came back empty. Two causes:
+  - The worker lives only inside sync windows. The read asked for a window *after* reading the database, so it always
+    answered from stale rows. Every refusal returned before that request, so a refused question opened no window at all.
+  - Messages that arrived between linking and choosing chats were dropped as out of scope and lost for good, because
+    only history was held until the member chose.
+
+## What changes
+
+**Reads in owner turns**
+- `new` is offered in the owner's own turns. It returns the newest incoming messages of all allowed chats, newest first,
+  with optional `since`. It never reads or moves a follow-up cursor (`readRecent`). Limits, scope, taint and audit are
+  the same as `read`.
+- When the last sync is stale, an owner's read joins the link's one sync window and waits for the worker to drain. The
+  wait (`FRESH_WAIT_MS`, 20 s) sits inside the plugin's 35 s call limit, runs outside any transaction and holds no turn
+  lock. Questions in a burst share one window (`PersonalWindows.ready`, `MAX_LIVE`). Nothing opens a window per
+  question.
+- When the window doesn't catch up in time, the answer says it is still syncing and up to when it is complete.
+- A stale link asks for a sync before anything is read. An `action_unavailable` refusal asks too.
+
+**Refusals and status (plugin view 3)**
+- A plugin that sends `x-ocw-whatsapp-view: 3` (on reads and drafts) gets the new `action_unavailable` code. Its
+  sentence lists the actions that do work in this turn.
+- The view-3 status also carries `currentAt`, `syncing` and `link`
+  (`connected | paused | reconnecting | attention | relink`).
+- The plugin opens every read with "complete up to HH:MM UTC" or "still syncing … never say there are no messages".
+- It advises linking again only in the `relink` state (logout, replaced, no device slot), per ADR-0196.
+- `not_owner_turn` is kept only when the turn offers no WhatsApp action at all.
+- Older plugins (v0.8.2/v0.8.3, view 1–2) get the same sentence under `not_owner_turn` and a status without the new
+  fields. Their strict response parse stays intact.
+- The tool description says which action works in which turn.
+
+**Nothing dropped silently**
+- The worker holds live messages of chats not chosen yet in memory, under the same caps as held history
+  (`held_live`). It releases them when the member chooses the chat. Deletes and edits apply to them as to held history.
+- A direct-chat message that is out of scope and whose other id (phone number ↔ lid) is unknown is counted as
+  `unpaired`.
+- The API's drops are counted per reason in the window and progress audits, as counts only: `scope_none`, `no_chat`,
+  `not_allowed`, `no_author`, `before_window`, `expired`, `revoked`.
+- The start frame announces `frames: 3`. A worker started by an API that announced `frames: 2` leaves out the two new
+  trace words.
+- A refused read already audited its fixed action word (`bot.tool_call.metadata.action`); a test now pins it.
+
+## Tests
+
+Written first, **not run yet (tests paused on the dev Mac)**:
+- `apps/api/src/modules/agent-channel/personal-whatsapp-fresh.int.test.ts`:
+  - A connected link with a stale sync, and messages queued in the fake worker: the owner's first `new` returns them.
+  - A burst of questions joins one window.
+  - A timeout says it is still syncing and up to when.
+  - A view-2 answer has none of the new fields.
+  - `action_unavailable` lists the actions that work, opens the window, and audits the action word.
+- `personal-whatsapp.int.test.ts`: the owner's `new` is allowed, incoming only, newest first, never from a hidden chat.
+- `personal-window.int.test.ts`: per-reason ingest counts in the window audit, with no chat ids.
+- `personal-ingest.int.test.ts`: the start frame announces `frames: 3`.
+- `apps/messaging-whatsapp/src/personal.test.ts`:
+  - Live messages written before the member chose the chat are held, then released once the member chooses it.
+  - A live message deleted before the member chose its chat is never released.
+  - `unpaired` is counted.
+  - `forApi` for frames 2 and 3.
+- `whatsapp-offer.test.ts`; `agent-channel.test.ts` (contracts); `api-client.test.ts` and `whatsapp-tools.test.ts`
+  (plugin): the view-3 header on reads and drafts, the freshness lines, `since`, and `action_unavailable`.
+
+## Risk
+
+- An owner's read can take up to 20 s longer when the link is stale. It is bounded and never holds a transaction.
+- Held live messages use memory in the worker only, under the existing 20,000 messages / 8 MiB cap.
+- This conflicts with `feat/whatsapp-phone-retry`: both add trace words and a start-frame field. Whichever merges
+  second rebases.

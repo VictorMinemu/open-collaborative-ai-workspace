@@ -5,6 +5,7 @@ import {
   type MessagingLease,
   PERSONAL_KINDS_V1,
   PERSONAL_TRACE_V1,
+  PERSONAL_TRACE_V2,
   PersonalAnchor,
   PersonalChat,
   PersonalJid,
@@ -129,7 +130,10 @@ export class PersonalFilter {
   /** Chats whose anchor moved since the API last heard of it (ADR-0190). */
   #moved = new Set<string>();
   #fresh = new Map<string, PersonalChat>();
-  /** History of chats outside the scope, in memory only, until the member allows them or the session ends. */
+  /**
+   * History and live messages of chats outside the scope, in memory only, until the member allows them or the session
+   * ends: someone who writes between linking and choosing chats is not lost once the member chooses that chat.
+   */
   #held: { m: Item; keys: string[] }[] = [];
   #heldChars = 0;
   /** Deletes and edits already seen, by message key; `#lateOrder` is oldest first, `#lateChars` its edit text. */
@@ -380,13 +384,28 @@ export class PersonalFilter {
       if (item.fromMe) note("own");
       const why = this.#why(item);
       if (item.op !== "add") this.#change(item, this.#keys(item, row, aliases));
-      if (why) note(why);
+      if (why === "out_of_scope") this.#unpaired(row, aliases, note);
+      // A chat not chosen yet keeps its live messages here too, like its history, for when the member chooses it.
+      if (why === "out_of_scope" && item.op === "add" && item.at >= this.#scope.since)
+        note(this.#hold(item, this.#keys(item, row, aliases)) === "held" ? "held_live" : why);
+      else if (why) note(why);
       else {
         note("kept");
         out.push(item);
       }
     }
     return out;
+  }
+  /**
+   * Counts (never names) a direct-chat message out of a chosen scope whose other id (phone number or lid) is unknown:
+   * the scope may hold that chat under the id this message did not carry, so it reads as out of scope.
+   */
+  #unpaired(row: unknown, aliases: ReadonlyMap<string, string>, note: Note) {
+    if (this.#scope.mode !== "chosen") return;
+    const key = fields(fields(row).key);
+    const remote = personalJid(key.remoteJid);
+    if (remote && !remote.endsWith("@g.us") && !contactJid(key.remoteJidAlt ?? aliases.get(remote)))
+      note("unpaired");
   }
   #why(item: Item): PersonalTrace | undefined {
     if (this.allowed(item.chat) !== item.chat) return "out_of_scope";
@@ -457,6 +476,7 @@ export class PersonalFilter {
       const item = this.#settle(raw, keys);
       if (!item) continue;
       const why = this.#why(item);
+      if (why === "out_of_scope") this.#unpaired(row, aliases, note);
       if (!why) items.push(item);
       // ADR-0190: a chat the member has not chosen yet keeps its history here, in memory, for when they choose it.
       else if (why === "out_of_scope" && item.at >= this.#scope.since)
@@ -479,8 +499,15 @@ export class PersonalFilter {
  * in its start, possible while a deploy swaps images) gets no anchors, no message kinds it does not know and only the
  * ADR-0180 trace words: everything else would make it close the link.
  */
-export function forApi(frame: MessagingFrame, frames: 2 | undefined): MessagingFrame | undefined {
-  if (frames === 2) return frame;
+export function forApi(frame: MessagingFrame, frames: 2 | 3 | undefined): MessagingFrame | undefined {
+  if (frames === 3) return frame;
+  if (frames === 2) {
+    if (frame.kind !== "trace") return frame;
+    const counts = Object.fromEntries(
+      Object.entries(frame.counts).filter(([w]) => (PERSONAL_TRACE_V2 as readonly string[]).includes(w)),
+    );
+    return Object.keys(counts).length ? { kind: "trace", counts } : undefined;
+  }
   if (frame.kind === "anchors") return;
   if (frame.kind === "personal") {
     const items = frame.items.filter((i) => PERSONAL_KINDS_V1.includes(i.kind));

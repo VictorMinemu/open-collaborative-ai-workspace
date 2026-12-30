@@ -5,7 +5,7 @@ import type { Deps } from "./access";
 import { changeLink } from "./accounts";
 import { clearCredentials, openRecord } from "./credentials";
 import { acquireLease, fence, type Lease, type Link, lockLink } from "./leases";
-import { loadPersonalScope, openAnchor } from "./personal-ingest";
+import { type IngestCounts, loadPersonalScope, openAnchor } from "./personal-ingest";
 import { type PersonalSyncReason, personalLinkAllowed, requestPersonalSync } from "./personal-state";
 
 // Phase 34 (PWA-03, PWA-05; 34-RESEARCH Pitfalls 2, 10 and 11). A member's WhatsApp worker does not run all the time:
@@ -101,6 +101,8 @@ type Win = {
   counts: { messages: number; chats: number; keyBatches: number };
   /** What the worker saw, as counts of fixed words (ADR-0180). In the window's audit when there is any. */
   trace: Partial<Record<PersonalTrace, number>>;
+  /** What the API stored and why it dropped the rest, as counts of fixed words. In the window's audit when any. */
+  ingest: Record<string, number>;
   /** When the last progress audit was written (or the window opened), and whether the trace moved since. */
   progressAt: number;
   progressDirty: boolean;
@@ -231,6 +233,7 @@ export class PersonalWindows {
       fetching: 0,
       counts: { messages: 0, chats: 0, keyBatches: 0 },
       trace: {},
+      ingest: {},
       progressAt: Date.now(),
       progressDirty: false,
       waiters: new Set(),
@@ -300,6 +303,19 @@ export class PersonalWindows {
     }
   }
 
+  /** What the API did with one `personal` frame of this window: stored, and dropped by reason (counts only). */
+  ingested(linkId: string, c: IngestCounts) {
+    const w = this.#wins.get(linkId);
+    if (!w || w.closing) return;
+    const add = (k: string, n: number) => {
+      if (n > 0) w.ingest[k] = (w.ingest[k] ?? 0) + n;
+    };
+    add("stored", c.stored);
+    add("changed", c.changed);
+    for (const [k, n] of Object.entries(c.drops)) add(k, n ?? 0);
+    w.progressDirty = true;
+  }
+
   // --- Window lifecycle -------------------------------------------------------------------------------------------
 
   /** Keeps a running window open for another idle period. False when none runs. */
@@ -328,7 +344,7 @@ export class PersonalWindows {
     const w = this.#wins.get(linkId);
     if (!w || w.closing) return;
     w.closing = true;
-    const { lease, counts, trace, drained } = w;
+    const { lease, counts, trace, ingest, drained } = w;
     const seconds = Math.max(0, Math.round((Date.now() - w.openedAt) / 1000));
     await this.#hooks.stop(linkId).catch(() => null);
     this.detach(linkId, lease);
@@ -349,7 +365,12 @@ export class PersonalWindows {
           action: "messaging.personal_window",
           resourceType: "messaging_link",
           resourceId: l.id,
-          metadata: { ...counts, seconds, ...(Object.keys(trace).length ? { trace } : {}) },
+          metadata: {
+            ...counts,
+            seconds,
+            ...(Object.keys(trace).length ? { trace } : {}),
+            ...(Object.keys(ingest).length ? { ingest } : {}),
+          },
         });
         return l.ownerUserId;
       })
@@ -491,7 +512,12 @@ export class PersonalWindows {
     w.progressAt = Date.now();
     w.progressDirty = false;
     const seconds = Math.max(0, Math.round((Date.now() - w.openedAt) / 1000));
-    const metadata = { ...w.counts, seconds, trace: { ...w.trace } };
+    const metadata = {
+      ...w.counts,
+      seconds,
+      trace: { ...w.trace },
+      ...(Object.keys(w.ingest).length ? { ingest: { ...w.ingest } } : {}),
+    };
     await this.#d.core.db.withTenant(userless(w.lease), (tx) =>
       this.#d.core.audit.record(tx, {
         action: "messaging.personal_window_progress",

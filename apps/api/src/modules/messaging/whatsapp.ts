@@ -264,7 +264,7 @@ export function createWhatsAppController(
           return {
             ...start,
             mode: "personal" as const,
-            frames: 2 as const,
+            frames: 3 as const,
             scope: await loadPersonalScope(core, l),
             ...((await personalNamesMissing(core, l)) ? { names: true as const } : {}),
             ...(phone ? { phone } : {}),
@@ -359,7 +359,8 @@ export function createWhatsAppController(
         break;
       case "personal":
         if (!s.verified || !s.personal) throw refused();
-        await ingestPersonal(core, lease, f.items);
+        // Why the API kept or dropped each item, as counts for the window's audit (never a chat or text).
+        windows.ingested(lease.linkId, await ingestPersonal(core, lease, f.items));
         break;
       case "anchors":
         if (!s.verified || !s.personal) throw refused();

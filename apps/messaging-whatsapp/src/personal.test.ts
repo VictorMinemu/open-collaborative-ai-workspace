@@ -228,7 +228,8 @@ describe("personal filter", () => {
       ["other", "", false],
     ]);
     expect(words.sort()).toEqual(
-      ["before_window", "kept", "kept", "kept", "kept", "no_text", "out_of_scope", "own"].sort(),
+      // B is not chosen: its message is held for when the member chooses it, and its other id is unknown.
+      ["before_window", "held_live", "kept", "kept", "kept", "kept", "no_text", "own", "unpaired"].sort(),
     );
     expect(JSON.stringify(items)).not.toMatch(/https|Here|👍/);
   });
@@ -252,6 +253,73 @@ describe("personal filter", () => {
     expect(new Set(rest.map((m) => m.chat))).toEqual(new Set([A, G]));
     expect(rest.every((m) => m.at >= Date.now() - 5 * DAY)).toBe(true);
     expect(f.release()).toEqual([]);
+  });
+
+  it("holds live messages of a chat not chosen yet, so someone who wrote before the member chose it is not lost", () => {
+    // Linked, nothing chosen yet: B writes twice, the member writes once, one message is older than the window.
+    const f = new PersonalFilter(scope("none"));
+    const words: PersonalTrace[] = [];
+    const note = (w: PersonalTrace) => void words.push(w);
+    const kept = f.observe(
+      live(
+        personalRow(B, { id: "3EB0EARLY1", text: "Primero" }),
+        personalRow(B, { id: "3EB0EARLY2", text: "Segundo" }),
+        personalRow(B, { id: "3EB0MINE", text: "Mío", fromMe: true }),
+        personalRow(B, { id: "3EB0OLD", text: "Viejo", at: Date.now() - 20 * DAY }),
+      ),
+      true,
+      none,
+      note,
+    );
+    expect(kept).toEqual([]);
+    expect(words.filter((w) => w === "held_live")).toHaveLength(3);
+    expect(words).toContain("before_window");
+    // Choosing A releases nothing of B; choosing B releases B's three, newest first, as live messages.
+    f.setScope(scope("chosen", [A]));
+    expect(f.release()).toEqual([]);
+    f.setScope(scope("chosen", [B]));
+    const released = f.release();
+    expect(released.map((m) => [m.chat, m.id, m.source])).toEqual(
+      expect.arrayContaining([
+        [B, "3EB0EARLY1", "live"],
+        [B, "3EB0EARLY2", "live"],
+        [B, "3EB0MINE", "live"],
+      ]),
+    );
+    expect(released).toHaveLength(3);
+    expect(f.release()).toEqual([]);
+  });
+
+  it("a live message deleted before its chat is chosen is never released", () => {
+    const f = new PersonalFilter(scope("none"));
+    f.observe(live(personalRow(B, { id: "3EB0GONE", text: "Borrado" })), true, none);
+    f.observe(
+      live(personalRow(B, { message: { protocolMessage: { type: 0, key: { id: "3EB0GONE" } } } })),
+      true,
+      none,
+    );
+    f.setScope(scope("chosen", [B]));
+    expect(JSON.stringify(f.release())).not.toContain("Borrado");
+  });
+
+  it("counts an out-of-scope direct message whose other id is unknown, and not one whose other id is known", () => {
+    const lid = "90010@lid";
+    const words: PersonalTrace[] = [];
+    const note = (w: PersonalTrace) => void words.push(w);
+    // The member chose A by its phone id; the message comes under its lid with no mapping known yet.
+    const f = new PersonalFilter(scope("chosen", [A]));
+    expect(f.observe(live(personalRow(lid, { text: "Hola" })), true, none, note)).toEqual([]);
+    expect(words).toContain("unpaired");
+    words.length = 0;
+    // With the mapping known it is A's message and is kept.
+    expect(f.observe(live(personalRow(lid, { text: "Hola" })), true, new Map([[lid, A]]), note)).toHaveLength(
+      1,
+    );
+    expect(words).not.toContain("unpaired");
+    // A group or scope `all` never counts it.
+    words.length = 0;
+    f.observe(live(personalRow(G, { text: "x", participant: lid })), true, none, note);
+    expect(words).not.toContain("unpaired");
   });
 
   it("never releases a held message the sender deleted, and releases a held one as it was last edited (ADR-0190)", () => {
@@ -411,6 +479,12 @@ describe("personal filter", () => {
     expect(forApi(trace, undefined)).toEqual({ kind: "trace", counts: { messages: 2 } });
     expect(forApi({ kind: "trace", counts: { held: 1 } }, undefined)).toBeUndefined();
     for (const f of [personal, anchors, trace]) expect(forApi(f, 2)).toBe(f);
+    // An API that announced frames 2 never gets the frames-3 words; frames 3 gets them.
+    const newer: MessagingFrame = { kind: "trace", counts: { messages: 1, held_live: 2, unpaired: 1 } };
+    expect(forApi(newer, 2)).toEqual({ kind: "trace", counts: { messages: 1 } });
+    expect(forApi({ kind: "trace", counts: { held_live: 1 } }, 2)).toBeUndefined();
+    expect(forApi(newer, 3)).toBe(newer);
+    for (const f of [personal, anchors, trace]) expect(forApi(f, 3)).toBe(f);
   });
 
   it("reports each chat's newest message once it moves, without any text (ADR-0190)", () => {
