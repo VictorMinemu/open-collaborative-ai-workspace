@@ -249,7 +249,7 @@ describe("tracer: a linked image reaches the device as base64 while the database
         rename: false,
         namingRules: null,
         settle: true,
-        children: { agents: [{ agent: "claude-code", models: ["opus", "sonnet", "haiku"] }] },
+        children: { agents: [{ agent: "claude-code", models: ["opus", "sonnet", "haiku"] }], settle: true },
       },
     });
     const row = await commandRow(main, cmd.id);

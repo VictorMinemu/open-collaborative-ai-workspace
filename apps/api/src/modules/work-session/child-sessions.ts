@@ -27,7 +27,22 @@ import {
   workSessionGrants,
   workSessions,
 } from "@ocw/db";
-import { and, asc, desc, eq, gte, inArray, isNull, ne, type SQL, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  ne,
+  not,
+  notInArray,
+  or,
+  type SQL,
+  sql,
+} from "drizzle-orm";
 import type { Core } from "../../core";
 import { HttpError } from "../../lib/errors";
 import type { JobData } from "../../lib/jobs";
@@ -47,6 +62,7 @@ import { recordPromptTransition } from "./prompt-identity";
 import { publishQueue } from "./queue-order";
 import { hostBlock, hostOf } from "./runtime-switch";
 import type { SessionRow, WorkSessionDeps } from "./service";
+import { applySettled, authorMaySettle } from "./settle";
 import { createWorkSession, startIfAdmitted } from "./start";
 import { ACTIVE_STATES, IN_FLIGHT, UUID_RE } from "./states";
 
@@ -110,7 +126,7 @@ export async function childAgents(
       .map((m) => m.id);
     agents.push({ agent, models });
   }
-  return agents.length ? { agents } : null;
+  return agents.length ? { agents, settle: true } : null;
 }
 
 /** Added to the sent copy of a prompt another session wrote, so its reader knows whose words they are. "" for others. */
@@ -172,21 +188,39 @@ export async function answerTo(tx: Tx, sessionId: string, promptId: string): Pro
   return rows[0] ? scrubHostPaths(redactSecrets(rows[0].text)).trim() : null;
 }
 
+const HAS_ENDED: SessionRow["status"][] = ["failed", "completed"];
+const AT_WORK: SessionRow["status"][] = ["provisioning", "running", "waiting_approval"];
+
+/** A prompt that waits or runs, or an approval nobody answered yet. For conditions only: a selection drops the table. */
+const hasOpenWork = sql<boolean>`(exists(select 1 from app.work_prompts p
+    where p.organization_id=${workSessions.organizationId} and p.work_session_id=${workSessions.id}
+      and p.status in ('queued','dispatched','running'))
+  or exists(select 1 from app.work_approvals a
+    where a.organization_id=${workSessions.organizationId} and a.work_session_id=${workSessions.id}
+      and a.status='pending'))`;
+
+/**
+ * Whether a child sits in Settled, by the sidebar's rule (ADR-0049): work in progress wins, then somebody settled it or
+ * it ended by itself (failed, completed). A settled child takes none of its parent's open places (ADR-0201).
+ */
+const isSettled = sql<boolean>`(${notInArray(workSessions.status, AT_WORK)} and not ${hasOpenWork}
+  and (${isNotNull(workSessions.settledAt)} or ${inArray(workSessions.status, HAS_ENDED)}))`;
+
 async function describe(tx: Tx, rows: SessionRow[]): Promise<ChildSession[]> {
   if (!rows.length) return [];
+  const ids = rows.map((r) => r.id);
   const open = await tx
     .selectDistinct({ id: workPrompts.workSessionId })
     .from(workPrompts)
     .where(
-      and(
-        inArray(
-          workPrompts.workSessionId,
-          rows.map((r) => r.id),
-        ),
-        inArray(workPrompts.status, ["queued", ...IN_FLIGHT]),
-      ),
+      and(inArray(workPrompts.workSessionId, ids), inArray(workPrompts.status, ["queued", ...IN_FLIGHT])),
     );
   const waiting = new Set(open.map((o) => o.id));
+  const away = await tx
+    .select({ id: workSessions.id })
+    .from(workSessions)
+    .where(and(inArray(workSessions.id, ids), ne(workSessions.status, "archived"), isSettled));
+  const settled = new Set(away.map((a) => a.id));
   const out: ChildSession[] = [];
   for (const s of rows)
     out.push({
@@ -197,39 +231,54 @@ async function describe(tx: Tx, rows: SessionRow[]): Promise<ChildSession[]> {
       state: stateOf(s, waiting.has(s.id)),
       branch: s.worktree ? (s.branch?.slice(0, 300) ?? null) : null,
       answer: null,
+      settled: settled.has(s.id),
     });
   return out;
 }
 
-/** The children `userId` started from `parent`, newest first. Another person's children are theirs. */
-const childrenOf = (tx: Tx, parent: SessionRow, userId: string) =>
+/** The children `userId` started from `parent` and did not archive. Another person's children are theirs. */
+const ownChildren = (parent: SessionRow, userId: string) =>
+  and(
+    eq(workSessions.parentSessionId, parent.id),
+    eq(workSessions.createdBy, userId),
+    ne(workSessions.status, "archived"),
+  );
+
+/** One answer's worth of them: the open ones, then the settled ones, each newest first. */
+const listChildren = (tx: Tx, parent: SessionRow, userId: string) =>
   tx
     .select()
     .from(workSessions)
-    .where(
-      and(
-        eq(workSessions.parentSessionId, parent.id),
-        eq(workSessions.createdBy, userId),
-        ne(workSessions.status, "archived"),
-      ),
-    )
-    .orderBy(sql`${workSessions.createdAt} desc`)
+    .where(ownChildren(parent, userId))
+    .orderBy(asc(isSettled), desc(workSessions.createdAt))
     .limit(CHILD_SESSION_LIMITS.open);
 
-/** Refuses work for children beyond the caps, counted with the parent LOCKED so two calls cannot pass one place. */
-async function assertRoom(
-  tx: Tx,
-  parent: SessionRow,
-  children: SessionRow[],
-  starting: boolean,
-  child?: SessionRow,
-) {
-  const states = await describe(tx, children);
+/** One of them by id, however many there are; a stranger, another person's child and an archived one are not found. */
+async function childById(tx: Tx, parent: SessionRow, userId: string, id: string): Promise<SessionRow> {
+  const [child] = await tx
+    .select()
+    .from(workSessions)
+    .where(and(eq(workSessions.id, id), ownChildren(parent, userId)));
+  if (!child) throw new Refused("not_found");
+  return child;
+}
+
+/**
+ * Refuses work for children beyond the caps, counted with the parent LOCKED so two calls cannot pass one place. Without
+ * `child` a new one starts; a message to a settled `child` brings it back, so that needs an open place too.
+ */
+async function assertRoom(tx: Tx, parent: SessionRow, userId: string, child?: SessionRow) {
+  const open = await tx
+    .select()
+    .from(workSessions)
+    .where(and(ownChildren(parent, userId), not(isSettled)));
+  const states = await describe(tx, open);
   const busy = states.filter(
     (c) => c.id !== child?.id && ["working", "waiting_for_person"].includes(c.state),
   );
   if (busy.length >= CHILD_SESSION_LIMITS.working) throw new Refused("limit");
-  if (starting && children.length >= CHILD_SESSION_LIMITS.open) throw new Refused("limit");
+  if (!open.some((c) => c.id === child?.id) && open.length >= CHILD_SESSION_LIMITS.open)
+    throw new Refused("limit");
   const { rows } = await tx.execute<{ sent: number }>(sql`
     select count(*)::int as sent from app.work_prompts p
       join app.work_sessions c on c.organization_id=p.organization_id and c.id=p.work_session_id
@@ -315,7 +364,7 @@ const ceiling = ({ parent, prompt }: Turn): PermissionMode =>
 async function start(tx: Tx, deps: WorkSessionControllerDeps, turn: Turn, input: StartChildInput) {
   const { parent, userId } = turn;
   const { perms, svc, core } = deps.startDeps;
-  await assertRoom(tx, parent, await childrenOf(tx, parent, userId), true);
+  await assertRoom(tx, parent, userId);
   const agent = input.agent ?? parent.runtime;
   const model = input.model ?? (agent === parent.runtime ? parent.model : null);
   const loaded = await loadControlsContext(tx, perms, {
@@ -372,6 +421,44 @@ async function start(tx: Tx, deps: WorkSessionControllerDeps, turn: Turn, input:
   return svc.lock(tx, result.session.id);
 }
 
+/**
+ * ADR-0201: the LOCKED child moves to Settled as this turn's author asked: with their `work_session.configure` on it,
+ * through the one writer every settle uses. Nothing is sent to the child. One already settled answers so and records
+ * nothing.
+ */
+async function settle(tx: Tx, deps: WorkSessionControllerDeps, turn: Turn, child: SessionRow) {
+  const { core, svc, startDeps } = deps;
+  if (!(await authorMaySettle(tx, startDeps.perms, child, turn.userId)))
+    throw new Refused("refused", "This person may not settle that session.");
+  const [busy] = await tx
+    .select({ id: workSessions.id })
+    .from(workSessions)
+    .where(and(eq(workSessions.id, child.id), or(inArray(workSessions.status, AT_WORK), hasOpenWork)));
+  if (child.status === "waiting_approval")
+    throw new Refused(
+      "refused",
+      "That child session is waiting for a person. Settle it when it has finished.",
+    );
+  if (busy)
+    throw new Refused(
+      "refused",
+      "That child session is working or has queued work. Settle it when it has finished.",
+    );
+  // As a person's settle (`session_ended`): it sits in Settled whatever `settled_at` says.
+  if (HAS_ENDED.includes(child.status))
+    throw new Refused(
+      "refused",
+      "That child session has ended, so it is already in Settled and takes no open place. A message to it starts it again.",
+    );
+  const { changed } = await applySettled(tx, { audit: core.audit, svc }, child, true, {
+    by: "agent",
+    userId: turn.userId,
+    promptId: turn.prompt.id,
+    actorKind: "device",
+  });
+  if (changed) await record(tx, core, turn, "work_session.child_settled", child.id);
+}
+
 const record = (tx: Tx, core: Pick<Core, "audit">, turn: Turn, action: string, childId: string) =>
   core.audit.record(tx, {
     action,
@@ -417,12 +504,10 @@ async function perform(
     const child = await start(tx, deps, turn, call.input);
     return describe(tx, child ? [child] : []);
   }
-  const children = await childrenOf(tx, parent, userId);
   if (call.tool === "children") {
     const id = call.input.child_id;
-    if (!id) return describe(tx, children);
-    const child = children.find((c) => c.id === id);
-    if (!child) throw new Refused("not_found");
+    if (!id) return describe(tx, await listChildren(tx, parent, userId));
+    const child = await childById(tx, parent, userId, id);
     // Only what the child did for this parent: what a person asked it is between them.
     const [asked] = await tx
       .select({ id: workPrompts.id })
@@ -443,11 +528,10 @@ async function perform(
     if (await carriesOutside(tx, child)) await markOutside(tx, parent);
     return [{ ...state, answer: await lastAnswer(tx, child, asked.id) }];
   }
-  const { child_id: id } = call.input;
-  const child = children.some((c) => c.id === id) ? await deps.svc.lock(tx, id) : null;
+  const child = await deps.svc.lock(tx, (await childById(tx, parent, userId, call.input.child_id)).id);
   if (!child || child.status === "archived") throw new Refused("not_found");
   if (call.tool === "message_child") {
-    await assertRoom(tx, parent, children, false, child);
+    await assertRoom(tx, parent, userId, child);
     if (PERMISSION_MODE_RANK[child.permissionMode] > PERMISSION_MODE_RANK[ceiling(turn)])
       throw new Refused(
         "refused",
@@ -468,6 +552,8 @@ async function perform(
       },
     );
     await record(tx, deps.core, turn, "work_session.child_messaged", child.id);
+  } else if (call.tool === "settle_child") {
+    await settle(tx, deps, turn, child);
   } else {
     const right = await deps.svc.promptPermission(tx, child, userId, null, "work_session.archive");
     if (!right.allowed) throw new Refused("refused", "This person may not archive that session.");
@@ -541,6 +627,8 @@ export function createSessionChildHandler(core: Core, deps: WorkSessionControlle
         { parent, prompt: still, userId, operationId: frame.requestId },
         frame.call,
       );
+      // An older device cannot read an answer with a key it does not know.
+      if (!frame.settled) for (const child of children) delete child.settled;
       if (Date.now() - receivedAt > SESSION_CHILD_DECIDE_WITHIN_MS) throw new Refused("not_available");
       return { ok: true as const, children };
     });
