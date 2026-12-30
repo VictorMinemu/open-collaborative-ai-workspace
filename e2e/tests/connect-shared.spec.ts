@@ -62,7 +62,7 @@ import { ADMIN } from "./env";
  *
  * - Flow B: Sam (admin) says one sentence; two sign-in cards in sentence order; two taps; 07.40's "who can use" holds
  *   exactly the audience each card stated (T-07.41-23-03). With two teams named Soporte, card 2 first asks which: 3 taps.
- * - Flow C: "Conecta Outlook" with no details: Who is it for? → A team → check Soporte → sign in for Soporte: 3 taps.
+ * - Flow C: "Conecta Outlook para otros", without saying whom (ADR-0182: silence is "just me"): Who is it for? → A team → check Soporte → sign in for Soporte: 3 taps.
  * - One name per request (07.41-23 follow-up): whichever way it goes, every card says "Outlook" as the person said it.
  *   The sign-in line adds "(Microsoft 365)" only for a server at Microsoft's own address, so never against the fake here.
  *   Two teams named Soporte ask "¿Qué Soporte?".
@@ -368,7 +368,7 @@ test("flow B: one sentence, two sign-in cards in order, two taps; who can use ea
   }
 });
 
-test("flow C: “Conecta Outlook” with no details: Who is it for? → A team → Soporte → sign in for Soporte, 3 taps", async ({
+test("flow C: “Conecta Outlook para otros” without saying whom: Who is it for? → A team → Soporte → sign in for Soporte, 3 taps", async ({
   browser,
 }, info) => {
   test.setTimeout(300_000);
@@ -383,7 +383,12 @@ test("flow C: “Conecta Outlook” with no details: Who is it for? → A team �
     chat = await openChat(browser, SAM_ADMIN, info, atlas);
     const { page } = chat;
 
-    const [asked] = await say(page, cell, atlas.id, `Conecta Outlook ${connectCall({ service: "Outlook" })}`);
+    const [asked] = await say(
+      page,
+      cell,
+      atlas.id,
+      `Conecta Outlook para otros ${connectCall({ service: "Outlook", for: { kind: "ask" } })}`,
+    );
     // Every card names the service as the person said it, as flow B's do (07.41-23 follow-up).
     expect(asked?.body).toEqual({ ok: true, outcome: "card_posted", service: "Outlook", card: "choice" });
     const card = connectCards(page).last();

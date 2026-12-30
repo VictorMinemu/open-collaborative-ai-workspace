@@ -71,6 +71,10 @@ function toolSelections(bot: Pick<Bot, "capabilities">): Map<string, string[]> {
   return result;
 }
 
+/** What this agent's owner chose for one service: undefined = nothing yet, empty = off. */
+export const selectionOf = (bot: Pick<Bot, "capabilities">, serverId: string): string[] | undefined =>
+  toolSelections(bot).get(serverId);
+
 /** A service each person signs in to with their own account (directly or through the connection provider). */
 const personalSource = (s: CatalogSource): boolean =>
   !!s.authMode && (isPerMemberMode(s.authMode) || isProviderHostedMode(s.authMode));
@@ -90,7 +94,8 @@ const offerable = (mode: ConnectorAuthMode, name: string): boolean =>
   usesConnectorProxy(mode) ? isProxyConnectorToolName(name) : !isDangerousToolName(name);
 
 /** ADR-0182: the owner made this agent themselves, so nobody else chose what it may use. */
-const madeByOwner = (bot: Bot): boolean => bot.createdBy === bot.ownerUserId && bot.templateVersion === null;
+export const madeByOwner = (bot: Pick<Bot, "createdBy" | "ownerUserId" | "templateVersion">): boolean =>
+  bot.createdBy === bot.ownerUserId && bot.templateVersion === null;
 
 /**
  * ADR-0182: the services this personal agent may use because the company holds the access, before any per-person check.

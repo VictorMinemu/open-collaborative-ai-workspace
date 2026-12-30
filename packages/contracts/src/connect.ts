@@ -111,13 +111,24 @@ export const ConnectAudienceWords = z.discriminatedUnion("kind", [
 ]);
 export type ConnectAudienceWords = z.infer<typeof ConnectAudienceWords>;
 
+/**
+ * ADR-0182: `ocw_connect`'s words. Saying nothing means "just me" for everyone, admins included, so nobody is asked what
+ * the sign-in card already states. `ask` is for a person who said it is for others without saying whom: an admin or a
+ * lead then chooses on the card.
+ */
+export const ConnectWhoFor = z.discriminatedUnion("kind", [
+  ...ConnectAudienceWords.options,
+  z.strictObject({ kind: z.literal("ask") }),
+]);
+export type ConnectWhoFor = z.infer<typeof ConnectWhoFor>;
+
 /** `POST /agent-channel/v1/connect` (`ocw_connect`): bound to the delivered turn, decided as its asker. */
 export const AgentChannelConnect = z.strictObject({
   eventId: Id,
   agentId: Id,
   service: ConnectService,
   account: ConnectAccountLabel.optional(),
-  for: ConnectAudienceWords.optional(),
+  for: ConnectWhoFor.optional(),
   language: ConnectLanguage.optional(),
   workspace: ConnectWorkspace.optional(),
 });
@@ -298,6 +309,10 @@ export const ConnectChoiceQuestion = z.enum([
   "keeps_own_use",
   /** 07.41-25 (gap A): more than one bot the asker may read answers to the name. */
   "which_bot",
+  /** ADR-0182: the company's service is off in this assistant; the only option turns it on in this chat. */
+  "use_service",
+  /** ADR-0182: the company keeps the service out of personal assistants; an admin's one tap allows it there. */
+  "allow_service",
 ]);
 export type ConnectChoiceQuestion = z.infer<typeof ConnectChoiceQuestion>;
 

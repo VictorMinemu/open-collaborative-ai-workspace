@@ -157,7 +157,9 @@ describe("ocw_connect and ocw_connections: thin, closed callers of /connect and 
   it("the descriptions steer the model: connect to connect, never ask for links or keys, `for` only when said, the language, find only to look up", () => {
     expect(CONNECT_TOOL_DESCRIPTION).toMatch(/whenever the person wants to connect or sign in/u);
     expect(CONNECT_TOOL_DESCRIPTION).toMatch(/never ask for links, keys or passwords/u);
-    expect(CONNECT_TOOL_DESCRIPTION).toMatch(/`for` only when the person said who/u);
+    // ADR-0182: silence is "just me", so the model never asks who it is for.
+    expect(CONNECT_TOOL_DESCRIPTION).toMatch(/Leave `for` out when the person did not say who it is for/u);
+    expect(CONNECT_TOOL_DESCRIPTION).toMatch(/never ask them/u);
     expect(CONNECT_TOOL_DESCRIPTION).toMatch(/`language` as the language of this conversation/u);
     expect(CONNECT_TOOL_DESCRIPTION).toMatch(/ocw_connector_find only to look up what exists/u);
     expect(CONNECT_TOOL_DESCRIPTION).toMatch(/ocw_connections to say who can use a service/u);
@@ -234,7 +236,7 @@ describe("ocw_connect and ocw_connections: thin, closed callers of /connect and 
     const forParam = connect().parameters.properties.for as {
       properties: { kind: { enum: string[] }; name?: { maxLength: number } };
     };
-    expect(forParam.properties.kind.enum).toEqual(["me", "company", "teams", "people", "bot"]);
+    expect(forParam.properties.kind.enum).toEqual(["me", "company", "teams", "people", "bot", "ask"]);
     expect(forParam.properties.name?.maxLength).toBe(80);
     await connect().execute("call_1", {
       service: "Gmail",

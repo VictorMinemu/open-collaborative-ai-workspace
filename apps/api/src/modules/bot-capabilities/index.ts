@@ -27,6 +27,7 @@ export {
   taskPolicyFor,
 } from "./capabilities";
 export { loadAllGrants, loadCatalog, loadGrants, replaceGrants } from "./catalog";
+export { type CompanyServiceState, companyServiceState, turnOnService } from "./company-service";
 export { grantsInEffect } from "./connected-tools";
 export {
   crossSiteFor,

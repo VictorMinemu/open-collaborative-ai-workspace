@@ -57,6 +57,8 @@ const registerKeyService = (name: string, extra: Json = {}) =>
     memberHeaderName: "Authorization",
     memberHeaderPrefix: "Bearer ",
     oauthClient: undefined,
+    // Allowed in personal agents, as a service the company installs for its people is (ADR-0182).
+    personalAllowed: true,
     ...extra,
   });
 
