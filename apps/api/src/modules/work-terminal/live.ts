@@ -219,7 +219,11 @@ export function registerTerminalLive(
 
   const every = (match: (v: Viewer) => boolean = () => true) =>
     Promise.all([...viewers.values()].filter(match).map(check)).then(() => {});
-  const timer = setInterval(() => void every(), deps.attachEveryMs ?? WORK_TERMINAL_LIMITS.attachEveryMs);
+  const timer = setInterval(() => {
+    // Said again even when nothing changed: a window that hears nothing knows its connection is dead.
+    for (const v of viewers.values()) v.lastState = "";
+    void every();
+  }, deps.attachEveryMs ?? WORK_TERMINAL_LIMITS.attachEveryMs);
   timer.unref();
 
   let shared: Promise<Array<() => Promise<void>>> | null = null;

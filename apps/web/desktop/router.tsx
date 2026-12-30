@@ -103,6 +103,7 @@ export const installedPages = {
   "/work-zone": "work-home",
   "/work-zone/[id]": "work-session",
   "/work-zone/people": "work-people",
+  "/work-zone/terminal/[id]": "work-terminal",
   "/work-zone/projects": "work-projects",
   "/work-zone/projects/[unitId]": "work-project",
 } as const;
@@ -189,6 +190,7 @@ function option(pathname: string, name: string, value: string) {
     if (name === "proposals") return value === "1";
     if (["connector", "share", "account", "key"].includes(name)) return validId(value);
   }
+  if (pathname.startsWith("/work-zone/terminal/") && name === "with") return validId(value);
   if (pathname === "/settings/devices" && name === "add") return value === "1";
   return (
     ["tab", "person", "device", "project", "prompt", "view", "box", "kind", "filter"].includes(name) &&

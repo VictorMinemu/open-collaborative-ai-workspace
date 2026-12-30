@@ -27,6 +27,7 @@ import { cn } from "@/lib/utils";
 import { useRestoreWorkProject, useWorkProject, useWorkProjectsLive } from "@/lib/work-project-queries";
 import { type ProjectTab, projectTabOf } from "@/lib/work-zone-routes";
 import { useProjects } from "@/lib/workzone-queries";
+import { NewTerminalButton } from "../terminal/terminal-items";
 import { useWorkZone } from "../work-zone-context";
 import { AssignTeamsDialog } from "./assign-teams-dialog";
 import { trailText } from "./project-labels";
@@ -236,7 +237,12 @@ function ProjectActions({ project, newSession }: { project: WorkProjectDetail; n
         project={project}
         onAddPeople={() => setAdding("people")}
         onAddTeam={() => setAdding("team")}
-        newSession={newSession}
+        newSession={
+          <>
+            {project.archived ? null : <NewTerminalButton where={{ teamProjectId: project.id }} />}
+            {newSession}
+          </>
+        }
       />
       {project.viewerCan.members ? (
         <ProjectAddPeople
