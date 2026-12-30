@@ -158,6 +158,7 @@ describe("route authorization coverage (strict in tests)", () => {
         "checkout",
         "commands",
         "comments",
+        "continue",
         "convert",
         "files/lookup",
         "interrupt",
