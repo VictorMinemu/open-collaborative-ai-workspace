@@ -82,3 +82,12 @@ finding is fixed in the code, except one where the ADR was wrong.
 ## Out
 
 Form bodies, `{id}.json` paths, header inputs per call, file uploads, Work Zone, documents over 16 MiB.
+
+## Next, after the staging check
+
+Not started. First this is tried with real services, Chatwoot before any other (`261231-opd-STAGING-CHECK.md`).
+
+- **Bodies sent as a form** (`application/x-www-form-urlencoded`). Stripe sends every change this way, so its connection
+  is mostly for reading: 199 of 612. Twilio sends its changes this way too.
+- **Paths such as `/{Sid}.json`**, where the value is only a part of the piece. Twilio uses them for single records. With
+  the form bodies, they are why 134 of its 197 actions are left out.
