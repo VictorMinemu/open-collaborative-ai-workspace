@@ -155,7 +155,7 @@ export async function main(argv, deps = {}) {
     log(
       readFileSync(new URL(import.meta.url), "utf8")
         .split("\n")
-        .slice(1, 9)
+        .slice(1, 10)
         .join("\n")
         .replace(/^\/\/ ?/gm, ""),
     );
