@@ -35,6 +35,11 @@ test("single-account image runs without shell privileges, persistent state or pu
   assert.ok(context.includes("**/*.test.ts") && context.includes("apps/messaging-whatsapp/src/testing*.ts"));
   assert.ok(docker.indexOf("node infra/messaging/package-review.mjs --check-lock") > 0);
   assert.ok(docker.indexOf("--check-lock") < docker.indexOf("pnpm install"));
+  // ADR-0197: the reviewed patch is in the context and in place before the review and both installs.
+  const patch = "patches/@whiskeysockets__baileys@7.1.0.patch";
+  assert.ok(context.includes(`!${patch}\n`));
+  assert.ok(docker.indexOf(`COPY ${patch} patches/`) < docker.indexOf("--check-lock"));
+  assert.match(docker, new RegExp(`cp --parents [^\\n]*${patch.replaceAll(".", "\\.")}`));
   assert.match(docker, /USER 10003:10003\nRUN --network=none node .*@whiskeysockets\/baileys/);
   assert.match(docker, /RUN --network=none node .*import\("sharp"\).*versions\.vips/);
 });
