@@ -211,6 +211,7 @@ describe("protected macOS arm64 release", () => {
     expect(config.mac.signIgnore).toEqual([
       "/Contents/Resources/daemon/ocw-folders$",
       "/Contents/Resources/daemon/ocw-checkout$",
+      "/Contents/Resources/daemon/node_modules/@lydell/node-pty-darwin-(arm64|x64)/(pty\\.node|spawn-helper)$",
       "/Contents/Resources/runtime/node$",
     ]);
     expect(config.mac.target).toEqual([{ target: "dir", arch: ["arm64"] }]);
@@ -221,6 +222,22 @@ describe("protected macOS arm64 release", () => {
       "com.apple.security.device.audio-input",
     ]);
     expect(keys(config.mac.entitlementsInherit)).toEqual(["com.apple.security.cs.allow-jit"]);
+  });
+
+  it("signs the terminal component's two files before the inventory (ADR-0203)", async () => {
+    const { createMacRelease } = await import("../../scripts/mac-release.mjs");
+    const f = fixture();
+    const build = join(f.outDir, "node_modules", "@lydell", "node-pty-darwin-arm64");
+    mkdirSync(build, { recursive: true });
+    for (const name of ["pty.node", "spawn-helper"]) writeFileSync(join(build, name), `fixture ${name}`);
+    createMacRelease(target, f.authority).signTerminal(f.outDir);
+    expect(f.calls.filter((c) => c.startsWith("sign "))).toEqual(["sign pty.node", "sign spawn-helper"]);
+    for (const name of ["pty.node", "spawn-helper"])
+      expect(readFileSync(join(build, name), "utf8")).toBe(`fixture ${name}:signed`);
+    const script = readFileSync(new URL("../../scripts/build.mjs", import.meta.url), "utf8");
+    expect(script.indexOf("signTerminal(stage)")).toBeLessThan(
+      script.indexOf("= createResourceManifest(stage"),
+    );
   });
 
   it("signs the main control payload only and refuses non-desktop helper metadata", async () => {
