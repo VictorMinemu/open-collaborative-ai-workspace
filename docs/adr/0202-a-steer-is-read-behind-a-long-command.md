@@ -38,6 +38,15 @@ second until the steer is read. It moves only:
 - a call that no later call of the same message waits for, and only once that message is complete;
 - while no approval is open, and never in a read-only or local folder session.
 
+**A result ends a prompt only once the CLI has read it.** When a background command ends, the CLI starts a turn of its
+own. A prompt sent during that turn waits in the CLI's queue, or is folded into the turn at a tool call.
+
+- A `result` that comes before the CLI took the prompt from its queue, and does not list its uuid, ends the CLI's own
+  turn. Its usage is reported without a prompt, and the prompt stays open for its own answer and usage.
+- A folded prompt ends with that turn's result, which lists it. The usage of both cannot be told apart.
+- Stop first withdraws a prompt the CLI has not read (`cancel_async_message`), so it does not run after Stop.
+- A CLI that says nothing about its queue is treated as before.
+
 ## Effect on running tools
 
 - **Nothing is cancelled, repeated or newly allowed.** The command keeps its process and its output. Its call returns
