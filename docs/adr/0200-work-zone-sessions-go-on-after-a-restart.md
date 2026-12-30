@@ -1,6 +1,6 @@
 # 0200. Work Zone sessions go on by themselves after a restart
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-30
 - **Extends:** [ADR-0178](0178-a-work-zone-turn-is-not-cut-and-goes-on-by-itself.md)
 
@@ -32,21 +32,34 @@ subagents of before are gone.
 longer knows a turn that it had started. These stay final: a session a person ended or archived, a revoked device, a mode
 nobody authorized, and a retirement (an expired approval, a new credential).
 
-**It does not go on** after a Stop; with an approval or a question open; with a change of agent waiting; when the session
-has another owner now; in a folder session (ADR-0072); or when it was launched from outside content, whose one run is
-spent (ADR-0181). The turn then fails with a sentence that says why, and the rest of the queue continues as before.
+**An approval or a question that was open expires with the process.** The turn goes on, and the text says that it got no
+answer and must be asked again if it is still needed. An answer to the old card is refused, so nothing runs without a new
+decision.
+
+**It does not go on** after a Stop; with a change of agent waiting; when the session has another owner now; in a folder
+session (ADR-0072); or when it was launched from outside content, whose one run is spent (ADR-0181). The turn then fails with a sentence that says why, and the rest of the queue continues as before.
 
 **A turn the device may not have received is not sent again.** One that never left the server returns to the queue, as
 today. One that left without a sign of having started is left to the person.
 
 **One continuation for each cut.** The prompt itself returns to the queue, so two restarts in a row cannot make two. A
 turn cut three times within an hour stops and waits for a person. A window of five minutes would not stop a turn that
-takes the computer down, because a restart alone can take that long.
+takes the computer down, because a restart alone can take that long. **Continue now** starts the count again.
 
-**Sessions come back a few at a time.** For each device, at most 4 starts are in progress, and a cut turn goes on only
-while fewer than 4 turns run there. Turns a person wrote go first, then those of agents and child sessions, then sessions
-with nothing to do. The others show that they wait. A message a person sends now is not held back, and **Continue now**
-passes the limit.
+**The request is sent again only when the conversation is lost.** A process that cannot resume it (its folder cannot be
+proven, or approvals were allowed for the whole session) gets the same fixed text with the request, what had joined it and
+its files.
+
+**Sessions come back a few at a time.** The limit is 3 on a person's computer and 6 on a server (`hello.device.host`).
+At most that many starts are in progress, and a cut turn goes on only while fewer turns than that run there. A place is
+free when the resumed turn ends, not when it starts; a turn that waits for an approval holds none. Turns a person wrote go
+first, then those of agents and child sessions, then sessions with nothing to do. The others show that they wait. A
+message a person sends now is not held back, and **Continue now** passes the limit. The inventory only notes what waits;
+one distributor for each device, under a lock, decides what comes next, and the minute's scan repeats it after a restart
+of the API.
+
+**A link that drops changes nothing.** Links end and return many times a day. What counts is the inventory of the next
+one: a session that is in it is alive, and nothing of it is started or sent.
 
 **A start that fails for a moment is tried again.** The device's codes decide:
 
@@ -57,10 +70,11 @@ passes the limit.
 | `checkout_gone` (ADR-0199) | the folder or the copy no longer exists, or another is in its place | failed |
 | no Git for a worktree, any other error | needs a person | failed |
 
-The waits are 1, 2, 5, 10, 20 and 30 minutes, for 8 attempts (about two hours). An older runtime sends
-`checkout_unavailable` even when the folder is gone, so the limit is needed. While it waits the session is not `failed`,
-its queue is kept, and nobody is told that it failed. A failed session shows a sentence and **Try again**, never a code.
-Trying again also continues the turn that was cut.
+The waits are 1, 2, 5, 10, 20 and 30 minutes, for 8 attempts in about an hour and a half. An older runtime sends
+`checkout_unavailable` even when the folder is gone, so the limit is needed. The first start of a new session still fails
+at once: its person is looking at it. While it waits the session is not `failed`, its queue is kept, and nobody is told
+that it failed. A failed session shows a sentence and **Try again**, never a code. Trying again also continues the turn
+that was cut.
 
 **A parent hears of its child once, at the end.** A child that waits has not ended.
 
@@ -77,6 +91,6 @@ a few at a time, and a cut turn waits for a person's message, as before.
   between a folder that is gone and one that is late needs a runtime with ADR-0199.
 - With many sessions, the last ones wait for the first to finish. That is the purpose: starting all of them again would
   repeat the lack of memory.
-- The limits are constants. The device does not report its memory, so a large server has the same limit as a laptop.
+- The limits are constants. The device does not report its memory.
 - A background command that was still running after its turn had ended is lost, and that session is not woken.
 - Sessions that failed before this change are not continued by themselves. **Try again** brings them back.

@@ -11,15 +11,15 @@ singleton lock, checkout binding and native code (ADR-0199, another branch), whi
 
 1. **Failing tests first** (`work-session/restart.int.test.ts`): a running turn is cut by an inventory without its
    session; the turn waits, the session starts, the runtime gets the continuation once and the queue follows.
-2. **Data.** Migration: `work_prompts_pause_ck` also accepts `restart`; `work_sessions.start_retry`;
-   `work_zone_policies.continue_after_restart`. `app.due_work_pause_orgs` also lists due start retries. Closed lists:
+2. **Data.** Migration: `work_prompts_pause_ck` also accepts `restart`; `work_sessions.start_wait`;
+   `work_zone_policies.continue_after_restart`. New `app.due_work_start_orgs`. Closed lists:
    `OURS`, the upgrade test, the policy keys.
-3. **The cut turn** (`continuity.ts`, new `restart.ts`): `cutTurn` decides and calls `pauseTurn`. Callers: `onHello`,
+3. **The cut turn** (`continuity.ts`, new `restart.ts`): `cutTurn` decides and calls `requeueCut`. Callers: `onHello`,
    "lost the running turn", and `session.state: failed` straight after the turn's own error. The times of the last cuts
    stay on the prompt; an answer from the model does not clear them.
-4. **A few at a time.** `onHello` orders the sessions; starts beyond the limit wait. The arbiter counts the device's turns
-   under a transaction lock that is only tried, never waited for (`onHello` holds many sessions). The next one is offered
-   when a turn or a start ends, and by `work_session.pause_scan` every minute.
+4. **A few at a time.** `onHello` starts nothing: it marks the sessions that wait. One distributor for each device
+   (`runReturns`, `nextReturn`), in the background and one transaction for each item, starts sessions and lets turns go on
+   (3 on a person's computer, 6 on a server). It runs when a turn or a start ends, and from `work_session.pause_scan`.
 5. **Starts that fail.** One function gives transient or final and the sentence. The scan repeats due starts. Trying again
    works from `failed`.
 6. **Contract and web.** Optional `WorkSession.resuming`; the session's line, **Continue now**, **Stop waiting** and
@@ -28,9 +28,9 @@ singleton lock, checkout binding and native code (ADR-0199, another branch), whi
 
 ## Cases that need a test
 
-Stop asked; approval open; owner changed; agent change waiting; folder session; launch from outside content; author or
+Stop asked; approval open (goes on; the late answer is refused); a short network drop; owner changed; agent change waiting; folder session; launch from outside content; author or
 device owner lost the right while it was off; sent but never started; joined and unjoined steers; two restarts in a row;
-three cuts in an hour; 14 sessions with a limit of 4, people first; disk late, then back; folder gone; old runtime with the
+three cuts in an hour; 14 sessions with a limit of 3 until all finish, people first; a server's 6; Continue now; disk late, then back; folder gone; old runtime with the
 folder gone; switch off; another organization's sessions.
 
 ## Separate

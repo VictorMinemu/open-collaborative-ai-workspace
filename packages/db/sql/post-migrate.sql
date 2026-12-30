@@ -14069,6 +14069,27 @@ BEGIN
 END
 $work_pause$;
 
+-- ADR-0200: the organizations with a Work Zone start to try again now. Ids only, guarded like the block above.
+DO $work_start_wait$
+BEGIN
+  IF NOT EXISTS (
+    SELECT FROM pg_attribute WHERE attrelid=to_regclass('app.work_sessions') AND attname='start_wait' AND NOT attisdropped
+  ) THEN RETURN; END IF;
+  CREATE OR REPLACE FUNCTION app.due_work_start_orgs(p_after uuid)
+  RETURNS TABLE (organization_id uuid)
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+    SELECT DISTINCT s.organization_id FROM app.work_sessions s
+      WHERE s.start_wait IS NOT NULL AND s.status='provisioning'
+        AND (p_after IS NULL OR s.organization_id>p_after)
+        AND s.start_wait->>'at' IS NOT NULL
+        AND (s.start_wait->>'code' IS NULL OR (s.start_wait->>'at')::timestamptz<=now())
+      ORDER BY s.organization_id LIMIT 100
+  $fn$;
+  REVOKE ALL ON FUNCTION app.due_work_start_orgs(uuid) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.due_work_start_orgs(uuid) TO ocw_app;
+END
+$work_start_wait$;
+
 -- ADR-0187: the organizations with something to check (a provider that is on, or a Claude account in the pool) whose
 -- list was not read well in the last 20 hours. Ids only, like the listers above; the job decides everything again inside
 -- its organization's transaction. Guarded like the blocks above: upgrade tests install this file on older schemas.

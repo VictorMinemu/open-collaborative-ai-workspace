@@ -154,6 +154,7 @@ function fromRow(row: PolicyRow | undefined): ResolvedPolicy {
     sessionNamingRule: storedRule(row.sessionNamingRule),
     completedArchiveDays: row.completedArchiveDays,
     scratchRetentionDays: row.scratchRetentionDays,
+    continueAfterRestart: row.continueAfterRestart,
     // 07.22 (D-06): the Git sites members may copy from; the column defaults to the four public hosts.
     allowedCloneHosts: storedCloneHosts(row.allowedCloneHosts),
     updatedAt: new Date(row.updatedAt).toISOString(),
@@ -177,6 +178,7 @@ function changedKeys(before: WorkZonePolicy, after: WorkZonePolicy): string[] {
   if (before.artifactRetentionDays !== after.artifactRetentionDays) out.push("artifactRetentionDays");
   if (before.completedArchiveDays !== after.completedArchiveDays) out.push("completedArchiveDays");
   if (before.scratchRetentionDays !== after.scratchRetentionDays) out.push("scratchRetentionDays");
+  if (before.continueAfterRestart !== after.continueAfterRestart) out.push("continueAfterRestart");
   if (before.allowFullAccess !== after.allowFullAccess) out.push("allowFullAccess");
   if (RUNTIMES.some((rt) => !sameList(before.allowedModels[rt], after.allowedModels[rt])))
     out.push("allowedModels");
@@ -354,6 +356,7 @@ export async function saveWorkZonePolicy(
         ? (before.completedArchiveDays ?? null)
         : patch.completedArchiveDays,
     scratchRetentionDays: patch.scratchRetentionDays ?? before.scratchRetentionDays ?? 14,
+    continueAfterRestart: patch.continueAfterRestart ?? before.continueAfterRestart ?? true,
     // 07.22 (D-06): absent = unchanged; `[]` = copying off.
     allowedCloneHosts: patch.allowedCloneHosts
       ? [...patch.allowedCloneHosts]
@@ -399,6 +402,7 @@ export async function saveWorkZonePolicy(
     ...(changed.includes("sessionNamingRule") ? { sessionNamingRule: next.sessionNamingRule } : {}),
     ...(changed.includes("completedArchiveDays") ? { completedArchiveDays: next.completedArchiveDays } : {}),
     ...(changed.includes("scratchRetentionDays") ? { scratchRetentionDays: next.scratchRetentionDays } : {}),
+    ...(changed.includes("continueAfterRestart") ? { continueAfterRestart: next.continueAfterRestart } : {}),
     ...(changed.includes("allowedCloneHosts") ? { allowedCloneHosts: next.allowedCloneHosts } : {}),
     updatedBy: actorUserId,
     updatedAt: new Date().toISOString(),

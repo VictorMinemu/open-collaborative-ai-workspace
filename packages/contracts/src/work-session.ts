@@ -122,6 +122,22 @@ export const WorkSessionWaiting = z.object({
 });
 export type WorkSessionWaiting = z.infer<typeof WorkSessionWaiting>;
 
+/**
+ * ADR-0200: a session on its way back after its process was lost. `continuing` = it starts, or its cut turn runs again;
+ * `queued` = the computer takes back a few at a time and others go first; `retrying` = its start failed for a moment.
+ * Kept out of `waiting`, whose closed list of reasons an open page of an older version could not read.
+ */
+export const WorkSessionResuming = z.object({
+  state: z.enum(["continuing", "queued", "retrying"]),
+  /** `retrying`: when the next try is due. */
+  until: IsoDateTime.nullable(),
+  /** `retrying`: why, as a sentence. */
+  detail: z.string().max(300).nullable(),
+  /** The prompt that was cut and goes on; null = nothing was running. */
+  promptId: Id.nullable(),
+});
+export type WorkSessionResuming = z.infer<typeof WorkSessionResuming>;
+
 export const WorkSession = z.object({
   /** Authorized POST creation and GET detail responses only. Never a list or shared event field. */
   checkoutConflict: WorkCheckoutConflict.optional(),
@@ -159,6 +175,8 @@ export const WorkSession = z.object({
   queueRevision: z.number().int().positive().optional(),
   /** ADR-0178: the session goes on by itself once this is over; null = nothing waits. */
   waiting: WorkSessionWaiting.nullable().optional(),
+  /** ADR-0200: null = it is not coming back from a restart. Absent = an older API. */
+  resuming: WorkSessionResuming.nullable().optional(),
   /** Approval requests nobody answered yet ("Needs attention"). */
   pendingApprovals: z.number().int().nonnegative(),
   lastError: z.string().nullable(),
@@ -1134,6 +1152,10 @@ export const NO_GIT_WORKTREE_MESSAGE = "this project has no git repository; isol
 export const PROJECT_FOLDER_UNAVAILABLE = "project_folder_unavailable";
 export const PROJECT_FOLDER_UNAVAILABLE_MESSAGE =
   "The project folder isn’t available on the device (it may be on a disk that isn’t mounted yet). Start the session again once the folder is back.";
+
+export const CHECKOUT_GONE = "checkout_gone";
+export const CHECKOUT_GONE_MESSAGE =
+  "The folder this session worked in is no longer on the device, or another one is in its place. Start a new session to continue.";
 
 /**
  * Payloads of the durable events on stream `ws:<id>` (see EventTypes):
