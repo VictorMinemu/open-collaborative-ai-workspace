@@ -285,7 +285,8 @@ const slotsOf = (t: { tools: readonly string[]; connectorTools: ReadonlySet<stri
  * Phase 07.27-30 (D-31, D-55): the turn-scoped platform tools the policy places in their reserved slots, exactly the set
  * `TURN_PLATFORM_RESERVE` counts (sandbox, browser, Work Zone sessions, tasks, `ocw_attachment_read`,
  * `ocw_consult_agent`, `ocw_conversation_open`, the question, notice and reminder tools, `ocw_file_send` and the
- * bootstrap, search and research tools). An invoked skill's `allowed-tools` never narrows them away.
+ * bootstrap, search and research tools). An invoked skill's `allowed-tools` never narrows them away. `ocw_pulse` is not
+ * here: it uses a place that is always free on its turns (`TURN_PLATFORM_RESERVE`).
  */
 export const PLATFORM_RESERVE_TOOLS: ReadonlySet<string> = new Set<string>([
   ...PERSONAL_WORK_TOOL_NAMES,
@@ -311,7 +312,6 @@ export const PLATFORM_RESERVE_TOOLS: ReadonlySet<string> = new Set<string>([
   BUILTIN_TOOLS.whatsappDraft,
   BUILTIN_TOOLS.computer,
   BUILTIN_TOOLS.teammate,
-  BUILTIN_TOOLS.pulse,
   ...BOOTSTRAP_TOOL_NAMES,
   ...MINI_APP_TOOL_NAMES,
 ]);

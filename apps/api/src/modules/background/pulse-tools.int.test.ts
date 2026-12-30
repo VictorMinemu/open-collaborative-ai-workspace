@@ -50,6 +50,76 @@ async function markedChat() {
   return { ...p, chat };
 }
 
+it("takes no organization tool's place on a full turn, with mini apps or without, clean or not", async () => {
+  const p = humanPulse(f);
+  await p.introduced();
+  const { orgA, samId } = p.s;
+  const server = randomUUID();
+  const names = Array.from({ length: 140 }, (_, i) => `mbulkbulk__t${String(i).padStart(3, "0")}`);
+  await p.rows(
+    `insert into app.mcp_servers (id,organization_id,name,safe_name,transport,url,status,auth_mode,personal_allowed)
+     values ($1,$2,'Bulk','mbulkbulk','streamable-http','https://bulk.example.test/mcp','ready','org_secret',true)`,
+    [server, orgA],
+  );
+  await p.rows(
+    `insert into app.mcp_server_tools (organization_id,server_id,name,openclaw_name,read_only)
+     select $1,$2,substr(n,12),n,true from unnest($3::text[]) n`,
+    [orgA, server, names],
+  );
+  await p.rows(
+    `insert into app.bot_tool_grants (organization_id,agent_id,source_kind,source_id,tool_name,created_by)
+     select $1,$2,'mcp',$3,n,$4 from unnest($5::text[]) n`,
+    [orgA, p.actor.agentId, server, samId, names],
+  );
+  const apps = [BUILTIN_TOOLS.appDraft, BUILTIN_TOOLS.apps, BUILTIN_TOOLS.appData] as string[];
+  const turnOf = async () => {
+    const ev = await says("¿qué tienes?");
+    await p.done(ev);
+    return ev.turn as { tools: string[]; withheld?: Json[] };
+  };
+  try {
+    for (const off of [false, true]) {
+      if (off)
+        await p.rows(
+          "insert into app.permission_rules (organization_id,subject_kind,subject_id,permission,effect) values ($1,'user',$2,'mini_app.use','deny')",
+          [orgA, samId],
+        );
+      for (const marked of [false, true]) {
+        await p.rows("update app.agent_chats set tainted=$2 where conversation_id=$1", [f.get().dm, marked]);
+        const at = `apps off ${off}, marked ${marked}`;
+        const withIt = await turnOf();
+        const [mine] = await p.rows("select to_jsonb(x) as x from app.pulse_people x where user_id=$1", [
+          samId,
+        ]);
+        await p.rows("delete from app.pulse_people where user_id=$1", [samId]);
+        const without = await turnOf();
+        await p.rows(
+          "insert into app.pulse_people select * from jsonb_populate_record(null::app.pulse_people,$1)",
+          [JSON.stringify(mine?.x)],
+        );
+        const catalog = (t: { tools: string[] }) => t.tools.filter((n) => names.includes(n));
+        expect(withIt.tools, at).toContain(BUILTIN_TOOLS.pulse);
+        expect(without.tools, at).not.toContain(BUILTIN_TOOLS.pulse);
+        expect(catalog(without).length, at).toBeGreaterThan(0);
+        expect(catalog(withIt), at).toEqual(catalog(without));
+        expect(
+          (withIt.withheld ?? []).filter((w) => w.reason === "turn_full"),
+          at,
+        ).toEqual([]);
+        // The place it uses: these three never stand together, so one of theirs is free.
+        expect(withIt.tools.filter((n) => apps.includes(n)).length, at).toBeLessThan(apps.length);
+      }
+    }
+  } finally {
+    await p.rows("delete from app.permission_rules where permission='mini_app.use' and subject_id=$1", [
+      samId,
+    ]);
+    await p.rows("update app.agent_chats set tainted=false where conversation_id=$1", [f.get().dm]);
+    await p.rows("delete from app.bot_tool_grants where source_id=$1", [server]);
+    await p.rows("delete from app.mcp_servers where id=$1", [server]);
+  }
+});
+
 describe("less", () => {
   it("applies at once in the turn that has just read a mail, and is audited without values", async () => {
     const p = humanPulse(f);

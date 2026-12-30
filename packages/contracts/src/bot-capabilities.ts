@@ -1475,6 +1475,10 @@ export type BrowserToolName = (typeof BROWSER_TOOL_NAMES)[number];
  * `ocw_skill_draft` (D-11), plus workspace search and research. Organization tools never take a platform capability's place: with every MCP tool on, a
  * bot used to lose its Work Zone sessions, sandbox and tasks silently. 128 (`TURN_TOOLS_MAX`) stays the provider
  * limit.
+ *
+ * ADR-0198: `ocw_pulse` takes no place of its own, so no organization tool gives way to it. It is offered only where the
+ * personal work tools are decided, and there a turn has `ocw_app_draft` or the two made-app tools (ADR-0173), never the
+ * three: one of their places is always free.
  */
 export const TURN_PLATFORM_RESERVE =
   PERSONAL_WORK_TOOL_NAMES.length +
@@ -1497,7 +1501,6 @@ export const TURN_PLATFORM_RESERVE =
   1 + // 07.38: ocw_delegate_bot, a proposal only
   1 + // 07.33 D-22: ocw_context_read
   1 + // ADR-0151: ocw_teammate
-  1 + // ADR-0198: ocw_pulse
   1 + // ADR-0185: ocw_computer
   2 + // Phase 34 D-03: ocw_whatsapp_read and ocw_whatsapp_draft
   BOOTSTRAP_TOOL_NAMES.length; // Includes 07.44 D-02 API drafting and 07.45 D-23 ocw_skill_find.

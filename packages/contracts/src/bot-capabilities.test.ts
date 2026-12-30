@@ -128,7 +128,6 @@ const expectedReserve = new Set([
   BUILTIN_TOOLS.contextRead,
   BUILTIN_TOOLS.teammate,
   BUILTIN_TOOLS.computer,
-  BUILTIN_TOOLS.pulse,
   BUILTIN_TOOLS.delegateBot,
   // Phase 34 (D-03): the two personal WhatsApp tools.
   BUILTIN_TOOLS.whatsappRead,
@@ -579,7 +578,6 @@ describe("agent channel additions are backward compatible", () => {
         1 + // ocw_context_read
         1 + // ocw_teammate
         1 + // ocw_computer
-        1 + // ocw_pulse
         2, // Phase 34 (D-03): ocw_whatsapp_read and ocw_whatsapp_draft
     );
     expect(TURN_PLATFORM_RESERVE).toBe(expectedReserve);
@@ -1281,12 +1279,11 @@ describe("the question, notice and reminder tools (07.24 D-10, D-19, D-31)", () 
     // tools take four more; 07.45 (D-23, D-36) ocw_skill_find takes one more, and ADR-0150
     // ocw_approval_answer another: 70, so the catalog maximum is 58.
     // ADR-0151 ocw_teammate and ADR-0161 ocw_settings take one each: 72. Phase 34 (D-03) the two personal WhatsApp
-    // tools take two more, and ADR-0173 the two mini app tools: and ADR-0185 ocw_computer: 77.
-    // ADR-0198 ocw_pulse: the reserve is 78 and the catalog maximum 50.
+    // tools take two more, and ADR-0173 the two mini app tools: and ADR-0185 ocw_computer: the reserve is 77 and the catalog maximum 51.
     expect(TURN_PLATFORM_RESERVE).toBe(expectedReserve);
     expect(TURN_PLATFORM_RESERVE + TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX);
-    expect(TURN_PLATFORM_RESERVE).toBe(78);
-    expect(TURN_CATALOG_TOOLS_MAX).toBe(50);
+    expect(TURN_PLATFORM_RESERVE).toBe(77);
+    expect(TURN_CATALOG_TOOLS_MAX).toBe(51);
     expect(TURN_CATALOG_TOOLS_MAX).toBeGreaterThan(0);
   });
 
@@ -1864,9 +1861,9 @@ describe("07.41 and 07.44 connect by talking: three reserved bootstrap slots (D-
     expect(BOOTSTRAP_TOOL_NAMES).toHaveLength(8);
     // 61 before 07.41, plus two for connect, one for API drafting, one for the 07.45 skill find (D-36) and the personal
     // work tools (six with ADR-0150's and ADR-0161's), ADR-0151's ocw_teammate, then Phase 34's two personal
-    // WhatsApp tools (D-03) and ADR-0198's ocw_pulse.
-    expect(TURN_PLATFORM_RESERVE).toBe(61 + 2 + 1 + 1 + 1 + PERSONAL_WORK_TOOL_NAMES.length + 2 + 1 + 1);
-    expect(TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX - 78);
+    // WhatsApp tools (D-03).
+    expect(TURN_PLATFORM_RESERVE).toBe(61 + 2 + 1 + 1 + 1 + PERSONAL_WORK_TOOL_NAMES.length + 2 + 1);
+    expect(TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX - 77);
     expect(TURN_PLATFORM_RESERVE).toBe(expectedReserve);
     const names = Object.values(BUILTIN_TOOLS) as string[];
     for (const name of ["ocw_connect", "ocw_connections", "ocw_api_draft"]) {
@@ -1948,7 +1945,7 @@ describe("Phase 34 personal WhatsApp tools (D-03)", () => {
 
   it("the reserve grew by exactly the two names and the whole budget still fits TURN_TOOLS_MAX", () => {
     expect(TURN_PLATFORM_RESERVE).toBe(expectedReserve);
-    expect(TURN_PLATFORM_RESERVE).toBe(78);
+    expect(TURN_PLATFORM_RESERVE).toBe(77);
     expect(TURN_PLATFORM_RESERVE + TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX);
     expect(TURN_CATALOG_TOOLS_MAX).toBeGreaterThan(0);
   });

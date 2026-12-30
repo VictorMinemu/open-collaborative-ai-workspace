@@ -48,8 +48,8 @@ it("reserves only the three mini app tools, preserving the actual integrated cat
   ]);
   // API drafting takes a platform slot alongside the two connection tools; 07.45 (D-36) ocw_skill_find takes one more;
   // ADR-0150, ADR-0151 and ADR-0161 three more; Phase 34 (D-03) the two personal WhatsApp tools take two more;
-  // ADR-0173 the two for made apps; ADR-0185 one for ocw_computer; ADR-0198 one for ocw_pulse.
-  expect(TURN_PLATFORM_RESERVE).toBe(66 + MINI_APP_TOOL_NAMES.length + 3 + 2 + 2 + 1 + 1);
+  // ADR-0173 the two for made apps; ADR-0185 one for ocw_computer.
+  expect(TURN_PLATFORM_RESERVE).toBe(66 + MINI_APP_TOOL_NAMES.length + 3 + 2 + 2 + 1);
   expect(TURN_CATALOG_TOOLS_MAX + TURN_PLATFORM_RESERVE).toBe(TURN_TOOLS_MAX);
   expect(TURN_TOOLS_MAX).toBe(128);
   for (const name of MINI_APP_TOOL_NAMES) expect(isApprovableTool(name)).toBe(name === "ocw_app_change");
