@@ -1683,9 +1683,9 @@ export function createFakeSandboxd(opts = {}) {
           return {
             ok: true,
             origin: `https://${ctx.host}`,
-            secure: true,
+            secure: scripted?.clear !== true,
             visited: [],
-            byHand: false,
+            byHand: scripted?.clear === true && ctx.signedIn,
             state:
               (at?.asks.length ?? 0) > 0
                 ? "asks"
@@ -1729,6 +1729,7 @@ export function createFakeSandboxd(opts = {}) {
             options: body.options.map((o) => ({ id: o.id, label: refs.get(o.ref).name })),
             submit: body.submit ? refs.get(body.submit).name : null,
             remember: null,
+            oneForm: at?.loose !== true,
           };
         }
         if (body.origin !== `https://${ctx.host}`) return { ok: false, code: "origin" };
@@ -1926,7 +1927,7 @@ export function createFakeSandboxd(opts = {}) {
       case "POST /__control/browser/flow": {
         // The sign-in a host shows: `steps` of `{ kind, accept, options, title, hint, number, error, silent, says, host,
         // insecure }`: `error` a refusal's words (`silent`: none), `says` a dead end's own. `unproved`: a site where
-        // nothing tells a member from a stranger.
+        // nothing tells a member from a stranger. `clear`: a site without encryption, signed in on by hand.
         const body = await readJson(req);
         if (typeof body?.host !== "string" || !Array.isArray(body.steps))
           return send(res, 400, { error: "flow" });
@@ -1934,6 +1935,7 @@ export function createFakeSandboxd(opts = {}) {
           steps: body.steps,
           landing: body.landing ?? null,
           unproved: body.unproved === true,
+          clear: body.clear === true,
         });
         return send(res, 200, { ok: true });
       }

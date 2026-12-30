@@ -817,6 +817,8 @@ export type BrowserSignInStep = z.infer<typeof BrowserSignInStep>;
 export const StoredSignInStep = BrowserSignInStep.extend({
   /** The description in the page the fields belong to (`SandboxdContextSignIn` describe). */
   plan: z.string().optional(),
+  /** The button to press belongs to the form of the fields: without it, only the person sends an answer. */
+  oneForm: z.boolean().optional(),
   /** When this step began. */
   at: z.number(),
   /** The last answer, until the bot said what came of it. */

@@ -2,6 +2,7 @@
 // bot's part (which element is which) is played by `card()` from the snapshot alone, as the model gets it.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { createServer } from "node:http";
 import { after, before, describe, test } from "node:test";
 import { knownFrom, scrubTyped } from "../browser/signin-form.mjs";
 import { SHAPES, SHAPES_CODE, SHAPES_PASSWORD } from "./login-shapes.mjs";
@@ -381,6 +382,29 @@ describe("sign-in forms", { concurrency: 6 }, () => {
     }
   });
 
+  test("a payment's button is no way to go on, with fields or without", async () => {
+    const c = await open(`${SHAPE}/pay`);
+    const snap = await look(c);
+    const pay = snap.nodes.find((n) => n.role === "button" && n.name === "Log in").ref;
+    const { result } = await describeOn(c, { options: [{ id: "o1", ref: pay }] });
+    assert.deepEqual(result, { ok: false, code: "not_signin" });
+    await close(c);
+  });
+
+  test("whether the button is the form's own is a fact, and a button without a name says so", async () => {
+    const c = await open(`${SHAPE}/two-buttons`);
+    const fields = { username: "Email", password: "Password" };
+    assert.deepEqual(
+      [(await card(c, { fields, submit: "Log in" })).oneForm, (await card(c, { fields })).oneForm],
+      [true, true],
+    );
+    const other = await card(c, { fields, submit: "Delete the account" });
+    assert.deepEqual([other.oneForm, other.submit], [false, "Delete the account"]);
+    const icon = (await look(c)).nodes.find((n) => n.role === "button" && !n.name.trim());
+    if (icon) assert.equal((await card(c, { fields, submit: icon.ref })).submit, "");
+    await close(c);
+  });
+
   test("only what is on the page, and what it is: not a button for a field, nor a field for a button, nor a made-up one", async () => {
     const c = await open(`${SHAPE}/password`);
     const snap = await look(c);
@@ -513,6 +537,55 @@ describe("sign-in forms", { concurrency: 6 }, () => {
       { host: PROVIDER },
     );
     await close(c);
+  });
+
+  test("a page in the clear: the card writes nothing there, and the person may still sign in by hand", async () => {
+    const clear = createServer((req, res) => {
+      const known = /in=1/.test(req.headers.cookie ?? "");
+      if (!known && req.url === "/") res.writeHead(302, { location: "/login" });
+      else if (req.url.startsWith("/in")) res.writeHead(302, { location: "/", "set-cookie": "in=1; Path=/" });
+      else res.writeHead(200, { "content-type": "text/html" });
+      res.end(
+        known
+          ? "<h1>Welcome to the old panel, ana</h1>"
+          : `<h1>Old panel</h1><form action="/in"><input name="p" type="password" autofocus placeholder="Password"><button>Go</button></form>`,
+      );
+    });
+    await new Promise((ok) => clear.listen(0, "127.0.0.1", ok));
+    const own = new NativeAgent({ sitePort: site.port, clearPort: clear.address().port });
+    try {
+      await own.ready;
+      const c = await open("http://panel.old-one.test/login", {}, own);
+      const made = await card(c, { fields: { password: "Password" }, submit: "Go" }, own);
+      assert.equal(made.secure, false);
+      const refused = await own.call("contextSignIn", {
+        contextId: c,
+        action: "fill",
+        plan: made.plan,
+        origin: made.origin,
+        values: { password: "x-x-x-x" },
+      });
+      assert.equal(refused.error.code, "invalid_request");
+      assert.equal((await prove(c, {}, own)).state, "unreadable");
+      await own.ok("contextHold", { contextId: c, hold: true, reason: "signin" });
+      await own.ok("contextTakeover", { contextId: c, active: true });
+      const enter = { type: "key", key: "Enter", code: "Enter" };
+      await own.ok("contextInput", {
+        contextId: c,
+        events: [
+          { type: "text", text: "by-hand-1" },
+          { ...enter, event: "down" },
+          { ...enter, event: "up" },
+        ],
+      });
+      await new Promise((r) => setTimeout(r, 800));
+      await own.ok("contextTakeover", { contextId: c, active: false });
+      const proof = await prove(c, {}, own);
+      assert.deepEqual([proof.state, proof.secure, proof.byHand], ["proved", false, true]);
+    } finally {
+      await own.close();
+      clear.close();
+    }
   });
 
   test("the bot never types a password or a code, whoever told it one", async () => {

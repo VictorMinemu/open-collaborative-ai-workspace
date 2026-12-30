@@ -35,7 +35,8 @@ export function headlessShell() {
 }
 
 export class NativeAgent {
-  constructor({ sitePort, executable = headlessShell() }) {
+  /** `clearPort`: a local site without encryption. */
+  constructor({ sitePort, clearPort, executable = headlessShell() }) {
     this.dir = mkdtempSync(join(tmpdir(), "ocw-agent-"));
     const from = [
       ...[
@@ -53,7 +54,7 @@ export class NativeAgent {
     const wrapper = join(this.dir, "chrome.sh");
     writeFileSync(
       wrapper,
-      `#!/bin/sh\nexec "${executable}" "$@" --ignore-certificate-errors --host-resolver-rules="MAP *.test:443 127.0.0.1:${sitePort}"\n`,
+      `#!/bin/sh\nexec "${executable}" "$@" --ignore-certificate-errors --host-resolver-rules="MAP *.test:443 127.0.0.1:${sitePort}${clearPort ? `, MAP *.test:80 127.0.0.1:${clearPort}` : ""}"\n`,
     );
     chmodSync(wrapper, 0o755);
     this.env = {

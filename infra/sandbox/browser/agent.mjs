@@ -1710,8 +1710,9 @@ async function describeSignIn(ctx, input) {
       secure: out.secure,
       fields: out.fields.map((f) => ({ ...f, label: saidByPage(ctx, f.label, 80) ?? "" })),
       options: out.options.map((o) => ({ ...o, label: saidByPage(ctx, o.label, 90) ?? "" })),
-      submit: saidByPage(ctx, out.submit, 90),
+      submit: out.submit === null ? null : (saidByPage(ctx, out.submit, 90) ?? ""),
       remember: saidByPage(ctx, out.remember, 90),
+      oneForm: out.oneForm === true,
     };
   } finally {
     await ctx.cdp.send("Runtime.releaseObjectGroup", { objectGroup: group }).catch(() => {});
@@ -1782,7 +1783,8 @@ async function prove(ctx, driver, input) {
     visited: [...ctx.visited].slice(-3),
     byHand: ctx.byHand,
   };
-  if (!facts.secure || ctx.pendingNav.size > 0) return { ...facts, state: "unreadable" };
+  // In the clear only what the person did there by hand counts: the card writes nothing on such a page.
+  if ((!facts.secure && !facts.byHand) || ctx.pendingNav.size > 0) return { ...facts, state: "unreadable" };
   const door = ctx.door?.marks ?? [];
   if (await driver.asks(door)) return { ...facts, state: "asks" };
   ctx.probing = true;
@@ -1794,6 +1796,7 @@ async function prove(ctx, driver, input) {
       door: ctx.door,
       asked: ctx.asked,
       // The site's front door says more than the page they are on, which half a sign-in may show too.
+      schemes: facts.secure ? ["https:"] : ["https:", "http:"],
       addresses: [input.check, ctx.door?.url, `${new URL(url).origin}/`, ctx.openedUrl],
       placeOf,
     });

@@ -92,6 +92,11 @@ customElements.define("x-login", class extends HTMLElement { connectedCallback()
       "Log in",
       `<h1>Log in</h1><form><input name="u" placeholder="Email"><input autocomplete="given-name" placeholder="Name"><input type="password"><button>Go</button></form>`,
     ),
+    // A sign-in with somebody else's button next to it, and one nobody gave a name.
+    "/two-buttons": page(
+      "Log in",
+      `<h1>Log in</h1><form><input name="u" placeholder="Email"><input type="password" placeholder="Password"><button>Log in</button><button type="button"><i>&nbsp;</i></button></form><button>Delete the account</button>`,
+    ),
     "/create": page(
       "Log in",
       `<h1>Log in</h1><form><input name="u" placeholder="Email"><input type="password" placeholder="Password"><input type="password" placeholder="Again"><button>Go</button></form>`,

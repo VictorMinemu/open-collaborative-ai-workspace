@@ -837,6 +837,8 @@ export const SandboxdSignInDescribed = z.strictObject({
     .max(BROWSER_SIGNIN_LIMITS.options),
   submit: PageWords.nullable(),
   remember: PageWords.nullable(),
+  /** The button belongs to the very form of the fields (or an Enter in the last of them sends it). */
+  oneForm: z.boolean(),
 });
 export type SandboxdSignInDescribed = z.infer<typeof SandboxdSignInDescribed>;
 /**

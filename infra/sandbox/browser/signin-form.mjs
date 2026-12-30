@@ -223,6 +223,14 @@ export function installSignInWorld() {
   /** Data of another kind than a sign-in, by the page's own account: a card, an address, a birth date. */
   const NOT_SIGN_IN =
     /\b(cc-[a-z-]+|bday[a-z-]*|street-address|address-[a-z0-9-]+|postal-code|transaction-[a-z]+|given-name|family-name)\b/;
+  /** A payment, by the same account: nothing is pressed for a sign-in where one is being made. */
+  const PAYMENT = /\b(cc-[a-z-]+|transaction-[a-z]+)\b/;
+  const pays = (el) => {
+    const group = groupOf(el);
+    return (group === document ? all() : all(group)).some(
+      (x) => isTextInput(x) && visible(x, REAL_PX) && PAYMENT.test(autocomplete(x)),
+    );
+  };
   /** Smaller than this, a password field is a page's trap for programs, not a question. */
   const REAL_PX = 8;
   const doc = Math.random().toString(36).slice(2) + Date.now().toString(36);
@@ -302,6 +310,7 @@ export function installSignInWorld() {
       if (!el?.isConnected) return { ok: false, code: "gone" };
       if (!present(el) && !Array.from(el.labels ?? []).some(present)) return { ok: false, code: "gone" };
       if (fieldOf(el) === el) return { ok: false, code: "not_field" };
+      if (pays(el)) return { ok: false, code: "not_signin" };
       options.push({ id: o.id, el, label: wordsNow(el) });
     }
     const submit = spec.submit ? elementOf(nodes.shift()) : null;
@@ -309,6 +318,11 @@ export function installSignInWorld() {
     if ((spec.submit && !present(submit)) || (spec.remember && !remember?.isConnected))
       return { ok: false, code: "gone" };
     if (submit && isTextInput(submit)) return { ok: false, code: "not_field" };
+    if (submit && pays(submit)) return { ok: false, code: "not_signin" };
+    const form = fields[0]?.els[0].form ?? null;
+    const oneForm =
+      fields.every((f) => f.els.every((el) => el.form === form)) &&
+      (!submit || (!!form && contains(form, submit)) || (!!form && submit.form === form));
     const box = remember?.control ?? remember;
     if (
       remember &&
@@ -327,6 +341,7 @@ export function installSignInWorld() {
       options: options.map(({ id, label }) => ({ id, label })),
       submit: plan.words,
       remember: box ? labelOf(box) || wordsNow(remember) : null,
+      oneForm,
       /** Enough to know these fields again in another document: what the page calls them, never what they hold. */
       door: fields.map((f) => marksOf(f.els[0])),
     };
@@ -354,8 +369,10 @@ export function installSignInWorld() {
           /\b(username|webauthn)\b/.test(autocomplete(el)) ||
           (!surely && (el.type === "email" || /\bemail\b/.test(autocomplete(el))))),
     );
-  /** What the page looks like, to tell when it changed: never read for a meaning, never leaves the browser as text. */
-  /** A mark of what the page looks like. `anyone`: the same for two visitors who see the same page. */
+  /**
+   * A mark of what the page looks like, to tell when it changed: never read for a meaning, never leaves the browser as
+   * text. `anyone`: the same for two visitors who see the same page.
+   */
   const shape = (anyone = false) => {
     const nodes = all();
     const seen = nodes.filter((el) => /^(input|button|a|iframe|select)$/.test(el.localName) && visible(el));

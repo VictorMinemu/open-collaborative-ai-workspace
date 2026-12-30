@@ -18,7 +18,7 @@ const DRAWN = 20;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** Where `url` ends up in `context`, and whether it asks for a sign-in there; null when it did not open. */
-async function visit(context, url, { site, door, placeOf, until }) {
+async function visit(context, url, { site, door, placeOf, until, schemes }) {
   const page = await context.newPage();
   try {
     const response = await page.goto(url, { waitUntil: "load", timeout: LOAD_MS });
@@ -35,7 +35,7 @@ async function visit(context, url, { site, door, placeOf, until }) {
       last = now;
     }
     const at = page.url();
-    if (!at.startsWith("https:")) return null;
+    if (!schemes.includes(new URL(at).protocol)) return null;
     return {
       place: placeOf(at),
       inSite: hostInSite(site, true, new URL(at).host),
@@ -52,20 +52,21 @@ async function visit(context, url, { site, door, placeOf, until }) {
 
 /**
  * `person`: the browser context of the sign-in; `stranger()`: a clean one. `door`: the last page that asked something;
- * `addresses`: what to try, best first; `asked`: every page of this sign-in (`placeOf`).
+ * `addresses`: what to try, best first; `asked`: every page of this sign-in (`placeOf`); `schemes`: `http:` only for a
+ * page in the clear that the person signed in on by hand.
  */
-export async function proveSignIn({ person, stranger, site, door, asked, addresses, placeOf }) {
+export async function proveSignIn({ person, stranger, site, door, asked, addresses, placeOf, schemes }) {
   const usable = (url) =>
     typeof url === "string" &&
-    url.startsWith("https:") &&
     URL.canParse(url) &&
+    schemes.includes(new URL(url).protocol) &&
     hostInSite(site, true, new URL(url).host);
   const tried = [];
   for (const url of addresses)
     if (usable(url) && !tried.some((a) => placeOf(a) === placeOf(url))) tried.push(url);
   if (tried.length === 0) return "unconfirmed";
   const nobody = await stranger();
-  const how = { site, door: door?.marks ?? [], placeOf, until: Date.now() + PROOF_MS };
+  const how = { site, door: door?.marks ?? [], placeOf, schemes, until: Date.now() + PROOF_MS };
   let proved = false;
   let refused = false;
   try {
