@@ -468,6 +468,11 @@ export const EnvSchema = z
     OCW_MESSAGING_TARIFFS: MessagingTariffs,
     OCW_MESSAGING_TEST_URL: optionalUrl,
     OCW_MESSAGING_TELEGRAM: z.enum(["off", "on"]).default("off"),
+    /**
+     * ADR-0193: a personal WhatsApp worker asks the member's own phone again, at most twice, for its message it could
+     * not decrypt. Off until a supervised phone test in staging shows the phone answers.
+     */
+    OCW_MESSAGING_WHATSAPP_PHONE_RETRY: z.enum(["off", "on"]).default("off"),
     /** Phase 34: personal WhatsApp workers start on demand; at most this many run at once (ADR-0136 networks). */
     OCW_MESSAGING_PERSONAL_MAX_LIVE: z.coerce.number().int().min(1).max(1000).default(50),
     OCW_SANDBOX_URL: optionalUrl,

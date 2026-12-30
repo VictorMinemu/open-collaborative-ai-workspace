@@ -1,5 +1,86 @@
+diff --git a/lib/Socket/messages-recv.js b/lib/Socket/messages-recv.js
+index e10ccb9b87addf77b29340f3caf7e9f557e3634a..86ae0f28dcfa9df19b5705b179d3fccad82174d4 100644
+--- a/lib/Socket/messages-recv.js
++++ b/lib/Socket/messages-recv.js
+@@ -596,6 +596,51 @@ export const makeMessagesRecvSocket = (config) => {
+             logger.info({ msgAttrs: node.attrs, retryCount }, 'sent retry receipt');
+         }, authState?.creds?.me?.id || 'sendRetryRequest');
+     };
++    // OCW (ADR-0193): with `ocwPhoneRetry`, a message of the member's own phone that could not be decrypted is asked
++    // again as whatsmeow does: a retry receipt marked `category: 'peer'`, at most twice, keys from the second, and never
++    // a placeholder resend (that asks the phone for someone else's message). A retried id that later decrypts is an
++    // answer. Both write a fixed sentence with no context; the worker counts them.
++    const OCW_PEER_RETRIES = 2;
++    const ocwPeerRetries = new Map();
++    const ocwSendPeerRetry = async (node, count) => {
++        const { account, signedPreKey, signedIdentityKey: identityKey } = authState.creds;
++        await authState.keys.transaction(async () => {
++            const receipt = {
++                tag: 'receipt',
++                attrs: { id: node.attrs.id, type: 'retry', to: node.attrs.from, category: 'peer' },
++                content: [
++                    { tag: 'retry', attrs: { count: count.toString(), id: node.attrs.id, t: node.attrs.t, v: '1' } },
++                    { tag: 'registration', attrs: {}, content: encodeBigEndian(authState.creds.registrationId) }
++                ]
++            };
++            if (count > 1) {
++                const { update, preKeys } = await getNextPreKeys(authState, 1);
++                const [keyId] = Object.keys(preKeys);
++                receipt.content.push({
++                    tag: 'keys',
++                    attrs: {},
++                    content: [
++                        { tag: 'type', attrs: {}, content: Buffer.from(KEY_BUNDLE_TYPE) },
++                        { tag: 'identity', attrs: {}, content: identityKey.public },
++                        xmppPreKey(preKeys[+keyId], +keyId),
++                        xmppSignedPreKey(signedPreKey),
++                        { tag: 'device-identity', attrs: {}, content: encodeSignedDeviceIdentity(account, true) }
++                    ]
++                });
++                ev.emit('creds.update', update);
++            }
++            await sendNode(receipt);
++        }, authState?.creds?.me?.id || 'ocwPeerRetry');
++    };
++    const ocwShouldRetryPeer = (msg) => config.ocwPhoneRetry === true &&
++        msg.messageStubType === proto.WebMessageInfo.StubType.CIPHERTEXT &&
++        msg.category === 'peer' &&
++        msg.key.fromMe === true &&
++        !!msg.key.id &&
++        msg.messageStubParameters?.[0] !== MISSING_KEYS_ERROR_TEXT &&
++        msg.messageStubParameters?.[0] !== NO_MESSAGE_FOUND_ERROR_TEXT &&
++        (ocwPeerRetries.get(msg.key.id) ?? 0) < OCW_PEER_RETRIES &&
++        ws.isOpen;
+     // Mirrors WAWeb/Handle/PreKeyLow.js: skip a re-issued notification with the same stanza id.
+     const inFlightPreKeyLow = new Set();
+     /**
+@@ -1564,7 +1609,24 @@ export const makeMessagesRecvSocket = (config) => {
+                         }
+                     }
+                 }
++                else if (ocwShouldRetryPeer(msg)) {
++                    const count = (ocwPeerRetries.get(msg.key.id) ?? 0) + 1;
++                    if (!ocwPeerRetries.has(msg.key.id) && ocwPeerRetries.size >= 1000) {
++                        ocwPeerRetries.delete(ocwPeerRetries.keys().next().value);
++                    }
++                    ocwPeerRetries.set(msg.key.id, count);
++                    await ocwSendPeerRetry(node, count);
++                    logger.warn('ocw phone retry sent');
++                    acked = true;
++                    await sendMessageAck(node);
++                }
+                 else {
++                    if (msg.messageStubType !== proto.WebMessageInfo.StubType.CIPHERTEXT &&
++                        msg.category === 'peer' &&
++                        msg.key.id &&
++                        ocwPeerRetries.delete(msg.key.id)) {
++                        logger.warn('ocw phone retry answered');
++                    }
+                     if (messageRetryManager && msg.key.id) {
+                         messageRetryManager.cancelPendingPhoneRequest(msg.key.id);
+                     }
 diff --git a/lib/Utils/history.js b/lib/Utils/history.js
-index c273264a50bbc853e7a423c8553eda0315c55f3b..159e676305ece371a63945f09267215a88a99ff4 100644
+index c273264a50bbc853e7a423c8553eda0315c55f3b..1d46bb92b7d6f0ca9ba015cd322b05e3e1aa015f 100644
 --- a/lib/Utils/history.js
 +++ b/lib/Utils/history.js
 @@ -8,6 +8,10 @@ import { toNumber } from './generics.js';

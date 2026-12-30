@@ -72,6 +72,7 @@ export async function runWorker(
             ...(started.names ? { names: started.names } : {}),
             ...(started.frames ? { frames: started.frames } : {}),
             ...(started.holdLive ? { holdLive: started.holdLive } : {}),
+            ...(started.phoneRetry ? { phoneRetry: started.phoneRetry } : {}),
             ...(started.phone ? { phone: started.phone } : {}),
           }
         : undefined;

@@ -1,11 +1,11 @@
 {
   "reviewedAt": "2026-12-14T02:25:00.000Z",
-  "closureSha256": "c5dded37a7fbad92de855e346758e651876d15fbd4007ee7f0215346b72d7aef",
+  "closureSha256": "1f71716f0d4454b65d1e15ba6ff8ad4a8802a1bcc0cce72752af98c1e32a36c4",
   "patch": {
     "file": "patches/@whiskeysockets__baileys@7.1.0.patch",
-    "sha256": "6b60b035cfbe0f40a64455246b495c86d2e5281265605dc935e371d5458ee393",
+    "sha256": "e1b2faee8d3cf73e199b7c6620ff07b5c1a77b4705f3e138cad9bb691e52a478",
     "reviewedAt": "2026-12-30T19:00:00.000Z",
-    "reasons": ["inflated-history-cap"]
+    "reasons": ["inflated-history-cap", "phone-retry"]
   },
   "packages": [
     {

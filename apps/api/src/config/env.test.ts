@@ -1374,6 +1374,17 @@ describe("independent messaging broker", () => {
         /OCW_MESSAGING_PERSONAL_MAX_LIVE/,
       );
   });
+
+  it("keeps asking the member's phone again off unless the operator turns it on (ADR-0193)", () => {
+    expect(loadEnv(base).OCW_MESSAGING_WHATSAPP_PHONE_RETRY).toBe("off");
+    expect(
+      loadEnv({ ...base, OCW_MESSAGING_WHATSAPP_PHONE_RETRY: "on" }).OCW_MESSAGING_WHATSAPP_PHONE_RETRY,
+    ).toBe("on");
+    for (const v of ["yes", "true", "1"])
+      expect(() => loadEnv({ ...base, OCW_MESSAGING_WHATSAPP_PHONE_RETRY: v }), v).toThrow(
+        /OCW_MESSAGING_WHATSAPP_PHONE_RETRY/,
+      );
+  });
 });
 
 describe("mini app deployment", () => {

@@ -16,6 +16,11 @@ The release runs with one reviewed patch, `patches/@whiskeysockets__baileys@7.1.
 refused once it passes 64 MiB inflated, before it is decoded. The receipt binds the patch's sha256, the lockfile must
 record that patch and no other, and the image copies it before the review. Changing the patch needs a fresh review.
 
+The same patch carries an opt-in retry for the member's own phone (ADR-0193). With
+`OCW_MESSAGING_WHATSAPP_PHONE_RETRY=on` (default `off`), a personal worker asks the phone again, at most twice, for its
+own message it could not decrypt, and counts `phone_retry_sent` and `phone_retry_answered`. Turn it on only for a
+supervised test with a real phone in staging.
+
 From the checkout root on the pinned Node and pnpm versions, run the following checks before deployment.
 The image build needs the pinned Node base available locally, network access to the package registry on
 the builder and a local Docker daemon. Only the isolated rehearsal needs the local test harness.

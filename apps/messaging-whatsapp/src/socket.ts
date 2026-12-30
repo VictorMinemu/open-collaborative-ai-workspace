@@ -133,9 +133,13 @@ function configuration(
   network: Transport,
   personal = false,
   watch: PersonalWatch = unwatched,
+  phoneRetry = false,
 ) {
   return {
     auth,
+    // ADR-0193 (reviewed patch): ask the member's own phone again for its message that could not be decrypted, at
+    // most twice. Off unless the operator turned it on; never on an org inbox.
+    ocwPhoneRetry: personal && phoneRetry,
     logger: (personal ? releaseLog(watch) : silent) as ReleaseLog,
     autoConnect: false,
     reconnect: false,
@@ -177,6 +181,7 @@ export function makePeer(
   network: Transport,
   personal = false,
   watch?: PersonalWatch,
+  phoneRetry = false,
 ) {
-  return provider.makeWASocket(configuration(auth, network, personal, watch));
+  return provider.makeWASocket(configuration(auth, network, personal, watch, phoneRetry));
 }

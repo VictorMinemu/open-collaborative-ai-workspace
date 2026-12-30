@@ -53,6 +53,8 @@ type Setup = {
   lateKey?: true;
   /** An API from before ADR-0190: its start frame carries no `frames`. */
   olderApi?: true;
+  /** ADR-0193: the operator turned on asking the phone again for a message that could not be decrypted. */
+  phoneRetry?: true;
 };
 async function linked(chats: number, setup: Setup = {}) {
   const served = setup.history ?? "ok";
@@ -192,6 +194,18 @@ async function linked(chats: number, setup: Setup = {}) {
   const offline: Candidate = {
     ...provider,
     makeWASocket(options) {
+      // What the release sends, as its own trace line prints it: the stanzas, never a number of ours.
+      const inner = options.logger;
+      const recorder = {
+        ...inner,
+        level: "trace",
+        trace(context: unknown) {
+          const { msg, xml } = (context ?? {}) as { msg?: unknown; xml?: unknown };
+          if (msg === "xml send" && typeof xml === "string" && !xml.startsWith("<iq")) sent.push(xml);
+        },
+        child: () => recorder,
+      };
+      options = { ...options, logger: recorder as never };
       config = options;
       peer = provider.makeWASocket(options) as unknown as Real;
       peer.connect = async () => {};
@@ -199,6 +213,7 @@ async function linked(chats: number, setup: Setup = {}) {
     },
   };
   const frames: MessagingFrame[] = [];
+  const sent: string[] = [];
   const stored = new Map<string, string | null>();
   const closed: string[] = [];
   if (!pairing) {
@@ -216,7 +231,9 @@ async function linked(chats: number, setup: Setup = {}) {
     personal: {
       scope: { mode: "chosen", chats: [], since: Date.now() - 14 * 86_400_000 },
       ...(pairing ? {} : { names: true as const }),
-      ...(setup.olderApi ? {} : { frames: 2 as const }),
+      // ADR-0193: the API asks the phone again only in a `frames: 3` start.
+      ...(setup.olderApi ? {} : { frames: setup.phoneRetry ? (3 as const) : (2 as const) }),
+      ...(setup.phoneRetry ? { phoneRetry: true as const } : {}),
     },
     store: {
       read: async (keys) => keys.map((k) => stored.get(`${k.kind}/${k.id}`) ?? null),
@@ -264,8 +281,27 @@ async function linked(chats: number, setup: Setup = {}) {
     connection: "open",
     ...(pairing ? {} : { receivedPendingNotifications: true }),
   });
+  /** A message of the member's own phone, as the server delivers it: `enc` it cannot decrypt, or `plaintext`. */
+  const fromPhone = (id: string, body: "undecryptable" | "readable") =>
+    socket.ws.emit("CB:message", {
+      tag: "message",
+      attrs: { id, from: `${PHONE}@s.whatsapp.net`, category: "peer", type: "text", t: String(at + 3600) },
+      content: [
+        body === "undecryptable"
+          ? { tag: "enc", attrs: { v: "2", type: "pkmsg" }, content: Buffer.alloc(80, 7) }
+          : {
+              tag: "plaintext",
+              attrs: {},
+              content: proto.Message.encode({
+                protocolMessage: { type: 6, appStateSyncKeyShare: { keys: [] } },
+              }).finish(),
+            },
+      ],
+    });
   return {
     frames,
+    sent,
+    fromPhone,
     stored,
     hosts,
     tunnels,
@@ -675,6 +711,69 @@ it("allows only the contacts' own paths of an answer", async () => {
   expect(contactPaths(provider.proto, { tag: "message" })).toEqual([]);
 });
 
+const total = (frames: MessagingFrame[], word: string) =>
+  frames.reduce(
+    (n, f) => n + (f.kind === "trace" ? ((f.counts as Record<string, number>)[word] ?? 0) : 0),
+    0,
+  );
+const receipts = (sent: string[], id: string) => sent.filter((x) => x.startsWith(`<receipt id='${id}'`));
+it("tells the phone it got a message it could not decrypt, as the release does, while asking again is off (ADR-0193)", async () => {
+  const s = await linked(1);
+  try {
+    s.fromPhone("3EB0PEEROFF1", "undecryptable");
+    await expect.poll(() => receipts(s.sent, "3EB0PEEROFF1").length, { timeout: 8000 }).toBe(1);
+    expect(receipts(s.sent, "3EB0PEEROFF1")[0]).toContain("type='peer_msg'");
+    await expect.poll(() => total(s.frames, "undecrypted_phone"), { timeout: 8000 }).toBe(1);
+    expect(total(s.frames, "phone_retry_sent")).toBe(0);
+  } finally {
+    await s.end();
+  }
+});
+
+it("asks the phone again at most twice, as a peer retry, and never asks it to resend someone else's message (ADR-0193)", async () => {
+  const s = await linked(1, { phoneRetry: true });
+  try {
+    for (let n = 1; n <= 3; n++) {
+      s.fromPhone("3EB0PEERRETRY", "undecryptable");
+      await expect.poll(() => receipts(s.sent, "3EB0PEERRETRY").length, { timeout: 8000 }).toBe(n);
+    }
+    const [first, second, third] = receipts(s.sent, "3EB0PEERRETRY");
+    for (const [retry, count] of [
+      [first, "1"],
+      [second, "2"],
+    ] as const) {
+      expect(retry).toContain("type='retry'");
+      expect(retry).toContain("category='peer'");
+      expect(retry).toContain(`<retry count='${count}'`);
+      expect(retry).not.toContain("peer_msg");
+    }
+    expect(first).not.toContain("<keys");
+    expect(second).toContain("<keys");
+    // After two tries the phone is told the message arrived, as without the setting, so it stops waiting.
+    expect(third).toContain("type='peer_msg'");
+    expect(s.sent.some((x) => x.startsWith("<message"))).toBe(false);
+    await expect.poll(() => total(s.frames, "phone_retry_sent"), { timeout: 8000 }).toBe(2);
+    expect(total(s.frames, "phone_retry_answered")).toBe(0);
+  } finally {
+    await s.end();
+  }
+});
+
+it("counts a retry the phone answered when the message comes again readable (ADR-0193)", async () => {
+  const s = await linked(1, { phoneRetry: true });
+  try {
+    s.fromPhone("3EB0PEERANSWER", "undecryptable");
+    await expect.poll(() => receipts(s.sent, "3EB0PEERANSWER").length, { timeout: 8000 }).toBe(1);
+    s.fromPhone("3EB0PEERANSWER", "readable");
+    await expect.poll(() => receipts(s.sent, "3EB0PEERANSWER").length, { timeout: 8000 }).toBe(2);
+    expect(receipts(s.sent, "3EB0PEERANSWER")[1]).toContain("type='peer_msg'");
+    await expect.poll(() => total(s.frames, "phone_retry_answered"), { timeout: 8000 }).toBe(1);
+    expect(total(s.frames, "phone_retry_sent")).toBe(1);
+  } finally {
+    await s.end();
+  }
+});
+
 it("the pinned release still writes the log sentences the counts depend on", async () => {
   const lib = dirname(createRequire(import.meta.url).resolve("@whiskeysockets/baileys"));
   const read = (file: string) => readFile(join(lib, file), "utf8");
@@ -682,6 +781,10 @@ it("the pinned release still writes the log sentences the counts depend on", asy
     `logger.error({ error, node: binaryNodeToString(node) }, '${RELEASE_LINES.handling}')`,
   );
   expect(await read("Utils/decode-wa-message.js")).toContain(`'${RELEASE_LINES.decrypting}'`);
+  // ADR-0193: the reviewed patch writes these, with no context.
+  const recv = await read("Socket/messages-recv.js");
+  expect(recv).toContain(`logger.warn('${RELEASE_LINES.retried}')`);
+  expect(recv).toContain(`logger.warn('${RELEASE_LINES.answered}')`);
   const chats = await read("Socket/chats.js");
   expect(chats).toContain(`'${RELEASE_LINES.collection}'`);
   expect(chats).toContain(`logger.warn('${RELEASE_LINES.waited}`);

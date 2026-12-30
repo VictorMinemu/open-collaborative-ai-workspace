@@ -33,6 +33,9 @@ export const RELEASE_LINES = {
   decrypting: "failed to decrypt message",
   collection: "app-state page failed",
   waited: "Timeout in AwaitingInitialSync",
+  // ADR-0193: written by the reviewed patch, with no context.
+  retried: "ocw phone retry sent",
+  answered: "ocw phone retry answered",
 } as const;
 
 /** Why reading a history failed, from the error alone: its code or kind, never its text. */
@@ -57,6 +60,8 @@ export function releaseLog(watch: PersonalWatch): ReleaseLog {
     warn(context, message) {
       const line = typeof context === "string" ? context : message;
       if (line === RELEASE_LINES.collection) watch.trace("contacts_failed");
+      else if (line === RELEASE_LINES.retried) watch.trace("phone_retry_sent");
+      else if (line === RELEASE_LINES.answered) watch.trace("phone_retry_answered");
       else if (typeof line === "string" && line.startsWith(RELEASE_LINES.waited)) watch.trace("no_notice");
     },
     error(context, message) {

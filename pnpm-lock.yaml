@@ -168,7 +168,7 @@ overrides:
   exceljs>uuid: 11.1.1
 
 patchedDependencies:
-  '@whiskeysockets/baileys@7.1.0': 6b60b035cfbe0f40a64455246b495c86d2e5281265605dc935e371d5458ee393
+  '@whiskeysockets/baileys@7.1.0': e1b2faee8d3cf73e199b7c6620ff07b5c1a77b4705f3e138cad9bb691e52a478
 
 importers:
 
@@ -529,7 +529,7 @@ importers:
         version: link:../../packages/contracts
       '@whiskeysockets/baileys':
         specifier: 7.1.0
-        version: 7.1.0(patch_hash=6b60b035cfbe0f40a64455246b495c86d2e5281265605dc935e371d5458ee393)(sharp@0.35.4(@types/node@24.13.6))(supports-color@7.2.0)
+        version: 7.1.0(patch_hash=e1b2faee8d3cf73e199b7c6620ff07b5c1a77b4705f3e138cad9bb691e52a478)(sharp@0.35.4(@types/node@24.13.6))(supports-color@7.2.0)
       sharp:
         specifier: 0.35.4
         version: 0.35.4(@types/node@24.13.6)
@@ -8467,7 +8467,7 @@ snapshots:
 
   '@whiskeysockets/baileys-core@0.6.0': {}
 
-  '@whiskeysockets/baileys@7.1.0(patch_hash=6b60b035cfbe0f40a64455246b495c86d2e5281265605dc935e371d5458ee393)(sharp@0.35.4(@types/node@24.13.6))(supports-color@7.2.0)':
+  '@whiskeysockets/baileys@7.1.0(patch_hash=e1b2faee8d3cf73e199b7c6620ff07b5c1a77b4705f3e138cad9bb691e52a478)(sharp@0.35.4(@types/node@24.13.6))(supports-color@7.2.0)':
     dependencies:
       '@cacheable/node-cache': 1.7.6
       '@hapi/boom': 9.1.4

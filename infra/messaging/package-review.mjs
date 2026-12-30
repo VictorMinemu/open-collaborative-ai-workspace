@@ -54,7 +54,7 @@ export function permitsInstall(receipt, approval) {
 // archive. Changing this receipt, including a script or approval, requires a
 // fresh review. It covers the reachable subgraph, so another workspace can
 // change its lockfile without silently changing this production image.
-const recordsSha256 = "5c88fba62d1e44f5f6a248d2fd8a034684f57f668df5fe90b06cfcdfebd17207";
+const recordsSha256 = "61a6a41585981a883d7b55944d94f58196fc8e0dda1965feb6a814cd85743e69";
 const sha = (object) => createHash("sha256").update(JSON.stringify(object)).digest("hex");
 const read = (file) => readFileSync(new URL(file, import.meta.url), "utf8");
 function requireReview(ok) {
