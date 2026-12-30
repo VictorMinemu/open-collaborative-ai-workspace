@@ -2,7 +2,8 @@
 
 **Status** Accepted. It supersedes, only where they conflict, parts of
 [ADR-0068](0068-background-work.md), [ADR-0146](0146-proactive-onboarding.md) and [ADR-0184](0184-pulse-from-the-chat.md)
-(see "What changes"). Extends [ADR-0157](0157-a-watch-tells-only-what-matters.md).
+(see "What changes"), and makes one exception to
+[ADR-0161](0161-the-agent-does-it-and-sets-ocw-up.md). Extends [ADR-0157](0157-a-watch-tells-only-what-matters.md).
 
 **Date** 2026-12-30
 
@@ -54,6 +55,17 @@ thread carries an id nobody can read, so it asks for one tap. Less of Pulse appl
 reduce. More of Pulse is a card, or the person's own words while the chat holds nothing from outside. Text from outside is
 never a yes.
 
+**An exception to ADR-0161, for one operation in one chat.** There `ocw_settings` is withdrawn once outside content
+entered a chat. The chat of Pulse holds mail almost from the first day, so the person could never ask it for more. In
+that chat, and only there, the tool stays, under four rules the server checks on each call, whatever the tool list says:
+
+1. Only `me.pulse`. Every other operation is refused there, and in every other marked chat nothing changes.
+2. What widens Pulse always waits for its card. The platform writes the exact values on it, never a text of the agent,
+   and no yes in the chat takes the place of the tap.
+3. One such card is open at a time. After a no, the same chat cannot propose more for seven days, so a mail cannot insist.
+   The person can still change it in Settings.
+4. A wake never has the tool. Only a turn that the person's own message started has it.
+
 **Limits.** By default 5 messages and 8 wakes a day, Monday to Friday, in the person's hours and zone. Days off are
 respected. Something urgent at night waits, unless the person asked otherwise. A company may set lower limits, never force
 Pulse on a person.
@@ -82,6 +94,7 @@ goes once to the small model and is not stored.
   nobody else is asked first.
 - ADR-0068: its Pulse, with a zero daily allowance and a cost bound per call, gives way to this one, limited by turns. Its
   follow-ups, evidence and missions stay.
+- ADR-0161: `ocw_settings` stays in the marked chat of Pulse for `me.pulse` alone, under the four rules above.
 - ADR-0157: there, what one mail said never reaches the next check. Here the open matters and the last messages do. What
   came from outside keeps its mark, set by the server, and marks every wake or chat that reads it. Watches do not change.
 - ADR-0065: reviewing the person's own chats with their agent, to know what they left open, needs no separate consent
