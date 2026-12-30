@@ -527,7 +527,27 @@ export function assertIsolatedWorker() {
   if (windows || launchScope.getStore()) throw unavailable();
 }
 
+/** The helper's own refusal: usually another owner holds this installation. */
+const REFUSED = "helper exited: 1";
+/**
+ * The kernel can keep the lock of an owner that has just left for some milliseconds, so one refusal does not prove that
+ * somebody owns the installation. Each try asks for the same exclusive lock again and takes it from nobody.
+ */
+const RETRY_DELAYS_MS = [50, 150, 300];
+
 async function acquireControlOwner(path: string, onLoss?: () => void): Promise<Owner> {
+  for (const delay of RETRY_DELAYS_MS) {
+    try {
+      return await tryControlOwner(path, onLoss);
+    } catch (error) {
+      if ((error as Error).message !== unavailable(REFUSED).message) throw error;
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
+  return tryControlOwner(path, onLoss);
+}
+
+async function tryControlOwner(path: string, onLoss?: () => void): Promise<Owner> {
   let fd: number | undefined;
   let acquired = false,
     retiring = false,

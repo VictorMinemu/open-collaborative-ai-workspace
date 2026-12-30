@@ -134,13 +134,14 @@ it.each([false, true])(
 );
 
 describe("why a control owner could not start", () => {
-  /** The real module with a helper process that behaves as `start` says. */
-  async function refusal(start: (child: ChildProcess) => void) {
+  /** The real module with a helper process that behaves as `start` says, `times` times, and is the real one after. */
+  async function refusal(start: (child: ChildProcess) => void, times = Number.POSITIVE_INFINITY) {
     vi.resetModules();
     const real = await vi.importActual<typeof import("node:child_process")>("node:child_process");
     vi.doMock("node:child_process", () => ({
       ...real,
-      spawn: () => {
+      spawn: (...args: Parameters<typeof real.spawn>) => {
+        if (times-- <= 0) return real.spawn(...args);
         const child = Object.assign(new EventEmitter(), {
           stdin: new PassThrough(),
           stdout: new PassThrough(),
@@ -153,7 +154,7 @@ describe("why a control owner could not start", () => {
     try {
       const { reserveInstallation } = await import("./singleton.js");
       return await reserveInstallation(home).then(
-        () => "started",
+        (lease) => lease.close().then(() => "started"),
         (error: Error) => error.message,
       );
     } finally {
@@ -161,6 +162,19 @@ describe("why a control owner could not start", () => {
       vi.resetModules();
     }
   }
+
+  it.skipIf(process.platform === "win32")("asks again when the previous owner is just leaving", async () => {
+    expect(await refusal((c) => c.emit("close", 1, null), 1)).toBe("started");
+    expect(await refusal((c) => c.emit("close", 1, null), 3)).toBe("started");
+  });
+
+  it("never takes an installation from an owner that stays", async () => {
+    const { reserveInstallation } = await import("./singleton.js");
+    const first = await reserveInstallation(home);
+    await expect(reserveInstallation(home)).rejects.toThrow("runtime control unavailable (helper exited: 1)");
+    first.check();
+    await first.close();
+  });
 
   it.skipIf(process.platform === "win32")("names the step in fixed words, never a path", async () => {
     const error = Object.assign(new Error(`spawn ${home} EAGAIN`), { code: "EAGAIN" });
