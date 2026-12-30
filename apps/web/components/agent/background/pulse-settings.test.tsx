@@ -35,7 +35,7 @@ it("keeps Off by default, shows shared spending and separates quiet checks from 
     expect(html).toContain(label);
   expect(html).not.toContain("Enable pulse");
   // What a check may cost stays one step away while nothing can be spent.
-  expect(html).toMatch(/<details[^>]*><summary[^>]*>Model and daily limit/);
+  expect(html).toMatch(/<details[^>]*><summary[^>]*>.*?Model and daily limit<\/summary>/);
   const enabled = render({
     ...pulse,
     enabled: true,

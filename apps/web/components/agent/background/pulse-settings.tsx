@@ -1,6 +1,6 @@
 "use client";
 import { isKnownTimeZone, type PulseConfirmation, type PulseView, pulseWhen } from "@ocw/contracts";
-import { Activity } from "lucide-react";
+import { Activity, ChevronRight } from "lucide-react";
 import { type Ref, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { isApiError } from "@/lib/api";
@@ -58,8 +58,12 @@ export function PulseSummary({
             <br />
             <span className="text-muted-foreground">No model is used.</span>
           </p>
-          <details>
-            <summary className="flex min-h-11 cursor-pointer items-center rounded-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40 lg:min-h-8">
+          <details className="group/facts">
+            <summary className="flex min-h-11 w-fit cursor-pointer list-none items-center gap-1 rounded-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40 lg:min-h-8 [&::-webkit-details-marker]:hidden">
+              <ChevronRight
+                aria-hidden
+                className="size-3.5 motion-safe:transition-transform group-open/facts:rotate-90"
+              />
               Model and daily limit
             </summary>
             <div className="pt-2">
