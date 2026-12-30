@@ -406,10 +406,14 @@ async function accountStation(
   const names = accountCallNames(accounts);
   const isNamed = (a: AccountCandidate) =>
     [a.label, a.address, names.get(a.accountId)].some((n) => n && connectorLabelKey(n) === labelKey);
+  // Without a name, a person's own account of an API is their default one: another that works does not stop them from
+  // signing in to it again.
+  const servesUnnamed = (a: AccountCandidate) =>
+    a.audienceKind !== "owner" || a.isDefault || !isApiConnector(server.transport);
   // One that must sign in again: the person's own goes on to its card; nobody else's sign-in helps a shared one.
   const serves = labelKey
     ? accounts.some((a) => isNamed(a) && (a.status === "connected" || a.audienceKind !== "owner"))
-    : accounts.some((a) => a.status === "connected");
+    : accounts.some((a) => a.status === "connected" && servesUnnamed(a));
   if (serves) return already(await listed());
   const own = await memberAccounts(tx, asker, server.id);
   // By its name, or by the address the provider says it is (ADR-0166).
