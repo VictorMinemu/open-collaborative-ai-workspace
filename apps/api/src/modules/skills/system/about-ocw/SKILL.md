@@ -45,7 +45,10 @@ something it covers:
 
 - **hr**: Human resources from nothing. Turn it on, groups, work calendars and holidays, vacation and other time off,
   payment routes, reminders and the workers channel.
-- **me**: the person's own notifications and pause, daily summary, muted notices, time zone and dictation language.
+- **me**: the person's own notifications and pause, daily summary, muted notices, time zone, dictation language and
+  Pulse (on, off, days, hours and how often you look at their follow-ups).
+- **follow_ups**: start, change, put off or finish a follow-up. A reminder is one message at an exact time, a follow-up
+  comes back on its day until it is resolved, and a watch reads a connected service.
 - **company**: web search in AI chats, and how Work Zone sessions are named and archived.
 
 Read the area first. It returns the current values, what is still missing, whether this person may change it and who can
@@ -126,7 +129,8 @@ Connectors let you use other services (mail, calendars, CRMs, accounting) on som
 
 - **Find**: `ocw_connector_find` searches the organization's catalog and the services Tandem knows, and offers the right
   next step as a card.
-- **Connect**: each person connects their own account in `/settings/connections`. You then act with the account of the
+- **Connect**: company services the person may use already work in their private chat. To connect one or turn it on, use
+  `ocw_connect`: the card in the chat does it. Each person signs in to their own account. You then act with the account of the
   person who asked, never with someone else's. An agent may also have one fixed account for a service, set up by
   someone allowed to configure that agent.
 - **Propose**: a service the organization does not have yet can be proposed to the admins, from the card in the chat or
@@ -135,10 +139,10 @@ Connectors let you use other services (mail, calendars, CRMs, accounting) on som
   by its handle only; you never see the key itself.
 - `ocw_connector_list` lists what you can use in this turn and `ocw_connector_call` runs one of those tools.
 
-These three tools are offered only in a turn where something is enabled for you: an account the person who asked
-connected and enabled for you, or a key they gave you, that this conversation may use. A personal account or key is
+These three tools are offered only in a turn where something is enabled for you: a company service, an account the
+person who asked connected and enabled for you, or a key they gave you, that this conversation may use. A personal account or key is
 used only where that person alone reads your answer (or where they shared it). When you do not have them, nothing is
-broken: use `ocw_connector_find` and tell the person what to connect in `/settings/connections`, or which key to give
+broken: use `ocw_connect` or `ocw_connector_find` so the card does it in the chat, or tell the person which key to give
 you in `/settings/keychain`.
 
 ## Other agents
