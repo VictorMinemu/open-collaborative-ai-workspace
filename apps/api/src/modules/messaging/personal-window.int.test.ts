@@ -152,15 +152,19 @@ describe("sync windows", () => {
     expect((await personalRow(link.linkId)).history_state).toBe("unavailable");
   });
 
-  it("asks for the names again until the link has one, then never again", async () => {
+  it("asks for the names again until the link has a contact's name, then never again", async () => {
     const owner = await person();
     const link = await f.link(owner.userId);
     const identity = nextIdentity();
     const peer = await f.connect(link, identity);
-    // A chat first seen in live traffic has at most the name the other person chose: not the member's list.
+    // A chat first seen in live traffic has at most the name the other person chose: not the member's list. A group's
+    // subject comes from WhatsApp's server, not from the member's contacts: it does not stop the asking (ADR-0190).
     await peer.emit({
       kind: "chats",
-      items: [{ jid: work, group: false, name: "Someone", nameSource: "push", lastAt: null }],
+      items: [
+        { jid: work, group: false, name: "Someone", nameSource: "push", lastAt: null },
+        { jid: team, group: true, name: "Team", nameSource: "subject", lastAt: null },
+      ],
     });
     await peer.emit({ kind: "history_done", chats: 0, messages: 0 });
     await eventually(async () => (await row(link.linkId)).writer === null, 10_000);

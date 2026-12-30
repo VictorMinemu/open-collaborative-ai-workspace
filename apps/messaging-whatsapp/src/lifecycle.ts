@@ -12,7 +12,7 @@ import type {
 import { messagingControl, PAIR_CODE_WINDOW_MS } from "@ocw/contracts";
 import { createAuthState, type StateRpc } from "./auth-state";
 import { fields, jid, observeIncoming } from "./incoming";
-import { readNames } from "./names";
+import { type ContactWatch, contactChats, contactWatch, readNames } from "./names";
 import { self, sendDirectText } from "./outgoing";
 import { trackDirect } from "./pending-direct";
 import {
@@ -80,6 +80,8 @@ export async function startSession(opts: SessionOptions) {
   let names: "wanted" | "reading" | "done" = opts.pairing || opts.personal?.names ? "wanted" : "done";
   let namesDue = false;
   let namesTimer: NodeJS.Timeout | undefined, traceTimer: NodeJS.Timeout | undefined;
+  // ADR-0190: the contacts' collector outlives the first read until contacts came (the phone's key may come late).
+  let contacts: ContactWatch | undefined;
   const traced = new Map<PersonalTrace, number>();
   let shutdown: Promise<boolean> | undefined;
   function revoke() {
@@ -104,6 +106,7 @@ export async function startSession(opts: SessionOptions) {
     clearTimeout(syncTimer);
     clearTimeout(namesTimer);
     clearTimeout(traceTimer);
+    contacts?.close();
     peer.ws.off("frame", seePhone);
     phoneIds.clear();
     for (const [name, fn] of listeners) peer.ev.off(name, fn);
@@ -179,12 +182,28 @@ export async function startSession(opts: SessionOptions) {
     }
     names = "reading";
     clearTimeout(namesTimer);
+    const own = self(peer);
+    const watch = contactWatch(peer, opts.provider.proto, opts.network, (rows) => {
+      // The phone's key came after the first read: the release read the collection again by itself.
+      const found = contactChats(filter, rows, own);
+      watch.close();
+      if (contacts === watch) contacts = undefined;
+      if (!found.length || stopped) return;
+      trace("contacts", found.length);
+      queue(() => emitPersonal(chatFrames(found)));
+    });
+    contacts = watch;
     // Never on the event queue: these questions wait for WhatsApp, and messages must not wait for them.
-    void readNames(peer, opts.provider.proto, opts.network, filter, self(peer), active)
+    void readNames(peer, watch, filter, own, active)
       .then((found) => {
         // A history that arrived meanwhile already brought the chats, and it told the API so.
         const told = names === "done";
         names = "done";
+        // Contacts came: nothing to wait for. None: the collector stays for the rest of the session.
+        if (found.contacts) {
+          watch.close();
+          if (contacts === watch) contacts = undefined;
+        }
         trace("contacts", found.contacts);
         trace("groups", found.groups);
         if (found.groupsFailed) trace("groups_failed");

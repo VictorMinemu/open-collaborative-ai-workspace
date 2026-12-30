@@ -111,8 +111,10 @@ export async function loadPersonalScope(core: Core, link: Link): Promise<Persona
 }
 
 /**
- * Whether the worker must ask WhatsApp for the names (ADR-0180): this link never got a contact name or a group's
- * subject. Chats first seen in live traffic do not count: they carry at most the name the other person chose.
+ * Whether the worker must ask WhatsApp for the names (ADR-0180): this link never got the name of one of the member's
+ * contacts. Chats first seen in live traffic do not count (they carry at most the name the other person chose), and
+ * neither do groups: their subjects come from WhatsApp's server, the contacts only with the key the member's phone
+ * shares, which may come much later (ADR-0190). Each window asks again until one contact's name arrived.
  */
 export async function personalNamesMissing(core: Core, link: Link) {
   const l = owned(link);
@@ -120,12 +122,7 @@ export async function personalNamesMissing(core: Core, link: Link) {
     const [named] = await tx
       .select({ id: messagingPersonalChats.id })
       .from(messagingPersonalChats)
-      .where(
-        and(
-          eq(messagingPersonalChats.linkId, l.id),
-          inArray(messagingPersonalChats.nameSource, ["contact", "subject"]),
-        ),
-      )
+      .where(and(eq(messagingPersonalChats.linkId, l.id), eq(messagingPersonalChats.nameSource, "contact")))
       .limit(1);
     return !named;
   });

@@ -43,7 +43,7 @@ function sealed(plain: Uint8Array, mediaKey: Buffer, kind: "History" | "App Stat
 
 const CONTACTS_PATH = "/v/t62.36161-24/98765_43210_n.enc?ccb=11-4&oh=01_Q5&oe=6789ABCD&_nc_sid=5e03e0";
 type Served = "ok" | "gone" | "corrupt" | "cut" | "closed";
-type Setup = { history?: Served; contacts?: number; relink?: false; namesAfterMs?: number };
+type Setup = { history?: Served; contacts?: number; relink?: false; namesAfterMs?: number; lateKey?: true };
 async function linked(chats: number, setup: Setup = {}) {
   const served = setup.history ?? "ok";
   const pairing = setup.relink !== false;
@@ -206,7 +206,7 @@ async function linked(chats: number, setup: Setup = {}) {
   });
   if (!peer) throw new Error("No socket");
   const socket = peer;
-  await config?.auth.keys.set({ "app-state-sync-key": { [keyId]: keyData } });
+  if (!setup.lateKey) await config?.auth.keys.set({ "app-state-sync-key": { [keyId]: keyData } });
   const me = { id: `${PHONE}:3@s.whatsapp.net`, lid: "90099999:3@lid", name: "Member" };
   (socket.ev as unknown as { emit(event: string, data: unknown): void }).emit("creds.update", { me });
   // Every query gets an answer: `media_conn` names the regional host first, like a real session, the rest are empty.
@@ -290,6 +290,28 @@ async function linked(chats: number, setup: Setup = {}) {
               RELEASE_LINES.handling,
             ),
           )
+      );
+    },
+    /** The phone shares the key of the synced collections, as a message of its own (APP_STATE_SYNC_KEY_SHARE). */
+    shareKey: (id = randomUUID()) => {
+      socket.ws.emit("frame", {
+        tag: "message",
+        attrs: { id, category: "peer", from: `${PHONE}@s.whatsapp.net` },
+      });
+      return socket.upsertMessage(
+        proto.WebMessageInfo.fromObject({
+          key: { remoteJid: `${PHONE}@s.whatsapp.net`, fromMe: true, id },
+          messageTimestamp: at,
+          message: {
+            protocolMessage: {
+              type: 6,
+              appStateSyncKeyShare: {
+                keys: [{ keyId: { keyId: Buffer.from(keyId, "base64") }, keyData }],
+              },
+            },
+          },
+        }),
+        "notify",
       );
     },
     async end() {
@@ -449,6 +471,32 @@ it("asks for the names by itself when the phone sends no history at all", async 
     expect(s.frames.some((f) => f.kind === "history_done")).toBe(false);
     await expect.poll(() => words(s.frames), { timeout: 4000 }).toMatchObject({ contacts: 2, groups: 1 });
     expect(JSON.stringify(s.frames.filter((f) => f.kind === "trace"))).not.toMatch(/\d{7}|Agenda|whatsapp/);
+  } finally {
+    await s.end();
+  }
+});
+
+it("lists the contacts when the phone shares their key after the names were asked (ADR-0190)", async () => {
+  const s = await linked(0, { contacts: 2, namesAfterMs: 50, relink: false, lateKey: true });
+  try {
+    // Without the key the release keeps the collection aside and says nothing: only the group arrives.
+    await expect.poll(() => names(s.frames).length, { timeout: 8000 }).toBe(1);
+    await expect.poll(() => words(s.frames), { timeout: 4000 }).toMatchObject({ groups: 1 });
+    await s.shareKey();
+    await expect
+      .poll(
+        () =>
+          names(s.frames)
+            .filter((c) => c.nameSource === "contact")
+            .map((c) => c.name),
+        {
+          timeout: 8000,
+        },
+      )
+      .toEqual(["Agenda 0", "Agenda 1"]);
+    await expect.poll(() => words(s.frames), { timeout: 4000 }).toMatchObject({ contacts: 2 });
+    expect(s.tunnels).toEqual(new Set(["mmg.whatsapp.net:443"]));
+    expect(s.closed).toEqual([]);
   } finally {
     await s.end();
   }
