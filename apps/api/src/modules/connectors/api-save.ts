@@ -144,6 +144,8 @@ async function reviewed(
     draft.serverId ||
     draft.connectRequestId !== row.id ||
     draft.draftSha256 !== sha ||
+    // It is saved under the name on the card, or not at all.
+    draft.payload.name !== row.service ||
     Date.parse(draft.expiresAt) <= Date.now()
   )
     stale();
@@ -159,10 +161,7 @@ async function reviewed(
       sql`select pg_advisory_xact_lock(hashtext(${"ocw:connect:install:" + row.organizationId + ":" + key}))`,
     );
   const catalog = await askerCatalog(tx, userId);
-  if (
-    nameRestricted(ruleRowsOf(catalog), [row.service, draft.payload.name]) ||
-    addressFor(catalog, key).kind !== "open"
-  )
+  if (nameRestricted(ruleRowsOf(catalog), [row.service]) || addressFor(catalog, key).kind !== "open")
     denied();
   return { row, audience, draft, target: null, definition: draft.payload, server: null, version: null };
 }

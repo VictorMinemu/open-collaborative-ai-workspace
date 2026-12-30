@@ -66,7 +66,11 @@ it("indexes and stages a reviewed selection once per turn, never sending a crede
     sourceHost: "fake-rest",
     // Never the title of the document ("Fake Items"): colleagues find the connection by this name.
     service: row.service,
+    total: 6,
   });
+  // The agent's own correction is still a part of that document.
+  const fixed = await post(target, inline());
+  expect((await requestFor(fixed.draftId)).source).toMatchObject({ kind: "docs", total: 6 });
 });
 it("offers the tool with connect and bounds calls per turn", async () => {
   const target = await begin();
@@ -81,7 +85,10 @@ it("offers the tool with connect and bounds calls per turn", async () => {
 });
 it("lets the agent correct its draft in the same turn, three drafts at most", async () => {
   const target = await begin();
-  const named = (name: string) => ({ ...inline(), definition: { ...inline().definition, name } });
+  const named = (value: string) => ({
+    ...inline(),
+    definition: { ...inline().definition, fixedQuery: [{ name: "region", value }] },
+  });
   const ids: string[] = [];
   for (const name of ["First", "Second", "Third"]) {
     const draft = await post(target, named(name));

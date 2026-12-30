@@ -178,11 +178,11 @@ it.each(["tokenUrl", "authorizationUrl"])(
     }
   },
 );
-it("retains the full tool template when the combined path exceeds the card limit", () => {
+it("shows a long address whole", () => {
   const { definition } = draft();
   definition.baseUrl += `/${"path/".repeat(106)}`;
   const preview = apiPreviewOf(definition, { service: definition.name, outsideContent: false, warnings: [] });
-  expect(preview.actions[1]?.path).toBe("/v1/items/{id}");
+  expect(preview.actions[1]?.path).toBe(`${new URL(definition.baseUrl).pathname}v1/items/{id}`);
 });
 it("stages one canonical definition for 14 days and computes a preview from the saved payload", async () => {
   const input = draft();

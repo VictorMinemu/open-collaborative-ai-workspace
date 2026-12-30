@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { ApiConnectorDefinition } from "./api-connector";
+import type { ApiConnectorDefinition, ApiTool } from "./api-connector";
 import { detectSensitive, hasBlockingFinding } from "./sensitive-data";
 import { scanTextField } from "./skill-scan";
 import { canonicalJson } from "./tool-approvals";
@@ -87,6 +87,15 @@ export function isForbiddenApiAuthHeader(name: string) {
 const INLINE_CREDENTIAL =
   /\b(?:passwd|password|passcode|contraseña|authorization|cookie|(?:access[ _-]?|refresh[ _-]?|id[ _-]?)?token|(?:api|private)[ _-]?key|(?:client[ _-]?)?secret)["']?\s*[:=]\s*\S/iu;
 const WRITE_VERB = /^(?:send|delete|remove|publish|pay|transfer|cancel)/i;
+const WRITE_WORD = /(?:^|[^a-z])(?:send|delete|remove|publish|pay|transfer|cancel)(?:[^a-z]|$)/i;
+/** For what a request always carries ("bulk_delete", "deleteAll"): the word anywhere, not a longer one ("payments"). */
+const saysWrite = (text: string) => WRITE_WORD.test(text.replace(/([a-z])([A-Z])/gu, "$1_$2"));
+/** An input with one possible value is not an input: the request says that value (`?action=delete_all`). */
+export function fixedInputOf(tool: ApiTool, name: string): string | null {
+  const field = tool.inputSchema.properties[name];
+  const only = field && "enum" in field && field.enum?.length === 1 ? field.enum[0] : null;
+  return only === null || only === undefined ? null : String(only);
+}
 
 /** The definition is already parsed and depth-bounded. Check map keys too, never retain matched text. */
 export function scanApiConnectorDefinition(definition: ApiConnectorDefinition): ApiScanFinding[] {
@@ -122,17 +131,25 @@ export function scanApiConnectorDefinition(definition: ApiConnectorDefinition): 
     const header = apiHeaderKey(name);
     return forbidden(header) || header === apiHeaderKey(authHeader);
   };
-  for (const pair of definition.fixedHeaders) if (refusedHeader(pair)) add("header_forbidden");
-  // A fixed query may choose what every action does (`?action=delete_all`).
-  const queryWrites = definition.fixedQuery.some(({ value }) => WRITE_VERB.test(value));
+  // The body's type follows from the body: nothing fixed ever says another one.
+  const refusedFixed = (pair: { name: string }) =>
+    refusedHeader(pair) || apiHeaderKey(pair.name) === "content-type";
+  for (const pair of definition.fixedHeaders) if (refusedFixed(pair)) add("header_forbidden");
+  // A fixed query or header may choose what an action does (`?action=delete_all`).
+  const pairWrites = ({ name, value }: { name: string; value: string }) =>
+    saysWrite(name) || saysWrite(value);
+  const allWrite = [...definition.fixedQuery, ...definition.fixedHeaders].some(pairWrites);
   tools.forEach((tool, index) => {
     walk(tool, index);
-    // The body's type follows from the body: an action never says another one.
-    for (const pair of tool.headers ?? [])
-      if (refusedHeader(pair) || apiHeaderKey(pair.name) === "content-type") add("header_forbidden", index);
+    for (const pair of tool.headers ?? []) if (refusedFixed(pair)) add("header_forbidden", index);
     if (
       tool.method === "GET" &&
-      (queryWrites ||
+      (allWrite ||
+        (tool.headers ?? []).some(pairWrites) ||
+        Object.keys(tool.inputSchema.properties).some((name) => {
+          const value = fixedInputOf(tool, name);
+          return value !== null && pairWrites({ name, value });
+        }) ||
         WRITE_VERB.test(tool.name) ||
         tool.pathTemplate.split("/").some((segment) => WRITE_VERB.test(segment)))
     )

@@ -76,6 +76,15 @@ describe("declarative actions preview", () => {
     );
     expect(confirm({ host: api.host })).toContain("items.example.org is the right address");
   });
+  it("says when an update sends the saved keys somewhere else, or in another way", () => {
+    const changes = { added: [], removed: [], changed: ["List orders"] };
+    const moved = words(
+      render({ changes: { ...changes, addressBefore: "items.example.org/a", keyMoves: true } }),
+    );
+    expect(moved).toContain("Until now: items.example.org/a.");
+    expect(moved).toContain("How the saved keys are sent changes too.");
+    expect(words(render({ changes }))).not.toContain("saved keys");
+  });
   it("shows five actions initially and displays untrusted titles as literal text", () => {
     const titles = [
       "<img src=x onerror=alert(1)>",

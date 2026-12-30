@@ -40,7 +40,8 @@ or the sign-in without that (`confirm_first`). The confirmation belongs to the c
 confirmed again. This holds for every connection built this way, marked or not, because a model that read a page proposed
 the address the key goes to. The catalog, the public list, the provider and a bot's fixed account keep the old rule.
 
-**The card shows what is really sent.** Every action's path carries the base path, the fixed query and the fixed headers.
+**The card shows what is really sent.** Every action's path carries the base path, the fixed query, the fixed headers and
+any input that has one possible value. An update says when the saved keys will go to another address or in another way.
 What is too long to be shown is refused, never shortened. Characters that hide or reorder text are spelled out. The
 connection takes the name on the card, the person's own word, never the title of a document: colleagues find it by that
 name.
@@ -67,7 +68,7 @@ Otherwise the key is saved untried.
 **A refused action is not a lost account.** A 403 is an answer about that action. A 401 on a key account is checked with
 the same `keyCheck` read, which worked when the key was saved. If the service accepts the key there, or knows it and only
 lacks the right, the account stays connected and the agent explains. If it refuses the key too, or there is no such read,
-the person is asked to connect again. If the service does not answer, or answers that there were too many calls, nothing is decided. The read goes to the same
+the person is asked to connect again. Any other answer, or none, decides nothing. The read goes to the same
 address with the same key, its answer is dropped, and the audit names it (`keyCheck`). An empty answer to a change reads
 as done.
 

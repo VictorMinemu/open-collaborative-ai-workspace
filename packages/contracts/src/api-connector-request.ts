@@ -99,12 +99,9 @@ export function buildApiRequest(
     for (const item of Array.isArray(v) ? v : [v]) url.searchParams.append(key, String(item));
   }
   if (url.href.length > HTTP_TOOL_LIMITS.urlChars) return { ok: false, code: "url_too_long" };
-  const headers: Record<string, string> = {
-    ...Object.fromEntries(definition.fixedHeaders.map((h) => [h.name, h.value])),
-    accept: "application/json",
-  };
-  for (const { name, value } of tool.headers ?? []) {
-    // One spelling per name: an action's own Accept replaces the usual one.
+  const headers: Record<string, string> = { accept: "application/json" };
+  for (const { name, value } of [...definition.fixedHeaders, ...(tool.headers ?? [])]) {
+    // One spelling per name: a definition's or an action's own Accept replaces the usual one.
     for (const key of Object.keys(headers)) if (key.toLowerCase() === name.toLowerCase()) delete headers[key];
     headers[name] = value;
   }

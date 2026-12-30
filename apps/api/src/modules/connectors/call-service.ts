@@ -510,7 +510,8 @@ export function createConnectorCallService(
             });
             if (apiAudit) apiAudit.keyCheck = api.keyCheck.tool.name;
             if (standing === "accepted" || standing === "known") return answered(ONE_ACTION_REFUSED);
-            if (standing === "down") throw new McpUpstreamError("upstream_error");
+            // Anything but a clear no decides nothing about a key that others may share.
+            if (standing !== "refused") throw new McpUpstreamError("upstream_error");
           }
           await deps.markNeedsReconnect(core, { ...key, code: "upstream_unauthorized" });
           return refused("needs_reconnect");

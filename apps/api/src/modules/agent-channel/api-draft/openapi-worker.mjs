@@ -472,11 +472,16 @@ function convert(doc) {
   const found = operations(doc, resolve);
   if (!include) return index(found);
 
+  const all = include === "all" ? [...found.values()].filter(({ key }) => !exclude.includes(key)) : [];
+  // What cannot be read is named, and takes no action's place.
   const wanted =
     include === "all"
-      ? [...found.keys()].filter((key) => !exclude.includes(key)).slice(0, maxTools)
+      ? all
+          .filter((row) => !row.broken)
+          .slice(0, maxTools)
+          .map((row) => row.key)
       : include;
-  const dropped = [],
+  const dropped = all.filter((row) => row.broken).map((row) => ({ key: row.key, reason: row.broken })),
     used = new Set();
   let kept = [];
   for (const key of wanted) {
@@ -523,7 +528,7 @@ function convert(doc) {
       resolve,
     ),
     selected: kept.map(({ key, tool }) => ({ key, tool })),
-    dropped,
+    dropped: dropped.slice(0, 200),
     total: found.count,
   };
 }

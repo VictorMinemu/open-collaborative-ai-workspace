@@ -143,11 +143,18 @@ export function ApiConnectorPreview({
         </Button>
       </div>
       <div id={id + "-details"} hidden={!details}>
+        {details && api.keyIn ? <p>{copyNodes(language, "api_key_in", { name: api.keyIn })}</p> : null}
         {details ? (
           <ul className={cn("grid min-w-0 gap-1", LONG_LIST)}>
             {actions.map((action) => (
               <li key={action.method + action.path + action.title} className="min-w-0 font-mono text-xs">
                 <UntrustedText mono text={sentAs(action.method, action)} />
+                {action.inputs ? (
+                  <span className="text-muted-foreground">
+                    {" "}
+                    (<UntrustedText mono text={action.inputs.join(", ")} />)
+                  </span>
+                ) : null}
               </li>
             ))}
           </ul>
@@ -166,6 +173,12 @@ export function ApiConnectorPreview({
           {connectText(language, `api_${code}`)}
         </p>
       ))}
+      {changes?.addressBefore ? (
+        <p data-testid="api-address-before" className="font-medium">
+          {copyNodes(language, "api_address_before", { host: changes.addressBefore })}
+        </p>
+      ) : null}
+      {changes?.keyMoves ? <p className="font-medium">{connectText(language, "api_key_moves")}</p> : null}
       {changes
         ? (["added", "removed", "changed"] as const).map((kind) =>
             changes[kind].length ? (

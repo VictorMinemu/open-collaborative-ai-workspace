@@ -90,6 +90,13 @@ it("counts and names what is in another file or cannot be read, never a part as 
   expect(r.total).toBe(9);
   expect(r.dropped).toContainEqual({ key: "ANY /v1/orders", reason: "external_ref" });
   expect(await openApiIndex(bytes, { specUrl })).toMatchObject({ total: 9 });
+  // However many there are, they take no action's place.
+  const elsewhere = Array.from({ length: 300 }, (_, i) => [`/other/${i}`, { $ref: "./other.yaml" }]);
+  doc.paths = { ...Object.fromEntries(elsewhere), ...JSON.parse(sample.toString()).paths };
+  const all = await openApiCandidate(Buffer.from(JSON.stringify(doc)), { specUrl, include: "all" });
+  if (all.status !== "candidate") throw Error(JSON.stringify(all));
+  expect(all.total).toBe(306);
+  expect(all.definition.tools.length).toBeGreaterThan(2);
 });
 it.each([
   ["alias-bomb.yaml", "spec_invalid"],

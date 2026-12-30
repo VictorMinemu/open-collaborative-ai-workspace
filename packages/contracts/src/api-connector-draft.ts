@@ -223,6 +223,8 @@ export const ConnectApiPreview = z.strictObject({
   /** Where else a credential goes: the addresses (host and path) of an OAuth sign-in. The person confirms them too. */
   signInAt: z.array(draftText(2400)).min(1).max(2).optional(),
   auth: z.enum(["header_key", "query_key", "bearer", "basic", "company_sign_in"]),
+  /** The header or the query parameter ("?token=") that carries the key, when the definition chooses it. */
+  keyIn: draftText(66).optional(),
   actions: z
     .array(
       z.strictObject({
@@ -231,6 +233,8 @@ export const ConnectApiPreview = z.strictObject({
         method: ApiMethod,
         path: sentPath,
         headers: sentHeaders,
+        /** What a call may add to the address: a name, with its values when they are few ("status: open | closed"). */
+        inputs: z.array(draftText(160)).min(1).max(API_CONNECTOR_LIMITS.properties).optional(),
       }),
     )
     .min(1)
@@ -243,7 +247,15 @@ export const ConnectApiPreview = z.strictObject({
   sourceHost: draftHost.optional(),
   warnings: draftWarnings,
   changes: z
-    .strictObject({ added: changedTitles, removed: changedTitles, changed: changedTitles })
+    .strictObject({
+      added: changedTitles,
+      removed: changedTitles,
+      changed: changedTitles,
+      /** The address the saved keys went to until now, when this moves them. */
+      addressBefore: draftText(2400).optional(),
+      /** The header or parameter that carries the key changes. */
+      keyMoves: z.literal(true).optional(),
+    })
     .optional(),
   accounts: z
     .strictObject({

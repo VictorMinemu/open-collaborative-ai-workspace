@@ -193,11 +193,16 @@ it.each(["baseUrl", "fixedQuery", "fixedHeaders", "auth"] as const)(
       added: ["delete_item"],
       removed: ["echo_auth"],
       changed: ["list_items", "get_item", "create_item"],
+      // Saved keys follow the connection: the card says when they go somewhere else, or in another way.
+      ...(field === "baseUrl" ? { addressBefore: "fake-rest/rest" } : {}),
+      ...(field === "auth" ? { keyMoves: true } : {}),
     });
     expect(preview.actions[1]?.path).toBe(
-      field === "baseUrl" ? "/rest/next/v1/items/{id}" : "/rest/v1/items/{id}",
+      { baseUrl: "/rest/next/v1/items/{id}", fixedQuery: "/rest/v1/items/{id}?region=north" }[
+        field as string
+      ] ?? "/rest/v1/items/{id}",
     );
-    expect(JSON.stringify(preview)).not.toContain("north");
+    expect(preview.actions[1]?.headers).toEqual(field === "fixedHeaders" ? ["X-Region: north"] : undefined);
   },
 );
 it("shows named changes, private account count and only manageable shared accounts", async () => {

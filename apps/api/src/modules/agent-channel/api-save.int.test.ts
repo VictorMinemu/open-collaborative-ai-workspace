@@ -32,7 +32,7 @@ const read = async (id: string) =>
   (await s.su.query("select * from app.connect_requests where id=$1", [id])).rows[0];
 const save = (requestId: string, actionHash: string, value = key, who = f.ana) =>
   who.request("POST", "/api/v1/connect/" + requestId + "/secret", { actionHash, value, confirmed: true });
-async function stage(service: string, existing?: string, check = true) {
+async function stage(service: string, existing?: string, check = true, patch: object = {}) {
   const ev = await f.turnOf(f.ana, f.novaDm, f.novaId);
   const requestId = existing ?? (await ok(f.connect(ev, { service }))).requestId;
   const ctx = { organizationId: s.orgA, userId: f.anaId },
@@ -40,7 +40,7 @@ async function stage(service: string, existing?: string, check = true) {
   const definition = {
     ...fakeItemsDefinition(check ? s.fakeRestBase : s.fakeRestBase + "/other"),
     ...(check ? { keyCheck: "list_items" } : {}),
-    name: service,
+    ...patch,
   };
   const draft = await stageApiDraft(core, ctx, {
     eventId: ev.eventId,
@@ -78,7 +78,9 @@ it("keeps one card, supersedes the old version and refuses stale or foreign deci
       actions: expect.arrayContaining([expect.objectContaining({ changesData: true, method: "POST" })]),
     },
   });
-  const next = await stage("New Items", row.id);
+  const next = await stage("First Items", row.id, true, {
+    fixedQuery: [{ name: "region", value: "north" }],
+  });
   expect(next.card_message_id).toBe(row.card_message_id);
   expect(next.action_hash).not.toBe(row.action_hash);
   expect(

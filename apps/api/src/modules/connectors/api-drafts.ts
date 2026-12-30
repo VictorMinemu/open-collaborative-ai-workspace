@@ -7,6 +7,8 @@ import {
   type ApiTool,
   ConnectApiPreview,
   canonicalJson,
+  fixedInputOf,
+  hasInvisible,
   isApiWrite,
   revealInvisible,
 } from "@ocw/contracts";
@@ -18,7 +20,7 @@ import {
   type Tx,
   tenantOf,
 } from "@ocw/db";
-import { and, count, eq, gt, lte, sql } from "drizzle-orm";
+import { and, count, desc, eq, gt, lte, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { sha256Hex } from "../../lib/crypto";
 import { conflict, HttpError } from "../../lib/errors";
@@ -32,6 +34,8 @@ import {
   mayEditApiConnector,
   refusedDefinition,
 } from "./api-versions";
+import { nameRestricted, ruleRowsOf } from "./catalog-rules";
+import { askerCatalog } from "./connect-api";
 import { proposalDepsOf } from "./proposals";
 
 type Draft = typeof drafts.$inferSelect;
@@ -82,35 +86,48 @@ export function apiPreviewOf(
 ): ConnectApiPreview {
   const base = new URL(definition.baseUrl);
   const check = apiKeyCheck(definition)?.tool;
+  const { auth } = definition;
+  const keyIn =
+    auth.kind === "api_key_header" ? auth.header : auth.kind === "api_key_query" ? `?${auth.param}=` : null;
   const signInAt = [...new Set(signInUrls(definition).map((url) => url.hostname + url.pathname))];
   // What buildApiRequest sends, with placeholders for the values of a call. Never shortened: one that is too long to
   // be shown is refused, since it is too long to be called.
   const prefix = base.pathname.replace(/\/$/u, "");
-  const query = new URLSearchParams(
-    definition.fixedQuery.map((q): [string, string] => [q.name, q.value]),
-  ).toString();
   const sentBy = (tool: ApiTool) => {
     const headers = [...definition.fixedHeaders, ...(tool.headers ?? [])].map((h) => `${h.name}: ${h.value}`);
+    const fixed = new URLSearchParams(definition.fixedQuery.map((q): [string, string] => [q.name, q.value]));
+    const inputs: string[] = [];
+    for (const name of tool.query) {
+      const only = fixedInputOf(tool, name);
+      const field = tool.inputSchema.properties[name];
+      if (only !== null) fixed.append(name, only);
+      else inputs.push(shown(field && "enum" in field ? `${name}: ${field.enum?.join(" | ") ?? ""}` : name));
+    }
+    const query = fixed.toString();
     const path = prefix + tool.pathTemplate + (query && `?${query}`);
     if (base.origin.length + path.length > API_CONNECTOR_LIMITS.urlChars) refusedDefinition("too_large");
     return {
       title: shown(tool.title ?? tool.name),
       path,
       ...(headers.length > 0 ? { headers } : {}),
+      ...(inputs.length > 0 ? { inputs } : {}),
     };
   };
+  // It is called without inputs.
+  const keyCheckOf = ({ inputs: _, ...sent }: ReturnType<typeof sentBy>) => sent;
   const preview = ConnectApiPreview.safeParse({
     service,
     host: base.hostname,
     ...(prefix ? { basePath: prefix } : {}),
     ...(signInAt.length > 0 ? { signInAt } : {}),
     auth: labels[definition.auth.kind],
+    ...(keyIn ? { keyIn } : {}),
     actions: definition.tools.map((tool) => ({
       ...sentBy(tool),
       method: tool.method,
       changesData: isApiWrite(tool),
     })),
-    ...(check ? { keyCheck: sentBy(check) } : {}),
+    ...(check ? { keyCheck: keyCheckOf(sentBy(check)) } : {}),
     outsideContent,
     ...(sourceHost ? { sourceHost } : {}),
     // Said on the card only when something is missing: "150 of 166".
@@ -212,7 +229,16 @@ export async function apiEditPreviewOf(
     .from(apiConnectorVersions)
     .where(and(eq(apiConnectorVersions.id, baseVersionId), eq(apiConnectorVersions.serverId, serverId)));
   if (!base) throw conflict("The connection changed.", "edit_conflict");
-  const changes = apiToolChanges(ApiConnectorDefinition.parse(base.definition), draft.payload);
+  const before = ApiConnectorDefinition.parse(base.definition);
+  const { host, pathname } = new URL(before.baseUrl);
+  const changes = {
+    ...apiToolChanges(before, draft.payload),
+    // Keys that are already saved follow the connection: the card says when that takes them somewhere else.
+    ...(before.baseUrl.replace(/\/$/u, "") !== draft.payload.baseUrl.replace(/\/$/u, "")
+      ? { addressBefore: host + pathname.replace(/\/$/u, "") }
+      : {}),
+    ...(canonicalJson(before.auth) !== canonicalJson(draft.payload.auth) ? { keyMoves: true as const } : {}),
+  };
   const { own, managed } = await apiEditAccounts(tx, serverId, core);
   return ConnectApiPreview.parse({ ...draft.preview, changes, accounts: { own: own.length, managed } });
 }
@@ -252,17 +278,35 @@ export async function stageApiDraft(
   // A new connection has the name its card says, the person's own word for it, never one from the document: it is the
   // name their colleagues will find it by.
   const requestId = serverId ? null : input.connectRequestId;
-  const [request] = requestId
-    ? await core.db.withTenant(ctx, (tx) =>
-        tx
+  const named = requestId
+    ? await core.db.withTenant(ctx, async (tx) => {
+        const [request] = await tx
           .select({ name: connectRequests.service })
           .from(connectRequests)
-          .where(eq(connectRequests.id, requestId)),
-      )
-    : [];
+          .where(eq(connectRequests.id, requestId));
+        if (!request) return null;
+        if (hasInvisible(request.name)) refusedDefinition("invisible_unicode");
+        // The name it came with still counts: a service an admin restricted is not reached under another word.
+        const { name } = Object(input.definition);
+        if (
+          typeof name === "string" &&
+          nameRestricted(ruleRowsOf(await askerCatalog(tx, ctx.userId)), [name])
+        )
+          refusedDefinition("name_restricted");
+        // A correction written by the agent is still a part of the document that an earlier draft read.
+        const [earlier] = await tx
+          .select({ source: drafts.source })
+          .from(drafts)
+          .where(and(eq(drafts.connectRequestId, requestId), eq(drafts.ownerUserId, ctx.userId)))
+          .orderBy(desc(drafts.createdAt))
+          .limit(1);
+        return { name: request.name, total: earlier?.source.total };
+      })
+    : null;
+  const total = input.source.total ?? named?.total;
   const { definition, scan } = await verifyApiDefinition(
     core,
-    request ? { ...Object(input.definition), name: request.name } : input.definition,
+    named ? { ...Object(input.definition), name: named.name } : input.definition,
   );
   const draftSha256 = sha256Hex(canonicalJson(definition));
   return core.db.withTenant(ctx, async (tx) => {
@@ -316,7 +360,7 @@ export async function stageApiDraft(
         source: {
           kind: input.source.kind,
           host: input.source.host,
-          ...(input.source.total !== undefined ? { total: input.source.total } : {}),
+          ...(total !== undefined ? { total } : {}),
         },
         outsideContent: input.outsideContent,
         scan,
