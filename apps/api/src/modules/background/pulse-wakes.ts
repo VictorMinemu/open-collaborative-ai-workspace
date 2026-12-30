@@ -284,6 +284,7 @@ export async function startWake(
       pulseId: person.id,
       cause,
       eventId: randomUUID(),
+      createdAt: now.toISOString(),
       tainted,
       day,
       dueAt:
@@ -438,6 +439,15 @@ export async function checkPending(
   if ((await sentOn(tx, person.id, w.day)) >= plan.messagesPerDay) return no("limit");
   const about = w.pending?.about ?? [];
   if (w.cause === "introduction") return { refused: null, about: [], links: [], states: about };
+
+  // What they have just closed may be what this is about, and only words say so. Nothing counts as told, so the next wake
+  // knows it and can still write.
+  const [dropped] = await tx
+    .select({ id: M.id })
+    .from(M)
+    .where(and(eq(M.pulseId, person.id), eq(M.state, "dropped"), gt(M.closedAt, w.createdAt)))
+    .limit(1);
+  if (dropped) return no("closed");
 
   let current = new Map<string, PulseThing>();
   let unread: PulseSource[] = [];

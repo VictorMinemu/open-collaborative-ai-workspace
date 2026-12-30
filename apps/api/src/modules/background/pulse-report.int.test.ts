@@ -323,6 +323,31 @@ describe("a message", () => {
     expect(await p.said()).toEqual([]);
   });
 
+  it("is not sent when the person closed a matter meanwhile, and what it was about can still be told", async () => {
+    const p = await aboutStop();
+    await p.rows(
+      `insert into app.pulse_matters(organization_id,user_id,pulse_id,what,tainted,expires_at,state,closed_at)
+       values ($1,$2,$3,'Closed before',false,'2027-02-01','dropped','2027-01-04T12:00Z'),
+              ($1,$2,$3,'Invoices',false,'2027-02-01','open',null)`,
+      [p.s.orgA, p.s.samId, (await p.row()).id],
+    );
+    p.clock.set("2027-01-04T13:01:00Z");
+    await p.rows("update app.pulse_wakes set created_at='2027-01-04T13:00Z'");
+    await p.rows(
+      "update app.pulse_matters set state='dropped',closed_at='2027-01-04T13:01Z' where state='open'",
+    );
+    await p.report(p.ev, about(p.thing.key));
+    await p.look();
+    expect(await p.said()).toEqual([]);
+    expect(await last(p)).toMatchObject({ state: "done", reason: "closed" });
+    p.clock.set("2027-01-05T09:00:00Z");
+    const next = await p.wake();
+    expect(next.ev.turn.pulse.facts.items).toMatchObject([{ key: p.thing.key, new: true }]);
+    await p.report(next.ev, about(p.thing.key));
+    await p.look();
+    expect(await p.said()).toHaveLength(1);
+  });
+
   it("is not sent outside the person's hours, and the next wake knows", async () => {
     const p = await aboutStop();
     await p.report(p.ev, about(p.thing.key));
