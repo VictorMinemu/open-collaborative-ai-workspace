@@ -639,6 +639,46 @@ describe("CodexRuntime — turns and approvals", () => {
     await runtime.stop("s1");
   });
 
+  // ADR-0200. The real CLI: scripts/probe-resume-approvals.ts.
+  it("asks again in a resumed thread for what was allowed for the session", async () => {
+    const { events, runtime, start, servers, cwd } = setup();
+    const ask = async (server: FakeAppServer) => {
+      const before = events.length;
+      const response = server.request("item/commandExecution/requestApproval", {
+        threadId: "thread-1",
+        turnId: "turn-1",
+        itemId: "synthetic",
+        command: "pnpm test",
+        cwd,
+        proposedExecpolicyAmendment: ["pnpm", "test"],
+      });
+      await wait();
+      const request = events.slice(before).find((e) => e.type === "approval.requested");
+      if (request?.type !== "approval.requested") throw new Error("nobody was asked");
+      expect(runtime.resolveApproval("s1", request.approvalId, "session")).toBe(true);
+      return (await response).result;
+    };
+    const first = await start();
+    await runtime.prompt("s1", { promptId: "p1", text: "Synthetic turn" });
+    // Never `acceptForSession` nor an amendment that Codex would write to its own rules.
+    expect(await ask(first)).toEqual({ decision: "accept" });
+    await runtime.stop("s1");
+    await runtime.start(
+      { sessionId: "s1", cwd, permissionMode: "default", resumeRuntimeSessionId: "thread-1" },
+      (e) => events.push(e),
+    );
+    const resumed = servers.at(-1)!;
+    expect(resumed.received.find((m) => m.method === "thread/resume")?.params).toMatchObject({
+      threadId: "thread-1",
+      approvalPolicy: "untrusted",
+      approvalsReviewer: "user",
+      sandbox: "read-only",
+    });
+    await runtime.prompt("s1", { promptId: "p2", text: "Go on" });
+    expect(await ask(resumed)).toEqual({ decision: "accept" });
+    await runtime.stop("s1");
+  });
+
   it("asks for normal approval to process a Word upload only in the session directory", async ({
     onTestFinished,
   }) => {

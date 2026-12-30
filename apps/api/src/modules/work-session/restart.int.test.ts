@@ -1024,6 +1024,36 @@ describe("a CLI that ends by itself", () => {
     await asksAgain(c, id);
   });
 
+  it("tells the new conversation what a person asked, and never an agent's words as that person's", async () => {
+    const c = await computer();
+    const { id, promptId } = await working(c, "Written by an agent");
+    const { rows } = await su.query(
+      `insert into app.agents(organization_id,name,username,instructions,model_provider,model_id,status,scope)
+       values($1,'Helper',$2,'Help','mock','mock-1','ready','team') returning id`,
+      [org, `helper-${n}`],
+    );
+    await su.query("update app.work_prompts set author_agent_id=$2 where id=$1", [promptId, rows[0].id]);
+    await finish(c, id, promptId);
+    const mine = await ask(id, "Written by a person");
+    await take(c, id);
+    await finish(c, id, mine);
+    const next = await ask(id, "And now this");
+    await take(c, id);
+    // The conversation is gone: nothing proves its folder any more.
+    await su.query("update app.work_sessions set runtime_session_id=null where id=$1", [id]);
+    await restart(c);
+    expect(await up(c, id)).not.toHaveProperty("resumeRuntimeSessionId");
+    const on = await take(c, id);
+    expect(on.promptId).toBe(next);
+    const { history } = parts(on.text);
+    expect(history.firstRequest).toMatchObject({ text: "Written by an agent", author: null });
+    expect(history.messages).toContainEqual({
+      role: "user",
+      author: "Developer",
+      text: "Written by a person",
+    });
+  });
+
   it("carries the history when Codex had not saved its thread and answers the resume with a new one", async () => {
     const c = await computer({ codexLoggedIn: true });
     const { id, promptId } = await working(c, "Rename the parser", { runtime: "codex" });

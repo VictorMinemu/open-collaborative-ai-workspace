@@ -1114,6 +1114,30 @@ describe("ClaudeCodeRuntime — approvals via canUseTool", () => {
     await runtime.stop("s1");
   });
 
+  // ADR-0200. The real CLI: scripts/probe-resume-approvals.ts.
+  it("asks again in a resumed conversation for what was allowed for the session", async () => {
+    const { start, runtime, events } = setup();
+    const ask = async (q: FakeQuery) => {
+      const before = events.length;
+      const call = q.params.options.canUseTool?.("Bash", { command: "pnpm test" }, {
+        signal: signal(),
+        suggestions: [{ type: "addRules", behavior: "allow", destination: "localSettings", rules: [] }],
+      } as never);
+      await tick();
+      const request = events.slice(before).find((e) => e.type === "approval.requested");
+      if (request?.type !== "approval.requested") throw new Error("nobody was asked");
+      expect(runtime.resolveApproval("s1", request.approvalId, "session")).toBe(true);
+      return call;
+    };
+    // The CLI is told about this call only: no rule for it to keep, in the conversation or in its own settings.
+    expect(await ask(await start())).toEqual({ behavior: "allow", updatedInput: { command: "pnpm test" } });
+    await runtime.stop("s1");
+    const resumed = await start("default", { resumeRuntimeSessionId: "rt-1" });
+    expect(resumed.params.options).toMatchObject({ resume: "rt-1", settingSources: ["project"] });
+    await expect(ask(resumed)).resolves.toMatchObject({ behavior: "allow" });
+    await runtime.stop("s1");
+  });
+
   it("denies with the reviewer comment", async () => {
     const { start, runtime, events } = setup();
     const q = await start();
