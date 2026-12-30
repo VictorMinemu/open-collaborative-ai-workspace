@@ -2,6 +2,8 @@
 export function growthPurpose(instructions) {
   const first = instructions[0]?.split("\n")[0];
   if (first === "OCW_START_CHECK_V1") return "start_check";
+  if (first === "OCW_PULSE_FIRST_READ_V1") return "pulse_first_read";
+  if (first === "OCW_PULSE_SECOND_LOOK_V1") return "pulse_second_look";
   return /^OCW_MEMORY_GROWTH_V1\/(private|shared|style|completion|baseline|candidate)$/u.exec(first)?.[1];
 }
 
@@ -30,6 +32,15 @@ async function startCheckReply(data, res) {
   return JSON.stringify({ verdict: "unclear", missing: said.split(",") });
 }
 
+/** ADR-0198: `[[pulse:<answer>]]` in an item's text or in the message is the answer. Without one: `later`, `send`. */
+function pulseReply(purpose, data) {
+  const first = purpose === "pulse_first_read";
+  const text = first ? data.items.map((i) => i.text).join("\n") : data.message;
+  const said = /\[\[pulse:([a-z]+)\]\]/u.exec(text)?.[1];
+  if (said === "garbage") return "yes";
+  return JSON.stringify({ verdict: said ?? (first ? "later" : "send") });
+}
+
 export async function fakeGrowthReply(purpose, text, res) {
   if (!purpose) return null;
   let data;
@@ -39,6 +50,7 @@ export async function fakeGrowthReply(purpose, text, res) {
     return "invalid";
   }
   if (purpose === "start_check") return startCheckReply(data, res);
+  if (purpose.startsWith("pulse_")) return pulseReply(purpose, data);
   if (text.includes("[[growth:interrupted]]")) {
     res.destroy();
     return "";

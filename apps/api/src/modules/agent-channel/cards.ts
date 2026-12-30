@@ -6,13 +6,13 @@ import {
   AgentChannelPatchCardResponse,
   AgentChannelPostCard,
   AgentChannelPostCardResponse,
-  BUILTIN_TOOLS,
   type CardActionComputer,
   cellTopic,
   connectModelSentence,
   connectText,
   isFlatKind,
   type ModelRef,
+  speaksThroughReport,
   type TurnOriginKind,
 } from "@ocw/contracts";
 import {
@@ -250,8 +250,8 @@ export async function resolveReplyTarget(
   if (!turn) return refuse("no_trigger");
   // 07.23 (D-09): a person stopped this turn; whatever it still produces is discarded (audited, never stored).
   if (turn.stoppedAt) return refuse("turn_stopped");
-  // ADR-0157: a watch speaks only through its report, where the API decides what its owner hears.
-  if (turn.tools.includes(BUILTIN_TOOLS.watchReport)) return refuse("no_trigger");
+  // ADR-0157, ADR-0198: there the API decides what its owner hears.
+  if (speaksThroughReport(turn.tools)) return refuse("no_trigger");
   // Phase 07.6 (D-08, P-03): the one trigger automations add. A turn delivered on a run's anchor is the run-as person's
   // (chat re-checks that they still read the conversation); once the automation is deleted nothing more is posted for it.
   const run = await runAnchorTrigger(tx, turn.messageId);

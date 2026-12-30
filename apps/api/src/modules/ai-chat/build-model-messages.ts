@@ -11,12 +11,14 @@ import {
   type MeetingRange,
   MeetingRanges,
   type PrivateEntry,
+  PulseJudgeInput,
   SkillPath,
   StartCheckInput,
   TITLE_PROMPT_MAX_CHARS,
 } from "@ocw/contracts";
 import type { FilePart, ModelMessage, TextPart } from "ai";
 import { z } from "zod";
+import { PULSE_CHECK_INSTRUCTIONS } from "./pulse-check-instructions";
 import { START_CHECK_INSTRUCTIONS } from "./start-check-instructions";
 
 /**
@@ -630,10 +632,17 @@ function externalPrompt({ profile, history }: ExternalSource): BuiltPrompt {
   };
 }
 export function buildModelMessages(
-  input: BuildInput | GrowthBuildInput | ExternalSource | MeetingBuildInput | StartCheckBuildInput,
+  input:
+    | BuildInput
+    | GrowthBuildInput
+    | ExternalSource
+    | MeetingBuildInput
+    | StartCheckBuildInput
+    | PulseCheckBuildInput,
 ): BuiltPrompt & { maxOutputTokens?: number } {
   if ("ranges" in input) return buildMeetingMessages(input);
   if (input.purpose === "start_check") return buildStartCheck(input);
+  if (input.purpose === "pulse_check") return buildPulseCheck(input);
   if (input.purpose === "external") return externalPrompt(input);
   if (input.purpose === "memory_review" || input.purpose === "skill_evaluation") return buildGrowth(input);
   // An older conversation may predate chat preflight. Never replay an unsafe human message to a provider.
@@ -684,6 +693,18 @@ function buildStartCheck({ input }: StartCheckBuildInput): BuiltPrompt {
   return {
     instructions: START_CHECK_INSTRUCTIONS,
     messages: [{ role: "user", content: JSON.stringify(parsed.data) }],
+    truncated: false,
+  };
+}
+
+/** ADR-0198: the two small questions of Pulse. Built by the API from its own records; none of it is an instruction. */
+export type PulseCheckBuildInput = { purpose: "pulse_check"; input: PulseJudgeInput };
+
+function buildPulseCheck({ input }: PulseCheckBuildInput): BuiltPrompt {
+  const { ask, ...data } = PulseJudgeInput.parse(input);
+  return {
+    instructions: PULSE_CHECK_INSTRUCTIONS[ask],
+    messages: [{ role: "user", content: JSON.stringify(data) }],
     truncated: false,
   };
 }

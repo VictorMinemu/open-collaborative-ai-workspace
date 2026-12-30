@@ -11,6 +11,7 @@ import {
   type LostTurn,
   type Message,
   PRIVATE_BOT_CHAT_KINDS,
+  speaksThroughReport,
 } from "@ocw/contracts";
 import {
   agentChats,
@@ -131,9 +132,15 @@ export async function publishQueueChanged(
     conversationId: p.conversationId,
   });
 }
-/** Whether a message may join the running turn: never a colleague's request, whatever the cell can do. */
-const steerableNow = async (core: Core, p: QueueKey, turn: { originKind: string } | null | undefined) =>
-  turn?.originKind !== "person_request" && (await cellSteerable(core, p.organizationId));
+/** Whether a message may join the running turn: never a colleague's request or a turn that only reports. */
+const steerableNow = async (
+  core: Core,
+  p: QueueKey,
+  turn: { originKind: string; tools: readonly string[] } | null | undefined,
+) =>
+  turn?.originKind !== "person_request" &&
+  !speaksThroughReport(turn?.tools ?? []) &&
+  (await cellSteerable(core, p.organizationId));
 
 export async function botQueueView(tx: Tx, core: Core, p: QueueKey): Promise<BotQueueView> {
   const turn = await runningTurnOf(tx, p);

@@ -2,16 +2,13 @@ import { PULSE_DEFAULTS } from "@ocw/contracts";
 import { beforeEach, expect, it } from "vitest";
 import { useBackground } from "../../testing-background";
 import { isAway } from "../hr";
-import { lookPulse } from "./human-pulse";
+import { lookPulse } from "./pulse-look";
 import { queuePulse } from "./pulse-worker";
 import { humanPulse } from "./testing-human-pulse";
 
 const f = useBackground({ bounded: true });
 const at = (value: unknown) => new Date(value as string).toISOString();
-const look = async () => {
-  const p = humanPulse(f);
-  await lookPulse(p.deps, p.actor, (await p.row()).id, p.clock.now());
-};
+const look = () => humanPulse(f).look();
 const finish = async () => {
   await humanPulse(f).s.su.query(
     "update app.pulse_wakes set state='done',finished_at=now() where finished_at is null",
@@ -55,7 +52,7 @@ it("two looks at once open one wake, and the next planned one is later that day"
   const p = humanPulse(f);
   await Promise.all([look(), look()]);
   expect(await p.wakes()).toMatchObject([
-    { cause: "introduction", state: "queued", agent_id: p.actor.agentId, pulse_id: (await p.row()).id },
+    { cause: "introduction", state: "running", agent_id: p.actor.agentId, pulse_id: (await p.row()).id },
   ]);
   expect(at((await p.row()).wake_at)).toBe("2027-01-04T13:00:00.000Z");
 });
@@ -69,10 +66,9 @@ it("wakes again only when the last one ended, and gives up on one that was lost"
   expect(await p.wakes()).toHaveLength(1);
   p.clock.advance(60 * 60_000);
   await look();
-  expect(await p.wakes()).toMatchObject([
-    { state: "failed", reason: "lost" },
-    { state: "queued", cause: "planned" },
-  ]);
+  expect(await p.wakes()).toMatchObject([{ state: "failed", reason: "lost" }]);
+  await look();
+  expect(await p.wakes()).toMatchObject([{ state: "failed" }, { state: "running", cause: "planned" }]);
 });
 
 it("does not wake outside the person's hours, and after a night without a server wakes once", async () => {

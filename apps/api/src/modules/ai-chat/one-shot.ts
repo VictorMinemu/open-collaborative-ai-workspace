@@ -1,4 +1,4 @@
-import { GROWTH_LIMITS, START_CHECK_LIMITS } from "@ocw/contracts";
+import { GROWTH_LIMITS, PULSE_JUDGE_LIMITS, START_CHECK_LIMITS } from "@ocw/contracts";
 import { streamText } from "ai";
 import type { ResolvedModel } from "../model-gateway";
 import {
@@ -6,6 +6,7 @@ import {
   buildModelMessages,
   type GrowthBuildInput,
   type MeetingBuildInput,
+  type PulseCheckBuildInput,
   type StartCheckBuildInput,
 } from "./build-model-messages";
 import { type InvocationBilling, observedModel } from "./observed-model";
@@ -28,7 +29,8 @@ export async function runOneShot(
     | (BuildInput & { purpose: "session_summary" | "digest_summary" | "agent_chat_title" })
     | GrowthBuildInput
     | MeetingBuildInput
-    | StartCheckBuildInput,
+    | StartCheckBuildInput
+    | PulseCheckBuildInput,
   opts: { timeoutMs: number; signal?: AbortSignal; billing?: InvocationBilling },
 ): Promise<{ text: string; usage: ReportedUsage | null; promptText: string; incomplete?: true }> {
   // A string id would route through the metered Vercel AI Gateway (P-04): never.
@@ -38,8 +40,13 @@ export async function runOneShot(
     throw new Error("A meeting call requires an authorized reservation");
   const prompt = buildModelMessages(build);
   if (prompt.messages.length === 0) throw new Error("nothing to send");
-  /** ADR-0181: the smallest answer of all, under its own caps. */
-  const check = build.purpose === "start_check";
+  /** ADR-0181, ADR-0198: the smallest answers of all, under their own caps. */
+  const check =
+    build.purpose === "start_check"
+      ? START_CHECK_LIMITS
+      : build.purpose === "pulse_check"
+        ? PULSE_JUDGE_LIMITS
+        : null;
   const review = build.purpose === "memory_review" || build.purpose === "skill_evaluation";
   // A member's own plan never runs a review; the organization's subscription pool does (ADR-0115), bounded by the
   // output byte cap below because the plan route rejects `max_output_tokens`.
@@ -54,7 +61,7 @@ export async function runOneShot(
   );
   const controller = new AbortController();
   const abort = AbortSignal.any([deadline, controller.signal, ...(opts.signal ? [opts.signal] : [])]);
-  const caps = review ? GROWTH_LIMITS : check ? START_CHECK_LIMITS : null;
+  const caps = review ? GROWTH_LIMITS : check;
   const promptText = meeting
     ? ""
     : [prompt.instructions, ...prompt.messages.map((m) => String(m.content))].join("\n");

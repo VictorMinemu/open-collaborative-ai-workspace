@@ -66,7 +66,7 @@ import {
   type SandboxBudgets,
 } from "./modules/agent-channel";
 import { companySettings, createAgentSettings, mySettings } from "./modules/agent-settings";
-import { createAiChatModule, judgeStart } from "./modules/ai-chat";
+import { createAiChatModule, judgePulse, judgeStart } from "./modules/ai-chat";
 import { type AppReviewModule, createAppReviewModule, createAskForReview } from "./modules/app-review";
 import { createAppServicesModule } from "./modules/app-services";
 import { type ApprovalService, createApprovalModule } from "./modules/approval";
@@ -1046,6 +1046,8 @@ export async function buildApp(
       memory,
       modelLabel: (ref) => modelGateway.labelOf(ref),
       away: isAway, // ADR-0198: no Pulse on a day off
+      inbox: approvalsInbox.inbox,
+      judgePulse: (p) => judgePulse(core, modelGateway, p),
     }),
     createWatchedModule(core, { perms }), // Phase 07.6: watched records (AUTO-04)
     // Phase 07.6: the personal digest (AUTO-05), a `digest` automation

@@ -7,22 +7,19 @@ import {
   pulseEnrollments,
   type Tx,
   tenantOf,
-  pulseWakes as W,
 } from "@ocw/db";
-import { and, count, eq, inArray, isNull, ne, sql } from "drizzle-orm";
+import { and, eq, isNull, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Core } from "../../core";
 import { type BackgroundDeps, personalOwner } from "./access";
 import type { BackgroundActor } from "./occurrences";
-import { introduceAt, inWindow, localDay, nextOpening, nextPlanned } from "./pulse-plan";
+import { introduceAt } from "./pulse-plan";
 
 /**
- * ADR-0198: who has Pulse and when their agent wakes. A look costs no model and leaves no row; only a wake does.
+ * ADR-0198: who has Pulse and whose look is due. `pulse-look.ts` does the looking.
  * Not an automation: it would spend one of the person's ten and die with the agent, and their "no" with it.
  */
 
-/** A wake nobody finished in this time is lost: the next look closes it. */
-const WAKE_LEASE_MS = 30 * 60_000;
 const SIGN_UPS_PER_TICK = 200;
 const LOOKS_PER_TICK = 500;
 
@@ -100,6 +97,8 @@ export async function signUpForPulse(
         .set({
           ...signedUp,
           conversationId: null,
+          cardMessageId: null,
+          failures: 0,
           version: current.version + 1,
           updatedAt: now.toISOString(),
         })
@@ -126,72 +125,6 @@ export async function signUpForPulse(
     resourceType: "pulse",
     resourceId: row.id,
     metadata: { state: row.state },
-  });
-}
-
-/**
- * One look, as the person. Everything is read again under the row's lock, because the company, the person or an
- * administrator may have changed their mind since the clock queued it.
- */
-export async function lookPulse(deps: BackgroundDeps, actor: BackgroundActor, id: string, now: Date) {
-  await deps.core.db.withTenant(actor, async (tx) => {
-    const { userId, agentId } = actor;
-    const [person] = await tx
-      .select()
-      .from(P)
-      .where(and(eq(P.id, id), eq(P.userId, userId)))
-      .for("update");
-    if (!person || person.state === "off" || person.agentId !== agentId) return;
-    if (!(await companyPulseOn(tx))) return;
-    if ((await personalOwner(tx, deps, agentId))?.bot.status !== "ready") return;
-
-    const plan = PulsePlan.parse(person.plan);
-    const day = localDay(plan, now);
-    const move = (to: { lookAt?: Date; wakeAt?: Date }) =>
-      tx
-        .update(P)
-        .set({
-          ...(to.lookAt ? { lookAt: to.lookAt.toISOString() } : {}),
-          ...(to.wakeAt ? { wakeAt: to.wakeAt.toISOString() } : {}),
-        })
-        .where(eq(P.id, id));
-    if (!inWindow(plan, now) || (await deps.away?.(tx, userId, day))) {
-      await move({ lookAt: nextOpening(plan, now) });
-      return;
-    }
-
-    const [open] = await tx
-      .select({ id: W.id, leaseUntil: W.leaseUntil })
-      .from(W)
-      .where(and(eq(W.pulseId, id), inArray(W.state, ["queued", "running"])))
-      .for("update");
-    if (open) {
-      if (new Date(open.leaseUntil) > now) return;
-      await tx
-        .update(W)
-        .set({ state: "failed", reason: "lost", finishedAt: now.toISOString() })
-        .where(eq(W.id, open.id));
-    }
-
-    if (!person.wakeAt || new Date(person.wakeAt) > now) return;
-    const [today] = await tx
-      .select({ n: count() })
-      .from(W)
-      .where(and(eq(W.pulseId, id), eq(W.day, day), ne(W.state, "cancelled")));
-    if ((today?.n ?? 0) >= plan.wakesPerDay) {
-      await move({ wakeAt: nextOpening(plan, now) });
-      return;
-    }
-    await tx.insert(W).values({
-      organizationId: actor.organizationId,
-      userId,
-      agentId,
-      pulseId: id,
-      cause: person.state === "waiting" ? "introduction" : "planned",
-      day,
-      leaseUntil: new Date(now.getTime() + WAKE_LEASE_MS).toISOString(),
-    });
-    await move({ wakeAt: nextPlanned(plan, now) });
   });
 }
 

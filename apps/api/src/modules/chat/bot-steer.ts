@@ -4,8 +4,8 @@ import {
   BOT_STEER_MAX,
   BOT_STEER_TIMEOUT_SECONDS,
   type BotSteerRefusal,
-  BUILTIN_TOOLS,
   type SteerOutcome,
+  speaksThroughReport,
 } from "@ocw/contracts";
 import { agentTurns, botChatQueue as queue, type Tx, tenantOf } from "@ocw/db";
 import { and, eq, inArray, sql } from "drizzle-orm";
@@ -36,8 +36,8 @@ export async function markSteering(
   if (row?.state !== "queued" || !message || message.deletedAt || message.authorId !== p.authorUserId)
     return "not_queued";
   const turn = await runningTurnOf(tx, p, { ownOnly: true });
-  // ADR-0157: a watch's check answers nobody in the chat, so a message never joins it: it goes next.
-  if (!turn || turn.userId !== p.authorUserId || turn.tools.includes(BUILTIN_TOOLS.watchReport)) {
+  // A watch's check or a wake of Pulse answers nobody in the chat, so a message never joins it: it goes next.
+  if (!turn || turn.userId !== p.authorUserId || speaksThroughReport(turn.tools)) {
     await renumber(tx, p, row.id);
     await publishQueueChanged(tx, core, row);
     tenantOf(tx).afterCommit(() => dispatchQueueHead(core, p));

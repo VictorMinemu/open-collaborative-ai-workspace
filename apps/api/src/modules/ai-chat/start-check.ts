@@ -10,14 +10,9 @@ import { and, count, eq, ne, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { derivedId } from "../../lib/derived-id";
 import { conflict } from "../../lib/errors";
-import {
-  type ModelGateway,
-  ModelUnavailableError,
-  PlanTokenUnavailableError,
-  type ResolvedModel,
-} from "../model-gateway";
+import type { ModelGateway } from "../model-gateway";
 import { runOneShot } from "./one-shot";
-import { summaryModelFor } from "./titles";
+import { smallModelFor, strictAnswer } from "./small-model";
 
 /**
  * ADR-0181: a separate model answers whether a person's own words ask for exactly one Work Zone session, once outside
@@ -43,12 +38,7 @@ const UNCHECKED: readonly StartCheckReason[] = ["unchecked"];
 
 /** The strict answer, with at most the one code fence models like to add around it. */
 export function parseStartVerdict(text: string): StartCheckVerdict | null {
-  const body = /^\s*```(?:json)?\s*\n([\s\S]*?)\n\s*```\s*$/u.exec(text)?.[1] ?? text;
-  try {
-    return StartCheckVerdict.safeParse(JSON.parse(body)).data ?? null;
-  } catch {
-    return null;
-  }
+  return StartCheckVerdict.safeParse(strictAnswer(text)).data ?? null;
 }
 
 export async function judgeStart(
@@ -63,7 +53,7 @@ export async function judgeStart(
   const until = Date.now() + timeoutMs;
   const signal = AbortSignal.timeout(timeoutMs);
   try {
-    const resolved = await beforeAbort(resolve(core, gateway, p, signal), signal);
+    const resolved = await smallModelFor(core, gateway, p, signal);
     if (!resolved) return UNCHECKED;
     const out = await runOneShot(
       resolved,
@@ -105,35 +95,6 @@ export async function judgeStart(
     core.log.warn({ code: gateway.classify(err).code, userId: p.userId }, "start check fallback");
     return UNCHECKED;
   }
-}
-
-/** The person's small model, else the pool's. Null when there is none. */
-async function resolve(
-  core: Core,
-  gateway: ModelGateway,
-  p: StartCheckRequest,
-  signal: AbortSignal,
-): Promise<ResolvedModel | null> {
-  const { organizationId, userId } = p;
-  try {
-    const own = await core.db.withTenant({ organizationId, userId }, async (tx) => {
-      const model = await summaryModelFor(tx, gateway, userId);
-      return model && gateway.resolve(tx, model.ref, userId);
-    });
-    if (own) return own;
-  } catch (err) {
-    if (!(err instanceof ModelUnavailableError || err instanceof PlanTokenUnavailableError)) throw err;
-  }
-  const pooled = await gateway.resolvePoolUtility(organizationId, { signal });
-  return pooled.ok ? pooled.resolved : null;
-}
-
-/** A resolver that does not watch the signal must not hold the person's message either. */
-function beforeAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
-  return new Promise((done, fail) => {
-    signal.addEventListener("abort", () => fail(signal.reason), { once: true });
-    work.then(done, fail);
-  });
 }
 
 function textOf({ person, untrusted }: StartCheckInput): string {

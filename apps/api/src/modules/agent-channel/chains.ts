@@ -535,6 +535,7 @@ export async function turnDone(
         conversationId: turn.conversationId,
         // ADR-0151: a run about a colleague's request reports its end to that request.
         requestId: turn.originKind === "person_request" ? turn.originRef : null,
+        pulse: turn.originKind === "pulse",
       };
       if (turn.chainId) return { ...base, chainId: turn.chainId };
       const [rooted] = await tx
@@ -597,6 +598,19 @@ export async function turnDone(
         },
         "person request turn done failed",
       );
+    }
+  }
+  // ADR-0198: a wake that ended without its report. A lost signal is caught by the wake's own lease.
+  if (found.pulse) {
+    try {
+      await core.pulse?.turnDone({
+        organizationId: cell.organizationId,
+        userId: found.userId,
+        eventId,
+        outcome: body.outcome,
+      });
+    } catch (err) {
+      core.log.warn({ eventId, err: { name: (err as Error)?.name } }, "pulse turn done failed");
     }
   }
   const { chainId } = found;

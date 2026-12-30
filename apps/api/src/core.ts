@@ -12,6 +12,7 @@ import type { NoticeWriter } from "./lib/notices";
 import type { OriginNames } from "./lib/origin-names";
 import type { PersonRequestPort } from "./lib/person-requests";
 import type { PoolHealthEvents } from "./lib/pool-health-events";
+import type { PulsePort } from "./lib/pulse";
 import type { RedisBus } from "./lib/redis";
 import type { SecretStore } from "./lib/secret-store";
 import type { PrivateTurnGuard } from "./modules/agent-channel";
@@ -119,6 +120,8 @@ export interface Core {
   missionCommands?: MissionCommands;
   /** ADR-0151: requests between people, owned by the background module. Absent = never offered, never run. */
   personRequests?: PersonRequestPort;
+  /** ADR-0198: the wakes of Pulse, owned by the background module. */
+  pulse?: PulsePort;
   missionForTurn?: (tx: Tx, taskId: string) => Promise<TurnMission | null>;
   /**
    * 07.25-14 (D-02, D-20): resolves a FileRef as a viewer in the four roots (memory, sandbox, attachment, saved), each

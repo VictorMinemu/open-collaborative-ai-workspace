@@ -14,7 +14,7 @@ import { view } from "./coordination-events";
 type Case = typeof cases.$inferSelect;
 
 /** The principal with the next decision, not everyone who could withdraw or decline. */
-function nextActor(row: Case) {
+export function nextActor(row: Case) {
   switch (row.state) {
     case "delivered":
     case "requested":

@@ -79,7 +79,7 @@ export async function personalUsage(tx: Tx, q: PersonalUsageQuery): Promise<Pers
      and created_at>=${start}::timestamptz and created_at<${end}::timestamptz
  ), classified as (
    select *, case when kind in ('work_zone','session_summary') then 'work_zone'
-    when kind in ('agent_turn','agent_chat_title','digest','start_check','memory_review','skill_evaluation') then 'agents'
+    when kind in ('agent_turn','agent_chat_title','digest','start_check','pulse_check','memory_review','skill_evaluation') then 'agents'
     when kind in ('meeting_minutes','meeting_brief') then 'meetings'
     when kind in ('private','dictation') then kind else 'chat' end as activity from source
  )

@@ -11,6 +11,7 @@ import { registerGrowthRoutes } from "./routes";
 import { registerGrowthWorker } from "./worker";
 
 export { type GrowthGuard, type GrowthReference, growthAllowed } from "./guard";
+export { type OwnWords, ownRecentWords } from "./own-words";
 
 export interface GrowthDeps {
   reactions?: ReactionReader | undefined;

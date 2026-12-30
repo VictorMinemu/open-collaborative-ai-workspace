@@ -19,17 +19,20 @@ interface MessageCandidate extends Record<string, unknown> {
   learning_invocation_id: string | null;
 }
 
-/** The turn that created a message and the turns it started are different facts.
- * User-route authorship excludes all originating events. An unsettled or distrusted
- * triggered turn is enough to exclude the input even if another turn completed. */
-const trusted = sql`m.author_kind='user' and m.status='sent' and m.deleted_at is null
+/** The person typed these words themselves, with nothing of anybody else attached. */
+export const typedByPerson = sql`m.author_kind='user' and m.status='sent' and m.deleted_at is null
  and m.learning_input='typed' and m.quoted_message_id is null and m.client_kind in ('web','desktop') and m.session_id is not null
  and m.origin_kind is null and m.origin_ref is null and m.turn_event_id is null
  and m.thread_id is null and m.invoked_skill is null and m.answers_question_id is null and m.system_event is null
  and not exists (select from app.attachments a where a.message_id=m.id)
  and not exists (select from app.message_file_refs f where f.message_id=m.id)
  and not exists (select from app.message_context_refs r where r.message_id=m.id and r.organization_id=m.organization_id)
- and not exists (select from app.message_cards p where p.message_id=m.id)
+ and not exists (select from app.message_cards p where p.message_id=m.id)`;
+
+/** The turn that created a message and the turns it started are different facts.
+ * User-route authorship excludes all originating events. An unsettled or distrusted
+ * triggered turn is enough to exclude the input even if another turn completed. */
+const trusted = sql`${typedByPerson}
  and not exists(select from app.agent_turns t where t.organization_id=m.organization_id and t.message_id=m.id
   and (t.user_id<>m.author_id or t.conversation_id<>m.conversation_id or t.done_at is null or t.stopped_at is not null
    or t.tainted or t.tool_calls>0 or t.web_calls>0 or t.search_calls>0 or t.sandbox_calls>0 or t.attachment_reads>0

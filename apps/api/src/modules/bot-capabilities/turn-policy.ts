@@ -47,6 +47,7 @@ import {
   openClawToolCount,
   PERSONAL_WORK_TOOL_NAMES,
   PROFILE_PROPOSE_FLAGS,
+  PULSE_REPORT_FLAGS,
   REMINDER_CANCEL_FLAGS,
   REMINDER_CREATE_FLAGS,
   REMINDER_LIST_FLAGS,
@@ -78,6 +79,7 @@ import {
   type TurnOnboardingBlock,
   type TurnOriginKind,
   type TurnPersonRequest,
+  type TurnPulse,
   TurnSkillSummary,
   type TurnTask,
   type TurnToolFlags,
@@ -341,6 +343,15 @@ const WATCH_TOOLS: ReadonlySet<string> = new Set<string>([
   BUILTIN_TOOLS.skillRead,
   BUILTIN_TOOLS.attachmentRead,
   BUILTIN_TOOLS.reminderList,
+]);
+
+/** ADR-0198: all a wake of Pulse may use beside its report. */
+const PULSE_TOOLS: ReadonlySet<string> = new Set<string>([
+  ...SEARCH_TOOL_NAMES,
+  BUILTIN_TOOLS.memoryList,
+  BUILTIN_TOOLS.memoryRead,
+  BUILTIN_TOOLS.memorySearch,
+  BUILTIN_TOOLS.skillRead,
 ]);
 
 const MEMORY_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
@@ -1717,6 +1728,11 @@ export async function turnPolicy(
      */
     personRequest?: TurnPersonRequest | null;
     /**
+     * ADR-0198: what this wake of Pulse is told. Present = the closed tool set of a wake, and a turn that spends none of
+     * the bot's daily ones: the wakes have their own daily limit, so Pulse never takes a turn from the person's work.
+     */
+    pulse?: TurnPulse | null;
+    /**
      * Phase 07.26 / 07.27 (D-21, D-22): the turn's skill listing (name, description, `required`), computed by the caller
      * (`skillListingForTurn`: listed system skills, then the subject's store skills the audience may read). Kept as `turn.skills` only when the turn offers `ocw_skill_read` (never the HR agent's
      * locked turn), so a listing never comes without its tool. Absent or empty = no `turn.skills`.
@@ -1799,7 +1815,7 @@ export async function turnPolicy(
 
   // Metering (D-11): one conditional upsert counts this turn, before anything is built or recorded. At the
   // limit nothing is delivered, so the cell never sees the message and no model is called.
-  const metered = await consumeTurn(tx, p.agentId, computed.dailyLimit);
+  const metered = p.pulse ? { ok: true as const } : await consumeTurn(tx, p.agentId, computed.dailyLimit);
   if (!metered.ok) {
     return {
       deliver: false,
@@ -1813,6 +1829,8 @@ export async function turnPolicy(
   // files, whatever its switches, grants, keys, Work Zone profile or consult rules say; everything else is withheld
   // `hr_agent`, and no memory, consult, Work Zone, conversation-open or task offer is added below.
   const hrLocked = await isOrganizationHrAgent(tx, p.agentId);
+  // ADR-0198: its data is other people's pay. It never has a Pulse.
+  if (hrLocked && p.pulse) return { deliver: false, reason: "unavailable", notice: null };
   if (hrLocked) {
     const outside = computed.tools.filter((name) => !HR_AGENT_TOOLS.has(name));
     computed.tools = computed.tools.filter((name) => HR_AGENT_TOOLS.has(name));
@@ -1924,9 +1942,11 @@ export async function turnPolicy(
   // says why the start is missing (`turn_full`). A turn of a running task (control) makes room for continue and
   // finish, as the conversation-open rule does: the last non-platform tools give their places, each listed as
   // withheld `turn_full`, so the persona knows a granted tool is missing.
-  // ADR-0151: a run about a colleague's request never knows about a task or mission of the same chat.
+  // ADR-0151: a run about a colleague's request never knows about a task or mission of the same chat, nor does a wake.
   const offered =
-    computed.longTasks && !hrLocked && p.origin?.kind !== "person_request" ? (p.task ?? null) : null;
+    computed.longTasks && !hrLocked && !p.pulse && p.origin?.kind !== "person_request"
+      ? (p.task ?? null)
+      : null;
   // Code review IN-02: no start where no task may run (`maxRunning` 0).
   const task = offered?.offer === "start" && !computed.longTaskStarts ? null : offered;
   if (task && !task.task?.research) {
@@ -2507,6 +2527,22 @@ export async function turnPolicy(
     memoryFiles = [];
   }
 
+  // ADR-0198: a wake thinks with what Tandem holds and changes nothing, whatever the bot was granted: no connector, no
+  // web, no file. Built last by keeping names, like the two above.
+  if (p.pulse) {
+    computed.tools = [...computed.tools.filter((name) => PULSE_TOOLS.has(name)), BUILTIN_TOOLS.pulseReport];
+    computed.toolFlags = Object.fromEntries(
+      computed.tools.map((name) => [
+        name,
+        name === BUILTIN_TOOLS.pulseReport
+          ? PULSE_REPORT_FLAGS
+          : { untrustedOutput: computed.toolFlags[name]?.untrustedOutput ?? true, sideEffecting: false },
+      ]),
+    );
+    computed.sandboxOffered = false;
+    computed.withheld = [];
+  }
+
   // 07.26 (D-22): the listing rides only with the tool that reads it.
   const skills =
     p.skills && p.skills.length > 0 && computed.toolFlags[BUILTIN_TOOLS.skillRead]
@@ -2518,7 +2554,9 @@ export async function turnPolicy(
     : null;
   // The person's own notes about their services are theirs: never beside a colleague's request.
   const connectorNotes =
-    scopeKind === "dm" && !personRequest ? await connectorNotesFor(tx, p.humanUserId, computed.tools) : [];
+    scopeKind === "dm" && !personRequest && !p.pulse
+      ? await connectorNotesFor(tx, p.humanUserId, computed.tools)
+      : [];
   // A brief is a fresh private reading turn. The ledger and the event share the same empty tool set.
   const turn: TurnContext = p.briefOnly
     ? {
@@ -2540,7 +2578,7 @@ export async function turnPolicy(
         ...(computers ? { computers } : {}),
         tools: computed.tools,
         toolFlags: computed.toolFlags,
-        ...(consult && !routineScope && !p.watchRun
+        ...(consult && !routineScope && !p.watchRun && !p.pulse
           ? {
               consult: {
                 chainId: p.chain?.chainId ?? null,
@@ -2571,7 +2609,7 @@ export async function turnPolicy(
               maxAttachmentChars: ATTACHMENT_READ_LIMITS.charsPerTurn,
             }
           : {}),
-        ...(workZone && !routineScope && !p.watchRun ? { workZone } : {}),
+        ...(workZone && !routineScope && !p.watchRun && !p.pulse ? { workZone } : {}),
         ...(p.localFolder && computed.tools.includes(BUILTIN_TOOLS.localFolder)
           ? { localFolder: p.localFolder }
           : {}),
@@ -2584,6 +2622,7 @@ export async function turnPolicy(
         ...(p.onboarding && !hrLocked ? { onboarding: p.onboarding } : {}),
         ...(p.importReview && !hrLocked ? { importReview: p.importReview } : {}),
         ...(personRequest && p.personRequest ? { personRequest: p.personRequest } : {}),
+        ...(p.pulse ? { pulse: p.pulse } : {}),
         ...(skills ? { skills } : {}),
         ...(skills && p.moreInstalled && p.moreInstalled > 0 ? { moreInstalled: p.moreInstalled } : {}),
         // 07.45 (D-35): the plugin's catalog line rides only with the tool it names.

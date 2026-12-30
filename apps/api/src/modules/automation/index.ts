@@ -51,7 +51,13 @@ export {
   type ProposingTurn,
 } from "./approval-kind";
 export { decideRunAuthority } from "./budget";
-export { type AutomationFanOut, externalKeyHash, type FanOutOpenInput, itemEventId } from "./fan-out";
+export {
+  type AutomationFanOut,
+  externalKeyHash,
+  type FanOutOpenInput,
+  itemEventId,
+  itemKeySecret,
+} from "./fan-out";
 export { type FeedSource, followUpEvent, followUpFeed, followUpFeeds } from "./follow-up-source";
 export { defuseMentions, inertMarkdown } from "./inbound-card";
 export { checkAutomationModel } from "./model";

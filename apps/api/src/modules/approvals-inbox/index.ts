@@ -3,7 +3,7 @@ import type { ApprovalService } from "../approval";
 import { createConversationAccess } from "../chat";
 import type { AdvancedInboxSource } from "../connectors";
 import { registerInboxRoutes } from "./routes";
-import { createInboxService } from "./service";
+import { createInboxService, type InboxService } from "./service";
 
 /**
  * The `approvals-inbox` module (07.24, AGS2-01, AGS2-03; D-01, D-02, D-03, D-04, D-28, D-36): the viewer-wide list of
@@ -16,7 +16,7 @@ export { createInboxService, type InboxService } from "./service";
 export function createApprovalsInboxModule(
   core: Core,
   deps: { approvals: ApprovalService; advancedConnections: () => AdvancedInboxSource | null },
-): ApiModule {
+): ApiModule & { inbox: InboxService } {
   const inbox = createInboxService({
     approvals: deps.approvals,
     advancedConnections: deps.advancedConnections,
@@ -26,6 +26,7 @@ export function createApprovalsInboxModule(
   });
   return {
     name: "approvals-inbox",
+    inbox,
     register(app: App) {
       registerInboxRoutes(app, core, inbox);
     },

@@ -184,8 +184,11 @@ export async function buildMentionEvents(
   // ADR-0151: a run about a colleague's request reads that request and nothing else of its owner's chat; the latest
   // exchanges between the two people travel in its own block.
   const requestRun = mention.origin?.kind === "person_request";
+  // ADR-0198: a wake of Pulse is told its facts, the last exchanges included, in its own block.
+  const pulseRun = mention.origin?.kind === "pulse";
+  if (pulseRun && !mention.pulse) return [];
   const historyRows =
-    fanOutRun || requestRun
+    fanOutRun || requestRun || pulseRun
       ? []
       : (
           await tx
@@ -338,7 +341,8 @@ export async function buildMentionEvents(
   // whose history window holds one. One lookup per mention, for every bot it reaches; a person's @mention included.
   // Phase 07.23 (D-14): the turn's taint carries into the opened chat: an agent chat opened by a tainted turn (or for an
   // inbound item) is stored `tainted`, and every turn in it starts tainted, whatever its history window still holds.
-  const agentChatTainted = agentChat?.tainted === true;
+  // ADR-0198: a wake reads no history, and the module that woke it says whether what it is told came from outside.
+  const agentChatTainted = agentChat?.tainted === true && !pulseRun;
   // ADR-0181: a mark that came with the chat, its history or the question answered is kept apart from one that this very
   // delivery brings (a transferred message, a file of someone else, an inbound thread): only the first is inherited.
   const [transferred] = (
@@ -373,7 +377,7 @@ export async function buildMentionEvents(
     )) ||
     // CR-01: a turn that reads a run log thread starts tainted once a run there read outside content.
     (!fanOutRun && (await runLogTainted(tx, root)));
-  const taintedAtStart = inheritedTaint || broughtTaint;
+  const taintedAtStart = pulseRun ? mention.taintedAtStart === true : inheritedTaint || broughtTaint;
   // D-12: an automation run's turn has nobody present (no browser tools); a person's message never is one. Phase 07.7
   // (D-13): neither has a consult hop turn (the question to a consulted bot, the answer back to the asker). Phase 07.16
   // (D-09): nor a Work Zone wake (the bot hears about its session; nobody is there to watch a browser). Phase 07.17
@@ -393,6 +397,7 @@ export async function buildMentionEvents(
     automationItem ||
     taskTurn ||
     requestRun ||
+    pulseRun ||
     mention.trigger === "onboarding" ||
     mention.trigger === "import";
 
@@ -631,6 +636,7 @@ export async function buildMentionEvents(
         onboarding,
         importReview,
         personRequest,
+        pulse: pulseRun ? (mention.pulse ?? null) : null,
         skills: listing.skills,
         moreInstalled: listing.moreInstalled,
         invoked: used

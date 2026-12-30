@@ -45,6 +45,8 @@ import {
 } from "./queries";
 import { registerDigestRoutes } from "./routes";
 
+export { unreadMentions, workZoneSessions } from "./queries";
+
 /**
  * Phase 07.6 (AUTO-05, D-05, D-07, D-11, ADR-0028; plan 07.6-13): the personal digest. Each person may save one
  * digest: it is their one `digest` automation (schedule = `digestCron(days, time)` in their zone, target = their DM with

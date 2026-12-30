@@ -254,6 +254,7 @@ const UNATTENDED_ORIGINS: ReadonlySet<string> = new Set([
   "consult",
   "import",
   "person_request",
+  "pulse",
   "task",
   "work_session",
 ]);

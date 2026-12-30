@@ -1,4 +1,10 @@
-import { AgentCardInput, BUILTIN_TOOLS, connectText, isAgentCardRoute, isDirectKind } from "@ocw/contracts";
+import {
+  AgentCardInput,
+  connectText,
+  isAgentCardRoute,
+  isDirectKind,
+  speaksThroughReport,
+} from "@ocw/contracts";
 import { agents, agentTurns, conversations, messages, type Tx } from "@ocw/db";
 import { and, eq, isNull } from "drizzle-orm";
 import type { Core } from "../../core";
@@ -161,7 +167,7 @@ export async function postConnectCard(
 ): Promise<void> {
   const { turn } = p;
   // ADR-0157: every check of a watch would post one. Its report says it once, with how to fix it.
-  if (turn.privateKind || turn.tools.includes(BUILTIN_TOOLS.watchReport)) return;
+  if (turn.privateKind || speaksThroughReport(turn.tools)) return;
   try {
     const ctx = { organizationId: p.organizationId, userId: turn.userId };
     const facts = await core.db.withTenant(ctx, async (tx) => {

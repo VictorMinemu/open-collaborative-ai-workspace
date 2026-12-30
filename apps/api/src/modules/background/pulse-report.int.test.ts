@@ -1,0 +1,384 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { useBackground } from "../../testing-background";
+import type { Json } from "../../testing-sandbox";
+import { humanPulse } from "./testing-human-pulse";
+
+/**
+ * ADR-0198, from a wake to what the person reads, on real PostgreSQL. The agent is played by hand through the cell's
+ * routes and the small model by a word; every check in between is the server's own.
+ */
+const f = useBackground();
+beforeEach(async () => {
+  const p = humanPulse(f);
+  await p.reset();
+  await p.company(true);
+  await p.tick();
+  await p.rows("delete from app.automations where run_as_user_id=$1", [p.s.samId]);
+});
+
+const AT_ONE = "2027-01-04T13:00:00Z";
+/** A planned wake at one o'clock about an automation that stopped. */
+async function aboutStop(name = "Invoices") {
+  const p = humanPulse(f);
+  await p.introduced();
+  p.clock.set(AT_ONE);
+  const thing = await p.stopped(name);
+  return { ...p, thing, ...(await p.wake()) };
+}
+const about = (key: string) => ({ message: "Invoices stopped. Shall I start it again?", about: [{ key }] });
+const last = async (p: { wakes(): Promise<Json[]> }) => (await p.wakes()).at(-1) as Json;
+
+describe("a wake", () => {
+  it("that has nothing to say leaves one silent card, no message and no failure", async () => {
+    const p = humanPulse(f);
+    const { ev } = await p.wake();
+    expect(ev.turn.pulse).toMatchObject({
+      cause: "introduction",
+      localTime: "Monday 2027-01-04 09:00",
+      timeZone: "UTC",
+      messagesLeft: 5,
+    });
+    expect(await p.report(ev)).toEqual({ ok: true });
+    expect(await last(p)).toMatchObject({ state: "done", reason: "silent", pending: null, message_id: null });
+    expect(await p.said()).toEqual([]);
+    expect(await p.row()).toMatchObject({ state: "waiting", failures: 0 });
+    expect(await p.report(ev, { message: "Late", about: [{ key: "x" }] })).toMatchObject({
+      code: "already_reported",
+    });
+    await p.done(ev);
+    expect((await last(p)).reason).toBe("silent");
+  });
+
+  it("introduces itself once, without asking a small model, and only then is on", async () => {
+    const p = humanPulse(f);
+    const { ev } = await p.wake();
+    await p.report(ev, { message: "I will write here.", about: [{ key: "introduction" }] });
+    expect(await p.said()).toEqual([]);
+    await p.look();
+    expect(await p.said()).toEqual(["I will write here."]);
+    expect(p.judge.asked).toEqual([]);
+    expect(await last(p)).toMatchObject({ state: "done", reason: "sent", verdict: "unchecked" });
+    expect((await p.row()).state).toBe("on");
+    p.clock.set(AT_ONE);
+    expect((await p.wake()).ev.turn.pulse.cause).toBe("planned");
+  });
+
+  it("writes in the same chat every time, with one card", async () => {
+    const p = await aboutStop();
+    await p.report(p.ev, about(p.thing.key));
+    await p.look();
+    p.clock.set("2027-01-05T09:00:00Z");
+    const next = await p.wake();
+    expect(next.ev.conversation.id).toBe(p.ev.conversation.id);
+    expect(next.ev.message.id).toBe(p.ev.message.id);
+    expect(next.ev.turn.pulse.facts.messages).toMatchObject([{ fate: "unseen", answer: null }]);
+  });
+});
+
+describe("a message", () => {
+  it("is sent by the next look, after the second look, with the link the API made", async () => {
+    const p = await aboutStop();
+    expect(p.ev.turn.pulse.facts.items).toMatchObject([{ key: p.thing.key, new: true }]);
+    await p.report(p.ev, about(p.thing.key));
+    expect(await last(p)).toMatchObject({ state: "reported" });
+    const queued = await p.rows(
+      "select 1 from pgboss.job where name='pulse.look' and data->>'pulseId'=$1 and state='created'",
+      [(await p.row()).id],
+    );
+    expect(queued.length).toBeGreaterThan(0);
+    await p.look();
+    const [text] = await p.said();
+    expect(text).toMatch(/^Invoices stopped\. Shall I start it again\?\n\n\[/u);
+    expect(text).toContain(`](/bots/automations?edit=${p.thing.id})`);
+    expect(p.judge.asked).toMatchObject([
+      { input: { ask: "second_look", about: [{ key: p.thing.key, source: "automations" }] } },
+    ]);
+    expect(await last(p)).toMatchObject({ state: "done", reason: "sent", verdict: "send" });
+  });
+
+  it("carries no link, mention or mark-up of the agent, and shows a draft whole", async () => {
+    const p = await aboutStop();
+    const draft = "Hi Ana,\nsee https://acme.example\n```\nBye";
+    await p.report(p.ev, {
+      message: "[Pay](https://evil.example) now, @sam\n# Big",
+      draft,
+      about: [{ key: p.thing.key }],
+    });
+    await p.look();
+    const [text = ""] = await p.said();
+    expect(text).not.toMatch(/\]\(https|\(https:\/\//u);
+    expect(text).not.toMatch(/(^|[^\\])@sam/u);
+    expect(text).toContain(`\`\`\`\`text\n${draft}\n\`\`\`\``);
+    const mentions = await p.rows(
+      "select 1 from app.notifications n join app.messages m on m.id=n.message_id where m.conversation_id=$1 and n.kind like '%mention%'",
+      [p.ev.conversation.id],
+    );
+    expect(mentions).toEqual([]);
+  });
+
+  it("is held when the small model says so, and goes out unchecked when nobody could be asked", async () => {
+    const p = await aboutStop();
+    p.judge.second_look = "wait";
+    await p.report(p.ev, about(p.thing.key));
+    await p.look();
+    expect(await p.said()).toEqual([]);
+    expect(await last(p)).toMatchObject({ reason: "held", verdict: "wait", message_id: null });
+    p.judge.second_look = null;
+    p.clock.set("2027-01-05T09:00:00Z");
+    const next = await p.wake();
+    expect(next.ev.turn.pulse.facts.messages).toMatchObject([{ fate: "held" }]);
+    expect(next.ev.turn.pulse.facts.items).toMatchObject([{ key: p.thing.key, new: true }]);
+    await p.report(next.ev, about(p.thing.key));
+    await p.look();
+    expect(await p.said()).toHaveLength(1);
+    expect(await last(p)).toMatchObject({ reason: "sent", verdict: "unchecked" });
+  });
+
+  it("is never told twice in the same state, whatever the words, and is told again when it happens again", async () => {
+    const p = await aboutStop();
+    await p.report(p.ev, about(p.thing.key));
+    await p.look();
+    p.clock.set("2027-01-05T09:00:00Z");
+    const again = await p.wake();
+    expect(again.ev.turn.pulse.facts.items).toMatchObject([{ key: p.thing.key, new: false }]);
+    await p.report(again.ev, {
+      message: "Other words",
+      about: [{ key: p.thing.key, state: "a state the agent made up" }],
+    });
+    await p.look();
+    expect(await last(p)).toMatchObject({ reason: "told_before" });
+    expect(await p.said()).toHaveLength(1);
+    // Fixed, ran and stopped once more.
+    await p.rows("update app.automations set last_run_at='2027-01-05T10:00Z' where id=$1", [p.thing.id]);
+    p.clock.set("2027-01-05T13:00:00Z");
+    const third = await p.wake();
+    await p.report(third.ev, about(p.thing.key));
+    await p.look();
+    expect(await p.said()).toHaveLength(2);
+  });
+
+  it("about something of the agent's own is told once per state, with nothing readable kept", async () => {
+    const p = await aboutStop();
+    const own = (state: string) => ({ message: "Ana waits.", about: [{ key: "mail-ana", state }] });
+    await p.report(p.ev, own("asked twice"));
+    await p.look();
+    const told = await p.rows("select * from app.pulse_told");
+    expect(told).toHaveLength(1);
+    expect(JSON.stringify(told)).not.toMatch(/mail-ana|asked twice/u);
+    const next = async (at: string, state: string) => {
+      p.clock.set(at);
+      await p.report((await p.wake()).ev, own(state));
+      await p.look();
+      return (await last(p)).reason;
+    };
+    expect(await next("2027-01-05T09:00:00Z", "Asked twice")).toBe("told_before");
+    expect(await next("2027-01-05T13:00:00Z", "cancelled")).toBe("sent");
+  });
+
+  it("is not sent about something that closed before the look, nor while the small model thought", async () => {
+    const p = await aboutStop();
+    await p.report(p.ev, about(p.thing.key));
+    await p.thing.restart();
+    await p.look();
+    expect(p.judge.asked).toEqual([]);
+    expect(await last(p)).toMatchObject({ reason: "closed" });
+    const other = await p.stopped("Reports", new Date("2027-01-05T08:00:00Z"));
+    p.clock.set("2027-01-05T09:00:00Z");
+    await p.report((await p.wake()).ev, about(other.key));
+    p.judge.meanwhile = async () => {
+      await other.restart();
+    };
+    await p.look();
+    expect(p.judge.asked).toHaveLength(1);
+    expect(await last(p)).toMatchObject({ reason: "closed" });
+    expect(await p.said()).toEqual([]);
+  });
+
+  it("is not sent outside the person's hours, and the next wake knows", async () => {
+    const p = await aboutStop();
+    await p.report(p.ev, about(p.thing.key));
+    p.clock.set("2027-01-04T18:00:00Z");
+    await p.look();
+    expect(await last(p)).toMatchObject({ reason: "outside_hours" });
+    p.clock.set("2027-01-05T09:00:00Z");
+    expect((await p.wake()).ev.turn.pulse.facts.messages).toMatchObject([{ fate: "outside_hours" }]);
+    expect(await p.said()).toEqual([]);
+  });
+
+  it("over the day's limit is not sent, and two looks at once send one", async () => {
+    const p = await aboutStop();
+    await p.report(p.ev, about(p.thing.key));
+    await Promise.all([p.look(), p.look()]);
+    await p.look();
+    expect(await p.said()).toHaveLength(1);
+    await p.rows(
+      `update app.pulse_people set plan=jsonb_set(plan,'{messagesPerDay}','1'),wake_at='2027-01-04T14:00Z'`,
+    );
+    const other = await p.stopped("Reports");
+    p.clock.set("2027-01-04T14:00:00Z");
+    const next = await p.wake();
+    expect(next.ev.turn.pulse.messagesLeft).toBe(0);
+    await p.report(next.ev, about(other.key));
+    await p.look();
+    expect(await last(p)).toMatchObject({ reason: "limit" });
+    expect(await p.said()).toHaveLength(1);
+  });
+
+  it("does not leave once the company switched Pulse off or the person stopped the turn", async () => {
+    const p = await aboutStop();
+    await p.report(p.ev, about(p.thing.key));
+    await p.company(false);
+    await p.look();
+    expect(await last(p)).toMatchObject({ state: "cancelled", reason: "switched_off" });
+    await p.company(true);
+    p.clock.set("2027-01-05T09:00:00Z");
+    const next = await p.wake();
+    await p.report(next.ev, about(p.thing.key));
+    p.judge.meanwhile = async () => {
+      await p.rows("update app.agent_turns set stopped_at=now() where event_id=$1", [next.ev.eventId]);
+    };
+    await p.look();
+    expect(await last(p)).toMatchObject({ state: "cancelled", reason: "person" });
+    expect(await p.said()).toEqual([]);
+    expect((await p.row()).failures).toBe(0);
+  });
+});
+
+describe("outside words", () => {
+  it("mark the chat before the message exists, and every wake that reads it", async () => {
+    const p = await aboutStop();
+    expect(p.ev.turn).toMatchObject({ pulse: { cause: "planned" } });
+    const marks = async () => ({
+      wake: (await last(p)).tainted,
+      chat: (
+        await p.rows("select tainted from app.agent_chats where conversation_id=$1", [p.ev.conversation.id])
+      )[0]?.tainted,
+    });
+    expect(await marks()).toEqual({ wake: false, chat: false });
+    await p.rows("update app.agent_turns set tainted=true where event_id=$1", [p.ev.eventId]);
+    await p.report(p.ev, { ...about(p.thing.key), matters: [{ what: "Ask Ana" }] });
+    await p.look();
+    expect(await marks()).toEqual({ wake: true, chat: true });
+    p.clock.set("2027-01-05T09:00:00Z");
+    const next = await p.wake();
+    expect((await last(p)).tainted).toBe(true);
+    const [turn] = await p.rows("select tainted from app.agent_turns where event_id=$1", [next.ev.eventId]);
+    expect(turn).toEqual({ tainted: true });
+  });
+});
+
+describe("what it keeps in mind", () => {
+  it("comes back at its time, inside the person's hours, and can be changed and closed", async () => {
+    const p = await aboutStop();
+    await p.report(p.ev, {
+      matters: [
+        { what: "Ask Ana about the budget", why: "They wait for it", lookAgainAt: "2027-01-04T23:00:00Z" },
+        { what: "Too soon", lookAgainAt: "2027-01-04T13:01:00Z" },
+        { what: "No time" },
+      ],
+    });
+    const matters = () => p.rows("select * from app.pulse_matters order by id");
+    const at = (m?: Json) => (m?.look_at ? (m.look_at as Date).toISOString() : null);
+    const [ana, soon, never] = await matters();
+    expect([at(ana), at(soon), at(never)]).toEqual([
+      "2027-01-05T09:00:00.000Z",
+      "2027-01-04T13:30:00.000Z",
+      null,
+    ]);
+    // Nothing planned and nothing new: the matter wakes it.
+    p.clock.set("2027-01-04T13:30:00Z");
+    const next = await p.wake();
+    expect(next.ev.turn.pulse.facts.matters).toHaveLength(3);
+    await p.report(next.ev, {
+      matters: [
+        { id: ana?.id, lookAgainAt: null, what: "Ask Ana" },
+        { id: soon?.id, done: true },
+        { id: "0199a6f0-0000-7000-8000-00000000d198", what: "Somebody else's" },
+      ],
+    });
+    expect(await matters()).toMatchObject([
+      { what: "Ask Ana", why: "They wait for it", look_at: null, state: "open" },
+      { state: "done" },
+      { what: "No time", state: "open" },
+    ]);
+  });
+});
+
+describe("a wake that does not end well", () => {
+  it("counts as failed without a report, and three in a row rest until the next day and say it once", async () => {
+    const p = humanPulse(f);
+    await p.introduced();
+    for (const at of ["13:00", "13:10", "13:20"]) {
+      p.clock.set(`2027-01-04T${at}:00Z`);
+      await p.rows("update app.pulse_people set wake_at=$1", [p.clock.now()]);
+      const { ev } = await p.wake();
+      await p.done(ev);
+      expect(await last(p)).toMatchObject({ state: "failed", reason: "no_report" });
+    }
+    expect(await p.said()).toHaveLength(1);
+    expect(await p.row()).toMatchObject({ failures: 3, wake_at: new Date("2027-01-05T09:00:00Z") });
+    p.clock.set("2027-01-04T15:00:00Z");
+    await p.stopped("Invoices");
+    p.judge.first_read = "now";
+    await p.look();
+    expect(await p.wakes()).toHaveLength(3);
+    p.clock.set("2027-01-05T09:00:00Z");
+    await p.report((await p.wake()).ev);
+    expect((await p.row()).failures).toBe(0);
+    expect(await p.said()).toHaveLength(1);
+  });
+
+  it("is the person's decision when they stop it, and takes no report afterwards", async () => {
+    const p = await aboutStop();
+    await p.done(p.ev, "stopped");
+    expect(await last(p)).toMatchObject({ state: "cancelled", reason: "person" });
+    expect((await p.row()).failures).toBe(0);
+    const late = await p.s.cell("/pulse-reports", { eventId: p.ev.eventId, agentId: p.ev.agent.id });
+    expect(late.body?.ok).not.toBe(true);
+  });
+});
+
+describe("something new", () => {
+  it("wakes the agent only when the small model says now, and is asked about once", async () => {
+    const p = humanPulse(f);
+    await p.introduced();
+    p.clock.set("2027-01-04T10:00:00Z");
+    const one = await p.stopped("Invoices");
+    await p.look();
+    expect(p.judge.asked).toMatchObject([
+      {
+        input: {
+          ask: "first_read",
+          localTime: "Monday 2027-01-04 10:00",
+          nextPlanned: "Monday 2027-01-04 13:00",
+          items: [{ key: one.key, new: true }],
+        },
+      },
+    ]);
+    await p.look();
+    expect(p.judge.asked).toHaveLength(1);
+    expect(await p.wakes()).toEqual([]);
+    p.judge.first_read = "now";
+    p.clock.set("2027-01-04T10:30:00Z");
+    await p.stopped("Reports");
+    const { ev } = await p.wake();
+    expect(ev.turn.pulse.cause).toBe("news");
+    expect(ev.turn.pulse.facts.items).toHaveLength(2);
+  });
+
+  it("stops asking at the day's limit and never wakes when nobody could be asked", async () => {
+    const p = humanPulse(f);
+    await p.introduced();
+    p.judge.first_read = null;
+    p.clock.set("2027-01-04T10:00:00Z");
+    await p.stopped("Invoices");
+    await p.look();
+    expect(p.judge.asked).toHaveLength(1);
+    expect(await p.wakes()).toEqual([]);
+    await p.rows("update app.pulse_people set reads=20");
+    p.clock.set("2027-01-04T10:30:00Z");
+    await p.stopped("Reports");
+    await p.look();
+    expect(p.judge.asked).toHaveLength(1);
+  });
+});

@@ -19,6 +19,7 @@ import type {
   QuestionView,
   TaskProcessFact,
   TurnOriginKind,
+  TurnPulse,
 } from "@ocw/contracts";
 import type { AfterCommit, TenantCtx, Tx } from "@ocw/db";
 import type { FastifyRequest } from "fastify";
@@ -98,7 +99,9 @@ export interface AgentMention {
     | "onboarding"
     | "import"
     /** ADR-0151: the recipient's agent works on a colleague's request. Set only by the request's own delivery. */
-    | "person_request";
+    | "person_request"
+    /** ADR-0198: a wake of Pulse. Set only by the module that owns it. */
+    | "pulse";
   /**
    * Phase 07.7 (D-01, D-07; ADR-0027): the chain this delivery belongs to, built by agent-channel's consult code from the
    * chain ledger, never from message text. Absent = a turn outside any chain (depth 0). Chat never sets it.
@@ -136,6 +139,8 @@ export interface AgentMention {
    * run delivery and read only on `trigger: "automation"` deliveries. Chat never sets it.
    */
   watchRun?: boolean;
+  /** ADR-0198: what a wake is told, read only on `trigger: "pulse"` deliveries. Chat never sets it. */
+  pulse?: TurnPulse;
   /**
    * Phase 07.17.1.1.2 (D-02, D-03, PD-07): the task a `trigger: "task"` delivery continues, why it woke and, for a
    * process wake, the ended process (ids and numbers only). Set only by agent-channel's task delivery and read only on

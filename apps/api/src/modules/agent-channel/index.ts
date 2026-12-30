@@ -137,6 +137,7 @@ import { createCellPresence } from "./presence";
 import { registerPrivateRoutes } from "./private-routes";
 import { registerProfileProposeRoutes } from "./profile-propose";
 import { createProviderAuth } from "./provider-auth";
+import { registerPulseReportRoute } from "./pulse-reports";
 import { registerQuestionRoutes } from "./questions";
 import { registerReactionTool } from "./react";
 import { registerRecordRoutes } from "./records";
@@ -988,6 +989,7 @@ export function createAgentChannelModule(
           if (opts.fanOut) registerConversationOpenRoute(scope, core, opts.fanOut);
           // Watches (ADR-0157): what a check found; the API decides what its owner hears.
           if (opts.watches) registerWatchReportRoute(scope, core, opts.watches);
+          registerPulseReportRoute(scope, core); // ADR-0198: what a wake of Pulse wants to say
           // Agent chats (07.23-26, D-03, D-12, D-14): a personal agent opens a new chat with its owner for new work, on a
           // turn run for that owner, capped per day, idempotent per turn and key, audited with ids only.
           registerChatOpenRoute(scope, core);

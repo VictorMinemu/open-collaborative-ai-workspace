@@ -43,6 +43,7 @@ const UNNAMED_KINDS: ReadonlySet<TurnOriginKind> = new Set([
   "workspace_mcp",
   // ADR-0151: a colleague's request and its answer; the message itself says whose.
   "person_request",
+  "pulse",
 ]);
 
 /**

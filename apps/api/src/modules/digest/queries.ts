@@ -226,6 +226,7 @@ export async function unreadMentions(
       href: messageHref({ id: r.convId, kind: r.convKind }, r.messageId, r.threadRootId),
       detail: null,
       at: at(r.createdAt),
+      ref: { id: r.messageId, state: "unread", conversationId: r.convId, actorId: r.actorId },
     };
   });
 }
@@ -260,6 +261,7 @@ export async function workZoneSessions(
       deviceId: workSessions.deviceId,
       title: workSessions.title,
       status: workSessions.status,
+      lastLocalSeq: workSessions.lastLocalSeq,
       updatedAt: workSessions.updatedAt,
       unitId: orgUnits.id,
       unitName: orgUnits.name,
@@ -306,6 +308,8 @@ export async function workZoneSessions(
       href: `/work-zone/${r.id}`,
       detail: named && project ? `${project.name} · ${state}` : state,
       at: at(r.updatedAt),
+      // With where its events stand: failing or waiting again later is another state.
+      ref: { id: r.id, state: `${r.status} ${r.lastLocalSeq}` },
     });
   }
   return out;

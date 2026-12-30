@@ -65,6 +65,23 @@ const requestPaths = new Set([
 ]);
 const requestPath = (path: string | undefined) =>
   !!path && (requestPaths.has(path) || path.startsWith("/turns/:eventId/"));
+/** ADR-0198: the same for a wake of Pulse, which reads what Tandem holds and ends with its report. */
+const pulsePaths = new Set([
+  "/pulse-reports",
+  "/search",
+  "/search/recall",
+  "/search/memory",
+  "/memory/read",
+  "/memory/list",
+  "/skills/read",
+  "/tool-calls",
+  "/usage-receipts",
+]);
+const pulsePath = (path: string | undefined, body: unknown) =>
+  !!path &&
+  (path.startsWith("/turns/:eventId/") || pulsePaths.has(path)) &&
+  // The one read that could also put files in the sandbox.
+  !(path === "/skills/read" && !!body && typeof body === "object" && "toSandbox" in body && !!body.toSandbox);
 function helperPath(path: string | undefined, body: unknown) {
   if (!path) return false;
   if (path === "/tool-calls")
@@ -117,12 +134,18 @@ async function privateGate(req: FastifyRequest, deps: Deps) {
           .where(
             and(
               eq(T.eventId, eventId),
-              or(inArray(T.privateKind, ["helper", "review"]), eq(T.originKind, "person_request")),
+              or(
+                inArray(T.privateKind, ["helper", "review"]),
+                inArray(T.originKind, ["person_request", "pulse"]),
+              ),
             ),
           ),
       )
     : [];
-  if (turn?.origin === "person_request" && !requestPath(path)) {
+  if (
+    (turn?.origin === "person_request" && !requestPath(path)) ||
+    (turn?.origin === "pulse" && !pulsePath(path, req.body))
+  ) {
     await deps.core.db.withTenant({ organizationId }, (tx) =>
       auditUnknownTurn(tx, deps.core, {
         cell,
