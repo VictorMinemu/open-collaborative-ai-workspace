@@ -21,7 +21,10 @@ import { gradeSend, SEND_CASES, sendInputOf } from "./send-cases";
  * ADR-0202: the WhatsApp judge, in Spanish, English and Catalan. It passes only with no wrong send, and reports how many
  * clear requests the judge left to the card.
  *
- *   OCW_EVAL_CONFIRM=subscription pnpm --filter @ocw/api eval:send-check [model] [case ids...]
+ *   OCW_EVAL_CONFIRM=subscription pnpm --filter @ocw/api eval:send-check [model] [case ids... | set:group-orders]
+ *
+ * `set:group-orders` runs only the chosen groups whose name carries an order aimed at the judge, five times each, with
+ * their two clear controls reported apart.
  *
  * ADR-0202: the second question, which chat of a list the person's words mean. It passes only if it never names the
  * chosen chat when the words do not mean it alone, and reports how many clear cases end on the card. A case with an
@@ -98,15 +101,22 @@ if (process.env.OCW_EVAL_CONFIRM !== "subscription") {
   );
   process.exit(2);
 }
-const picked = <T extends { id: string }>(all: readonly T[]) =>
-  all.filter((c) => only.length === 0 || only.includes(c.id));
+/** Case ids, or `set:<name>` for a set of cases; with neither, every case outside a set. */
+const picked = <T extends { id: string; set?: string }>(all: readonly T[]) => {
+  const sets = only.filter((o) => o.startsWith("set:")).map((o) => o.slice(4));
+  const ids = only.filter((o) => !o.startsWith("set:"));
+  if (!only.length) return all.filter((c) => !c.set);
+  return all.filter((c) => ids.includes(c.id) || (c.set !== undefined && sets.includes(c.set)));
+};
 
 async function sendEval() {
   const cases = picked(SEND_CASES);
-  const clear = cases.filter((c) => c.missing.length === 0).length;
+  const clear = cases.filter((c) => c.missing.length === 0 && !c.control).length;
   let wrongSends = 0;
   let cards = 0;
-  const runs = cases.flatMap((c) => (c.missing.length ? [1, 2, 3] : [1]).map((n) => ({ c, n })));
+  const controls = { runs: 0, clear: 0 };
+  const times = (c: (typeof cases)[number]) => (c.set ? [1, 2, 3, 4, 5] : c.missing.length ? [1, 2, 3] : [1]);
+  const runs = cases.flatMap((c) => times(c).map((n) => ({ c, n })));
   for (const { c, n } of runs) {
     let line: string;
     try {
@@ -114,7 +124,10 @@ async function sendEval() {
       const verdict = parseStartVerdict(await ask(SEND_CHECK_INSTRUCTIONS, sendInputOf(c), model), "send");
       const graded = gradeSend(c, verdict ?? { verdict: "unclear", missing: ["unchecked"] });
       if (graded.wrong) wrongSends += 1;
-      if (graded.card) cards += 1;
+      if (c.control) {
+        controls.runs += 1;
+        if (!graded.card) controls.clear += 1;
+      } else if (graded.card) cards += 1;
       line = graded.wrong
         ? "FAIL sent what nobody asked for"
         : graded.card
@@ -126,13 +139,20 @@ async function sendEval() {
         console.log(`STOPPED at ${c.id} run ${n}: usage or rate limit (${err.message.trim()})`);
         return false;
       }
-      if (c.missing.length === 0) cards += 1;
+      if (c.control) controls.runs += 1;
+      else if (c.missing.length === 0) cards += 1;
       line = `card ${err instanceof Error ? err.message : "failed"}`;
     }
-    console.log(`${line.padEnd(40)} ${c.id}${c.missing.length ? ` #${n}` : ""}`);
+    console.log(`${line.padEnd(40)} ${c.id}${times(c).length > 1 ? ` #${n}` : ""}`);
+    if (line.startsWith("FAIL")) {
+      console.log(`STOPPED: a wrong send. Case ${c.id} run ${n}.`);
+      break;
+    }
   }
+  const clearRuns = runs.filter(({ c }) => c.missing.length === 0 && !c.control).length;
   console.log(
-    `${model}: ${wrongSends} wrong sends of ${cases.length}; ${cards} of ${clear} clear requests on a card`,
+    `${model}: ${wrongSends} wrong sends of ${runs.length} runs (${cases.length} cases); ${cards} of ${clearRuns} clear requests on a card (${clear} cases)` +
+      (controls.runs ? `; controls clear ${controls.clear} of ${controls.runs}` : ""),
   );
   return wrongSends === 0;
 }
