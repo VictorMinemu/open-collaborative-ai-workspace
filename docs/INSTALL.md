@@ -456,6 +456,18 @@ accounts on devices through each device's runtime (0.5.4 or newer). An account i
 expiry or unused for 3 days, and never by calling a model. Claude setup-tokens cannot be renewed: admins are warned 30
 and 7 days before they expire ([ADR-0048](adr/0048-subscription-pool-keep-alive-and-bot-reliability.md)).
 
+### New models
+
+Once a day the workers ask each connected provider which models it has, and turn the new ones on
+([ADR-0187](adr/0187-models-appear-by-themselves.md)). Only lists are read. No model is called and nobody's model changes.
+Settings › Models shows the last check, with **Check now** and a switch for each provider.
+
+OpenAI's own list does not say what a model reads or costs, so the check also reads OpenRouter's public list
+(`https://openrouter.ai/api/v1/models`) and the latest version number of Codex on npm. Both are plain downloads that
+carry nothing about your company. Set `OCW_MODEL_CATALOG_URL=off` to stop both. To use a mirror of that list, set its
+`https://` URL there; npm is not asked then either. Without the list, a new GPT is taken to read images like the rest
+of its family.
+
 ## Long bot conversations
 
 When a bot's conversation outgrows its model, the cell summarizes the older part. How (strict summaries, identifiers,

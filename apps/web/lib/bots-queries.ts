@@ -11,6 +11,7 @@ import {
   CreatePersonalBotResponse,
   EphemeralTypes,
   EventTypes,
+  ModelCheck,
   ModelProvider,
   ModelProviderList,
   Ok,
@@ -172,6 +173,29 @@ export function useModelProviders(enabled = true) {
     queryKey: botKeys.providers,
     queryFn: ({ signal }) => api.get("/api/v1/model-providers", { schema: ModelProviderList, signal }),
     retry: noRetryOn4xx,
+  });
+}
+
+/** "Check now": the daily check of one provider (ADR-0187). It lists models; it never calls one. */
+export function useCheckModels() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (provider: string) =>
+      api.post(`/api/v1/model-providers/${provider}/check`, { schema: ModelCheck }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: botKeys.providers });
+      void qc.invalidateQueries({ queryKey: botKeys.models });
+    },
+  });
+}
+
+/** Whether new models of a provider are turned on by themselves. */
+export function useSetAutoAddModels() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ provider, autoAdd }: { provider: string; autoAdd: boolean }) =>
+      api.patch(`/api/v1/model-providers/${provider}/check`, { body: { autoAdd }, schema: ModelCheck }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: botKeys.providers }),
   });
 }
 

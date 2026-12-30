@@ -9,7 +9,6 @@ import {
   isReasoningModel,
   type Message,
   ModelProviderKind,
-  modelLabel,
   pickAutoModel,
   providerShortLabel,
   UpdateBotChatSettingsRequest,
@@ -19,6 +18,7 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import { type App, authOf, type Core, tenant } from "../../core";
 import { HttpError, notFound } from "../../lib/errors";
 import { type ChatModels, chatModelsFor } from "../agent";
+import { loadKnownModels } from "../provider-models";
 import { botChatKey, type QueueKey } from "./bot-queue";
 import { autoChatFactor, catalogFactors, orgCostMedians } from "./cost-factor";
 
@@ -53,8 +53,10 @@ function choose(models: ChatModels, setting: BotChatSettings, hard: boolean) {
   const ref =
     setting.modelMode === "auto"
       ? pickAutoModel({
-          catalog: choices.map((m) => m.ref),
+          // A model that came by itself is offered, never picked for anyone (ADR-0187).
+          catalog: choices.filter((m) => !m.isNew).map((m) => m.ref),
           defaultRef: defaultModel.ref,
+          prices: models.prices,
           hard,
           preference: setting.autoPreference,
         })
@@ -71,6 +73,7 @@ export async function resolveChatTurnModel(core: Core, tx: Tx, p: Owner, facts: 
   const { model, fallback } = choose(models, setting, isHardTurn(facts));
   const effort = effectiveEffort({
     ref: model.ref,
+    facts: model.facts,
     mode: setting.modelMode,
     preference: setting.autoPreference,
     pinned: setting.effort,
@@ -92,10 +95,12 @@ async function botChatSettingsView(
   const setting = await readSetting(tx, p);
   const data = await orgCostMedians(core, tx);
   const defaultRef = models.defaultModel.ref;
-  const factor = (ref: string) => catalogFactors(data, defaultRef, ref);
+  const factor = (ref: string) => catalogFactors(data, defaultRef, ref, models.prices);
   const selected = setting ? choose(models, setting, false) : { model: models.defaultModel, fallback: false };
   const recent =
-    setting?.modelMode === "auto" ? await autoChatFactor(tx, p.conversationId, defaultRef, data) : null;
+    setting?.modelMode === "auto"
+      ? await autoChatFactor(tx, p.conversationId, defaultRef, data, models.prices)
+      : null;
   const autoFactor = (preference: BotChatSettings["autoPreference"]) => {
     if (recent && setting?.autoPreference === preference) return recent;
     // The router's pick is only an estimate for this chat, even when the model itself has ample history.
@@ -123,7 +128,7 @@ async function botChatSettingsView(
       label: m.label,
       providerLabel: providerShortLabel(m.provider),
       isDefault: m.isDefault,
-      reasoning: isReasoningModel(m.ref),
+      reasoning: isReasoningModel(m.ref, m.facts),
       allowed: true,
       costFactor: factor(m.ref),
     })),
@@ -165,6 +170,7 @@ export async function withTurnModel(tx: Tx, list: Message[]): Promise<Message[]>
         eq(messages.authorKind, "agent"),
       ),
     );
+  const known = await loadKnownModels(tx);
   const byMessage = new Map(rows.map((r) => [r.messageId, r]));
   return list.map((m) => {
     const r = byMessage.get(m.id);
@@ -172,14 +178,14 @@ export async function withTurnModel(tx: Tx, list: Message[]): Promise<Message[]>
     const slash = r.ref.indexOf("/");
     const provider = ModelProviderKind.safeParse(r.ref.slice(0, slash));
     if (!provider.success) return m;
-    const label = modelLabel(provider.data, r.ref.slice(slash + 1));
+    const label = known.label(provider.data, r.ref.slice(slash + 1));
     return {
       ...m,
       turnModel: {
         auto: r.choice === "auto",
         fallback: r.choice === "fallback",
         label,
-        defaultLabel: r.choice === "fallback" ? label : modelLabel(r.provider, r.modelId),
+        defaultLabel: r.choice === "fallback" ? label : known.label(r.provider, r.modelId),
       },
     };
   });
@@ -204,7 +210,7 @@ export function registerBotSettingsRoutes(app: App, core: Core) {
         modelMode === "fixed" ? models.choices.find((m) => m.ref === req.body.modelRef) : undefined;
       if (modelMode === "fixed" && !model)
         throw new HttpError(422, "model_not_allowed", "Choose a model allowed for this agent.");
-      if (effort && (!BOT_EFFORT_ENABLED || (model && !isReasoningModel(model.ref))))
+      if (effort && (!BOT_EFFORT_ENABLED || (model && !isReasoningModel(model.ref, model.facts))))
         throw new HttpError(422, "effort_not_supported", "This model does not support a thinking level.");
       const { organizationId, conversationId, agentId, authorUserId: userId } = p;
       await tx.execute(

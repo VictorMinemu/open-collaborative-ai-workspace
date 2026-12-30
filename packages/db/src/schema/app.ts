@@ -1832,6 +1832,33 @@ export const modelProviders = appSchema.table(
   (t) => [uniqueIndex("model_providers_org_provider_uq").on(t.organizationId, t.provider)],
 );
 
+/**
+ * What each provider of an organization listed at its last good check (ADR-0187): models with the facts it declares.
+ * No row in `model_providers` is needed (Claude may serve bots through the account pool alone). Never a key, never a
+ * prompt: ids, names, limits and dates.
+ */
+export const providerModelLists = appSchema.table(
+  "provider_model_lists",
+  {
+    organizationId: orgId(),
+    provider: text("provider", { enum: ["anthropic", "openai", "openrouter", "openai-codex"] }).notNull(),
+    /** `ProviderModel[]` (contracts), validated on every read. */
+    models: jsonb("models").$type<unknown[]>().notNull().default(sql`'[]'::jsonb`),
+    /** New models are turned on by themselves. */
+    autoAdd: boolean("auto_add").notNull().default(true),
+    lastOkAt: ts("last_ok_at"),
+    lastTryAt: ts("last_try_at"),
+    /** Why the last try failed (`ModelCheckError`); null after a good one. */
+    error: text("error"),
+    /** ChatGPT plan: the question the bots' runtime has to answer. */
+    requestId: uuid("request_id"),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organizationId, t.provider] }),
+    check("provider_model_lists_models_ck", sql`jsonb_typeof(${t.models}) = 'array'`),
+  ],
+);
+
 // ---------------------------------------------------------------- devices & projects
 
 /** The permission mode ladder (P-03); every mode column carries this check. */

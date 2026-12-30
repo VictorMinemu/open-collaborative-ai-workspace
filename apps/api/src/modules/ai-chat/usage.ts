@@ -1,6 +1,7 @@
 import {
   type AiBackend,
   type AiUsage,
+  declaredPrice,
   estimateCostMicros,
   estimateTokens,
   type ModelProviderKind,
@@ -11,6 +12,7 @@ import { and, eq, sql } from "drizzle-orm";
 import type { NoticeWriter } from "../../lib/notices";
 import { utcDay } from "../bot-capabilities";
 import { loadAiChatPolicy } from "../model-gateway";
+import { modelFactsOf } from "../provider-models";
 import type { GenerationRow } from "./dto";
 import { usageDto } from "./dto";
 import { capsOf } from "./limits";
@@ -53,7 +55,7 @@ export async function recordUsage(
 ): Promise<AiUsage> {
   const g = input.generation;
   const m = input.model ?? { backend: g.backend, provider: g.provider, modelId: g.modelId };
-  const measured = measure(m, input);
+  const measured = await measure(tx, m, input);
   const [row] = await tx
     .insert(aiUsageRecords)
     .values({
@@ -123,7 +125,7 @@ export async function recordStandaloneUsage(
       conversationId: null,
       messageId: null,
       subjectId: i.subjectId,
-      ...measure(i.model, i),
+      ...(await measure(tx, i.model, i)),
       ...(i.pool ? { backend: "pool_chatgpt", poolAccountId: i.pool.accountId } : {}),
     })
     .onConflictDoNothing({
@@ -150,7 +152,8 @@ export async function recordStandaloneUsage(
 }
 
 /** Tokens (reported, else estimated from the text) and cost of one model call on `m`. */
-function measure(
+async function measure(
+  tx: Tx,
   m: { backend: AiBackend; provider: string; modelId: string },
   input: {
     reported: ReportedUsage | null;
@@ -165,11 +168,13 @@ function measure(
   const outputTokens = reported ? (r?.outputTokens ?? 0) : estimateTokens(input.outputText);
   const cachedInputTokens = reported ? (r?.cachedInputTokens ?? null) : null;
   const reasoningTokens = reported ? (r?.reasoningTokens ?? null) : null;
-  const cost = estimateCostMicros(m.backend, m.provider as ModelProviderKind, m.modelId, {
-    inputTokens,
-    outputTokens,
-    cachedInputTokens,
-  });
+  const cost = estimateCostMicros(
+    m.backend,
+    m.provider as ModelProviderKind,
+    m.modelId,
+    { inputTokens, outputTokens, cachedInputTokens },
+    m.backend === "org_key" ? declaredPrice(await modelFactsOf(tx, m.provider, m.modelId)) : null,
+  );
   return {
     backend: m.backend,
     provider: m.provider,

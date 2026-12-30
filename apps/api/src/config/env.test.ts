@@ -1097,6 +1097,18 @@ describe("MCP registry and import size (07.26, D-25, D-50, D-51)", () => {
     );
   });
 
+  it("the public model catalogue is on by default, 'off' or '' stops it, and http is for test hosts (ADR-0187)", () => {
+    expect(loadEnv(base).OCW_MODEL_CATALOG_URL).toBe("https://openrouter.ai/api/v1/models");
+    for (const value of ["", "off", "OFF"]) {
+      expect(loadEnv({ ...base, OCW_MODEL_CATALOG_URL: value }).OCW_MODEL_CATALOG_URL, value).toBeNull();
+    }
+    const http = { ...base, OCW_MODEL_CATALOG_URL: "http://fake-models:4291/catalogue/models" };
+    expect(() => loadEnv(http)).toThrow(/OCW_MODEL_CATALOG_URL/);
+    const testHost = { ...http, OCW_EGRESS_TEST_HOSTS: "fake-models=127.0.0.1" };
+    expect(loadEnv(testHost).OCW_MODEL_CATALOG_URL).toBe("http://fake-models:4291/catalogue/models");
+    expect(() => loadEnv({ ...testHost, NODE_ENV: "production" })).toThrow(/OCW_MODEL_CATALOG_URL/);
+  });
+
   it("OCW_IMPORT_MAX_BYTES unset with OCW_ATTACHMENT_MAX_BYTES 10 MiB is clamped to 40 MiB (D-50)", () => {
     expect(loadEnv({ ...base, OCW_ATTACHMENT_MAX_BYTES: String(10 * MiB) }).importMaxBytes).toBe(41943040);
     expect(loadEnv(base).importMaxBytes).toBe(67108864);

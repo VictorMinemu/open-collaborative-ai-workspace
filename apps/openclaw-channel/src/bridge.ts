@@ -25,6 +25,7 @@ import {
   type CellAgent,
   type CellSnapshot,
   McpProbeEvent,
+  ModelsCheckEvent,
   PluginInstallEvent,
   PluginUninstallEvent,
   ProviderAuthCancelEvent,
@@ -55,6 +56,7 @@ import {
   mapWorkSessionEvent,
   replyIdempotencyKey,
 } from "./mention-mapper.js";
+import type { PlanModels } from "./plan-models.js";
 import type { PluginInstaller } from "./plugin-installer.js";
 import {
   type AgentProvisioningResult,
@@ -152,6 +154,8 @@ export type BridgeOptions = {
    * after every cell sync and after every bot turn, while OpenClaw's auth-failure window is still open. Never throws.
    */
   poolHealth?: { check(): Promise<void> };
+  /** ADR-0187: answers `models.check.v1` (plan-models.ts); omitted → ignored. In the background; never throws. */
+  planModels?: PlanModels;
   /**
    * 07.13.1.1.1 (D-06): the pool keep-alive (keepalive.ts `createCellKeepAlive`) for `account_pool.keepalive.v1`;
    * omitted → those commands are ignored. Runs in the background; never throws.
@@ -1716,6 +1720,16 @@ export function createBridge(opts: BridgeOptions) {
               `seq=${frame.seq}: pool keep-alive ${parsed.data.requestId} failed; repeated by the next tick`,
             );
           });
+        return;
+      }
+      case AgentChannelEventTypes.modelsCheck: {
+        const parsed = ModelsCheckEvent.safeParse(frame.data);
+        if (!opts.planModels || !parsed.success) {
+          log.info?.(`seq=${frame.seq}: ${frame.type} ignored`);
+          return;
+        }
+        // In the background, like the keep-alive: a list never holds the cursor, and a lost question is asked again.
+        void opts.planModels.handle(parsed.data);
         return;
       }
       case AgentChannelEventTypes.conversationCompact: {

@@ -1,5 +1,6 @@
 import {
   type AgentAggregateUsage,
+  declaredPrice,
   estimateCostMicros,
   isSubscriptionProvider,
   ModelProviderKind,
@@ -7,6 +8,7 @@ import {
 import { agents, aiUsageRecords, type Tx, tenantOf } from "@ocw/db";
 import { eq, sql } from "drizzle-orm";
 import { claudePoolServesBots } from "../agent";
+import { modelFactsOf } from "../provider-models";
 import type { AgentTurnRow } from "./claim";
 
 /** OCW's model ids are authoritative. Cell aliases and model hints cannot select a price or a backend. */
@@ -44,7 +46,13 @@ export async function recordTurnUsage(tx: Tx, turn: AgentTurnRow, usage: AgentAg
   const backend = await usageBackend(tx, provider);
   const price =
     backend === "org_key" || backend === "mock"
-      ? estimateCostMicros(backend, provider, modelId, counts)
+      ? estimateCostMicros(
+          backend,
+          provider,
+          modelId,
+          counts,
+          declaredPrice(await modelFactsOf(tx, provider, modelId)),
+        )
       : { costMicrosUsd: null, priceRef: null };
   await tx
     .insert(aiUsageRecords)

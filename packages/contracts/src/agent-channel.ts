@@ -165,6 +165,8 @@ export const AgentChannelEventTypes = {
    * plugins skip the unknown type.
    */
   accountPoolKeepAlive: "account_pool.keepalive.v1",
+  /** ADR-0187: list the models of the ChatGPT plan signed in here. */
+  modelsCheck: "models.check.v1",
   /**
    * Phase 07.23 (D-09, D-17): sent by the API right after a person stops a running bot turn (the turn is already
    * marked stopped and every later call of it is refused). The plugin aborts that turn's dispatch on a fast path that
@@ -1112,6 +1114,46 @@ export const AccountPoolKeepAliveEvent = z.object({
 export type AccountPoolKeepAliveEvent = z.infer<typeof AccountPoolKeepAliveEvent>;
 
 /**
+ * ADR-0187: `models.check.v1` — ask the ChatGPT accounts signed in here which models their plan has today, and answer on
+ * `POST /subscription-models`. It reads a list: nothing is generated and no credential leaves the cell.
+ */
+export const ModelsCheckEvent = z.object({
+  type: z.literal(AgentChannelEventTypes.modelsCheck),
+  organizationId: Id,
+  cellId: Id,
+  seq: z.number().int().positive(),
+  requestId: Id,
+  /** A cell that sees this event after this instant (e.g. replay after downtime) must ignore it. */
+  startBefore: IsoDateTime,
+  /** The accounts that serve bots; empty = every one signed in. */
+  profileIds: z.array(z.string().min(1).max(120)).max(POOL_LIMITS.accountsPerProvider),
+  /** The Codex version the list is asked for: the service answers with the models that version can run. */
+  clientVersion: z.string().regex(/^\d{1,4}\.\d{1,4}\.\d{1,4}$/u),
+});
+export type ModelsCheckEvent = z.infer<typeof ModelsCheckEvent>;
+
+/** One model of a ChatGPT plan, as the service declares it (`null` = it does not say). */
+export const SubscriptionModel = z.object({
+  id: z.string().min(1).max(200),
+  label: z.string().min(1).max(120).nullable(),
+  image: z.boolean().nullable(),
+  contextWindow: z.number().int().positive().max(1_000_000_000).nullable(),
+  efforts: z.array(z.string().min(1).max(24)).max(12).nullable(),
+});
+export type SubscriptionModel = z.infer<typeof SubscriptionModel>;
+
+/** `POST /subscription-models`: the models every asked account has, or why there is no list. */
+export const AgentChannelSubscriptionModels = z.discriminatedUnion("ok", [
+  z.object({ ok: z.literal(true), requestId: Id, models: z.array(SubscriptionModel).max(200) }),
+  z.object({
+    ok: z.literal(false),
+    requestId: Id,
+    error: z.enum(["unreachable", "refused", "bad_answer", "no_credential"]),
+  }),
+]);
+export type AgentChannelSubscriptionModels = z.infer<typeof AgentChannelSubscriptionModels>;
+
+/**
  * 07.13.1.1.1 (D-03): `POST /agent-channel/v1/runtime-heal` — the cell met OpenClaw's agent-database identity error
  * ("Agent creation no longer owns its originally observed target") and is (or, rate-limited, is not) restarting its
  * gateway once. The API audits it. The bot's id, or null when the error was not tied to one bot; never free text.
@@ -1295,6 +1337,24 @@ export type AgentChannelServerFrame = z.infer<typeof AgentChannelServerFrame>;
 
 // ---------------------------------------------------------------- GET /cell
 
+/**
+ * ADR-0187: what a cell has to be told about a model its OpenClaw does not ship. Neutral: the plugin turns it into
+ * OpenClaw's own words.
+ */
+export const CellModelInfo = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  contextWindow: z.number().int().positive(),
+  maxOutputTokens: z.number().int().positive(),
+  /** It reasons, so the chat's effort reaches it. Absent: nothing is claimed. */
+  reasoning: z.boolean().optional(),
+  /** The levels it takes, as its provider names them. */
+  efforts: z.array(z.string()).optional(),
+  /** ChatGPT plan only (a key provider says it in `imageModels`). */
+  images: z.boolean().optional(),
+});
+export type CellModelInfo = z.infer<typeof CellModelInfo>;
+
 export const CellModelApi = z.enum(["anthropic-messages", "openai-completions"]);
 
 /**
@@ -1315,6 +1375,8 @@ export const CellProvider = z.object({
    * only there). Absent = every model is text only.
    */
   imageModels: z.array(z.string()).optional(),
+  /** Additive (ADR-0187): the models the cell's OpenClaw does not ship. Absent = declared by id alone, as before. */
+  modelInfo: z.array(CellModelInfo).optional(),
 });
 export type CellProvider = z.infer<typeof CellProvider>;
 
@@ -1356,6 +1418,8 @@ export const CellSubscription = z.object({
   /** OpenClaw provider id that owns the credential and the model catalog (`openai`). */
   runtimeProvider: z.string(),
   models: z.array(z.string()),
+  /** Additive (ADR-0187): the models the cell's OpenClaw does not ship. */
+  modelInfo: z.array(CellModelInfo).optional(),
   /** Who the API believes is signed in (from the cell's own earlier report). */
   account: z.object({ email: z.string().nullable() }),
 });
