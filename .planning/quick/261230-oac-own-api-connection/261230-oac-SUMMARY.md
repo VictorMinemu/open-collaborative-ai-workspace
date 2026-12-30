@@ -1,6 +1,6 @@
 ---
 quick_id: 261230-oac
-status: awaiting-integration-tests
+status: complete
 date: 2026-12-30
 adr: 0194
 ---
@@ -36,6 +36,40 @@ service's documentation and carried out by Tandem. Before, it stopped in four pl
 - Every change asks (`floor: "always"`), also in automations, Work Zone and mini apps: they share the same preparation.
 - The key is tried only with the read the agent named and the card states. The server never picks one.
 - The catalog, the public list, the provider and a bot's fixed account keep the old rule after outside content.
+
+### Independent review
+
+Fresh read-only reviewers read the whole change once and its fixes three times. Nothing critical or high. The fixes to
+the fourth reading, and the one for examples with a key, were only read by the automatic review of commits. All
+of its medium findings were about a card that said less than what is sent, and are fixed with tests:
+
+- The card shows the base path, fixed query, fixed headers, sign-in addresses, where the key goes, and every input of the
+  address with what limits it.
+- The connection keeps the name on the card. Before, it was saved under the title of the document.
+- An update says when a key that is already saved goes to another address or in another way.
+- Only a clear refusal of the key disconnects an account. A 429 or a 404 of the key check decides nothing.
+
+Known and accepted: a definition on staging with a fixed `Content-Type` cannot be connected again until it is edited. A
+card drafted before this version must be drafted again. The scan's words are only a hint; the card is the defence.
+
+### Found while measuring again
+
+Chatwoot's document has a call with an `Authorization` header as an example. The secret check refused the whole draft for
+it, although 148 actions were readable. The earlier count did not go through that check. Now it does: 148 of 166, nothing
+blocked. Asana, Cal.com and Spotify pass it too.
+
+## Verification (on staging `57f724631`, v0.8.3)
+
+- Types of contracts, db, api, web and plugin; Biome; `pnpm guard`.
+- 2,792 unit tests and 354 web tests.
+- 46 integration files, one at a time. Four test files that still described the old limits, the old order or a sign-in
+  without the tick were brought up to date.
+- Not the whole `pnpm verify`: that is for the integrated tree.
+
+## Not verified
+
+- Nobody has used a real Chatwoot account: neither a real key nor a real answer of the service.
+- No live model has run the whole conversation. The path is covered by integration tests with a fake service.
 
 ## Not done (part 2)
 

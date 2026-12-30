@@ -49,7 +49,9 @@ name.
 **One bad action leaves, not the document.** The reader takes the whole document (`include: "all"`), drops only what it
 cannot express and says which and why. What a document leaves out, the agent reads in the documentation and passes as
 data: how the key is sent, the address of a self-hosted service, a fixed version header. The answer to the agent and the
-card both say "148 of 166". A part is never presented as the whole.
+card both say "148 of 166". A part is never presented as the whole: what is described in another file is counted and named
+too. Documentation often shows a call with a key in it. Such wording is shortened, then left out, and the action stays;
+the checks of a definition are the same as before.
 
 **Limits for whole services.** Up to 200 actions and 256 KiB per definition (it was 64 and 64 KiB), 64 fields per object.
 An agent finds an action through `ocw_connector_list`; they are not all in every turn. A draft may be corrected twice in
