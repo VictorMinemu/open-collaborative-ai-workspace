@@ -301,12 +301,15 @@ const closedToBot = (ctx) => {
   return (
     !!host &&
     ctx.looking !== true &&
-    ctx.looking !== host &&
-    ctx.linkedHosts.length > 0 &&
-    !hostInSite(ctx.siteLock, ctx.siteLockSubdomains, host) &&
-    ctx.approvedHost !== host
+    // This very document (`whileLooking`): the page it goes on to is closed again.
+    ctx.looking !== ctx.navCount &&
+    outside(ctx, host)
   );
 };
+const outside = (ctx, host) =>
+  ctx.linkedHosts.length > 0 &&
+  !hostInSite(ctx.siteLock, ctx.siteLockSubdomains, host) &&
+  ctx.approvedHost !== host;
 /** What `read` found on a page that was the bot's throughout, or null: a page that moved meanwhile is read again. */
 async function readOpenPage(ctx, read) {
   if (ctx.linkedHosts.length === 0) return read();
@@ -314,7 +317,10 @@ async function readOpenPage(ctx, read) {
     const at = ctx.navCount;
     if (closedToBot(ctx)) return null;
     const out = await read();
-    if (ctx.navCount === at && !closedToBot(ctx)) return out;
+    if (ctx.navCount !== at || closedToBot(ctx)) continue;
+    // An app changes its page without leaving it: what was read is given only if it still asks for a sign-in.
+    if (ctx.looking === at && outside(ctx, hostOf(ctx.page.url())) && !(await asksToSignIn(ctx))) return null;
+    return out;
   }
   return null;
 }
@@ -705,15 +711,18 @@ async function redactedSnapshot(ctx) {
   );
 }
 
+/** Out of the site a page asks for a sign-in only by a field that is for nothing else. */
+const asksToSignIn = (ctx) => driverOf(ctx).signsIn(outside(ctx, hostOf(ctx.page.url())));
+
 /**
  * `fn` with the page of a sign-in open to the bot's eyes, when the platform says that one is under way: any page once
- * something was typed for it, and before that only the address that asks for a sign-in now.
+ * something was typed for it, and before that only the document that asks for a sign-in now.
  */
 async function whileLooking(ctx, input, fn) {
   const looking = input.signIn === true;
   notPaused(ctx, looking);
-  ctx.looking =
-    looking && (ctx.signingIn || ((await driverOf(ctx).signsIn()) && (hostOf(ctx.page.url()) ?? false)));
+  const at = ctx.navCount;
+  ctx.looking = looking && (ctx.signingIn || ((await asksToSignIn(ctx)) && at));
   try {
     return await fn();
   } finally {
@@ -1727,7 +1736,7 @@ async function contextSignIn(input) {
       const url = ctx.page.url();
       // A step the card cannot show (a puzzle, an approval): being sent here is no sign of being in.
       if (input.step === true) ctx.asked.add(placeOf(url));
-      return { ok: true, host: hostOf(url), secure: url.startsWith("https:"), asks: await driver.signsIn() };
+      return { ok: true, host: hostOf(url), secure: url.startsWith("https:"), asks: await asksToSignIn(ctx) };
     }
     if (action === "watch") return { ok: true, shape: await driver.shape() };
     if (action === "prove") return prove(ctx, driver, input);

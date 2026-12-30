@@ -341,13 +341,18 @@ export function installSignInWorld() {
       (el) => technical(el) || plan?.fields.some((f) => f.els.includes(el)) || door.includes(marksOf(el)),
     );
   }
-  /** Whether a person can sign in here at all, by the page's own technical account of its fields. */
-  const signsIn = () =>
+  /**
+   * Whether a person can sign in here at all, by the page's own technical account of its fields. `surely`: not by an
+   * e-mail field alone, which a letter being written has too.
+   */
+  const signsIn = (surely) =>
     all().some(
       (el) =>
         isTextInput(el) &&
         visible(el, REAL_PX) &&
-        (technical(el) || el.type === "email" || /\b(username|email|webauthn)\b/.test(autocomplete(el))),
+        (technical(el) ||
+          /\b(username|webauthn)\b/.test(autocomplete(el)) ||
+          (!surely && (el.type === "email" || /\bemail\b/.test(autocomplete(el))))),
     );
   /** What the page looks like, to tell when it changed: never read for a meaning, never leaves the browser as text. */
   const shape = () => {
@@ -633,9 +638,9 @@ export function createSignInDriver({ cdp, world, click, enter, loading }) {
     choose: ({ plan, origin, optionId }) => answer("choose", [plan, origin, optionId]),
     asks: (door = []) => steady("asks", [door]),
     /** Whether the page has a field to sign in with, given a moment to get there by itself. */
-    async signsIn() {
+    async signsIn(surely = false) {
       for (let i = 0; i < 10; i += 1) {
-        if (await steady("signsIn")) return true;
+        if (await steady("signsIn", [surely])) return true;
         await sleep(300);
       }
       return false;

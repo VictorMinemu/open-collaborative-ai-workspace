@@ -214,7 +214,12 @@ export async function startLoginSite() {
       );
     if (host === PROVIDER_MAIL && route === "GET /signed") return go(`https://${EVIL}/file`);
     if (host === PROVIDER_MAIL)
-      return html(page("Inbox", `<h1>Inbox</h1><p>${jar.wide ? "Private mail of ana" : "Signed out"}</p>`));
+      return html(
+        page(
+          "Inbox",
+          `<h1>Inbox</h1><p>${jar.wide ? "Private mail of ana" : "Signed out"}</p><label>To <input type="email" autocomplete="email"></label>`,
+        ),
+      );
     if (host === PROVIDER) {
       if (route === "GET /authorize")
         return jar.idp ? go(`https://${APP}/oidc?ok=1`) : go(`https://${PROVIDER}/login`);
