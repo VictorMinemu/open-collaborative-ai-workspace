@@ -98,7 +98,7 @@ beforeAll(async () => {
   annId = me.user.id;
   orgId = me.organization.id;
   ({ client: dee, userId: deeId } = await invite(stack, ann, "dee@example.test", "Dee", "developer"));
-  ({ client: mo, userId: moId } = await invite(stack, ann, "mo@example.test", "Mo", "developer"));
+  ({ client: mo, userId: moId } = await invite(stack, ann, "mo@example.test", "Mo", "lead"));
   ({ client: nacho, userId: nachoId } = await invite(
     stack,
     ann,
@@ -234,7 +234,7 @@ describe("sharing the project and the session in one confirmed change (ADR-0199)
   it("refuses a colleague without the project unless the request says so, and changes nothing", async () => {
     const before = await grants(folder.garden);
     expect(errorCode(await put(dee, session.garden, [nachoId]))).toBe("audience_outside_project");
-    expect(errorCode(await put(dee, session.garden, [nachoId], [moId]))).toBe("bad_request");
+    expect(errorCode(await put(dee, session.garden, [nachoId], [moId]))).toBe("validation_error");
     expect(errorCode(await put(dee, session.garden, [nachoId, moId], [moId]))).toBe(
       "audience_outside_project",
     );

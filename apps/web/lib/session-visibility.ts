@@ -1,4 +1,5 @@
 import type {
+  AudienceShare,
   SessionAudienceInput,
   SessionVisibilityKind,
   ViewerReason,
@@ -307,7 +308,9 @@ export function choiceLines(
       line: ctx.hidden
         ? `People in ${HIDDEN_PROJECT_PLACE}`
         : ctx.personal
-          ? `Choose people who can use ${ctx.projectName}`
+          ? ctx.canShare
+            ? "Choose people by name"
+            : `Choose people who can use ${ctx.projectName}`
           : `Choose people in ${ctx.projectName}`,
     },
   };
@@ -325,17 +328,54 @@ export const CHANGE_FAILED = "Couldn't change who can see this session. Try agai
 export const PICK_TEAM_HINT = "Pick at least one team.";
 export const PICK_PERSON_HINT = "Pick at least one person.";
 
-/** The people search field: "Add people in {project}" · "Add people who can use {device}". */
+/** The people search field: "Add people in {project}" · "Add people by name or email" (ADR-0199: anyone is found). */
 export function addPeopleLabel(place: PlaceContext): string {
-  return place.personal
-    ? `Add people who can use ${place.projectName}`
-    : `Add people in ${place.projectName}`;
+  return place.personal ? "Add people by name or email" : `Add people in ${place.projectName}`;
 }
 
-/** No search result: "No one in {project} matches “{q}”." */
-export function noMatchLine(place: PlaceContext, q: string): string {
+/** No search result; `everyone` = colleagues without the project were searched too (ADR-0199). */
+export function noMatchLine(place: PlaceContext, q: string, everyone = false): string {
+  if (everyone) return `No one in your organization matches “${q.trim()}”.`;
   const where = place.personal ? `who can use ${place.projectName}` : `in ${place.projectName}`;
   return `No one ${where} matches “${q.trim()}”.`;
+}
+
+/** Beside a colleague found without access to the project (ADR-0199). */
+export function outsiderNote(place: PlaceContext, canOpen: boolean): string {
+  if (!canOpen) return "Can't use Work Zone. Ask an admin";
+  return place.personal ? "Can't use this project yet" : "Not in this project yet";
+}
+
+/** Why the viewer can't let them in here, and who can; null when the viewer shares the project themselves. */
+export function shareBlockedLine(share: AudienceShare, place: PlaceContext): string | null {
+  if (share.kind === "folder") return null;
+  const only = `Only people who can use ${place.projectName} can open this session.`;
+  if (share.kind === "device_owner") {
+    return share.name
+      ? `${only} ${share.name} can share it: it's on their computer.`
+      : `${only} The owner of its computer can share it.`;
+  }
+  const member = `Only people in ${place.projectName} can open this session.`;
+  if (share.canAdd) return `${member} Add them to the project first.`;
+  const leads = share.leads.length > 0 ? `${share.leads.join(", ")} or an admin` : "An admin";
+  return `${member} ${leads} can add them.`;
+}
+
+/** The one confirmation before a personal project is shared from a session's People field (ADR-0199). */
+export function shareConfirm(name: string, place: PlaceContext, draft: boolean) {
+  const first = firstName(name);
+  return {
+    title: `Share ${place.projectName} with ${name}?`,
+    intro: `${first} can only open this session with access to its project. ${first} will get:`,
+    gets: [
+      "This session, and the project's other sessions, earlier ones too, except those limited to some people",
+      `The project's files on ${place.deviceName}, to read and work on through the agent, which asks before each change`,
+      "New sessions of their own there. You approve each one, unless you already let people start without asking",
+    ],
+    outro: `They run on your subscriptions. Nothing else on ${place.deviceName} is shared.`,
+    confirm: draft ? "Share project" : "Share project and session",
+    note: draft ? "The project is shared now, even if you don't start this session." : null,
+  };
 }
 
 /** A team's size in the picker: "1 person" · "8 people". */
