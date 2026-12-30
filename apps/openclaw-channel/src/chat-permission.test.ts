@@ -201,21 +201,39 @@ describe("the claim", () => {
   });
 });
 
-describe("ocw_whatsapp_draft (ADR-0189)", () => {
+describe("ocw_whatsapp_draft (ADR-0189, ADR-0202)", () => {
   const WA = "ocw_whatsapp_draft";
+  const reply = { action: "reply", to: "Bea Ruiz", text: "Llego tarde." };
+  const sending = { ok: true, status: "sending", messageId: randomUUID(), sentence: "Going out." };
 
-  it("never carries the person's permission: every message waits on its card", () => {
-    expect(CHAT_PERMISSION_TOOLS).not.toContain(WA);
-    const { properties } = setup([], { tools: [WA] });
-    expect(properties(WA)).not.toHaveProperty("allowed_by_message");
+  it("takes the person's permission only as their current message, once", async () => {
+    expect(CHAT_PERMISSION_TOOLS).toContain(WA);
+    const { calls, properties, run } = setup(
+      [{ body: sending, consent: "applied;" }, { body: sending }, { body: sending }],
+      { tools: [WA] },
+    );
+    expect(properties(WA)).toMatchObject({
+      allowed_by_message: { enum: ["current"] },
+      allowed_for: { enum: ["once"] },
+    });
+    await run(WA, { ...reply, allowed_by_message: "current" });
+    await run(WA, { ...reply, allowed_by_message: randomUUID() });
+    await run(WA, { ...reply, allowed_by_message: "current", allowed_for: "ongoing" });
+    expect(calls.map((c) => c.consent)).toEqual([`${eventId};current;once`, null, null]);
+    expect(JSON.stringify(calls.map((c) => c.body))).not.toContain("allowed_");
   });
 
-  it("the guidance sends by the chat's name without reading first, and says the card decides", () => {
+  it("the guidance sends by the chat's name without reading first, and goes out only when Tandem says so", () => {
     const guidance = permissionGuidance([WA]) ?? "";
     expect(guidance).toMatch(/reply with to .* without reading or listing chats first/u);
-    expect(guidance).toMatch(/Every message waits on its card/u);
-    expect(guidance).not.toMatch(/their permission/u);
+    expect(guidance).toMatch(/allowed_by_message current/u);
+    expect(guidance).toMatch(/only when the answer says sending/u);
     expect(guidance).toMatch(/Never send the same message again/u);
+  });
+
+  it("has a reason for each card the judge leaves for a send", () => {
+    expect(CARD_REASONS.start_chat).toMatch(/chat/u);
+    expect(CARD_REASONS.start_text).toMatch(/text/u);
   });
 });
 

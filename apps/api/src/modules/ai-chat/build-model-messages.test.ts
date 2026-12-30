@@ -14,6 +14,7 @@ import {
   WEB_NOTE,
 } from "./build-model-messages";
 import { renderPrompt, SPOOF_CASES } from "./spoof-cases";
+import { SEND_CHECK_INSTRUCTIONS, START_CHECK_INSTRUCTIONS } from "./start-check-instructions";
 
 /**
  * P-05: the only prompt builder, pure. Persisted rows (seq order) → `{instructions, messages}`; personal
@@ -1060,4 +1061,37 @@ it("takes the external path before any private context and attributes contact te
   expect(result.messages).toHaveLength(1);
   expect(result.messages[0]?.role).toBe("user");
   expect(JSON.stringify(result.messages[0]).includes("outside_content")).toBe(true);
+});
+
+describe("purpose start_check: a session or a WhatsApp send (ADR-0181, ADR-0202)", () => {
+  const person = [{ how: "wrote" as const, text: "dile a Bea que llego tarde" }];
+  const send = {
+    person,
+    card: "none" as const,
+    untrusted: {
+      shown_to_person: [],
+      proposed: { action: "send_whatsapp" as const, chat: "Bea Ruiz", group: false, text: "Llego tarde." },
+    },
+  };
+  const session = {
+    person,
+    card: "none" as const,
+    untrusted: {
+      shown_to_person: [],
+      proposed: { project: "facturas", device: "Mac", runtime: "codex", order: "Arregla el total." },
+      other_projects: [],
+    },
+  };
+
+  it("reads a send with its own versioned prompt, and a session with the one it always had", () => {
+    const sent = buildModelMessages({ purpose: "start_check", input: send });
+    expect(sent.instructions).toBe(SEND_CHECK_INSTRUCTIONS);
+    expect(sent.instructions.split("\n")[0]).toBe("OCW_SEND_CHECK_V1");
+    expect(sent.instructions).toMatch(/"missing":\["request","chat","text"\]/u);
+    expect(JSON.parse(String(sent.messages[0]?.content))).toEqual(send);
+    const started = buildModelMessages({ purpose: "start_check", input: session });
+    expect(started.instructions).toBe(START_CHECK_INSTRUCTIONS);
+    expect(started.instructions.split("\n")[0]).toBe("OCW_START_CHECK_V1");
+    expect(SEND_CHECK_INSTRUCTIONS).not.toBe(START_CHECK_INSTRUCTIONS);
+  });
 });

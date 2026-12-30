@@ -944,8 +944,12 @@ describe("personal WhatsApp tools (Phase 34, D-03)", () => {
     expect(WhatsAppDraftResponse.safeParse({ ...draft, text: "x".repeat(4_097) }).success).toBe(false);
     expect(WhatsAppDraftResponse.safeParse({ ...draft, messageId: MSG }).success).toBe(false);
     expect(WhatsAppDraftResponse.safeParse({ ...posted, status: "sent" }).success).toBe(false);
-    // ADR-0189: every send waits on its card, so a draft answer never says it is going out.
-    expect(WhatsAppDraftResponse.safeParse({ ...posted, status: "sending" }).success).toBe(false);
+    // ADR-0202: a send on the person's words is going out; a plugin from before never asks for it, and its sentence
+    // fits that plugin's 300 characters too.
+    expect(WhatsAppDraftResponse.safeParse({ ...posted, status: "sending" }).success).toBe(true);
+    expect(
+      WhatsAppDraftResponse.safeParse({ ...posted, status: "sending", sentence: "x".repeat(301) }).success,
+    ).toBe(false);
     expect(WhatsAppDraftResponse.safeParse({ ...posted, sentence: "x".repeat(301) }).success).toBe(false);
     expect(
       WhatsAppDraftResponse.safeParse({

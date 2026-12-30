@@ -33,6 +33,7 @@ const link = (over: Partial<PersonalLinkView> = {}): PersonalLinkView => ({
   historyDays: 14,
   retentionDays: 14,
   allowSend: false,
+  sendByWords: false,
   chosenCount: 12,
   historyState: "done",
   revision: 3,
@@ -70,6 +71,7 @@ const view = (over: Partial<Parameters<typeof WhatsAppPageView>[0]> = {}) =>
       onHistory={() => {}}
       onSaveHistory={() => {}}
       onSend={() => {}}
+      onSendByWords={() => {}}
       onDisconnect={() => {}}
       {...over}
     />,
@@ -325,6 +327,26 @@ describe("sending (D-03)", () => {
     expect(sw).toMatch(/aria-describedby="[^"]+"/);
     const on = view({ status: status({ link: link({ allowSend: true }) }) });
     expect(on.match(/<[^>]*role="switch"[^>]*>/)?.[0]).toContain('aria-checked="true"');
+  });
+});
+
+describe("sending on words (ADR-0202)", () => {
+  const switches = (out: string) => out.match(/<[^>]*role="switch"[^>]*>/g) ?? [];
+  it("is its own switch, off by default, shown only while sending is on", () => {
+    expect(view()).not.toContain(es["page.wordsSwitch"]);
+    const on = view({ status: status({ link: link({ allowSend: true }) }) });
+    expect(on).toContain(es["page.wordsSwitch"]);
+    expect(on).toContain(es["page.wordsHint"]);
+    expect(switches(on)).toHaveLength(2);
+    expect(switches(on)[1]).toContain('aria-checked="false"');
+    const words = view({ status: status({ link: link({ allowSend: true, sendByWords: true }) }) });
+    expect(switches(words)[1]).toContain('aria-checked="true"');
+    expect(PERSONAL_WA_COPY.en["page.wordsSwitch"]).toBe("Send when I ask in my chat");
+    expect(es["page.wordsSwitch"]).toBe("Enviar cuando lo pida en mi chat");
+  });
+  it("the approval switch still says each message is approved on a card", () => {
+    expect(es["page.sendHint"]).toMatch(/tarjeta/u);
+    expect(PERSONAL_WA_COPY.en["page.wordsHint"]).toMatch(/without a card/u);
   });
 });
 

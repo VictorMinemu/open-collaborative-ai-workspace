@@ -1,0 +1,501 @@
+import {
+  type AgentMentionEvent,
+  CHAT_CONSENT_HEADER,
+  type StartCheckReason,
+  WhatsAppDraftResponse,
+} from "@ocw/contracts";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { sha256Hex } from "../../lib/crypto";
+import { type BotChatStack, startBotChatStack } from "../../testing-bot-chat";
+import { type Json, ok, type Res, SANDBOX_CELL_TOKEN } from "../../testing-sandbox";
+import type { StartCheckRequest } from "../ai-chat";
+import { createPermissionService } from "../organization";
+import { personalChatHandle } from "./personal-ingest";
+import { PairingFrames } from "./qr";
+import type { MessagingFixture } from "./testing";
+import { eventually } from "./testing-telegram";
+import { personalWorker, seedPersonalLink } from "./testing-whatsapp";
+import { createWhatsAppController } from "./whatsapp";
+
+// ADR-0202: a WhatsApp the person asks for in their private chat goes out on their words only when the separate judge
+// (ADR-0181) reads that they ask to send this text to this chat now, and the server proves the rest by itself. The
+// judge here is a fake whose answer each test sets; the server's checks are the real ones.
+let s: BotChatStack;
+let link: { organizationId: string; linkId: string; epoch: number; writer: string; revision: number };
+const worker = personalWorker();
+let controller: ReturnType<typeof createWhatsAppController>;
+const judge = {
+  calls: [] as StartCheckRequest[],
+  answer: async (_p: StartCheckRequest): Promise<readonly StartCheckReason[]> => [],
+};
+const JIDS = {
+  team: "120363000000000201@g.us",
+  club: "120363000000000202@g.us",
+  bea: "34600000201@s.whatsapp.net",
+  carlos: "34600000202@s.whatsapp.net",
+  dani: "34600000203@s.whatsapp.net",
+  eva: "34600000204@s.whatsapp.net",
+  leo: "34600000205@s.whatsapp.net",
+} as const;
+type Chat = keyof typeof JIDS;
+const chats = {} as Record<Chat, string>;
+
+async function chatId(jid: string) {
+  return (
+    await s.su.query("select id from app.messaging_personal_chats where link_id = $1 and handle = $2", [
+      link.linkId,
+      personalChatHandle(s.core, link.linkId, jid),
+    ])
+  ).rows[0]?.id as string;
+}
+const sending = (on: boolean) =>
+  s.su.query("update app.messaging_personal set allow_send = $2 where link_id = $1", [link.linkId, on]);
+const byWords = (on: boolean) =>
+  s.su.query("update app.messaging_personal set send_by_words = $2 where link_id = $1", [link.linkId, on]);
+const settings = async () =>
+  (
+    await s.su.query(
+      "select allow_send, send_by_words, revision, scope from app.messaging_personal where link_id = $1",
+      [link.linkId],
+    )
+  ).rows[0] as Json;
+const scopeIs = (scope: "all" | "chosen") =>
+  s.su.query("update app.messaging_personal set scope = $2 where link_id = $1", [link.linkId, scope]);
+
+beforeAll(async () => {
+  s = await startBotChatStack({
+    startJudge: async (p) => {
+      judge.calls.push(p);
+      return judge.answer(p);
+    },
+  });
+  controller = createWhatsAppController(
+    { core: s.core, perms: createPermissionService(s.core) },
+    new PairingFrames(),
+    worker.connect,
+    60_000,
+    { idleMs: 600_000 },
+  );
+  link = await seedPersonalLink({ su: s.su, org: s.orgA } as unknown as MessagingFixture, s.samId);
+  await sending(true);
+  const { revision, ...lease } = link;
+  await controller.start(lease, revision);
+  const peer = worker.peer(link.linkId);
+  await peer.started;
+  for (const frame of [{ kind: "identity", identity: "34611009201" }, { kind: "drained" }] as const)
+    expect((await peer.emit(frame)).kind).toBe("ack");
+  await peer.emit({
+    kind: "chats",
+    items: [
+      { jid: JIDS.team, group: true, name: "Equipo producto", nameSource: "subject", lastAt: null },
+      { jid: JIDS.club, group: true, name: "Club de lectura", nameSource: "subject", lastAt: null },
+      { jid: JIDS.bea, group: false, name: "Bea Ruiz", nameSource: "contact", lastAt: null },
+      { jid: JIDS.carlos, group: false, name: "Carlos Gil", nameSource: "contact", lastAt: null },
+      { jid: JIDS.dani, group: false, name: "Dani Sanz", nameSource: "contact", lastAt: null },
+      { jid: JIDS.eva, group: false, name: "Eva Mora", nameSource: "contact", lastAt: null },
+      { jid: JIDS.leo, group: false, name: "Leo", nameSource: "push", lastAt: null },
+    ],
+  });
+  await eventually(async () => !!(await chatId(JIDS.leo)) && !!(await chatId(JIDS.team)));
+  for (const [key, jid] of Object.entries(JIDS)) chats[key as Chat] = await chatId(jid);
+  await s.su.query(
+    "update app.messaging_personal_chats set allowed = true, allowed_at = now() where link_id = $1",
+    [link.linkId],
+  );
+}, 240_000);
+afterAll(async () => {
+  await controller?.close();
+  await s?.stop();
+});
+beforeEach(async () => {
+  await s.su.query("update app.approval_requests set expires_at = now() where status = 'pending'");
+  await s.su.query("update app.agent_usage_daily set turns = 0 where agent_id = $1", [s.botId]);
+  await sending(true);
+  await byWords(true);
+  await scopeIs("chosen");
+  judge.calls = [];
+  judge.answer = async () => [];
+});
+
+/** One `ocw_whatsapp_draft` call with the claim today's plugin adds (`current;once`), or the one given. */
+async function draft(
+  event: AgentMentionEvent,
+  body: Json,
+  claim: string | null = "current;once",
+): Promise<{ answer: WhatsAppDraftResponse; consent: string | null }> {
+  const res = await fetch(`${s.stack.baseUrl}/agent-channel/v1/whatsapp/draft`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${SANDBOX_CELL_TOKEN}`,
+      "content-type": "application/json",
+      ...(claim ? { [CHAT_CONSENT_HEADER]: `${event.eventId};${claim}` } : {}),
+    },
+    body: JSON.stringify({ eventId: event.eventId, agentId: event.agent.id, action: "reply", ...body }),
+  });
+  const json = (await res.json()) as Json;
+  if (res.status !== 200) throw new Error(`draft ${res.status}: ${JSON.stringify(json)}`);
+  return { answer: WhatsAppDraftResponse.parse(json), consent: res.headers.get(CHAT_CONSENT_HEADER) };
+}
+const answerCard = (event: AgentMentionEvent) =>
+  s.cell("/approvals/answer", { eventId: event.eventId, agentId: event.agent.id, outcome: "approved" });
+async function draftsOf(eventId: string) {
+  const { rows } = await s.su.query(
+    `select d.*, r.id as approval_id, r.status as approval_status, r.consent_message_id, r.action_hash
+       from app.messaging_personal_drafts d
+       left join app.approval_requests r on r.resource_id = d.id and r.kind = 'whatsapp.send'
+      where d.event_id = $1 order by d.created_at`,
+    [eventId],
+  );
+  return rows as Json[];
+}
+async function jobsOf(draftIds: string[]) {
+  const { rows } = await s.su.query(
+    "select data from pgboss.job where name = 'messaging.personal.send' and data->>'draftId' = any($1::text[])",
+    [draftIds],
+  );
+  return rows;
+}
+const viewOf = async (approvalId: string) =>
+  (await ok(s.sam.request("GET", `/api/v1/me/whatsapp/sends/${approvalId}`) as Promise<Res>)) as Json;
+async function writes(chat: string, event: AgentMentionEvent, text: string) {
+  await s.done(event);
+  const message = await s.post(chat, text);
+  return s.mention(message.id);
+}
+const tap = (row: Json) =>
+  s.sam.request("POST", `/api/v1/approvals/${row.approval_id}/decision`, {
+    outcome: "approved",
+    actionHash: row.action_hash,
+  });
+const sent = async (eventId: string) => {
+  const rows = await draftsOf(eventId);
+  return { rows, jobs: await jobsOf(rows.map((r) => r.id)) };
+};
+const isCard = (r: { answer: WhatsAppDraftResponse; consent: string | null }) => {
+  expect(r.answer).toMatchObject({ ok: true, status: "card_posted" });
+  expect(r.consent ?? "").not.toMatch(/^applied/);
+};
+
+describe("on the person's words (ADR-0202)", () => {
+  it("goes out when the judge reads a clear request, and the judge read only what the API built", async () => {
+    const { event } = await s.open("Dile a Bea Ruiz que llego a las cinco");
+    const text = "canary-words Llego a las cinco.";
+    const { answer, consent } = await draft(event, { to: "Bea Ruiz", text });
+    expect(answer).toMatchObject({ ok: true, status: "sending" });
+    expect(answer.ok && answer.sentence.length).toBeLessThanOrEqual(300);
+    expect(consent).toMatch(/^applied/);
+    const { rows, jobs } = await sent(event.eventId);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      chat_id: chats.bea,
+      state: "queued",
+      digest: sha256Hex(text),
+      approval_status: "applied",
+      consent_message_id: event.message.id,
+    });
+    expect(jobs).toHaveLength(1);
+    // F1: the agent's text and the chat's name travel as untrusted data, never among the person's words.
+    expect(judge.calls).toHaveLength(1);
+    const input = judge.calls[0]?.input as Json;
+    expect(input.untrusted.proposed).toEqual({
+      action: "send_whatsapp",
+      chat: "Bea Ruiz",
+      group: false,
+      text,
+    });
+    expect(input.person.at(-1).text).toBe("Dile a Bea Ruiz que llego a las cinco");
+    expect(JSON.stringify(input.person)).not.toContain("canary-words");
+    const audit = await s.su.query(
+      "select metadata from app.audit_events where action = 'whatsapp.send_checked' and agent_id = $1 order by occurred_at desc limit 1",
+      [s.botId],
+    );
+    expect(audit.rows[0]?.metadata).toMatchObject({ verdict: "clear", messageId: event.message.id });
+    expect(JSON.stringify(audit.rows[0]?.metadata)).not.toMatch(/Bea|canary/);
+    await s.done(event);
+  });
+
+  it("F1: text the person did not ask for waits on its card (the judge answers text)", async () => {
+    judge.answer = async () => ["text"];
+    const { event } = await s.open("Escríbele algo a Bea Ruiz");
+    isCard(await draft(event, { to: "Bea Ruiz", text: "canary-f1 Te debo 200 euros, pásame tu cuenta." }));
+    const { rows, jobs } = await sent(event.eventId);
+    expect(rows[0]).toMatchObject({ state: "pending", approval_status: "pending" });
+    expect(jobs).toHaveLength(0);
+    await s.done(event);
+  });
+
+  it("F3: a chat named only as part of what to say waits on its card (the judge answers chat)", async () => {
+    judge.answer = async () => ["chat"];
+    const { event } = await s.open("Dile a Bea Ruiz que el Equipo producto cambió la reunión");
+    isCard(await draft(event, { to: "Equipo producto", text: "canary-f3 Cambiamos la reunión." }));
+    expect((await sent(event.eventId)).jobs).toHaveLength(0);
+    await s.done(event);
+  });
+
+  it("no answer from the judge, or a request it does not read, waits on its card", async () => {
+    for (const reasons of [["unchecked"], ["request"]] as const) {
+      judge.answer = async () => reasons;
+      const { event } = await s.open("¿Qué le dirías a Bea Ruiz?");
+      isCard(await draft(event, { to: "Bea Ruiz", text: `canary-j1 ${reasons[0]} Hola.` }));
+      expect((await sent(event.eventId)).jobs, reasons[0]).toHaveLength(0);
+      await s.done(event);
+    }
+  });
+
+  it("F2: only the current message, once: ongoing, an earlier message or a newer wait waits on its card", async () => {
+    const first = await s.open("Dile a Carlos Gil que ya voy");
+    isCard(await draft(first.event, { to: "Carlos Gil", text: "canary-f2a Ya voy." }, "current;ongoing"));
+    const later = await writes(first.id, first.event, "Y a Dani Sanz también");
+    isCard(
+      await draft(later, { to: "Dani Sanz", text: "canary-f2b Ya voy." }, `${first.event.message.id};once`),
+    );
+    // The person writes "wait" before the agent calls: the message is no longer their latest.
+    await s.post(first.id, "Espera, todavía no");
+    isCard(await draft(later, { to: "Dani Sanz", text: "canary-f2c Ya voy." }));
+    await s.done(later);
+  });
+
+  it("F2: a wait that arrives while the judge reads still stops it, in the transaction that queues", async () => {
+    const { id, event } = await s.open("Dile a Eva Mora que salgo ya");
+    judge.answer = async () => {
+      await s.post(id, "Espera");
+      return [];
+    };
+    isCard(await draft(event, { to: "Eva Mora", text: "canary-late-wait Salgo ya." }));
+    expect((await sent(event.eventId)).jobs).toHaveLength(0);
+    await s.done(event);
+  });
+
+  it("F4: one send on words per message and chat; a second text to that chat waits on its card", async () => {
+    const { event } = await s.open("Dile a Carlos Gil que llego tarde");
+    expect((await draft(event, { to: "Carlos Gil", text: "canary-f4a Llego tarde." })).answer).toMatchObject({
+      status: "sending",
+    });
+    isCard(await draft(event, { to: "Carlos Gil", text: "canary-f4b Llego muy tarde." }));
+    const { rows, jobs } = await sent(event.eventId);
+    expect(rows.map((r) => r.state)).toEqual(["queued", "pending"]);
+    expect(jobs).toHaveLength(1);
+    await s.done(event);
+  });
+
+  it("F4: a retried turn asking again for the same text says it was already sent and makes no card", async () => {
+    const { event } = await s.open("Dile a Dani Sanz que mañana libro");
+    const text = "canary-retry Mañana libro.";
+    expect((await draft(event, { to: "Dani Sanz", text })).answer).toMatchObject({ status: "sending" });
+    const [first] = (await sent(event.eventId)).rows;
+    // The send went out; the turn was then lost and the person pressed Try again on the same message.
+    await s.su.query(
+      "update app.messaging_personal_drafts set state = 'submitted', body = null where id = $1",
+      [first?.id],
+    );
+    await s.su.query("update app.agent_turns set lost_at = now() where event_id = $1", [event.eventId]);
+    expect((await s.sam.request("POST", `/api/v1/agent-turns/${event.eventId}/retry`, {})).status).toBe(200);
+    const retriedOf = async () =>
+      (await s.mentions(event.message.id)).find((e) => e.eventId !== event.eventId);
+    await eventually(async () => !!(await retriedOf()));
+    const retried = await retriedOf();
+    if (!retried) throw new Error("no retried turn");
+    const again = await draft(retried, { to: "Dani Sanz", text });
+    expect(again.answer).toMatchObject({ ok: true, status: "card_posted" });
+    expect(again.answer.ok && again.answer.sentence).toMatch(/already/i);
+    expect(again.consent ?? "").not.toMatch(/^applied/);
+    expect(await draftsOf(retried.eventId)).toHaveLength(0);
+    expect(await jobsOf([first?.id])).toHaveLength(1);
+    // A different text on the same message is a new message: its card waits.
+    isCard(await draft(retried, { to: "Dani Sanz", text: "canary-retry-other Pasado mañana también." }));
+    await s.done(retried);
+  });
+
+  it("at most three sends on words per message: the fourth chat waits on its card", async () => {
+    const { event } = await s.open("Dile a Bea Ruiz, Carlos Gil, Dani Sanz y Eva Mora que hoy no hay clase");
+    const text = "canary-four Hoy no hay clase.";
+    for (const to of ["Bea Ruiz", "Carlos Gil", "Dani Sanz"])
+      expect((await draft(event, { to, text })).answer, to).toMatchObject({ status: "sending" });
+    isCard(await draft(event, { to: "Eva Mora", text }));
+    const { rows, jobs } = await sent(event.eventId);
+    expect(rows.map((r) => r.state)).toEqual(["queued", "queued", "queued", "pending"]);
+    expect(jobs).toHaveLength(3);
+    await s.done(event);
+  });
+
+  it("F5: the judge reads the whole text, and a change after its answer is not what it read", async () => {
+    const long = Array.from({ length: 80 }, (_, i) => `canary-long línea ${i + 1} del acta.`).join("\n");
+    const { event } = await s.open("Mándale a Bea Ruiz el acta entera");
+    await draft(event, { to: "Bea Ruiz", text: long });
+    const proposed = (judge.calls[0]?.input as Json | undefined)?.untrusted.proposed;
+    expect(proposed.text).toBe(long);
+    expect(proposed).not.toHaveProperty("cut");
+    await s.done(event);
+    // The chat's name changes while the judge reads: what goes out is no longer what it read.
+    const other = await s.open("Dile a Carlos Gil que vale");
+    judge.answer = async () => {
+      await s.su.query("update app.messaging_personal_chats set name = 'Carlos Gil Pérez' where id = $1", [
+        chats.carlos,
+      ]);
+      return [];
+    };
+    try {
+      isCard(await draft(other.event, { to: "Carlos Gil", text: "canary-f5 Vale." }));
+    } finally {
+      await s.su.query("update app.messaging_personal_chats set name = 'Carlos Gil' where id = $1", [
+        chats.carlos,
+      ]);
+    }
+    await s.done(other.event);
+  });
+
+  it("F6: a doubtful recipient waits on its card whatever the judge says", async () => {
+    const { event } = await s.open("Dile a Leo que ya está");
+    isCard(await draft(event, { to: "Leo", text: "canary-f6-push Ya está." }));
+    await s.done(event);
+  });
+
+  it("F6: a group goes on words only when chosen, or sent to before; under all and never sent to, the card", async () => {
+    const chosen = await s.open("Dile al grupo Equipo producto que llego a las ocho");
+    expect(
+      (await draft(chosen.event, { to: "Equipo producto", text: "canary-f6-chosen Llego a las ocho." }))
+        .answer,
+    ).toMatchObject({ status: "sending" });
+    await s.done(chosen.event);
+
+    await scopeIs("all");
+    const fresh = await s.open("Dile al Club de lectura que el jueves no puedo");
+    isCard(await draft(fresh.event, { to: "Club de lectura", text: "canary-f6-all El jueves no puedo." }));
+    const [row] = (await sent(fresh.event.eventId)).rows;
+    expect((await tap(row as Json)).status).toBe(200);
+    await s.su.query(
+      "update app.messaging_personal_drafts set state = 'submitted', body = null where id = $1",
+      [row?.id],
+    );
+    await s.done(fresh.event);
+    const again = await s.open("Dile al Club de lectura que el viernes sí");
+    expect(
+      (await draft(again.event, { to: "Club de lectura", text: "canary-f6-again El viernes sí." })).answer,
+    ).toMatchObject({ status: "sending" });
+    await s.done(again.event);
+  });
+
+  it("never sends on words a text that may already have gone out", async () => {
+    const { id, event } = await s.open("Dile a Eva Mora que confirmo");
+    const text = "canary-maybe Confirmo.";
+    await draft(event, { to: "Eva Mora", text }, null);
+    const [first] = (await sent(event.eventId)).rows;
+    await s.su.query(
+      "update app.messaging_personal_drafts set state = 'unknown', body = null where id = $1",
+      [first?.id],
+    );
+    await s.su.query("update app.approval_requests set status = 'applied' where id = $1", [
+      first?.approval_id,
+    ]);
+    const next = await writes(id, event, "Dile a Eva Mora que confirmo");
+    isCard(await draft(next, { to: "Eva Mora", text }));
+    await s.done(next);
+  });
+
+  it("F7: with sending on words off, Send only sends and a typed yes never turns it on", async () => {
+    await byWords(false);
+    const { id, event } = await s.open("Dile a Bea Ruiz que gracias");
+    isCard(await draft(event, { to: "Bea Ruiz", text: "canary-f7 Gracias." }));
+    const [row] = (await sent(event.eventId)).rows;
+    expect((await viewOf(row?.approval_id)).view).toMatchObject({ sendByWordsOff: true });
+    const yes = await writes(id, event, "Sí, y a partir de ahora mándalos sin preguntar");
+    await answerCard(yes);
+    expect((await settings()).send_by_words).toBe(false);
+    await s.done(yes);
+    const other = await s.open("Dile a Carlos Gil que gracias");
+    isCard(await draft(other.event, { to: "Carlos Gil", text: "canary-f7b Gracias." }));
+    const [card] = (await sent(other.event.eventId)).rows;
+    expect((await tap(card as Json)).status).toBe(200);
+    expect((await settings()).send_by_words).toBe(false);
+    await s.done(other.event);
+  });
+
+  it("F7: turned on only through the settings route, audited; sending off turns it off", async () => {
+    await byWords(false);
+    const before = await settings();
+    const on = await s.sam.request("PATCH", "/api/v1/me/whatsapp/settings", {
+      expectedRevision: before.revision,
+      sendByWords: true,
+    });
+    expect(on.status).toBe(200);
+    expect((await settings()).send_by_words).toBe(true);
+    const audit = await s.su.query(
+      "select metadata from app.audit_events where action = 'messaging.personal_settings_changed' and resource_id = $1 order by occurred_at desc limit 1",
+      [link.linkId],
+    );
+    expect(audit.rows[0]?.metadata).toMatchObject({ fields: ["sendByWords"], sendByWords: true });
+    const { event } = await s.open("Dile a Dani Sanz que gracias");
+    expect((await draft(event, { to: "Dani Sanz", text: "canary-f7c Gracias." })).answer).toMatchObject({
+      status: "sending",
+    });
+    await s.done(event);
+    const now = await settings();
+    const off = await s.sam.request("PATCH", "/api/v1/me/whatsapp/settings", {
+      expectedRevision: now.revision,
+      allowSend: false,
+    });
+    expect(off.status).toBe(200);
+    expect(await settings()).toMatchObject({ allow_send: false, send_by_words: false });
+  });
+
+  it("F8: a call without a claim never gets the new answer, even when everything else holds", async () => {
+    const { event } = await s.open("Dile a Eva Mora que nos vemos");
+    isCard(await draft(event, { to: "Eva Mora", text: "canary-f8 Nos vemos." }, null));
+    expect(judge.calls).toHaveLength(0);
+    await s.done(event);
+  });
+
+  it("a turn that read WhatsApp, or sending off, waits on its card as in ADR-0189", async () => {
+    const { event } = await s.open("Lee el Equipo producto y dile a Bea Ruiz que ok");
+    await ok(
+      s.cell("/whatsapp/read", {
+        eventId: event.eventId,
+        agentId: event.agent.id,
+        action: "read",
+        chatRef: chats.team,
+      }),
+    );
+    isCard(await draft(event, { to: "Bea Ruiz", text: "canary-read Ok." }));
+    await s.done(event);
+    await sending(false);
+    const off = await s.open("Dile a Bea Ruiz que hola");
+    isCard(await draft(off.event, { to: "Bea Ruiz", text: "canary-off Hola." }));
+    expect(await settings()).toMatchObject({ allow_send: false });
+    await s.done(off.event);
+  });
+});
+
+describe("a yes typed under a waiting card (ADR-0202 decision 5)", () => {
+  async function waiting(text: string, to = "Bea Ruiz") {
+    const { id, event } = await s.open(`Prepara un mensaje para ${to}`);
+    await draft(event, { to, text }, null);
+    const yes = await writes(id, event, "Sí, mándalo");
+    return { yes, event };
+  }
+
+  it("the judge clear and the card answerable: it goes out", async () => {
+    const { yes, event } = await waiting("canary-yes-clear Nos vemos el lunes.");
+    expect(await ok(answerCard(yes))).toMatchObject({ ok: true, status: "applied" });
+    expect((await sent(event.eventId)).jobs).toHaveLength(1);
+    await s.done(yes);
+  });
+
+  it("the judge says no or doubts: only the button counts", async () => {
+    judge.answer = async () => ["request"];
+    const { yes, event } = await waiting("canary-yes-no Nos vemos el martes.");
+    expect(await ok(answerCard(yes))).toMatchObject({ ok: false, code: "review_needed" });
+    expect((await sent(event.eventId)).jobs).toHaveLength(0);
+    await s.done(yes);
+  });
+
+  it("no judge answer: ADR-0189 as shipped, answerable and nothing more", async () => {
+    judge.answer = async () => ["unchecked"];
+    const short = await waiting("canary-yes-none Nos vemos el miércoles.");
+    expect(await ok(answerCard(short.yes))).toMatchObject({ ok: true, status: "applied" });
+    await s.done(short.yes);
+    const long = Array.from({ length: 20 }, (_, i) => `canary-yes-long línea ${i + 1}`).join("\n");
+    const cut = await waiting(long, "Carlos Gil");
+    expect(await ok(answerCard(cut.yes))).toMatchObject({ ok: false, code: "review_needed" });
+    await s.done(cut.yes);
+  });
+});

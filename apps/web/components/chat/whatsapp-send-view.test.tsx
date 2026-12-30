@@ -11,6 +11,7 @@ import {
   isClamped,
   type SendShownState,
   saveDraftEdit,
+  sendByWordsOn,
   sendDraft,
   sendLanguageOf,
   sendPillOf,
@@ -225,6 +226,21 @@ describe("pending (UI-SPEC § 6)", () => {
       "whatsapp-send-group",
     );
     expect(PERSONAL_WA_COPY.en["picker.group"]).toBe("Group");
+  });
+
+  it("offers Next time, send without asking beside Send while sending on words is off, never as Send (ADR-0202)", () => {
+    const off = body("pending", { view: view({ sendByWordsOff: true }) });
+    expect(labels(off)).toContain(es["send.wordsNext"]);
+    expect(labels(off)).toContain(es["send.send"]);
+    expect(labels(off).indexOf(es["send.wordsNext"])).not.toBe(labels(off).indexOf(es["send.send"]));
+    expect(labels(body("pending"))).not.toContain(es["send.wordsNext"]);
+    expect(labels(body("pending", { view: view({ sendByWordsOff: true }), canDecide: false }))).not.toContain(
+      es["send.wordsNext"],
+    );
+    expect(labels(body("sent", { view: view({ sendByWordsOff: true }) }))).not.toContain(
+      es["send.wordsNext"],
+    );
+    expect(PERSONAL_WA_COPY.en["send.wordsNext"]).toBe("Next time, send without asking");
   });
 
   it("offers no action to a reader who may not decide", () => {
@@ -451,5 +467,19 @@ describe("34-20: the card reads the owner's server view and follows an edit (34-
     }
     expect(es["send.blockedRecipient"]).not.toBe(es["send.blockedDisconnected"]);
     expect(es["send.blockedHidden"]).not.toBe(es["send.blockedDisconnected"]);
+  });
+});
+
+describe("Next time, send without asking (ADR-0202)", () => {
+  it("turns the switch on through the page's own settings route, at the revision it read, and never decides the card", async () => {
+    const read = vi.fn(async () => ({ link: { settingsRevision: 7 } }));
+    const patch = vi.fn(async () => ({}));
+    expect(await sendByWordsOn(read, patch)).toBe("on");
+    expect(patch).toHaveBeenCalledWith({ expectedRevision: 7, sendByWords: true });
+    const failing = vi.fn(async () => {
+      throw new ApiRequestError(409, "changed", "changed");
+    });
+    expect(await sendByWordsOn(read, failing)).toBe("failed");
+    expect(await sendByWordsOn(async () => ({ link: null }), patch)).toBe("failed");
   });
 });
