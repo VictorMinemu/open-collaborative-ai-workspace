@@ -31,10 +31,14 @@ async function open(url, extra = {}, on = agent) {
 /** The page as the bot sees it during a sign-in. */
 const look = (contextId, on = agent) => on.ok("contextSnapshot", { contextId, signIn: true });
 const textboxes = (snap) => snap.nodes.filter((n) => n.role === "textbox");
-const byName = (snap, name) => {
-  const named = snap.nodes.filter((n) => n.name === name && n.role !== "RootWebArea" && n.role !== "heading");
+/** `name`, or `role::name` where a component gives its own name to what is in it. */
+const byName = (snap, said) => {
+  const [name, role] = said.split("::").reverse();
+  const named = snap.nodes.filter(
+    (n) => n.name === name && n.role !== "RootWebArea" && n.role !== "heading" && (!role || n.role === role),
+  );
   const found = named.find((n) => n.role !== "StaticText") ?? named[0];
-  assert.ok(found, `${name} in\n${snap.text}`);
+  assert.ok(found, `${said} in\n${snap.text}`);
   return found.ref;
 };
 const describeOn = (contextId, input, on = agent) =>
@@ -694,6 +698,83 @@ describe("sign-in forms", { concurrency: 6 }, () => {
     const before = site.shapes.state.pressed;
     assert.deepEqual(await answer(c, made.plan, given, SHAPE), { ok: true });
     assert.equal(site.shapes.state.pressed, before);
+    await close(c);
+  });
+
+  /** What became of the answer, and whether any of it left the page. */
+  const part = async (how, { submit = "button::Log in", option } = {}) => {
+    const mine = { username: `part-${how}`, password: `Part-Sentinel-${how}` };
+    const c = await open(`${SHAPE}/parts?${how}`);
+    try {
+      const fields = { username: "textbox::Email", password: "textbox::Password" };
+      const made = await card(c, { fields, submit: option ? "button::Next" : submit }).catch((e) => e);
+      if (!made.ok) return made.code;
+      let out = await answer(c, made.plan, mine, SHAPE);
+      if (option && out.ok)
+        out = await choose(c, (await card(c, { options: ["button::Send me a text"] })).plan, "o1", SHAPE);
+      if (out.ok) return "sent";
+      assert.equal((await look(c)).host, SHAPES, how);
+      assert.ok(!JSON.stringify(site.shapes.state.posts).includes(mine.password), how);
+      return out.code;
+    } finally {
+      await close(c);
+    }
+  };
+  const parts = async (code, hows, as) => {
+    for (const how of hows) assert.equal(await part(how, as), code, how);
+  };
+
+  test("parts of a form: a component's field goes out with the form around it", async () => {
+    await parts("sent", ["face"]);
+    await parts("insecure_form", ["face-away", "face-button"]);
+    await parts("insecure_form", ["face-enter"], { submit: null });
+    await parts("insecure_form", ["face-next"], { option: true });
+  });
+
+  test("parts of a form: a component that may send it too is a second button", async () => {
+    const c = await open(`${SHAPE}/parts?face-two`);
+    const made = await card(c, { fields: { username: "Email", password: "Password" }, submit: "Log in" });
+    assert.equal(made.oneForm, false);
+    await close(c);
+  });
+
+  test("parts of a form: a copy of the answer goes where the first may go", async () => {
+    await parts("insecure_form", ["clone", "copy"], { option: true });
+  });
+
+  test("parts of a form: what a slot shows, and what lies right under a shadow root", async () => {
+    await parts("not_sent", ["slot", "slot-open", "root", "root-open", "root-box"]);
+    await parts("not_signin", ["slot-card", "root-card"]);
+    await parts("not_field", ["slot-button"]);
+  });
+
+  test("parts of a form: a table around it", async () => {
+    await parts("sent", ["table"]);
+    await parts("not_sent", ["table-frame", "table-box", "table-named"]);
+  });
+
+  test("parts of a form: a choice in its button, or in the button's label, sends it", async () => {
+    await parts("not_sent", ["inner", "label"], { option: true });
+  });
+
+  test("parts of a form: a field of a type nobody knows is read as the text field it is", async () => {
+    await parts("not_signin", ["type-card"]);
+    await parts("not_sent", ["type-letters"]);
+  });
+
+  test("parts of a form: a button that sleeps was not pressed, whatever put it to sleep", async () => {
+    await parts("not_sent", ["asleep", "covered-asleep"]);
+  });
+
+  test("the proof sees closed shadow roots: a notice in place of every page is no way in", async () => {
+    const c = await open(`${SHAPE}/ways?in-place`);
+    const ways = await card(c, { options: ["Use phone / email / username"] });
+    await choose(c, ways.plan, "o1", SHAPE);
+    await shows(c, "Password");
+    const made = await card(c, { fields: { username: "Email", password: "Password" }, submit: "Log in" });
+    await answer(c, made.plan, { username: "frozen-banner", password: SHAPES_PASSWORD }, SHAPE);
+    await shows(c, "Your account is locked");
+    assert.equal(await proven(c), "unconfirmed");
     await close(c);
   });
 

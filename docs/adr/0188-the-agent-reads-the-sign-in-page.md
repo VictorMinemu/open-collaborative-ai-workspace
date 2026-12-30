@@ -45,9 +45,14 @@ of page to *understand* a sign-in any more.
   values) as a payment, an address, a birth date or a person's name, or that asks for two passwords, is refused, and so
   is any button where a payment is made. A plain box that only a script makes clickable is no button: the person presses
   it in the live view.
-- **A closed shadow root is checked like the rest of the page.** The agent hands those roots over, and the controls of a form
-  are read from the tree that the form lies in, so every button that can send it counts. A form that can't be checked is not
-  sent.
+- **What goes with a form is read in one place, and every check asks it**: its controls as the browser lists them, image
+  buttons, what lies in components and shadow roots (the agent hands over the closed ones), what a slot shows, and the
+  parts of a form in a table. The field of a component goes with the form around it. A form that holds a copy of an answer
+  is one that holds the answer. The proof reads closed shadow roots too, on every page it compares. A form that can't be
+  checked is not sent, and a component that may send it besides the button makes a saved password wait for the person.
+  Left as they are: a script that sends a value elsewhere by itself, or a copy the page encoded first, can't be seen from the
+  form; and a box without a name beside an empty hidden field is taken for a robot check, whatever its words say, so the
+  person does that step in the live view.
 - **Nothing that is or holds a frame is ever pressed**, nor what calls itself a robot check. What is inside a frame is
   somebody else's: a robot check, a payment, a window that asks for permissions.
 - **All of it is checked again right before the press**, with the pointer already there: the same element with the same
