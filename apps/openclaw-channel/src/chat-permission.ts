@@ -73,6 +73,8 @@ export const CARD_REASONS: Record<string, string> = {
     "their words do not clearly name this chat as the one to receive it. Nothing was sent. Ask them in one short question, or let them use the card",
   start_text:
     "the text says more or less than they asked. Nothing was sent. Write its whole text in your reply and ask them, or let them read it on the card",
+  start_repeated:
+    "their words were already checked for this, and asking again changes nothing. Nothing happened. Ask them to use the card",
   start_unchecked:
     "their words could not be checked now. Nothing started. Ask them to press Start session on the card",
 };

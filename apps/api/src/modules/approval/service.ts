@@ -861,15 +861,16 @@ export function createApprovalService(
   ): Promise<ChatConsentRefusal | null> {
     if (readHere(proof)) return "outside_content";
     if (!action || checked?.messageId !== proof.messageId) return "start_unchecked";
-    // ADR-0202: an answer given before the request existed is bound to the action without the request's own rows.
-    const hash =
-      checked.actionHash === row.actionHash
-        ? row.actionHash
-        : await registry.get(row.kind)?.judgedHash?.(tx, row);
-    if (checked.actionHash !== hash) return "start_unchecked";
+    // ADR-0202: the answer is bound to the action without the request's own rows (given before the request existed,
+    // and the same for every twin card of it); what the model read about cards is about this request's card.
+    if (
+      checked.actionHash !== row.actionHash &&
+      checked.actionHash !== (await registry.get(row.kind)?.judgedHash?.(tx, row))
+    )
+      return "start_unchecked";
     const [missing] = checked.reasons;
     if (missing) return `start_${missing}`;
-    const input = await startCheckInput(tx, proof, hash, action);
+    const input = await startCheckInput(tx, proof, row.actionHash, action);
     return input && startInputDigest(input) === checked.inputSha256 ? null : "start_unchecked";
   }
 
@@ -1058,11 +1059,19 @@ export function createApprovalService(
       });
       // Stream lock order (`announce`): the card's conversation, then the `user:` streams, taken up front because the
       // card's own post notifies people (their `user:` streams) before this request is announced.
-      const consent = input.consent ?? (input.card ? await consentFor(tx, row, input.consentSession) : null);
+      let consent = input.consent ?? (input.card ? await consentFor(tx, row, input.consentSession) : null);
       if (input.card && consent) {
         await lockTwins(tx, row);
         // Everything the decision will append to as well, in the same order.
         await lockDecisionStreams(tx, kind, row, consent.proof.turn.userId, input.card.conversationId);
+        // ADR-0202: a message the person posted while this waited for the conversation's lock (a "wait") is theirs to
+        // stop it with; only now can no newer one slip in before the decision.
+        const claim = consentScope()?.claim;
+        const again = kind.judgedAlways && !input.consent && claim ? await proveConsent(tx, claim) : null;
+        if (again && !again.ok) {
+          consent = null;
+          reportConsent({ card: again.reason });
+        }
       } else if (input.card) {
         await core.realtime.lockStreams(tx, [
           convTopic(input.card.conversationId),
@@ -1118,7 +1127,8 @@ export function createApprovalService(
       if (!row || !action) return null;
       return {
         messageId: proof.messageId,
-        actionHash: row.actionHash,
+        // ADR-0202: one answer per action, so a twin card of it gets the same one.
+        actionHash: (await kind?.judgedHash?.(tx, row)) ?? row.actionHash,
         input: await startCheckInput(tx, proof, row.actionHash, action),
       };
     },
@@ -1168,12 +1178,14 @@ export function createApprovalService(
       if (input.outcome === "approved") {
         if (link?.privateReview || link?.blocked) return refuse("review_needed");
         if (kind.judgedAlways) {
-          // ADR-0202 §5: never weaker than the card alone. The model's no or doubt leaves only the tap; no usable answer
-          // leaves what a yes under the card always needed (ADR-0189), and a clear one needs that too.
+          // ADR-0202 §5: never weaker than the card alone. The model's no or doubt, or a second ask, leaves only the
+          // tap; no usable answer leaves what a yes under the card always needed (ADR-0189), and a clear one needs that
+          // too. Once outside content reached the chat (a mark the turn inherited), no answer leaves only the tap.
           const missing = await unproved(tx, row, proof, {}, undefined, checked);
           const open = START_CHECK_REASONS.find((r) => r !== "unchecked" && missing === `start_${r}`);
           if (open || (missing && missing !== "start_unchecked"))
             return refuse("review_needed", undefined, START_ANSWER_SENTENCES[open ?? "unchecked"]);
+          if (outside && missing === "start_unchecked") return refuse("review_needed");
           const approvable =
             (!outside || (await answersOnly(tx, proof, row.id))) &&
             !!(await kind.answerable?.(tx, row, { outside }));

@@ -65,6 +65,8 @@ export const ChatConsentRefusal = z.enum([
   "start_text",
   /** ADR-0181: no usable answer about it came, so the card asks the person. */
   "start_unchecked",
+  /** ADR-0202: this message was already checked for this action (or for too many): only the card decides now. */
+  "start_repeated",
   /** Another proposal for the same project already waits, so the message may mean that one. */
   "waiting",
 ]);
@@ -123,6 +125,8 @@ export const START_ANSWER_SENTENCES = {
   text: "They did not ask for all of this text. Show them the whole text and ask, or let them use the card.",
   unchecked:
     "Their answer could not be checked now. Nothing started. Ask them to press Start session on the card.",
+  repeated:
+    "Their words were already checked for this, and asking again changes nothing. Nothing happened. Ask them to use the card.",
 } as const;
 export const ApprovalAnswerRefusal = z.enum(
   Object.keys(APPROVAL_ANSWER_SENTENCES) as [

@@ -70,7 +70,8 @@ function ask(instructions: string, input: unknown, model: string): Promise<strin
     });
     child.on("error", reject);
     child.on("close", (code) => {
-      if (LIMIT.test(err) || (code !== 0 && LIMIT.test(out)))
+      // Only a run that failed can have hit a limit: Codex echoes its whole input and session on stderr.
+      if (code !== 0 && (LIMIT.test(err) || LIMIT.test(out)))
         return reject(new LimitReached(err.slice(-300)));
       if (code !== 0) return reject(new Error(`${codex ? "codex" : "claude"} ended with ${code}`));
       resolve(codex ? readFileSync(join(dir, "answer.txt"), "utf8") : out);

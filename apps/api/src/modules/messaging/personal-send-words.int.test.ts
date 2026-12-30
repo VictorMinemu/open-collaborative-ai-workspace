@@ -36,6 +36,10 @@ const JIDS = {
   dani: "34600000203@s.whatsapp.net",
   eva: "34600000204@s.whatsapp.net",
   leo: "34600000205@s.whatsapp.net",
+  ana: "34600000206@s.whatsapp.net",
+  anaFull: "34600000207@s.whatsapp.net",
+  marta: "34600000208@s.whatsapp.net",
+  martaParty: "120363000000000203@g.us",
 } as const;
 type Chat = keyof typeof JIDS;
 const chats = {} as Record<Chat, string>;
@@ -94,9 +98,13 @@ beforeAll(async () => {
       { jid: JIDS.dani, group: false, name: "Dani Sanz", nameSource: "contact", lastAt: null },
       { jid: JIDS.eva, group: false, name: "Eva Mora", nameSource: "contact", lastAt: null },
       { jid: JIDS.leo, group: false, name: "Leo", nameSource: "push", lastAt: null },
+      { jid: JIDS.ana, group: false, name: "Ana", nameSource: "contact", lastAt: null },
+      { jid: JIDS.anaFull, group: false, name: "Ana García", nameSource: "contact", lastAt: null },
+      { jid: JIDS.marta, group: false, name: "Marta", nameSource: "contact", lastAt: null },
+      { jid: JIDS.martaParty, group: true, name: "Cumple de Marta", nameSource: "subject", lastAt: null },
     ],
   });
-  await eventually(async () => !!(await chatId(JIDS.leo)) && !!(await chatId(JIDS.team)));
+  await eventually(async () => !!(await chatId(JIDS.martaParty)) && !!(await chatId(JIDS.team)));
   for (const [key, jid] of Object.entries(JIDS)) chats[key as Chat] = await chatId(jid);
   await s.su.query(
     "update app.messaging_personal_chats set allowed = true, allowed_at = now() where link_id = $1",
@@ -497,5 +505,163 @@ describe("a yes typed under a waiting card (ADR-0202 decision 5)", () => {
     const cut = await waiting(long, "Carlos Gil");
     expect(await ok(answerCard(cut.yes))).toMatchObject({ ok: false, code: "review_needed" });
     await s.done(cut.yes);
+  });
+
+  it("#6: no judge answer once outside content reached the chat in an earlier turn: only the button", async () => {
+    judge.answer = async () => ["unchecked"];
+    const { yes, event } = await waiting("canary-yes-earlier Nos vemos el jueves.");
+    // An earlier turn of this chat read outside content; this one did not and inherited no mark.
+    await s.su.query("update app.agent_turns set tainted = true where event_id = $1", [event.eventId]);
+    expect(await ok(answerCard(yes))).toMatchObject({ ok: false, code: "review_needed" });
+    expect((await sent(event.eventId)).jobs).toHaveLength(0);
+    await s.done(yes);
+  });
+
+  it("#2: a no read under one card stays a no for the same send asked again on the same message", async () => {
+    let n = 0;
+    judge.answer = async () => (n++ === 0 ? ["request"] : []);
+    const text = "canary-twin Nos vemos el viernes.";
+    const { yes, event } = await waiting(text, "Dani Sanz");
+    expect(await ok(answerCard(yes))).toMatchObject({ ok: false, code: "review_needed" });
+    // The agent asks for the same send again instead: the same action, so the same answer, and nobody is asked.
+    const again = await draft(yes, { to: "Dani Sanz", text });
+    expect(again.consent ?? "").not.toMatch(/^applied/);
+    expect(judge.calls).toHaveLength(1);
+    const rows = [...(await draftsOf(event.eventId)), ...(await draftsOf(yes.eventId))];
+    expect(await jobsOf(rows.map((r) => r.id))).toHaveLength(0);
+    await s.done(yes);
+  });
+});
+
+describe("review fixes (ADR-0202)", () => {
+  const cardWarnings = async (eventId: string) => {
+    const [row] = (await sent(eventId)).rows;
+    const { rows } = await s.su.query("select card_warnings from app.approval_requests where id = $1", [
+      row?.approval_id,
+    ]);
+    return (rows[0]?.card_warnings ?? []) as string[];
+  };
+
+  it("#1: a chat other chats answer to by name waits on its card, allowed or not, and the agent never reads the other name", async () => {
+    for (const allowed of [true, false]) {
+      await s.su.query("update app.messaging_personal_chats set allowed = $2 where id = $1", [
+        chats.anaFull,
+        allowed,
+      ]);
+      try {
+        const { event } = await s.open("Dile a Ana que llego a las seis");
+        const out = await draft(event, { to: "Ana", text: `canary-ana-${allowed} Llego a las seis.` });
+        isCard(out);
+        expect(JSON.stringify(out)).not.toMatch(/García|Garcia/);
+        const { rows, jobs } = await sent(event.eventId);
+        expect(jobs).toHaveLength(0);
+        expect((await viewOf(rows[0]?.approval_id)).view.recipientWarnings).toContain("similar_name");
+        expect((await cardWarnings(event.eventId)).join(" ")).toMatch(/go by this name|llevan este nombre/);
+        await s.done(event);
+      } finally {
+        await s.su.query("update app.messaging_personal_chats set allowed = true where id = $1", [
+          chats.anaFull,
+        ]);
+      }
+    }
+  });
+
+  it("#1: a group named after someone is not a person of that name: the person's send still goes on words", async () => {
+    const { event } = await s.open("Dile a Marta que llego a las seis");
+    expect(
+      (await draft(event, { to: "Marta", text: "canary-marta Llego a las seis." })).answer,
+    ).toMatchObject({ status: "sending" });
+    await s.done(event);
+  });
+
+  it("#2: a no stays a no when the same message is retried, whoever answers next", async () => {
+    judge.answer = async () => ["request"];
+    const { event } = await s.open("¿Qué le dirías a Carlos Gil?");
+    const text = "canary-no-stays Hola, Carlos.";
+    isCard(await draft(event, { to: "Carlos Gil", text }));
+    // The turn is lost and retried; the judge would now say yes (a fresh one: the stand-in for a restart).
+    await s.su.query("update app.agent_turns set lost_at = now() where event_id = $1", [event.eventId]);
+    expect((await s.sam.request("POST", `/api/v1/agent-turns/${event.eventId}/retry`, {})).status).toBe(200);
+    const retriedOf = async () =>
+      (await s.mentions(event.message.id)).find((e) => e.eventId !== event.eventId);
+    await eventually(async () => !!(await retriedOf()));
+    const retried = await retriedOf();
+    if (!retried) throw new Error("no retried turn");
+    judge.answer = async () => [];
+    const again = await draft(retried, { to: "Carlos Gil", text });
+    expect(again.consent ?? "").not.toMatch(/^applied/);
+    expect(judge.calls).toHaveLength(1);
+    const rows = [...(await draftsOf(event.eventId)), ...(await draftsOf(retried.eventId))];
+    expect(await jobsOf(rows.map((r) => r.id))).toHaveLength(0);
+    await s.done(retried);
+  });
+
+  it("#2: once one message was asked about three sends, a fourth is the card's, unasked", async () => {
+    let n = 0;
+    judge.answer = async () => (n++ < 3 ? ["request"] : []);
+    const { event } = await s.open("¿Qué les dirías a Bea Ruiz, Carlos Gil, Dani Sanz y Eva Mora?");
+    for (const to of ["Bea Ruiz", "Carlos Gil", "Dani Sanz", "Eva Mora"])
+      isCard(await draft(event, { to, text: "canary-limit Hola." }));
+    expect(judge.calls).toHaveLength(3);
+    expect((await sent(event.eventId)).jobs).toHaveLength(0);
+    await s.done(event);
+  });
+
+  it("#3: a message the person posts while the send waits for the chat's lock stops it", async () => {
+    const { id, event } = await s.open("Dile a Bea Ruiz que salgo ahora");
+    await s.su.query("begin");
+    let pending: ReturnType<typeof draft> | undefined;
+    try {
+      await s.su.query("select 1 from app.streams where id = $1 for update", [`conv:${id}`]);
+      pending = draft(event, { to: "Bea Ruiz", text: "canary-lock Salgo ahora." });
+      await eventually(
+        async () =>
+          (
+            await s.su.query(
+              "select exists(select 1 from pg_locks where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))) as waiting",
+            )
+          ).rows[0].waiting,
+      );
+      // Committed after the judge answered and the request was proved, before it is queued.
+      await s.su.query(
+        `insert into app.messages (organization_id, conversation_id, seq, author_kind, author_id, body, client_kind)
+         select organization_id, conversation_id, max(seq) + 1000, 'user', $2, 'Espera', 'web'
+           from app.messages where conversation_id = $1 group by organization_id, conversation_id`,
+        [id, s.samId],
+      );
+      await s.su.query("commit");
+    } catch (err) {
+      await s.su.query("rollback");
+      throw err;
+    }
+    isCard(await (pending as ReturnType<typeof draft>));
+    expect((await sent(event.eventId)).jobs).toHaveLength(0);
+    await s.done(event);
+  });
+
+  it("#4: a newest message longer than the judge reads whole waits on its card", async () => {
+    const long = `Dile a Bea Ruiz que llego a las cinco. ${"Te cuento lo de hoy con calma. ".repeat(150)}`;
+    expect(long.length).toBeGreaterThan(4_000);
+    const { event } = await s.open(long);
+    isCard(await draft(event, { to: "Bea Ruiz", text: "canary-cut Llego a las cinco." }));
+    expect((await sent(event.eventId)).jobs).toHaveLength(0);
+    await s.done(event);
+  });
+
+  it("#5: the same text to the same chat already sent today waits on a card that says so", async () => {
+    const text = "canary-again Confirmo la cena.";
+    const first = await s.open("Dile a Eva Mora que confirmo la cena");
+    expect((await draft(first.event, { to: "Eva Mora", text })).answer).toMatchObject({ status: "sending" });
+    const [row] = (await sent(first.event.eventId)).rows;
+    await s.su.query(
+      "update app.messaging_personal_drafts set state = 'submitted', body = null where id = $1",
+      [row?.id],
+    );
+    await s.done(first.event);
+    const next = await s.open("Dile a Eva Mora que confirmo la cena");
+    isCard(await draft(next.event, { to: "Eva Mora", text }));
+    expect((await sent(next.event.eventId)).jobs).toHaveLength(0);
+    expect((await cardWarnings(next.event.eventId)).join(" ")).toMatch(/already went|ya se envió/);
+    await s.done(next.event);
   });
 });

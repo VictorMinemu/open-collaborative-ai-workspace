@@ -173,6 +173,8 @@ export async function startCheckInput(
   const rows = (await own(tx, p.turn, LIMITS.messages, recent(), lte(messages.seq, p.seq))).reverse();
   const person = rows.map((m) => ({ ...m, body: ownWords(m.body) })).filter((m) => m.body);
   if (person.at(-1)?.seq !== p.seq) return null;
+  // ADR-0202: a send is judged only on the whole of the message that asks for it; a cut one is the card's to decide.
+  if (action.kind === "whatsapp" && (person.at(-1)?.body.length ?? 0) > LIMITS.messageChars) return null;
   const shown = (await agentSaid(tx, p, person.at(-3)?.seq ?? 0, "newest"))
     .filter((m) => !m.colleague)
     .map((m) => ({ seq: m.seq, text: read(m.body).trim() }))

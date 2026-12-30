@@ -253,7 +253,13 @@ export const WHATSAPP_RISK_SENTENCE = {
   es: "Usa una conexión no oficial de WhatsApp Web. WhatsApp puede restringir tu número; solo leer es menos arriesgado que enviar.",
 } as const;
 
-export const PersonalRecipientWarning = z.enum(["self_named", "group_named", "name_changed", "same_name"]);
+export const PersonalRecipientWarning = z.enum([
+  "self_named",
+  "group_named",
+  "name_changed",
+  "same_name",
+  "similar_name",
+]);
 export type PersonalRecipientWarning = z.infer<typeof PersonalRecipientWarning>;
 export const PersonalSendView = z.strictObject({
   chatName: z.string().max(100).nullable(),
@@ -270,9 +276,10 @@ export const PersonalSendView = z.strictObject({
    * Only the member's own contact name needs none. `self_named`: a one-to-one chat named by the other person (a push
    * name) or of unknown origin. `group_named`: a group, whose name any member sets. `name_changed`: a group's name
    * changed since the owner last sent to it. `same_name`: another chat of the same WhatsApp has the same name once
-   * normalized (`nameSkeleton`).
+   * normalized (`nameSkeleton`). `similar_name` (ADR-0202): another chat of the same kind (a person, or a group) also
+   * answers to this name, as whole words ("Ana" and "Ana García"). Codes only: never the other chat's name.
    */
-  recipientWarnings: z.array(PersonalRecipientWarning).max(4),
+  recipientWarnings: z.array(PersonalRecipientWarning).max(5),
   /**
    * ADR-0189: sending was off when the agent drafted it, so approving it also turns sending on (the page's switch) and
    * the card says so with the risk sentence. Absent on older answers.

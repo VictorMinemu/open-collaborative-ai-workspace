@@ -72,7 +72,9 @@ prove by itself.
    - **The current message, scope once** (finding 2). For this kind only, the judged branch requires the claim
      `current;once`: `proof.current` must hold, and `ongoing` or an earlier message is refused with `message`. Nothing
      the person wrote may follow the message, and that is checked again in the transaction that queues the send, after
-     the judge answered: a "wait" that arrives while the judge reads still stops it. `whatsapp.send` declares no `said`,
+     the judge answered: a "wait" that arrives while the judge reads still stops it. It is checked once more after that
+     transaction holds the conversation's stream lock, so a message committed between the proof and the lock stops it
+     too. Other kinds keep a single proof. `whatsapp.send` declares no `said`,
      so it never goes through `valuesSaid`, which does not change here (ADR-0161 stands).
    - **One send on words per message and chat** (finding 4). The kind declares a consent key of kind plus chat, without
      the text, so the single-use digest is per (message, chat). The existing unique index
@@ -81,6 +83,12 @@ prove by itself.
    - **A retried turn never sends twice** (finding 4). When the same message asks again for the same text to the same
      chat and that send was already approved (queued, attempting, submitted or unknown), the answer says it was already
      sent and points to its card. No new card is made, so nothing invites sending it a second time.
+   - **One answer per message and action, kept.** The judge's answer is stored with the audit it already writes
+     (`whatsapp.send_checked`, ids and codes only), bound to the message and the action hash without the draft's id. A no
+     or a doubt stays one on every retry, on a twin card of the same send and after a restart: the judge is not asked
+     again. Any other second ask of the same action, and any ask once the message was asked about three different
+     actions, is `repeated` without asking, and only the card decides. Only a first ask without a usable answer (no
+     model, late, malformed) is `unchecked`.
    - **At most three sends on words per message.** That is the judge's cap of three answers per message, and the server
      also counts the sends that message already approved. From the fourth chat on, each send waits on its card.
    - **The whole text, never fragments** (finding 5). The judge reads the text uncut. A text over the judge's limit or
@@ -88,11 +96,19 @@ prove by itself.
      the hash binds its sha256, and the digest binds what the judge read. `keeps` and text comparisons are not used for
      this kind.
    - **Recipient doubts, as in ADR-0189** (finding 6). A name the other person chose (`self_named`), a group whose name
-     changed (`name_changed`) or a name another chat shares (`same_name`) gets the card. A group goes on words only when
+     changed (`name_changed`) or a name another chat shares (`same_name`) gets the card. So does a name other chats
+     answer to (`similar_name`): another chat of the same kind holds it as whole words ("Ana García" beside "Ana"),
+     whether the agent may use that chat or not. People are compared with people and groups with groups, so a group
+     "Cumple de Ana" does not make "Ana" doubtful. The card warns that other chats go by this name, and the agent's
+     answer never names them. The warning leaves ADR-0189's yes under the card as it was (it is not one of its doubts). A group goes on words only when
      the member chose it among the chats the agent may use (scope `chosen`, allowed) or already sent to it once from a
      card. With scope `all` and no earlier send, only the tap counts.
    - **Nothing that may already have gone out** (`maybeSent`). The same text to the same chat, queued, attempting or
-     unknown in the last 24 hours, gets the card. An unknown outcome is never retried.
+     unknown in the last 24 hours, gets the card. An unknown outcome is never retried. The same text to the same chat
+     already sent in the last 24 hours gets the card too, and the card says it already went. A retry of the same message
+     is still answered "already sent" with no card.
+   - **The whole message that asks.** The judge reads each of the person's messages up to 4,000 characters. A send whose
+     newest message is longer is not judged and gets the card; sessions keep ADR-0181's cut.
    - **The rest as before.** A turn that read WhatsApp keeps the card (`readHere`), nothing unattended sends, outside
      content never approves, adds a recipient or turns sending on, and `messaging.personal` and the limits rule. With
      sending off, the card that turns it on stays (ADR-0189).
@@ -111,9 +127,17 @@ prove by itself.
    so the judge reads it (with `card: whole`):
    - the judge answers clear: the yes counts when ADR-0189's `answerable` also holds;
    - the judge says no or doubts: only the button counts;
-   - no judge answer (no model, late or malformed): ADR-0189 applies as shipped, `answerable` and nothing more.
+   - no judge answer (no model, late or malformed): ADR-0189 applies as shipped, `answerable` and nothing more, but only
+     in a chat no outside content ever reached. Once an earlier turn of the chat read outside content, no answer leaves
+     only the button;
+   - a second ask of the same action on the same message (`repeated`): only the button counts.
 
    For a send without a card nothing changes: no answer means the card.
+
+   This is not ADR-0181's rule for sessions, on purpose. A session is judged only once outside content reached the
+   chat, and the turn's own read refuses it. A send is judged in every chat, so that reading an email in the morning does
+   not leave every send of the day on its card. The price is that an inherited mark alone does not refuse a send on
+   words; what keeps it safe is the judge's clear answer, and without that answer the mark leaves only the tap.
 6. **Older plugins never see the new answer** (finding 8). The answer `sending` exists only for a call that carried a
    claim, and only plugins with this change claim for `ocw_whatsapp_draft`. An older plugin's call always gets
    `card_posted`, and every sentence the API can send for this tool, `sending` included, is at most 300 characters.

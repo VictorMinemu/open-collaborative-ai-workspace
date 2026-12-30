@@ -85,6 +85,10 @@ const COPY = {
     name_changed: "This group's name changed since you last sent to it. Check it's still the group you mean.",
     same_name:
       "Another of your WhatsApp chats has the same name. Check this is the right one before you send.",
+    similar_name:
+      "Other WhatsApp chats of yours also go by this name. Check this is the one you mean before you send.",
+    already_sent:
+      "This same text already went to this chat in the last day. Check WhatsApp before you send it again.",
     maybe_sent:
       "A message with this text to this chat may already have arrived. Check WhatsApp before you send it again.",
   },
@@ -102,6 +106,10 @@ const COPY = {
       "El nombre de este grupo ha cambiado desde la última vez que le enviaste. Comprueba que sigue siendo el grupo que quieres.",
     same_name:
       "Otro de tus chats de WhatsApp tiene el mismo nombre. Comprueba que es el correcto antes de enviar.",
+    similar_name:
+      "Otros de tus chats de WhatsApp también llevan este nombre. Comprueba que es el que quieres antes de enviar.",
+    already_sent:
+      "Este mismo texto ya se envió a este chat en el último día. Compruébalo en WhatsApp antes de enviarlo otra vez.",
     maybe_sent:
       "Puede que un mensaje con este texto ya haya llegado a este chat. Compruébalo en WhatsApp antes de enviarlo otra vez.",
   },
@@ -164,6 +172,9 @@ const SAME_NAME_SCAN = 20_000;
  * - `same_name`: another chat of the same link has the same name once folded by `nameSkeleton` (NFKC, case, marks,
  *   spaces and a small reviewed table of Latin look-alikes; not full UTS #39). Compared here, in the API, over the
  *   owner's own chat names, never in SQL.
+ * - `similar_name` (ADR-0202): another chat of the same kind (a person, or a group) holds this name as whole words
+ *   ("Ana García" beside "Ana"), allowed or not: "send it to Ana" may mean either. A group named after someone is not
+ *   a person of that name. It leaves the words nothing to settle (`needsCard`) and is only shown on the card.
  * All of them are bound into the approval hash with the label, so a card can never be decided on a view without them.
  */
 async function recipient(tx: Tx, chatId: string) {
@@ -186,11 +197,18 @@ async function recipient(tx: Tx, chatId: string) {
   if (chat.isGroup && chat.previousName && chat.previousName !== chat.name) warnings.push("name_changed");
   const key = nameSkeleton(label);
   const others = await tx
-    .select({ name: c.name })
+    .select({ name: c.name, isGroup: c.isGroup })
     .from(c)
     .where(and(eq(c.linkId, chat.linkId), not(eq(c.id, chatId)), isNotNull(c.name)))
     .limit(SAME_NAME_SCAN);
   if (key && others.some((o) => o.name && nameSkeleton(o.name) === key)) warnings.push("same_name");
+  if (
+    others.some((o) => {
+      const other = o.isGroup === chat.isGroup ? recipientLabel(o.name) : null;
+      return !!other && nameSkeleton(other) !== key && answersTo(other, label);
+    })
+  )
+    warnings.push("similar_name");
   return { label, warnings };
 }
 
@@ -271,6 +289,28 @@ async function groupInDoubt(tx: Tx, draft: { id: string; chatId: string }) {
     .where(and(eq(d.chatId, draft.chatId), eq(d.state, "submitted"), not(eq(d.id, draft.id))))
     .limit(1);
   return !sent;
+}
+
+/**
+ * ADR-0202: whether the same text already went to the same chat in the last 24 hours (the `maybeSent` window). On the
+ * person's words that is the card's to decide, and the card says so; a retry of the same message is answered before
+ * this ("already sent", no card).
+ */
+async function sentRecently(tx: Tx, d: DraftRow) {
+  const [row] = await tx
+    .select({ id: messagingPersonalDrafts.id })
+    .from(messagingPersonalDrafts)
+    .where(
+      and(
+        eq(messagingPersonalDrafts.chatId, d.chatId),
+        eq(messagingPersonalDrafts.digest, d.digest),
+        not(eq(messagingPersonalDrafts.id, d.id)),
+        eq(messagingPersonalDrafts.state, "submitted"),
+        sql`${messagingPersonalDrafts.createdAt} > now() - interval '24 hours'`,
+      ),
+    )
+    .limit(1);
+  return !!row;
 }
 
 /**
@@ -567,9 +607,10 @@ function sendKind(d: Deps): ApprovalKind {
       if (!(await byWordsOn(tx, draft.linkId))) return true;
       const { warnings } = await recipient(tx, draft.chatId);
       if (
-        warnings.some((w) => DOUBT.has(w)) ||
+        warnings.some((w) => DOUBT.has(w) || w === "similar_name") ||
         (await groupInDoubt(tx, draft)) ||
-        (await maybeSent(tx, draft))
+        (await maybeSent(tx, draft)) ||
+        (await sentRecently(tx, draft))
       )
         return true;
       // The message the judge read (its answer is proved to be about the claim's own message after this).
@@ -648,6 +689,7 @@ function sendKind(d: Deps): ApprovalKind {
         warnings: [
           ...(turnsOn ? [WHATSAPP_RISK_SENTENCE[lang]] : []),
           ...((await maybeSent(tx, draft)) ? [COPY[lang].maybe_sent] : []),
+          ...((await sentRecently(tx, draft)) ? [COPY[lang].already_sent] : []),
           COPY[lang].tainted,
           ...warnings.map((w) => COPY[lang][w]),
         ],

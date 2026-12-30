@@ -11,7 +11,7 @@ import { usageAttempts } from "@ocw/db";
 import { and, count, eq, ne, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { derivedId } from "../../lib/derived-id";
-import { conflict } from "../../lib/errors";
+import { conflict, HttpError } from "../../lib/errors";
 import {
   type ModelGateway,
   ModelUnavailableError,
@@ -26,8 +26,9 @@ import { summaryModelFor } from "./titles";
  * content reached their chat. ADR-0202: the same judge, with its own prompt, for every WhatsApp sent on their words. It has no tools, reads only what the API built, and answers with closed words. The person's
  * own small model answers, else the organization's subscription pool, as for chat titles (ADR-0114): no new provider.
  *
- * It never throws and never says yes by default. No model, a late, cut or malformed answer, a second call for the same
- * message and action: all of them are `unchecked`, and the card decides. Its yes is necessary, never sufficient.
+ * It never throws and never says yes by default. No model, a late, cut or malformed answer: `unchecked`; a second call
+ * for the same message and action, or past its limit: `repeated` (ADR-0202). Either way the card decides. Its yes is
+ * necessary, never sufficient.
  */
 
 const CHECK_NS = "3f1a8c52-6d4b-4e0f-9a57-2b8e1c7d9f30";
@@ -42,6 +43,8 @@ export interface StartCheckRequest {
 export type StartJudge = (p: StartCheckRequest) => Promise<readonly StartCheckReason[]>;
 
 const UNCHECKED: readonly StartCheckReason[] = ["unchecked"];
+/** ADR-0202: a second ask for the same message and action, or one past its limit, never gets a new answer. */
+const REPEATED: readonly StartCheckReason[] = ["repeated"];
 
 /**
  * The strict answer, with at most the one code fence models like to add around it. ADR-0202: a send's answer takes only
@@ -113,6 +116,8 @@ export async function judgeStart(
       : parseStartVerdict(out.text, isSendCheck(input) ? "send" : "session");
     return verdict ? verdict.missing : UNCHECKED;
   } catch (err) {
+    if (err instanceof HttpError && (err.code === "already_dispatched" || err.code === "check_limit"))
+      return REPEATED;
     core.log.warn({ code: gateway.classify(err).code, userId: p.userId }, "start check fallback");
     return UNCHECKED;
   }

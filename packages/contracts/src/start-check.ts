@@ -36,9 +36,10 @@ export type SendCheckVerdict = z.infer<typeof SendCheckVerdict>;
 
 /**
  * Why a start or a send waits for its card: what the words leave open, or `unchecked` when no usable answer came.
- * `request` is shared by both actions.
+ * `request` is shared by both actions. ADR-0202: `repeated` when this message was already checked for this action, or
+ * for as many actions as one message may be: asking again never brings a new answer, so only the card decides.
  */
-export const START_CHECK_REASONS = [...START_CHECK_MISSING, "chat", "text", "unchecked"] as const;
+export const START_CHECK_REASONS = [...START_CHECK_MISSING, "chat", "text", "unchecked", "repeated"] as const;
 export const StartCheckReason = z.enum(START_CHECK_REASONS);
 export type StartCheckReason = z.infer<typeof StartCheckReason>;
 

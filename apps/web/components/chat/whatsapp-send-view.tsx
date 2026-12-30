@@ -178,6 +178,7 @@ const RECIPIENT_WARNING: Record<WhatsAppSendCardView["recipientWarnings"][number
   group_named: "send.recipientGroupNamed",
   name_changed: "send.recipientRenamed",
   same_name: "send.recipientSameName",
+  similar_name: "send.recipientSimilarName",
 };
 const blockedKey = (reason: string | null): PersonalWaCopyKey =>
   (reason && BLOCKED[reason]) || "send.blockedDisconnected";

@@ -386,8 +386,8 @@ describe("a later turn, with outside content somewhere before", () => {
     await outsideBefore();
     const t = await says("lanza lo de los totales [[check:request]]");
     expect((await start(t)).consent).toBe("card;start_request");
-    // The same action again: no second try.
-    expect((await start(t)).consent).toBe("card;start_unchecked");
+    // The same action again: no second try (ADR-0202: said so, and its no stays a no).
+    expect((await start(t)).consent).toBe("card;start_request");
     expect(asked()).toHaveLength(1);
     for (const [text, at] of [
       ["Fix the tax", {}],
