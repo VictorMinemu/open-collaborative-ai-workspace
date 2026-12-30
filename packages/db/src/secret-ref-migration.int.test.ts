@@ -118,8 +118,12 @@ describe("provider_secret_refs data migration", () => {
     expect(backfill).toBe(schema + 1);
     // No later migration touches model_providers (any change to its secret_ref names the table). Other tables may
     // have their own `secret_ref` SecretReference column (Phase 07.4: vault_items), which this backfill never reads.
+    // A comment may name it (ADR-0187's rollback note).
     for (const later of dirs.slice(backfill + 1)) {
-      const laterSql = readFileSync(join(MIGRATIONS_DIR, later, "migration.sql"), "utf8");
+      const laterSql = readFileSync(join(MIGRATIONS_DIR, later, "migration.sql"), "utf8").replace(
+        /^--.*$/gm,
+        "",
+      );
       expect(laterSql, later).not.toMatch(/model_providers/);
     }
     const sql = migrationSql("_provider_secret_refs");
