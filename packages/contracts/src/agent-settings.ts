@@ -18,6 +18,7 @@ import {
 import { TimeZoneUpdate } from "./identity";
 import { MUTABLE_NOTICE_KINDS, MutableNoticeKind, NoticePreferencesUpdate } from "./notices";
 import { NotificationPrefs } from "./notifications";
+import { PulsePlan } from "./pulse";
 import { WorkZonePolicy } from "./work-zone-policy";
 
 /**
@@ -75,9 +76,20 @@ export const SessionDefaults = z
 export type SessionDefaults = z.infer<typeof SessionDefaults>;
 
 const { days, start, end, intervalMinutes, timeZone } = PulseSettings.shape;
-/** ADR-0184: Pulse without its daily limit. What it may spend is decided on its screen only. */
+/**
+ * ADR-0184: Pulse without its daily limit. What it may spend is decided on its screen only. ADR-0198: where the person
+ * has the Pulse that writes to them, `messagesPerDay` applies and `intervalMinutes` does not.
+ */
 export const PulseChange = z
-  .strictObject({ enabled: z.boolean(), days, start, end, intervalMinutes, timeZone })
+  .strictObject({
+    enabled: z.boolean(),
+    days,
+    start,
+    end,
+    intervalMinutes,
+    messagesPerDay: PulsePlan.shape.messagesPerDay,
+    timeZone,
+  })
   .partial()
   .refine(nonEmpty, NON_EMPTY)
   .refine(({ enabled, ...rest }) => enabled !== false || !nonEmpty(rest), {
@@ -197,7 +209,7 @@ const OPERATIONS = {
     area: "me",
     target: false,
     values: PulseChange,
-    help: "enabled (true turns it on with the hours in this read, false stops it), and only what they want different: days [0-6, 0 = Sunday], start, end (HH:MM), intervalMinutes (5-1440; 1440 looks once a day, at start), timeZone (IANA). Its spending limit is changed on its page only.",
+    help: "enabled (true turns it on with the hours in this read, false stops it), and only what they want different: days [0-6, 0 = Sunday], start, end (HH:MM), timeZone (IANA). With kind person in this read: messagesPerDay (1-10), and it chooses its own moments. With kind follow_ups: intervalMinutes (5-1440; 1440 looks once a day, at start); its spending limit is changed on its page only.",
   },
   "me.time_zone": {
     area: "me",

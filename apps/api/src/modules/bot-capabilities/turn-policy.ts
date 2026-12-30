@@ -47,6 +47,7 @@ import {
   openClawToolCount,
   PERSONAL_WORK_TOOL_NAMES,
   PROFILE_PROPOSE_FLAGS,
+  PULSE_OWN_FLAGS,
   PULSE_REPORT_FLAGS,
   REMINDER_CANCEL_FLAGS,
   REMINDER_CREATE_FLAGS,
@@ -310,6 +311,7 @@ export const PLATFORM_RESERVE_TOOLS: ReadonlySet<string> = new Set<string>([
   BUILTIN_TOOLS.whatsappDraft,
   BUILTIN_TOOLS.computer,
   BUILTIN_TOOLS.teammate,
+  BUILTIN_TOOLS.pulse,
   ...BOOTSTRAP_TOOL_NAMES,
   ...MINI_APP_TOOL_NAMES,
 ]);
@@ -2261,13 +2263,18 @@ export async function turnPolicy(
         ? !!p.origin.ref
         : (p.origin.kind === "mention" || p.origin.kind === "reply_mode") && !p.origin.ref);
     const inWatchChat = ownerMessage && taintedAtStart && (await isWatchChat(tx, p.conversationId));
+    // ADR-0198: the person's own Pulse, when it is the one that writes to them. Its rows are theirs alone.
+    const ownPulse =
+      ownerMessage && computed.personalOwner && scopeKind === "dm" && tenantOf(tx).userId === p.humanUserId
+        ? ((await core.pulse?.mine(tx)) ?? null)
+        : null;
     if (
       ownerMessage &&
       computed.personalOwner &&
       scopeKind === "dm" &&
       // ADR-0157: a watch's own chat starts tainted by what the watch told, and still takes "fewer alerts": only the
       // schedule tool, whose route accepts nothing there but the watch settings, on a card.
-      (!taintedAtStart || inWatchChat || broughtNothing) &&
+      (!taintedAtStart || inWatchChat || broughtNothing || ownPulse) &&
       !p.unattended &&
       !p.chain &&
       !p.invoked &&
@@ -2278,9 +2285,21 @@ export async function turnPolicy(
         tx,
         { kind: "agent", agentId: p.agentId, onBehalfOfUserId: p.humanUserId },
         // ADR-0181: with only inherited marks their yes may still answer the card of a new session (the route decides).
-        !taintedAtStart
-          ? PERSONAL_WORK_TOOL_NAMES
-          : [inWatchChat ? BUILTIN_TOOLS.automationManage : BUILTIN_TOOLS.approvalAnswer],
+        [
+          ...(!taintedAtStart
+            ? PERSONAL_WORK_TOOL_NAMES
+            : inWatchChat
+              ? [BUILTIN_TOOLS.automationManage]
+              : broughtNothing
+                ? [BUILTIN_TOOLS.approvalAnswer]
+                : []),
+          // ADR-0198: less of Pulse works after outside content too. More is asked for in its own chat, where the settings
+          // route takes nothing else.
+          ...(ownPulse ? [BUILTIN_TOOLS.pulse] : []),
+          ...(taintedAtStart && ownPulse?.conversationId === p.conversationId
+            ? [BUILTIN_TOOLS.settings]
+            : []),
+        ],
         "bot.tool.use",
         (tool) => ({ ...computed.toolResource, tool }),
       );
@@ -2308,6 +2327,7 @@ export async function turnPolicy(
         } else if (name === BUILTIN_TOOLS.approvalAnswer) reserve(name, APPROVAL_ANSWER_FLAGS);
         // ADR-0161: what each person may change is decided per call, so the agent can also say whom to ask.
         else if (name === BUILTIN_TOOLS.settings) reserve(name, SETTINGS_FLAGS);
+        else if (name === BUILTIN_TOOLS.pulse) reserve(name, PULSE_OWN_FLAGS);
         // ADR-0173: mini apps, unless they are turned off for this person or agent.
         else if (name === BUILTIN_TOOLS.apps || name === BUILTIN_TOOLS.appData) {
           if (usesApps) reserve(name, APP_TOOL_FLAGS);

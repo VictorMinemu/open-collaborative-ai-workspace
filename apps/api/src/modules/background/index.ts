@@ -25,6 +25,7 @@ export type { MissionCommands } from "./mission-progress";
 
 import { registerMissionRoutes } from "./mission-routes";
 import { missionForTurn } from "./mission-view";
+import { pulseTalk } from "./pulse-own";
 import { registerPulseRoutes } from "./pulse-routes";
 import { pulsePort } from "./pulse-wakes";
 import { backgroundLifecycle } from "./reconcile";
@@ -51,7 +52,7 @@ export function createBackgroundModule(deps: BackgroundDeps & TaskWakesDeps): Ap
   deps.core.missionForTurn = (tx, id) => missionForTurn(tx, deps, id);
   // ADR-0151: requests between people through their agents.
   deps.core.personRequests = { ...requestRuns(deps), call: teammateTool(deps), waits: colleagueWaits };
-  deps.core.pulse = pulsePort(deps);
+  deps.core.pulse = { ...pulsePort(deps), ...pulseTalk(deps) };
   deps.core.jobs.work("person_request.step", (data, ctx) => requestStep(deps, data, ctx));
   return {
     name: "background",

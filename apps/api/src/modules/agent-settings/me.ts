@@ -23,6 +23,13 @@ const MICROS = 1_000_000;
 /** Cents when that is exact, else every decimal: a limit is never shown lower than it is. */
 const usd = (micros: number) => (micros / MICROS).toFixed(micros % 10_000 === 0 ? 2 : 6);
 
+/** What the agent reads about Pulse. Only the one that looks at follow-ups has a daily limit. */
+function shownPulse(beat: NonNullable<Awaited<ReturnType<PulseByChat["read"]>>>) {
+  if (beat.kind === "person") return beat;
+  const { dailyMicros, ...rest } = beat;
+  return { ...rest, dailyLimitUsd: dailyMicros / MICROS };
+}
+
 const onOff = (value: boolean) => (value ? "on" : "off");
 
 /** The person's own settings: always theirs, through the functions of their Settings pages. */
@@ -84,19 +91,18 @@ export function mySettings(core: Core, perms: PermissionService, pulse: PulseByC
     async read(tx, userId, _search, agentId) {
       const now = await current(tx, userId);
       const beat = await pulse.read(tx, agentId, now.timeZone);
-      const { settings: _hours, dailyMicros = 0, ...rest } = beat ?? {};
       return {
         canChange: true,
         askInstead: [],
         // Off, `when` is what turning it on would do.
-        current: { ...now, pulse: beat && { ...rest, dailyLimitUsd: dailyMicros / MICROS } },
+        current: { ...now, pulse: beat && shownPulse(beat) },
         missing: [],
       };
     },
     async facts(tx, userId, agentId) {
       const { notifications, summary, timeZone, dictationLanguage } = await current(tx, userId);
       const beat = await pulse.read(tx, agentId, timeZone);
-      const spends = beat?.enabled ? beat.dailyMicros : 0;
+      const spends = beat?.kind === "follow_ups" && beat.enabled ? beat.dailyMicros : 0;
       return [
         {
           key: "notifications",
@@ -123,10 +129,16 @@ export function mySettings(core: Core, perms: PermissionService, pulse: PulseByC
         {
           key: PULSE,
           label: "Pulse",
-          parts: [
-            ["Looks at your follow-ups", (beat?.enabled && beat.when) || "off"],
-            [SPENDS, spends > 0 ? `up to $${usd(spends)} a day` : "nothing", String(spends)],
-          ],
+          parts:
+            beat?.kind === "person"
+              ? [
+                  ["Writes to you", beat.enabled ? beat.when : "off"],
+                  ["Paused until", beat.pausedUntil ?? ""],
+                ]
+              : [
+                  ["Looks at your follow-ups", (beat?.enabled && beat.when) || "off"],
+                  [SPENDS, spends > 0 ? `up to $${usd(spends)} a day` : "nothing", String(spends)],
+                ],
         },
         { key: "muted", label: "Muted notices", parts: [], items: summary.mutedKinds },
         { key: "zone", label: "Time zone", parts: [["Yours", timeZone ?? ""]] },

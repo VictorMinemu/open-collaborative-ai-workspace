@@ -8,6 +8,7 @@ import { createPermissionService } from "../organization";
 import type { BackgroundDeps } from "./access";
 import { tickHumanPulse } from "./human-pulse";
 import { lookPulse } from "./pulse-look";
+import { pulseTalk } from "./pulse-own";
 import { pulsePort } from "./pulse-wakes";
 
 /** What a small model was asked, and what it answers: null = nobody could be asked. */
@@ -66,7 +67,7 @@ export function humanPulse(f: ReturnType<typeof useBackground>) {
         meanwhile: async () => {},
       });
       // The cell's calls run on the test's clock too.
-      core.pulse = pulsePort(deps, () => clock.now());
+      core.pulse = { ...pulsePort(deps, () => clock.now()), ...pulseTalk(deps, () => clock.now()) };
       for (const table of [
         "pulse_told",
         "pulse_matters",

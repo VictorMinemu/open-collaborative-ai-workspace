@@ -4,6 +4,8 @@ import {
   AgentChannelApps,
   AgentChannelAutomationManage,
   AgentChannelAutomationManageResponse,
+  AgentChannelPulse,
+  AgentChannelPulseResponse,
   AgentChannelReminderCancel,
   AgentChannelReminderCancelResponse,
   AgentChannelReminderCreate,
@@ -29,6 +31,8 @@ import {
   BUILTIN_TOOLS,
   changesOnlyWatch,
   Id,
+  PULSE_OWN_FLAGS,
+  PULSE_OWN_SENTENCES,
   REMINDER_CANCEL_FLAGS,
   REMINDER_CAP_PER_BOT,
   REMINDER_CREATE_FLAGS,
@@ -520,10 +524,59 @@ export function registerReminderRoutes(scope: App, core: Core, deps: ReminderDep
           body,
           BUILTIN_TOOLS.settings,
           SETTINGS_FLAGS,
-          async (t) => (await claimPrivate(t)) ?? settings(t.tx, t.turn, body),
+          async (t) => {
+            // ADR-0198's one exception: in the chat of the person's own Pulse, a change of Pulse and nothing else may be
+            // proposed after outside content. It always waits on its card.
+            const outside =
+              body.action === "change" &&
+              body.changes.every(({ op }) => op === "me.pulse") &&
+              (await taintedNow(t)) &&
+              (await core.pulse?.mine(t.tx))?.conversationId === t.turn.conversationId;
+            return (
+              (await claimPrivate(t, outside ? { outsideContent: true } : {})) ??
+              settings(t.tx, t.turn, body, outside)
+            );
+          },
         );
       },
     );
+
+  // ADR-0198: the person's own Pulse. A read tells the turn when its words come from outside; less only takes away, so
+  // it works after outside content too.
+  scope.post(
+    "/pulse",
+    {
+      config: { authz: "cell" as const },
+      schema: {
+        tags,
+        security: bearer,
+        body: AgentChannelPulse,
+        response: { 200: AgentChannelPulseResponse },
+      },
+    },
+    async (req): Promise<AgentChannelPulseResponse> => {
+      const body = req.body;
+      return inOwnerTurn<AgentChannelPulseResponse>(
+        cellOf(req),
+        body,
+        BUILTIN_TOOLS.pulse,
+        PULSE_OWN_FLAGS,
+        async (t) => {
+          const tainted = await taintedNow(t);
+          const refused = await claimPrivate(t, { outsideContent: true, sessionOutputExempt: true });
+          if (refused) return refused;
+          if (!core.pulse) return { ok: false, code: "no_pulse", sentence: PULSE_OWN_SENTENCES.no_pulse };
+          const reply = await core.pulse.own(t.tx, body);
+          if (reply.ok && reply.action === "read" && reply.outside && !tainted) {
+            const { eventId } = t.turn;
+            await t.tx.update(agentTurns).set({ tainted: true }).where(eq(agentTurns.eventId, eventId));
+            await taintReturnTurns(t.tx, eventId);
+          }
+          return reply;
+        },
+      );
+    },
+  );
 
   // ADR-0173: the owner's mini apps. The module decides what outside content still allows, and says when an answer
   // carries what other people wrote: the turn is tainted from then on.

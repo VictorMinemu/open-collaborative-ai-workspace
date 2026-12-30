@@ -963,6 +963,8 @@ export const BUILTIN_TOOLS = {
   watchReport: "ocw_watch_report",
   /** ADR-0198: the one answer of a wake of Pulse; offered only there. */
   pulseReport: "ocw_pulse_report",
+  /** ADR-0198: the person's own Pulse, read and reduced by talking. */
+  pulse: "ocw_pulse",
   /**
    * 07.25 D-06: a bot writes one small text file (≤ 1 MiB, closed extension list) as an attachment of its reply, decided
    * in agent-channel/file-send.ts; offered on every turn the bot replies in, tainted included, never on the HR-locked
@@ -1495,6 +1497,7 @@ export const TURN_PLATFORM_RESERVE =
   1 + // 07.38: ocw_delegate_bot, a proposal only
   1 + // 07.33 D-22: ocw_context_read
   1 + // ADR-0151: ocw_teammate
+  1 + // ADR-0198: ocw_pulse
   1 + // ADR-0185: ocw_computer
   2 + // Phase 34 D-03: ocw_whatsapp_read and ocw_whatsapp_draft
   BOOTSTRAP_TOOL_NAMES.length; // Includes 07.44 D-02 API drafting and 07.45 D-23 ocw_skill_find.

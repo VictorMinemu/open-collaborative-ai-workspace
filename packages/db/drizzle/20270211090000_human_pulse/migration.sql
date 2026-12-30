@@ -39,6 +39,7 @@ CREATE TABLE "app"."pulse_people" (
 	"plan" jsonb NOT NULL,
 	"conversation_id" uuid,
 	"card_message_id" uuid,
+	"paused_until" date,
 	"look_at" timestamp with time zone,
 	"wake_at" timestamp with time zone,
 	"news_at" timestamp with time zone DEFAULT now() NOT NULL,

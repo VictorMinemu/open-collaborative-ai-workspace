@@ -155,6 +155,8 @@ export const PulseFacts = z.strictObject({
       }),
     )
     .max(PULSE_REPORT_LIMITS.openMatters),
+  /** Matters the person closed themselves lately, newest first: not to be brought back. */
+  closed: z.array(z.string().max(PULSE_REPORT_LIMITS.whatMax)).max(20),
   /** The last messages of this Pulse, newest first, with what came of each. */
   messages: z
     .array(

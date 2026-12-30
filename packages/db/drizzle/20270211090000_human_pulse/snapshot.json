@@ -1,7 +1,7 @@
 {
   "version": "8",
   "dialect": "postgres",
-  "id": "00fae668-fe4f-412f-91b9-8e98fbf1d091",
+  "id": "8084a13e-7c89-48a9-8400-f23568517646",
   "prevIds": [
     "2d192e4d-eb98-4b08-a308-ad7712dba894",
     "db498294-cf03-4aca-bfe5-128d8a38a2c2"
@@ -68452,6 +68452,19 @@
       "generated": null,
       "identity": null,
       "name": "card_message_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "pulse_people"
+    },
+    {
+      "type": "date",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "paused_until",
       "entityType": "columns",
       "schema": "app",
       "table": "pulse_people"

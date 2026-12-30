@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { AutomationTimeZone, ClockTime } from "./automations";
+import { pulseDays } from "./background";
 
 // ADR-0198: a Pulse like a person. The agent decides what matters; these are the limits the server keeps.
 
@@ -39,3 +40,10 @@ export const PULSE_PLAN_DEFAULTS = {
 /** `waiting`: signed up, not introduced yet. `off`: the person's own decision, never undone for them. */
 export const PulseState = z.enum(["waiting", "on", "off"]);
 export type PulseState = z.infer<typeof PulseState>;
+
+/** When Pulse writes and how much, in one line: the card, the receipt and what the agent reads. */
+export function pulsePlanWhen(p: PulsePlan): string {
+  const next = p.end < p.start ? " the next day" : "";
+  const messages = p.messagesPerDay === 1 ? "1 message" : `${p.messagesPerDay} messages`;
+  return `${pulseDays(p.days)}, ${p.start}–${p.end}${next} (${p.timeZone}), up to ${messages} a day`;
+}

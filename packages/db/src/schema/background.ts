@@ -271,6 +271,8 @@ export const pulsePeople = appSchema.table(
     /** The one chat where it writes and its standing card; null until the first wake. */
     conversationId: uuid("conversation_id"),
     cardMessageId: uuid("card_message_id"),
+    /** The first day it works again after a pause, on the person's own calendar. */
+    pausedUntil: date("paused_until"),
     /** The next look for something new, which costs no model. */
     lookAt: ts("look_at"),
     /** The next moment to think even when nothing is new. */
@@ -404,6 +406,7 @@ export const pulseMatters = appSchema.table(
     lookAt: ts("look_at"),
     /** Written in a marked wake: every wake that reads it is marked. */
     tainted: boolean("tainted").notNull(),
+    /** `done`: the agent closed it, or its time ran out. `dropped`: the person does not want to hear about it. */
     state: text("state", { enum: ["open", "done", "dropped"] })
       .notNull()
       .default("open"),

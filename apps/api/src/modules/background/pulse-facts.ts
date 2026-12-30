@@ -363,6 +363,23 @@ export async function pulseHistory(tx: Tx, p: { pulseId: string; userId: string 
   return { messages: list, tainted };
 }
 
+/** What the agent has on its mind, the soonest first. */
+export async function openMatters(tx: Tx, pulseId: string) {
+  const rows = await tx
+    .select()
+    .from(M)
+    .where(and(eq(M.pulseId, pulseId), eq(M.state, "open")))
+    .orderBy(asc(M.lookAt), asc(M.id))
+    .limit(LIMITS.openMatters);
+  return rows.map(({ id, what, why, lookAt, tainted }) => ({
+    id,
+    what,
+    why,
+    lookAgainAt: lookAt ? iso(lookAt) : null,
+    tainted,
+  }));
+}
+
 const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
 
 /** What one wake is told, at most `factsBytes`. `tainted`: some of it was written after reading other people's words. */
@@ -374,12 +391,13 @@ export async function pulseFacts(
 ): Promise<{ facts: PulseFacts; tainted: boolean }> {
   const { things, unread } = await readPulseThings(tx, deps, p, now);
   const told = await pulseLedger(deps.core, p).told(tx, things);
-  const matters = await tx
-    .select()
+  const matters = await openMatters(tx, p.pulseId);
+  const closed = await tx
+    .select({ what: M.what, tainted: M.tainted })
     .from(M)
-    .where(and(eq(M.pulseId, p.pulseId), eq(M.state, "open")))
-    .orderBy(asc(M.lookAt), asc(M.id))
-    .limit(LIMITS.openMatters);
+    .where(and(eq(M.pulseId, p.pulseId), eq(M.state, "dropped")))
+    .orderBy(desc(M.closedAt), desc(M.id))
+    .limit(20);
   const history = await pulseHistory(tx, p);
   const facts: PulseFacts = {
     items: things.map(({ href: _, ...item }) => ({ ...item, new: !told.has(item.key) })),
@@ -390,12 +408,8 @@ export async function pulseFacts(
       limit: 30,
       maxChars: 1_000,
     }),
-    matters: matters.map(({ id, what, why, lookAt }) => ({
-      id,
-      what,
-      why,
-      lookAgainAt: lookAt ? iso(lookAt) : null,
-    })),
+    matters: matters.map(({ tainted: _, ...m }) => m),
+    closed: closed.map((m) => m.what),
     messages: history.messages,
     unread,
   };
@@ -405,6 +419,6 @@ export async function pulseFacts(
   while (bytes(facts) > LIMITS.factsBytes && facts.messages.length) facts.messages.pop();
   return {
     facts: PulseFacts.parse(facts),
-    tainted: history.tainted || matters.some((m) => m.tainted),
+    tainted: history.tainted || [...matters, ...closed].some((m) => m.tainted),
   };
 }

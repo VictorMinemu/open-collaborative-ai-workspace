@@ -883,6 +883,7 @@ export const TOOL_ACTIVITY: Readonly<Record<string, readonly [ActivityVerb, stri
   ocw_notice: ["used_tool", "notifications"],
   ocw_watch_report: ["used_tool", "what it found"],
   ocw_pulse_report: ["used_tool", "what matters now"],
+  ocw_pulse: ["used_tool", "Pulse"],
   ocw_reminder_create: ["scheduled", "a reminder"],
   ocw_reminder_list: ["used_tool", "reminders"],
   ocw_reminder_cancel: ["used_tool", "reminders"],

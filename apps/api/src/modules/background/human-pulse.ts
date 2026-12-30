@@ -37,7 +37,7 @@ export async function humanPulseRuns(tx: Tx) {
   return !!row;
 }
 
-const agentLives = async (tx: Tx, agentId: string | null) => {
+export const agentLives = async (tx: Tx, agentId: string | null) => {
   if (!agentId) return false;
   const [row] = await tx
     .select({ id: agents.id })

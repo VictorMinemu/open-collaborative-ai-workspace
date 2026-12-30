@@ -23,7 +23,7 @@ import {
 } from "@ocw/db";
 import { and, count, eq, gt, inArray, isNotNull, lt, lte, ne } from "drizzle-orm";
 import type { AgentMention, PlatformCardInput } from "../../lib/chat-agent-bridge";
-import type { PulsePort } from "../../lib/pulse";
+import type { PulseWakePort } from "../../lib/pulse";
 import { buildMentionEvents } from "../agent-channel";
 import { localWallTime } from "../automation";
 import { agentChatOf, createAgentChat, markChatTainted } from "../chat";
@@ -95,9 +95,13 @@ export async function pulseBar(
   return (await personalOwner(tx, deps, agentId))?.bot.status === "ready" ? null : "suspended";
 }
 
-/** Whether the person is at work: their hours, their days and no day off. */
-export const atWork = async (tx: Tx, deps: BackgroundDeps, plan: PulsePlan, userId: string, now: Date) =>
-  inWindow(plan, now) && !(await deps.away?.(tx, userId, localDay(plan, now)));
+/** Whether Pulse may write to the person now: their hours, their days, no day off and no pause. */
+export async function atWork(tx: Tx, deps: BackgroundDeps, person: PulsePerson, now: Date) {
+  const plan = PulsePlan.parse(person.plan);
+  const day = localDay(plan, now);
+  if (!inWindow(plan, now) || (person.pausedUntil && day < person.pausedUntil)) return false;
+  return !(await deps.away?.(tx, person.userId, day));
+}
 
 const sentOn = async (tx: Tx, pulseId: string, day: string) => {
   const [row] = await tx
@@ -174,8 +178,7 @@ export async function failWake(
     })
     .where(eq(P.id, person.id));
   if (failures !== PULSE_FAILURES || !person.conversationId) return;
-  if (!(await atWork(tx, deps, plan, person.userId, now)) || (await pulseBar(tx, deps, person, w.agentId)))
-    return;
+  if (!(await atWork(tx, deps, person, now)) || (await pulseBar(tx, deps, person, w.agentId))) return;
   const es = await spanish(tx, person, w.agentId, now);
   await deps.core.chatAgent.postAgentMessageIn(tx, {
     agentId: w.agentId,
@@ -258,8 +261,9 @@ async function forget(tx: Tx, pulseId: string, now: Date) {
     );
   await tx
     .update(M)
-    .set({ state: "dropped", closedAt: now.toISOString(), updatedAt: now.toISOString() })
+    .set({ state: "done", closedAt: now.toISOString(), updatedAt: now.toISOString() })
     .where(and(eq(M.pulseId, pulseId), eq(M.state, "open"), lt(M.expiresAt, now.toISOString())));
+  await tx.delete(M).where(and(eq(M.pulseId, pulseId), lt(M.closedAt, before(MATTER_DAYS))));
 }
 
 /** Wakes the agent: its facts, one ledger row and one turn, all or nothing. */
@@ -437,7 +441,7 @@ export async function checkPending(
     .where(eq(agentTurns.eventId, w.eventId));
   if (turn?.stoppedAt) return no("person", "cancelled");
   const plan = PulsePlan.parse(person.plan);
-  if (!(await atWork(tx, deps, plan, person.userId, now))) return no("outside_hours");
+  if (!(await atWork(tx, deps, person, now))) return no("outside_hours");
   if ((await sentOn(tx, person.id, w.day)) >= plan.messagesPerDay) return no("limit");
   const about = w.pending?.about ?? [];
   if (w.cause === "introduction") return { refused: null, about: [], links: [], states: about };
@@ -526,11 +530,11 @@ export async function sendPending(
 
 type Who = { organizationId: string; userId: string };
 
-/** The half of Pulse the Agent Channel calls. */
+/** What the Agent Channel says about the turn of a wake. */
 export function pulsePort(
   deps: BackgroundDeps,
   clock: (who: Who) => Date = (who) => backgroundNow(deps.core, who),
-): PulsePort {
+): PulseWakePort {
   const { core } = deps;
   const wakeOf = async (tx: Tx, eventId: string): Promise<PulseWake | null> => {
     const [w] = await tx.select().from(W).where(eq(W.eventId, eventId)).for("update");
@@ -564,7 +568,7 @@ export function pulsePort(
       return null;
     },
 
-    async turnDone({ organizationId, userId, eventId, outcome }: Parameters<PulsePort["turnDone"]>[0]) {
+    async turnDone({ organizationId, userId, eventId, outcome }: Parameters<PulseWakePort["turnDone"]>[0]) {
       await core.db.withTenant({ organizationId, userId }, async (tx) => {
         const now = clock({ organizationId, userId });
         const person = await lockPulse(tx, { userId });

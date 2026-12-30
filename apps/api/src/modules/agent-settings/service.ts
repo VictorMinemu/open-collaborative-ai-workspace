@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import {
   type AgentChannelSettings,
   type AgentChannelSettingsResponse,
+  PULSE_MORE_WAIT_DAYS,
   readSettingsChange,
   SETTINGS_CHANGE_KIND,
   SETTINGS_OPERATIONS,
@@ -21,7 +22,7 @@ import {
   tenantOf,
   withSavepoint,
 } from "@ocw/db";
-import { and, count, eq, sql } from "drizzle-orm";
+import { and, count, desc, eq, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { conflict, HttpError } from "../../lib/errors";
 import type { ApprovalKind, ApprovalRow, ApprovalService } from "../approval";
@@ -43,6 +44,8 @@ export type AgentSettings = (
   tx: Tx,
   turn: Turn,
   input: AgentChannelSettings,
+  /** ADR-0198: the turn holds outside content, and its route let the call through because it is only about Pulse. */
+  outside?: boolean,
 ) => Promise<AgentChannelSettingsResponse>;
 
 const TITLE: Readonly<Record<SettingsArea, string>> = {
@@ -72,6 +75,8 @@ interface Review {
 interface Payload extends Review {
   area: SettingsArea;
   changes: SettingsChange[];
+  /** Proposed after outside content: only the tap on the card accepts it (ADR-0198). */
+  outside?: true;
 }
 
 const refuse = (code: string, sentence: string): Refused => ({
@@ -132,6 +137,7 @@ export function createAgentSettings(
     tx: Tx,
     turn: Turn,
     inputs: Extract<AgentChannelSettings, { action: "change" }>["changes"],
+    outside: boolean,
   ): Promise<AgentChannelSettingsResponse> {
     const { userId, agentId, eventId, conversationId } = turn;
     const changes: SettingsChange[] = [];
@@ -163,7 +169,7 @@ export function createAgentSettings(
     if (rows.length === 0) return refuse("nothing_to_change", "It is already set that way.");
     if (!fitsOneCard(rows))
       return refuse("too_many_changes", "One card can't show all of it. Propose it in smaller parts.");
-    const payload: Payload = { area, changes, rows, pay };
+    const payload: Payload = { area, changes, rows, pay, ...(outside ? { outside } : {}) };
     if (Buffer.byteLength(JSON.stringify(payload)) > SETTINGS_PAYLOAD_MAX)
       return refuse("too_many_changes", "One card can't show all of it. Propose it in smaller parts.");
 
@@ -181,6 +187,8 @@ export function createAgentSettings(
         "This proposal is closed. Read the settings before proposing it again.",
       );
     if (same) return answer(same.approvalId, await approvals.consentPending(tx, same.approvalId));
+    const held = outside ? await insisted(tx, userId) : null;
+    if (held) return held;
     const [today] = await tx
       .select({ n: count() })
       .from(approvalRequests)
@@ -245,8 +253,38 @@ export function createAgentSettings(
   }
 
   approvals.register(settingsKind(review, areas));
-  return (tx, turn, input) =>
-    input.action === "read" ? read(tx, turn, input) : propose(tx, turn, input.changes);
+  return (tx, turn, input, outside = false) =>
+    input.action === "read" ? read(tx, turn, input) : propose(tx, turn, input.changes, outside);
+}
+
+/**
+ * ADR-0198: what a mail says cannot make the agent insist. One card proposed after outside content is open at a time, and
+ * no other follows for some days once the person said no or let it pass.
+ */
+async function insisted(tx: Tx, userId: string): Promise<Refused | null> {
+  const { status, expiresAt, decidedAt } = approvalRequests;
+  const open = sql<boolean>`(${status} = 'pending' and ${expiresAt} > now())`;
+  const [last] = await tx
+    .select({ open })
+    .from(settingsProposals)
+    .innerJoin(approvalRequests, eq(approvalRequests.id, settingsProposals.approvalId))
+    .where(
+      and(
+        eq(settingsProposals.requestedBy, userId),
+        sql`${settingsProposals.payload}->>'outside' = 'true'`,
+        sql`(${open} or (${status} in ('pending', 'denied', 'expired') and coalesce(${decidedAt}, ${expiresAt})
+          > now() - make_interval(days => ${PULSE_MORE_WAIT_DAYS})))`,
+      ),
+    )
+    .orderBy(desc(open))
+    .limit(1);
+  if (!last) return null;
+  return last.open
+    ? refuse("card_open", "A card about this already waits for their tap. Point them to it and add no other.")
+    : refuse(
+        "declined_lately",
+        "They did not accept a card like this in the last days. Do not bring it up again. They can change it on its page.",
+      );
 }
 
 const NOT_ALLOWED = { ok: false, code: "settings_not_allowed" } as const;
@@ -285,7 +323,8 @@ function settingsKind(
       return { area, changes };
     },
     async needsCard(tx, row) {
-      return (await load(tx, row)).payload.pay;
+      const { pay, outside } = (await load(tx, row)).payload;
+      return pay || !!outside;
     },
     async said(tx, row) {
       const { p, payload } = await load(tx, row);
@@ -296,8 +335,10 @@ function settingsKind(
       return areas[payload.area].keeps?.(payload.changes) ?? null;
     },
     // The card shows all of it, so a yes in words is enough, as for any payment; after outside content, not for pay.
+    // ADR-0198: one proposed after outside content is never answered in words, wherever the yes is said.
     async answerable(tx, row, { outside }) {
-      return !outside || !(await load(tx, row)).payload.pay;
+      const { payload } = await load(tx, row);
+      return !payload.outside && (!outside || !payload.pay);
     },
     async canDecide(_tx, userId, row) {
       return userId === row.requestedForUserId;

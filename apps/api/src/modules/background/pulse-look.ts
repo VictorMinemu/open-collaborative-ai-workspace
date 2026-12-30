@@ -73,7 +73,7 @@ async function decide(
   if (await pulseBar(tx, deps, person, agentId)) return null;
   const plan = PulsePlan.parse(person.plan);
   const move = plans(tx, id);
-  if (!(await atWork(tx, deps, plan, userId, now))) {
+  if (!(await atWork(tx, deps, person, now))) {
     await move({ lookAt: nextOpening(plan, now) });
     return null;
   }
@@ -184,7 +184,7 @@ async function wakeForNews(tx: Tx, deps: BackgroundDeps, actor: BackgroundActor,
   const person = await lockPulse(tx, { userId: actor.userId, pulseId: id });
   if (person?.state !== "on" || (await pulseBar(tx, deps, person, actor.agentId))) return;
   const plan = PulsePlan.parse(person.plan);
-  if (!(await atWork(tx, deps, plan, actor.userId, now)) || (await openWake(tx, id))) return;
+  if (!(await atWork(tx, deps, person, now)) || (await openWake(tx, id))) return;
   if ((await wakesOn(tx, id, localDay(plan, now))) >= plan.wakesPerDay) return;
   await startWake(tx, deps, actor, person, "news", now);
 }

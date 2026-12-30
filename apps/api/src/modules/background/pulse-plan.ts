@@ -31,6 +31,20 @@ export const localDay = (plan: Window, now: Date) => localWallTime(now, plan.tim
 /** When the person's next day opens, always later than `after`. */
 export const nextOpening = (plan: Window, after: Date) => nextPulse(grid(plan, 1440), after);
 
+/** Whether `next` is `plan` with something taken away: the same or fewer days, hours and messages, in the same zone. */
+export function isLess(plan: PulsePlan, next: PulsePlan) {
+  const later = (minutes(next.start) - minutes(plan.start) + 1440) % 1440;
+  return (
+    next.timeZone === plan.timeZone &&
+    next.messagesPerDay <= plan.messagesPerDay &&
+    next.wakesPerDay <= plan.wakesPerDay &&
+    next.days.every((day) => plan.days.includes(day)) &&
+    // A start after midnight would give the night to another day of the week.
+    minutes(plan.start) + later < 1440 &&
+    later + lengthOf(next) <= lengthOf(plan)
+  );
+}
+
 /** The next moment to think without anything new: when the day opens, and its middle. */
 export const nextPlanned = (plan: Window, after: Date) =>
   nextPulse(grid(plan, Math.max(5, Math.ceil(lengthOf(plan) / 2))), after);
