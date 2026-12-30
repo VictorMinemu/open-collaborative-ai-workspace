@@ -50,7 +50,8 @@ their first words, under the same limits. They are somebody else's, so they mark
 
 **Two looks before it interrupts.** A separate call, without tools and without the agent's reasons, answers whether a
 sensible colleague would send this now. It sees what the person said lately and what the agent has in mind, because a
-message can only be judged beside them. A no keeps it for the next wake. Then the server checks again the switch, the
+message can only be judged beside them. A no keeps it for the next wake, which judges it by itself: the person never saw
+it, so nothing takes it for said, not this look, not the day's limit and not the agent when they ask why it wrote. Then the server checks again the switch, the
 hours, the limit, what was already told and that the item is still open. With no small model available the agent's
 judgement stands and the record says so.
 
