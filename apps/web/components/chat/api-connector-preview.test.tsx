@@ -47,9 +47,9 @@ describe("declarative actions preview", () => {
     expect(words(render({ total: 166 }, "es"))).toContain("Cubre 2 de las 166 acciones");
   });
   it("says which read tries the key", () => {
-    expect(words(render({ keyCheck: "Show profile" }))).toContain(
-      "To check your key, this is read once before saving: Show profile",
-    );
+    const out = words(render({ keyCheck: { title: "Show profile", path: "/v1/me" } }));
+    expect(out).toContain("To check your key, this is read once before saving: Show profile");
+    expect(out).toContain("GET /v1/me");
     expect(words(render())).not.toContain("To check your key");
   });
   it("names and has confirmed every address a credential goes to", () => {

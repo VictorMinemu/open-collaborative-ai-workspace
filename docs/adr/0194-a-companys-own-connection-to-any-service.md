@@ -53,7 +53,7 @@ comparison with the forbidden names treats them as the same. Headers that change
 a request are forbidden, whatever their spelling.
 
 **The key is tried with a real read before it is saved.** The agent names that read after reading the documentation
-(`keyCheck`, a GET without inputs) and the card states it. The server never picks one itself: a harmless name proves
+(`keyCheck`, a GET without inputs) and the card states its title and its real path. One the scan warns may change data is not used. The server never picks one itself: a harmless name proves
 nothing about what a read does, and a list of words would only pretend to. A draft that names none, when it could, is
 told so and may be corrected in the same turn. Otherwise the key is saved untried.
 

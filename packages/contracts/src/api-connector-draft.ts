@@ -228,8 +228,8 @@ export const ConnectApiPreview = z.strictObject({
     )
     .min(1)
     .max(API_CONNECTOR_LIMITS.tools),
-  /** The title of the read the key is tried with before it is saved. */
-  keyCheck: draftText(120).optional(),
+  /** The read the key is tried with before it is saved: its title is a model's, so its real path (a GET) goes with it. */
+  keyCheck: z.strictObject({ title: draftText(120), path: draftText(512) }).optional(),
   /** How many operations the service's document has: the card never passes a part for the whole. */
   total: z.int().positive().optional(),
   outsideContent: z.boolean(),

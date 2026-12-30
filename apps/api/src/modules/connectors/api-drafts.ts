@@ -4,6 +4,7 @@ import {
   ApiConnectorDefinition,
   ApiScanFinding,
   ApiScanWarningCode,
+  type ApiTool,
   ConnectApiPreview,
   canonicalJson,
   isApiWrite,
@@ -21,6 +22,7 @@ import { sha256Hex } from "../../lib/crypto";
 import { conflict, HttpError } from "../../lib/errors";
 import { accountEntryFor } from "./account-store";
 import { apiHostResolves } from "./api-host";
+import { apiKeyCheck } from "./api-run";
 import {
   checkApiDefinition,
   checkApiEdit,
@@ -78,10 +80,14 @@ export function apiPreviewOf(
   },
 ): ConnectApiPreview {
   const base = new URL(definition.baseUrl);
-  const check = definition.tools.find((tool) => tool.name === definition.keyCheck);
+  const check = apiKeyCheck(definition)?.tool;
   const signInHosts = apiCredentialHosts(definition).filter((host) => host !== base.hostname);
   // Match buildApiRequest while leaving placeholders intact and omitting request data.
   const prefix = base.pathname.replace(/\/$/u, "");
+  const pathOf = (tool: ApiTool) =>
+    prefix.length + tool.pathTemplate.length <= API_CONNECTOR_LIMITS.pathChars
+      ? prefix + tool.pathTemplate
+      : tool.pathTemplate;
   const preview = ConnectApiPreview.safeParse({
     service,
     host: base.hostname,
@@ -90,13 +96,10 @@ export function apiPreviewOf(
     actions: definition.tools.map((tool) => ({
       title: tool.title ?? tool.name,
       method: tool.method,
-      path:
-        prefix.length + tool.pathTemplate.length <= API_CONNECTOR_LIMITS.pathChars
-          ? prefix + tool.pathTemplate
-          : tool.pathTemplate,
+      path: pathOf(tool),
       changesData: isApiWrite(tool),
     })),
-    ...(check ? { keyCheck: check.title ?? check.name } : {}),
+    ...(check ? { keyCheck: { title: check.title ?? check.name, path: pathOf(check) } } : {}),
     outsideContent,
     ...(sourceHost ? { sourceHost } : {}),
     // Said on the card only when something is missing: "150 of 166".
@@ -298,7 +301,7 @@ export async function stageApiDraft(
     if (!row) throw new Error("Failed to stage an API draft");
     // The agent names the read that tries the key; when it named none and there is one, it is told.
     const keyUntried =
-      !definition.keyCheck && definition.tools.some((t) => t.readOnly && !t.inputSchema.required.length);
+      !apiKeyCheck(definition) && definition.tools.some((t) => t.readOnly && !t.inputSchema.required.length);
     return { status: "staged" as const, draftId: row.id, preview: await preview(row), keyUntried };
   });
 }

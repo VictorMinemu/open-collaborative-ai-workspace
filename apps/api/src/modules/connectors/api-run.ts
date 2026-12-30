@@ -2,10 +2,12 @@ import {
   type ApiAuth,
   ApiConnectorDefinition,
   type ApiRequest,
+  type ApiScanFinding,
   type ApiTool,
   buildApiRequest,
   CONNECTOR_TOOL_LIMITS,
   HTTP_TOOL_LIMITS,
+  scanApiConnectorDefinition,
 } from "@ocw/contracts";
 import { apiConnectorVersions, connectorAccounts, type Tx } from "@ocw/db";
 import { and, eq } from "drizzle-orm";
@@ -34,11 +36,13 @@ export type PreparedApiConnectorCall = PreparedDefinition & {
 
 /**
  * ADR-0194: the read a key is tried with, ready to run: the one the agent named after reading the documentation
- * (`keyCheck`: a GET without inputs), stated on the card. Null when the draft named none. The server never picks one
- * itself: what a read does is not something its name proves.
+ * (`keyCheck`: a GET without inputs), stated on the card. Null when the draft named none, or one the scan warns about
+ * (`get_looks_like_write`). The server never picks one itself: what a read does is not something its name proves.
  */
 export function apiKeyCheck(definition: ApiConnectorDefinition): PreparedDefinition | null {
-  if (!definition.keyCheck) return null;
+  const at = definition.tools.findIndex((t) => t.name === definition.keyCheck);
+  const warned = (f: ApiScanFinding) => f.code === "get_looks_like_write" && f.tool === at;
+  if (!definition.keyCheck || scanApiConnectorDefinition(definition).some(warned)) return null;
   const built = prepareApiDefinitionCall(definition, definition.keyCheck, {});
   return built.ok ? built.prepared : null;
 }

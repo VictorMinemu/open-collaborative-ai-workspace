@@ -88,7 +88,8 @@ export function ApiConnectorPreview({
       ) : null}
       {api.keyCheck ? (
         <p data-testid="api-key-check">
-          {connectText(language, "api_key_check")} <UntrustedText text={api.keyCheck} />
+          {connectText(language, "api_key_check")} <UntrustedText text={api.keyCheck.title} />{" "}
+          <UntrustedText mono text={`GET ${api.keyCheck.path}`} />
         </p>
       ) : null}
       <p data-testid="api-counts" className="flex flex-wrap gap-x-4 gap-y-1">

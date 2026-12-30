@@ -33,10 +33,22 @@ describe("the read a key is tried with (ADR-0194)", () => {
     expect(apiKeyCheck(definition({ tools, keyCheck: "me" }))?.tool.name).toBe("me");
     expect(apiKeyCheck(definition({ tools }))).toBeNull();
   });
+  it("is never one the scan warns may change data, and the card then states none", () => {
+    for (const tool of [read("send_report", "/report"), read("profile", "/cache/delete")]) {
+      const d = definition({ tools: [tool], keyCheck: tool.name });
+      expect(apiKeyCheck(d)).toBeNull();
+      expect(
+        apiPreviewOf(d, { service: "Shop", outsideContent: true, warnings: [] }).keyCheck,
+      ).toBeUndefined();
+    }
+  });
   it("is stated on the card", () => {
     const preview = (d: ApiConnectorDefinition) =>
       apiPreviewOf(d, { service: "Shop", outsideContent: true, warnings: [] }).keyCheck;
-    expect(preview(definition({ keyCheck: "list_orders" }))).toBe("list_orders");
+    expect(preview(definition({ keyCheck: "list_orders" }))).toEqual({
+      title: "list_orders",
+      path: "/v1/orders",
+    });
     expect(preview(definition())).toBeUndefined();
   });
 });

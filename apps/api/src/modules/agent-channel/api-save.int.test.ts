@@ -330,7 +330,7 @@ it("finishes for a team after the turn read the documentation, on the card alone
   expect((await ok(f.readCard(s.victor, row.card_message_id))).connect).toMatchObject({
     confirm: true,
     audience: { kind: "teams", names: ["Service Desk"] },
-    api: { keyCheck: "list_items" },
+    api: { keyCheck: { title: "list_items", path: expect.stringMatching(/\/v1\/items$/u) } },
   });
   // The key is tried with the read the draft named, which the card states.
   const wrong = await save(row.id, row.action_hash, rejectedKey, s.victor);
