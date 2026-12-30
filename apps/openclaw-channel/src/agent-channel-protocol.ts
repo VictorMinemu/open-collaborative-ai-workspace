@@ -3070,7 +3070,9 @@ export const AgentChannelPulseResponse = z.union([
           lookAgainAt: z.string().nullable(),
         }),
       ),
-      messages: z.array(z.object({ at: z.string(), text: z.string(), fate: z.string() })),
+      messages: z.array(
+        z.object({ at: z.string(), text: z.string(), draft: z.string().nullable(), fate: z.string() }),
+      ),
     }),
     outside: z.boolean(),
   }),

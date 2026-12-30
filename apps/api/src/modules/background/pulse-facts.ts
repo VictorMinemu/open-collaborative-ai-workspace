@@ -411,7 +411,7 @@ export async function pulseHistory(tx: Tx, p: { pulseId: string; userId: string 
       answer,
     });
   }
-  return { messages: list, tainted };
+  return { messages: list, pending: wakes.map((w) => w.pending), tainted };
 }
 
 /** What the agent has on its mind, the soonest first. */

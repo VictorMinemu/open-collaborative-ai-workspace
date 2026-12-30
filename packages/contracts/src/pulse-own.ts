@@ -65,6 +65,8 @@ export const PulseOwnView = PulseOwnSettings.extend({
       z.strictObject({
         at: IsoDateTime,
         text: z.string().max(PULSE_REPORT_LIMITS.messageMax),
+        /** `left_out`: it lacks something only the person can give, or does not fit. It is read in the chat of Pulse. */
+        draft: z.enum(["whole", "left_out"]).nullable(),
         fate: PulseFate,
       }),
     )

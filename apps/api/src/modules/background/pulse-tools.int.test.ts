@@ -234,6 +234,31 @@ describe("a read", () => {
     expect((await read(await says("Why did you write to me?"))).pulse.messages).toEqual([]);
   });
 
+  it("says that a draft is missing when it has gaps or does not fit, so that no other chat takes it for whole", async () => {
+    const p = humanPulse(f);
+    await p.introduced();
+    const at = async (when: string, draft: string | null, gaps: string[] = []) => {
+      p.clock.set(when);
+      const { key } = await p.stopped(when);
+      await p.report((await p.wake()).ev, { message: "Shall I send it?", draft, gaps, about: [{ key }] });
+      await p.look();
+      return (await read(await says("What did you write to me?"))).pulse.messages[0];
+    };
+    expect(await at("2027-01-04T13:00:00Z", "Hi Ana, on [day].", ["[day]"])).toMatchObject({
+      text: "Shall I send it?",
+      draft: "left_out",
+    });
+    expect(await at("2027-01-05T09:00:00Z", "x".repeat(1_300))).toMatchObject({
+      text: "Shall I send it?",
+      draft: "left_out",
+    });
+    expect(await at("2027-01-06T09:00:00Z", "Hi Ana, on Friday.")).toMatchObject({
+      text: "Shall I send it?\n\nHi Ana, on Friday.",
+      draft: "whole",
+    });
+    expect(await at("2027-01-07T09:00:00Z", null)).toMatchObject({ text: "Shall I send it?", draft: null });
+  });
+
   it("is the person's alone: not a team bot's, and never another person's matter", async () => {
     const p = humanPulse(f);
     const scout = await p.s.turnOf(p.s.sam, p.s.samDm);

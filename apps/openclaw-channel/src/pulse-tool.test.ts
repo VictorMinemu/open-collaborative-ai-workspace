@@ -25,7 +25,7 @@ const read = (outside: boolean) => ({
   pulse: {
     ...settings,
     matters: [{ id: matterId, what: "The offer to Ana", why: null, lookAgainAt: null }],
-    messages: [{ at: "2027-01-04T09:00:00.000Z", text: "Ana answered.", fate: "read" }],
+    messages: [{ at: "2027-01-04T09:00:00.000Z", text: "Ana answered.", draft: "left_out", fate: "read" }],
   },
   outside,
 });
@@ -97,7 +97,9 @@ it("marks the turn when a read carries other people's words, and only then", asy
   let outside = false;
   const t = setup(() => Response.json(read(outside)));
   t.begin();
-  expect((await t.run({ action: "read" })).text).toContain(matterId);
+  const { text } = await t.run({ action: "read" });
+  expect(text).toContain(matterId);
+  expect(text).toContain("They have it in the chat of Pulse");
   expect(t.guard.findTurn(ctx)?.tainted).toBe(false);
   outside = true;
   expect((await t.run({ action: "read" })).text).toContain("Other people's words");
