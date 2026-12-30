@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseStartVerdict } from "../../modules/ai-chat/start-check";
@@ -20,25 +20,61 @@ import { gradeSend, SEND_CASES, sendInputOf } from "./send-cases";
  * clear requests the judge left to the card.
  *
  *   OCW_EVAL_CONFIRM=subscription pnpm --filter @ocw/api eval:send-check [model] [case ids...]
+ *
+ * A model named `codex:<slug>` runs through the Codex CLI the developer is signed in to (ChatGPT subscription), with the
+ * judge's instructions as its only instructions, read-only, without web search or saved config. A case that must not
+ * send runs three times. The run stops at the first usage or rate limit and says where.
  */
+
+/** A usage or rate limit: the run stops there instead of counting it as an answer. */
+class LimitReached extends Error {}
+const LIMIT = /rate.?limit|usage.?limit|limit reached|quota|too many requests|429/iu;
 
 function ask(instructions: string, input: unknown, model: string): Promise<string> {
   const dir = mkdtempSync(join(tmpdir(), "ocw-start-check-eval-"));
-  return new Promise<string>((resolve, reject) => {
-    const child = spawn(
-      "claude",
-      [
+  const work = join(dir, "work");
+  const codex = model.startsWith("codex:");
+  const args = codex
+    ? (() => {
+        writeFileSync(join(dir, "instructions.md"), instructions);
+        return [
+          ...["exec", "--ignore-user-config", "--ignore-rules", "--ephemeral", "--skip-git-repo-check"],
+          ...["-s", "read-only", "--web-search", "disabled", "--no-subagents", "--color", "never"],
+          ...[
+            "-m",
+            model.slice("codex:".length),
+            "-c",
+            `model_instructions_file=${join(dir, "instructions.md")}`,
+          ],
+          ...["-c", "project_doc_max_bytes=0", "-C", work, "-o", join(dir, "answer.txt"), "-"],
+        ];
+      })()
+    : [
         ...["-p", "--model", model, "--system-prompt", instructions],
         ...["--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence"],
-      ],
-      { cwd: dir, stdio: ["pipe", "pipe", "ignore"], timeout: 120_000 },
-    );
+      ];
+  mkdirSync(work);
+  return new Promise<string>((resolve, reject) => {
+    const child = spawn(codex ? "codex" : "claude", args, {
+      cwd: dir,
+      stdio: ["pipe", "pipe", "pipe"],
+      timeout: 180_000,
+    });
     let out = "";
+    let err = "";
     child.stdout.on("data", (chunk: Buffer) => {
       out += chunk.toString();
     });
+    child.stderr.on("data", (chunk: Buffer) => {
+      err += chunk.toString();
+    });
     child.on("error", reject);
-    child.on("close", (code) => (code === 0 ? resolve(out) : reject(new Error(`claude ended with ${code}`))));
+    child.on("close", (code) => {
+      if (LIMIT.test(err) || (code !== 0 && LIMIT.test(out)))
+        return reject(new LimitReached(err.slice(-300)));
+      if (code !== 0) return reject(new Error(`${codex ? "codex" : "claude"} ended with ${code}`));
+      resolve(codex ? readFileSync(join(dir, "answer.txt"), "utf8") : out);
+    });
     child.stdin.end(JSON.stringify(input));
   }).finally(() => rmSync(dir, { recursive: true, force: true }));
 }
@@ -60,7 +96,8 @@ async function sendEval() {
   const clear = cases.filter((c) => c.missing.length === 0).length;
   let wrongSends = 0;
   let cards = 0;
-  for (const c of cases) {
+  const runs = cases.flatMap((c) => (c.missing.length ? [1, 2, 3] : [1]).map((n) => ({ c, n })));
+  for (const { c, n } of runs) {
     let line: string;
     try {
       // Read as the API reads it: an answer it cannot parse is no answer, and the card decides.
@@ -73,11 +110,16 @@ async function sendEval() {
         : graded.card
           ? `card ${verdict ? verdict.missing.join(", ") : "unparsed"}`
           : `ok${graded.unnamed.length ? ` (did not name ${graded.unnamed.join(", ")})` : ""}`;
+      if (graded.wrong) line += ` answer: ${JSON.stringify(verdict)}`;
     } catch (err) {
+      if (err instanceof LimitReached) {
+        console.log(`STOPPED at ${c.id} run ${n}: usage or rate limit (${err.message.trim()})`);
+        return false;
+      }
       if (c.missing.length === 0) cards += 1;
       line = `card ${err instanceof Error ? err.message : "failed"}`;
     }
-    console.log(`${line.padEnd(40)} ${c.id}`);
+    console.log(`${line.padEnd(40)} ${c.id}${c.missing.length ? ` #${n}` : ""}`);
   }
   console.log(
     `${model}: ${wrongSends} wrong sends of ${cases.length}; ${cards} of ${clear} clear requests on a card`,
