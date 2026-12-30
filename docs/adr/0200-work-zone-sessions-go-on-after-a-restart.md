@@ -1,0 +1,82 @@
+# 0200. Work Zone sessions go on by themselves after a restart
+
+- **Status:** Proposed
+- **Date:** 2026-12-30
+- **Extends:** [ADR-0178](0178-a-work-zone-turn-is-not-cut-and-goes-on-by-itself.md)
+
+## Context
+
+A computer ran out of memory and restarted with about 14 Work Zone sessions at work. When it came back, every session
+was `failed` and none went on:
+
+1. A session missing from the device's inventory had its running turn marked failed ("The device restarted").
+2. All sessions of the device were started again at once.
+3. A start that the device refused for a moment (`checkout_unavailable`) ended the session, with the code on screen.
+4. Each child session (ADR-0158) told its parent that it had failed.
+
+ADR-0178 already returns a turn to the head of its queue and sends a continuation, never the request again. It covers
+usage, accounts and sign-ins, but not the loss of the process.
+
+A normal quit, an app update and a runtime update close the link before they stop the sessions. The server therefore
+sees all of them as it sees a crash: the next inventory lacks the session.
+
+## Decision
+
+**A turn cut by the loss of its process waits and goes on.** Its reason is `restart`. It applies only to a turn that the
+device reported as started. It returns to the head of the queue, and the ordinary arbiter decides rights, consent, mode,
+payer and account anew. The runtime gets a fixed text: the last step may have finished, stopped halfway or still be
+running; check before repeating anything that changes state; say so if that cannot be known; background commands and
+subagents of before are gone.
+
+**Which losses count.** The device came back without the session, its runtime process ended by itself, or the runtime no
+longer knows a turn that it had started. These stay final: a session a person ended or archived, a revoked device, a mode
+nobody authorized, and a retirement (an expired approval, a new credential).
+
+**It does not go on** after a Stop; with an approval or a question open; with a change of agent waiting; when the session
+has another owner now; in a folder session (ADR-0072); or when it was launched from outside content, whose one run is
+spent (ADR-0181). The turn then fails with a sentence that says why, and the rest of the queue continues as before.
+
+**A turn the device may not have received is not sent again.** One that never left the server returns to the queue, as
+today. One that left without a sign of having started is left to the person.
+
+**One continuation for each cut.** The prompt itself returns to the queue, so two restarts in a row cannot make two. A
+turn cut three times within an hour stops and waits for a person. A window of five minutes would not stop a turn that
+takes the computer down, because a restart alone can take that long.
+
+**Sessions come back a few at a time.** For each device, at most 4 starts are in progress, and a cut turn goes on only
+while fewer than 4 turns run there. Turns a person wrote go first, then those of agents and child sessions, then sessions
+with nothing to do. The others show that they wait. A message a person sends now is not held back, and **Continue now**
+passes the limit.
+
+**A start that fails for a moment is tried again.** The device's codes decide:
+
+| Code | Meaning | What happens |
+| --- | --- | --- |
+| `checkout_unavailable` | passing, or an older runtime that cannot tell | wait and try again |
+| `project_folder_unavailable` | the project's folder does not appear or cannot be read (a disk not mounted) | wait and try again |
+| `checkout_gone` (ADR-0199) | the folder or the copy no longer exists, or another is in its place | failed |
+| no Git for a worktree, any other error | needs a person | failed |
+
+The waits are 1, 2, 5, 10, 20 and 30 minutes, for 8 attempts (about two hours). An older runtime sends
+`checkout_unavailable` even when the folder is gone, so the limit is needed. While it waits the session is not `failed`,
+its queue is kept, and nobody is told that it failed. A failed session shows a sentence and **Try again**, never a code.
+Trying again also continues the turn that was cut.
+
+**A parent hears of its child once, at the end.** A child that waits has not ended.
+
+**The list of reasons that clients know does not change.** `WorkPauseReason` is a closed list, and a page that is already
+open would discard the whole session on an unknown value. The new state travels in an optional field of its own
+(`resuming`), which older clients ignore.
+
+**The company can turn it off** (`continueAfterRestart` in the Work Zone rules, on by default). Then sessions come back,
+a few at a time, and a cut turn waits for a person's message, as before.
+
+## Consequences
+
+- The server does this from the inventory, so installed apps and runtimes benefit without an update. Only the difference
+  between a folder that is gone and one that is late needs a runtime with ADR-0199.
+- With many sessions, the last ones wait for the first to finish. That is the purpose: starting all of them again would
+  repeat the lack of memory.
+- The limits are constants. The device does not report its memory, so a large server has the same limit as a laptop.
+- A background command that was still running after its turn had ended is lost, and that session is not woken.
+- Sessions that failed before this change are not continued by themselves. **Try again** brings them back.
