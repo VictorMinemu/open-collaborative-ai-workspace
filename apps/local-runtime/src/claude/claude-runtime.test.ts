@@ -1716,12 +1716,80 @@ describe("ClaudeCodeRuntime — per-turn mode cap (P-07)", () => {
     ]);
   });
 
+  // Probed on CLI 2.1.358: whatever mode it was launched with, it starts in default and says so in the init that
+  // follows the first message; after an answered setPermissionMode, its status and init frames report that mode.
+  const startsInDefault = (q: FakeQuery) => {
+    let mode = "default";
+    const set = q.setPermissionMode.bind(q);
+    q.setPermissionMode = async (next) => {
+      await set(next);
+      mode = next;
+      q.emit({ type: "system", subtype: "status", permissionMode: mode, session_id: "rt-1" });
+    };
+    const push = q.prompts.push.bind(q.prompts);
+    q.prompts.push = (...messages) => {
+      q.emit({ type: "system", subtype: "init", permissionMode: mode, session_id: "rt-1" });
+      return push(...messages);
+    };
+  };
+
+  it.each([
+    ["plan", undefined],
+    ["plan", "previous-id"],
+    ["acceptEdits", undefined],
+    ["auto", undefined],
+  ] as const)(
+    "confirms %s before the first prompt of a CLI that starts in default (resume %s)",
+    async (mode, resumeRuntimeSessionId) => {
+      const { start, runtime, events } = setup({ prepare: startsInDefault });
+      const q = await start(mode, resumeRuntimeSessionId ? { resumeRuntimeSessionId } : {});
+      await runtime.prompt("s1", { promptId: "p1", text: "one", permissionMode: mode });
+      await settle();
+      expect(events.filter((e) => e.type === "session.error")).toEqual([]);
+      expect(q.closed).toBe(false);
+      expect(q.log).toEqual([`setPermissionMode:"${mode}"`, "prompt:one"]);
+      expect(settingsEvents(events).at(-1)).toMatchObject({ permissionMode: mode });
+      q.emit(result());
+      await settle();
+      await runtime.prompt("s1", { promptId: "p2", text: "two", permissionMode: mode });
+      await settle();
+      // Once per process: a confirmed mode is not asked for again.
+      expect(q.log.slice(2)).toEqual(["prompt:two"]);
+    },
+  );
+
+  it("confirms plan again in the process that replaces a retired one", async () => {
+    const { start, runtime, events, queries } = setup({ prepare: startsInDefault });
+    const first = await start("plan");
+    await runtime.prompt("s1", { promptId: "p1", text: "one" });
+    await settle();
+    first.emit(result());
+    await settle();
+    await expect(runtime.retireIdle()).resolves.toBe(1);
+    await runtime.prompt("s1", { promptId: "p2", text: "two" });
+    await settle();
+    expect(queries[1]?.log).toEqual(['setPermissionMode:"plan"', "prompt:two"]);
+    expect(events.filter((e) => e.type === "session.error")).toEqual([]);
+  });
+
+  it("never sends the first prompt of a plan session when the CLI refuses plan", async () => {
+    const { start, runtime, events } = setup();
+    const q = await start("plan");
+    q.failNext.set("setPermissionMode", "mode refused");
+    await runtime.prompt("s1", { promptId: "p1", text: "one" });
+    await settle();
+    expect(q.prompts).toEqual([]);
+    expect(events).toContainEqual(
+      expect.objectContaining({ type: "prompt.completed", promptId: "p1", isError: true }),
+    );
+  });
+
   it("a cap above the configured mode changes nothing", async () => {
     const { start, runtime } = setup();
     const q = await start("plan");
     await runtime.prompt("s1", { promptId: "p1", text: "one", permissionMode: "acceptEdits" });
     await settle();
-    expect(q.log).toEqual(["prompt:one"]);
+    expect(q.log).toEqual(['setPermissionMode:"plan"', "prompt:one"]);
   });
 
   it("fails the turn without pushing it when the mode cannot be lowered", async () => {
@@ -1824,7 +1892,7 @@ describe.each(["2.1.287", "2.1.332"])("offline Claude Code %s, SDK 0.3.282", (ve
     },
   );
 
-  it.each(["bypassPermissions", "dontAsk", "auto", "acceptEdits", "fullAccess"])(
+  it.each(["bypassPermissions", "dontAsk", "auto", "acceptEdits", "default", "fullAccess"])(
     "stops a read-only query on unauthorized %s readback and denies its hooks",
     async (permissionMode) => {
       const { start, runtime, events } = fixture();
@@ -2357,7 +2425,7 @@ describe("ClaudeCodeRuntime — retire idle and resume (07.11 D-03a)", () => {
     });
     expect(perms(woken).disableBypassPermissionsMode).toBe("disable");
     expect(woken.methodCalls("applyFlagSettings")).toEqual([{ effortLevel: "high", fastMode: true }]);
-    expect(woken.methodCalls("setPermissionMode")).toEqual([]);
+    expect(woken.methodCalls("setPermissionMode")).toEqual(["acceptEdits"]);
     expect(first.prompts).toHaveLength(0);
     expect(promptTexts(woken)).toEqual(["after the update"]);
     expect(runtime.activeTurns()).toBe(1);
@@ -2382,13 +2450,13 @@ describe("ClaudeCodeRuntime — retire idle and resume (07.11 D-03a)", () => {
     await settle();
     const woken = queries[1] as FakeQuery;
     expect(woken.params.options).toMatchObject({ resume: "rt-1", permissionMode: "plan" });
-    expect(woken.methodCalls("setPermissionMode")).toEqual([]);
+    expect(woken.methodCalls("setPermissionMode")).toEqual(["plan"]);
     woken.emit(result());
     await settle();
     await runtime.prompt("s1", { promptId: "p2", text: "uncapped" });
     await settle();
     expect(queries).toHaveLength(2);
-    expect(woken.methodCalls("setPermissionMode")).toEqual(["acceptEdits"]);
+    expect(woken.methodCalls("setPermissionMode")).toEqual(["plan", "acceptEdits"]);
   });
 
   it("configure() on a dormant session wakes it once, in the new mode, and applies the change on that launch", async () => {
@@ -3635,11 +3703,11 @@ describe("ClaudeCodeRuntime — steer: at most once, set up like any turn, bound
     await runtime.configure("s1", { permissionMode: "default" });
     q.emit(resultEcho([MAIN], 1));
     await settle();
-    expect(q.methodCalls("setPermissionMode")).toEqual([]);
+    expect(q.methodCalls("setPermissionMode")).toEqual(["acceptEdits"]);
     q.emit(echo([STEER]));
     await settle();
     expect(started(events)).toEqual(["started:" + MAIN, "completed:" + MAIN, "started:" + STEER]);
-    expect(q.methodCalls("setPermissionMode")).toEqual(["default"]);
+    expect(q.methodCalls("setPermissionMode")).toEqual(["acceptEdits", "default"]);
     expect(sends(q).filter((p) => p.uuid === STEER)).toHaveLength(1);
   });
 

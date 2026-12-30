@@ -380,6 +380,8 @@ describe("LO-01: pointer-only input keeps the lease's row fresh", () => {
       await eventually(
         async () =>
           Date.parse(String((await browserRow(sid))?.lease_expires_at)) >= before + 25_000 || undefined,
+        // The live view's sweep renews the row, and it runs every 15 s.
+        20_000,
       );
     } finally {
       spy.mockRestore();

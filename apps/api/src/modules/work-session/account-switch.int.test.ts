@@ -317,7 +317,8 @@ const setEnabled = (id: string, enabled: boolean) =>
   ok(victor.request("PATCH", `/api/v1/account-pool/accounts/${id}`, { enabled }));
 
 describe("every limit case ends in a defined outcome (D-06, D-08, PD-15, PD-16, E3, E4, E17)", () => {
-  it("three switches at most: A → B → C → D, the fourth limit cools D and the turn fails (E4)", async () => {
+  it("three switches at most: A → B → C → D, the fourth limit cools D and the turn waits for the first reset (E4, ADR-0178)", async () => {
+    await setPolicy({ fallbackToDeviceLogin: false });
     const ids = [
       await addToken("A", TA),
       await addToken("B", TB),
@@ -333,8 +334,9 @@ describe("every limit case ends in a defined outcome (D-06, D-08, PD-15, PD-16, 
       expect((frame.payload.account as Json).accountId).toBe(ids[i]);
       await limitTurn(pool, id, frame, { accountId: ids[i]!, resetsAt: resets[i]! });
     }
-    await eventually(async () => (await promptRow(p)).status === "failed");
-    expect(await promptRow(p)).toMatchObject({ account_switches: 3 });
+    // Its attempts start again when it goes on.
+    await eventually(async () => (await promptRow(p)).status === "queued");
+    expect(await promptRow(p)).toMatchObject({ account_switches: 0 });
     expect(new Date((await accountRow(ids[3]!)).cooldown_until).toISOString()).toBe(resets[3]!.toISOString());
     expect((await sessionRow(id)).pool_account_id).toBe(ids[3]);
     expect((await switchedEvents(id)).map((e) => [e.fromLabel, e.toLabel])).toEqual([
@@ -344,10 +346,29 @@ describe("every limit case ends in a defined outcome (D-06, D-08, PD-15, PD-16, 
     ]);
     expect(await auditOf("account_pool.limited", id)).toHaveLength(4);
     expect(await auditOf("account_pool.switched", id)).toHaveLength(3);
-    expect((await sessionOf(id)).lastError).toBe(
-      `Every pool account reached its limit for this turn. The earliest resets at ${resets[0]!.toISOString()}.`,
-    );
+    expect(await sessionOf(id)).toMatchObject({
+      status: "idle",
+      lastError: null,
+      waiting: { reason: "usage", until: resets[0]!.toISOString(), promptId: p },
+    });
     expect(pool.device.pending("prompt").filter((f) => f.sessionId === id)).toHaveLength(0);
+  });
+
+  it("after three switches with fallback on, the turn goes on with the device's own login (ADR-0178)", async () => {
+    const ids = [
+      await addToken("A", TA),
+      await addToken("B", TB),
+      await addToken("C", TC),
+      await addToken("D", TD),
+    ];
+    const { id } = await startIdle(pool);
+    const p = await prompt(id);
+    for (const accountId of ids)
+      await limitTurn(pool, id, await pool.device.command("prompt", id), { accountId, resetsAt: hours(1) });
+    const own = await pool.device.command("prompt", id);
+    expect(own.payload).toMatchObject({ promptId: p, account: null });
+    await finishTurn(pool, id, own);
+    expect(await promptRow(p)).toMatchObject({ status: "completed" });
   });
 
   it("no usable account after a limit, fallback on: the turn re-runs on the device's own login", async () => {
@@ -374,7 +395,7 @@ describe("every limit case ends in a defined outcome (D-06, D-08, PD-15, PD-16, 
     expect(await promptRow(p)).toMatchObject({ status: "completed", account_switches: 2 });
   });
 
-  it("no usable account after a limit, fallback off: the turn fails with the no_account sentence", async () => {
+  it("no usable account after a limit, fallback off: the turn waits for the first reset (ADR-0178)", async () => {
     const a = await addToken("A", TA);
     const b = await addToken("B", TB);
     await setPolicy({ fallbackToDeviceLogin: false });
@@ -383,10 +404,12 @@ describe("every limit case ends in a defined outcome (D-06, D-08, PD-15, PD-16, 
     const untilA = hours(1);
     await limitTurn(pool, id, await pool.device.command("prompt", id), { accountId: a, resetsAt: untilA });
     await limitTurn(pool, id, await pool.device.command("prompt", id), { accountId: b, resetsAt: hours(2) });
-    await eventually(async () => (await promptRow(p)).status === "failed");
-    expect((await sessionOf(id)).lastError).toBe(
-      `No account in the pool is ready. The earliest resets at ${untilA.toISOString()}.`,
-    );
+    await eventually(async () => (await promptRow(p)).status === "queued");
+    expect(await sessionOf(id)).toMatchObject({
+      status: "idle",
+      lastError: null,
+      waiting: { reason: "usage", until: untilA.toISOString(), promptId: p },
+    });
     expect(await switchedEvents(id)).toHaveLength(1);
     expect(pool.device.pending("prompt").filter((f) => f.sessionId === id)).toHaveLength(0);
   });
@@ -478,7 +501,7 @@ describe("07.13.1.1.4 review: steers and the session's account (WR-03, WR-06)", 
     return q;
   }
 
-  it("WR-03: a limit re-runs the turn first, then its joined and unjoined steers, in order, on the next account", async () => {
+  it("WR-03: a limit continues the turn first, then its unjoined steer; the joined one is already in the conversation", async () => {
     const a = await addToken("A", TA);
     const b = await addToken("B", TB);
     const { id } = await startIdle(pool);
@@ -492,23 +515,20 @@ describe("07.13.1.1.4 review: steers and the session's account (WR-03, WR-06)", 
 
     limited(pool, id, { promptId: p, accountId: a, resetsAt: hours(1) });
     failTurn(pool, id, p);
-    // What the device then says of the steers changes nothing: they are back in the queue behind the turn.
+    // What the device then says of the steers changes nothing. ADR-0178: the joined one is never sent twice.
     failTurn(pool, id, joined);
     failTurn(pool, id, unjoined);
     const again = await pool.device.command("prompt", id);
     expect(again.payload).toMatchObject({ promptId: p, account: { accountId: b } });
-    for (const q of [joined, unjoined]) {
-      const row = await su.query("select status, steered_into from app.work_prompts where id = $1", [q]);
-      expect(row.rows[0]).toEqual({ status: "queued", steered_into: null });
-    }
+    expect((await promptRow(joined)).status).toBe("completed");
+    expect((await promptRow(unjoined)).status).toBe("queued");
     await finishTurn(pool, id, again);
-    for (const q of [joined, unjoined]) {
-      const next = await pool.device.command("prompt", id);
-      expect(next.payload.promptId).toBe(q);
-      expect(next.payload).not.toHaveProperty("delivery");
-      expect((next.payload.account as Json).accountId).toBe(b);
-      await finishTurn(pool, id, next);
-    }
+    const next = await pool.device.command("prompt", id);
+    expect(next.payload.promptId).toBe(unjoined);
+    expect(next.payload).not.toHaveProperty("delivery");
+    expect((next.payload.account as Json).accountId).toBe(b);
+    await finishTurn(pool, id, next);
+    expect(pool.device.pending("prompt").filter((f) => f.sessionId === id)).toHaveLength(0);
   });
 
   it("WR-06: no steer onto an account the arbiter would replace: 409 account_unavailable, the prompt stays queued", async () => {

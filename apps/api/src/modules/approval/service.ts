@@ -23,6 +23,8 @@ import {
   EventTypes,
   SETTINGS_CHANGE_KIND,
   type ShadowReason,
+  START_ANSWER_SENTENCES,
+  START_CHECK_REASONS,
   TOOL_CALL_KIND,
 } from "@ocw/contracts";
 import { approvalRequests, messageCards, messages, type Tx, tenantOf, withSavepoint } from "@ocw/db";
@@ -58,7 +60,7 @@ import {
   valuesSaid,
 } from "./chat-consent";
 import { withoutPaths } from "./consent-targets";
-import { actionHash } from "./hash";
+import { actionHash, type HashAtom } from "./hash";
 import { approvalParent, parentCard } from "./lineage";
 import {
   type ApplyResult,
@@ -67,6 +69,13 @@ import {
   type ApprovalRow,
   createApprovalRegistry,
 } from "./registry";
+import {
+  type JudgedAction,
+  type PreparedStartCheck,
+  type StartChecked,
+  startCheckInput,
+  startInputDigest,
+} from "./start-check";
 
 /**
  * The approve-and-apply primitive (MEM-06, D-05, D-08, ADR-0023). A request names one action of a registered kind by
@@ -186,7 +195,21 @@ export interface ApprovalService {
    * ADR-0150 (`ocw_approval_answer`): the person's current message answers a card that was already waiting in this
    * chat. In a transaction opened as that person, after the call was claimed.
    */
-  answerWaiting(tx: Tx, input: AgentChannelApprovalAnswer): Promise<AgentChannelApprovalAnswerResponse>;
+  answerWaiting(
+    tx: Tx,
+    input: AgentChannelApprovalAnswer,
+    checked?: StartChecked | null,
+  ): Promise<AgentChannelApprovalAnswerResponse>;
+  /**
+   * ADR-0181: what the model must read before the call under this claim is served, for an action of `kind` with these
+   * hash atoms. Null when nothing is judged: no claim, no proof, no outside content, or it was read in this very turn.
+   */
+  prepareStart(
+    tx: Tx,
+    p: { agentId: string; kind: string; atoms: readonly HashAtom[]; action: JudgedAction },
+  ): Promise<PreparedStartCheck | null>;
+  /** ADR-0181: the same for a yes in words to the card that waits. */
+  prepareAnswer(tx: Tx, input: AgentChannelApprovalAnswer): Promise<PreparedStartCheck | null>;
   decide(tx: Tx, input: DecideInput): Promise<ApprovalSummary>;
   consumeGrant(tx: Tx, input: { id: string; kind: string; actionHash: string }): Promise<ConsumeGrantResult>;
   /**
@@ -244,6 +267,9 @@ export interface ApprovalService {
   /** The provider chat's card routes use through the bridge (registered by `createApprovalModule`). */
   linkedCards: LinkedCards;
 }
+
+/** The turn itself read outside content, or nothing tells that it only started with the mark (ADR-0181). */
+const readHere = (proof: ConsentProof) => proof.outside === "turn" && !proof.inherited;
 
 const NOT_FOUND = "Approval not found";
 const PAGE = 50;
@@ -762,7 +788,7 @@ export function createApprovalService(
     const proved = await proveConsent(tx, scope.claim);
     if (!proved.ok) return refuse({ card: proved.reason });
     const { proof } = proved;
-    const missing = await unproved(tx, row, proof, scope.args, session);
+    const missing = await unproved(tx, row, proof, scope.args, session, scope.checked);
     if (missing) return refuse({ card: missing });
     const digest = scopeDigest(scope, row.kind);
     if (await consentUsed(tx, proof.messageId, row.kind, digest)) return refuse({ card: "used" });
@@ -776,9 +802,13 @@ export function createApprovalService(
     proof: ConsentProof,
     args: unknown,
     session?: ConsentSession,
+    checked?: StartChecked | null,
   ): Promise<ChatConsentRefusal | null> {
     if (proof.turn.agentId !== row.requestedByAgentId || proof.turn.userId !== row.requestedForUserId)
       return "turn";
+    const judged = registry.get(row.kind)?.judged;
+    if (judged && proof.outside !== "never")
+      return startUnproved(tx, row, proof, await judged(tx, row), checked);
     const sessionId = session?.id ?? undefined;
     if (
       proof.outside === "turn" &&
@@ -806,6 +836,51 @@ export function createApprovalService(
       return "outside_content";
     if (exact?.verbatim && !(await exactlyShown(tx, proof, exact.text ?? ""))) return "outside_content";
     return null;
+  }
+
+  /**
+   * ADR-0181: the model's yes counts only for the message and the action it read, exactly as both are now. Null when it
+   * does; every other proof of the decision is still made after it.
+   */
+  async function startUnproved(
+    tx: Tx,
+    row: ApprovalRow,
+    proof: ConsentProof,
+    action: JudgedAction | null,
+    checked: StartChecked | null | undefined,
+  ): Promise<ChatConsentRefusal | null> {
+    if (readHere(proof)) return "outside_content";
+    if (!action || checked?.messageId !== proof.messageId || checked.actionHash !== row.actionHash)
+      return "start_unchecked";
+    const [missing] = checked.reasons;
+    if (missing) return `start_${missing}`;
+    const input = await startCheckInput(tx, proof, row.actionHash, action);
+    return input && startInputDigest(input) === checked.inputSha256 ? null : "start_unchecked";
+  }
+
+  /** The cards of this chat that waited when the person wrote, newest first. */
+  function waitingCards(tx: Tx, proof: ConsentProof, approvalId: string | null | undefined) {
+    return tx
+      .select({ approvalId: approvalRequests.id, title: messageCards.title })
+      .from(approvalRequests)
+      .innerJoin(messages, eq(messages.id, approvalRequests.cardMessageId))
+      .innerJoin(messageCards, eq(messageCards.messageId, messages.id))
+      .where(
+        and(
+          inArray(approvalRequests.kind, [TOOL_CALL_KIND, ...CONSENT_KINDS]),
+          eq(approvalRequests.status, "pending"),
+          sql`${approvalRequests.expiresAt} > clock_timestamp()`,
+          eq(approvalRequests.requestedForUserId, proof.turn.userId),
+          eq(approvalRequests.requestedByAgentId, proof.turn.agentId),
+          eq(messages.conversationId, proof.turn.conversationId),
+          isNull(messages.deletedAt),
+          // They can only answer what was already there when they wrote.
+          lt(messages.seq, proof.seq),
+          approvalId ? eq(approvalRequests.id, approvalId) : undefined,
+        ),
+      )
+      .orderBy(desc(messages.seq))
+      .limit(10);
   }
 
   /**
@@ -995,7 +1070,40 @@ export function createApprovalService(
 
     decideConsented: decideWith,
 
-    async answerWaiting(tx, input) {
+    async prepareStart(tx, p) {
+      const scope = consentScope();
+      if (!scope) return null;
+      const proved = await proveConsent(tx, scope.claim);
+      if (!proved.ok) return null;
+      const { proof } = proved;
+      if (proof.turn.agentId !== p.agentId || proof.outside === "never" || readHere(proof)) return null;
+      const hash = actionHash(p.kind, p.atoms);
+      return {
+        messageId: proof.messageId,
+        actionHash: hash,
+        input: await startCheckInput(tx, proof, hash, p.action),
+      };
+    },
+
+    async prepareAnswer(tx, input) {
+      if (input.outcome !== "approved") return null;
+      const proved = await proveConsent(tx, { eventId: input.eventId, message: "current", scope: "once" });
+      if (!proved.ok) return null;
+      const { proof } = proved;
+      if (proof.turn.agentId !== input.agentId || proof.outside === "never" || readHere(proof)) return null;
+      const [card, another] = await waitingCards(tx, proof, input.approvalId);
+      if (!card || another || !(await answersOnly(tx, proof, card.approvalId))) return null;
+      const row = await readRow(tx, card.approvalId);
+      const action = row ? await registry.get(row.kind)?.judged?.(tx, row) : null;
+      if (!row || !action) return null;
+      return {
+        messageId: proof.messageId,
+        actionHash: row.actionHash,
+        input: await startCheckInput(tx, proof, row.actionHash, action),
+      };
+    },
+
+    async answerWaiting(tx, input, checked) {
       const refuse = (
         code: ApprovalAnswerRefusal,
         waiting?: { approvalId: string; title: string }[],
@@ -1009,30 +1117,10 @@ export function createApprovalService(
       const proved = await proveConsent(tx, { eventId: input.eventId, message: "current", scope: "once" });
       if (!proved.ok) return refuse(proved.reason === "turn" ? "not_in_turn" : "message");
       const { proof } = proved;
-      const { userId, agentId, conversationId } = proof.turn;
+      const { userId, agentId } = proof.turn;
       if (agentId !== input.agentId) return refuse("not_in_turn");
-      if (proof.outside === "turn") return refuse("tainted");
-      const cards = await tx
-        .select({ approvalId: approvalRequests.id, title: messageCards.title })
-        .from(approvalRequests)
-        .innerJoin(messages, eq(messages.id, approvalRequests.cardMessageId))
-        .innerJoin(messageCards, eq(messageCards.messageId, messages.id))
-        .where(
-          and(
-            inArray(approvalRequests.kind, [TOOL_CALL_KIND, ...CONSENT_KINDS]),
-            eq(approvalRequests.status, "pending"),
-            sql`${approvalRequests.expiresAt} > clock_timestamp()`,
-            eq(approvalRequests.requestedForUserId, userId),
-            eq(approvalRequests.requestedByAgentId, agentId),
-            eq(messages.conversationId, conversationId),
-            isNull(messages.deletedAt),
-            // They can only answer what was already there when they wrote.
-            lt(messages.seq, proof.seq),
-            input.approvalId ? eq(approvalRequests.id, input.approvalId) : undefined,
-          ),
-        )
-        .orderBy(desc(messages.seq))
-        .limit(10);
+      if (readHere(proof)) return refuse("tainted");
+      const cards = await waitingCards(tx, proof, input.approvalId);
       const [card] = cards;
       if (!card) return refuse("none_waiting");
       if (cards.length > 1)
@@ -1049,6 +1137,8 @@ export function createApprovalService(
       const row = await lockRow(tx, card.approvalId);
       const kind = row ? registry.get(row.kind) : undefined;
       if (!row || !kind || row.status !== "pending" || row.expired) return refuse("already_decided");
+      // Marks the turn started with leave only a judged action to a yes in words (ADR-0181).
+      if (proof.outside === "turn" && !kind.judged) return refuse("tainted");
       const link = await kind.link?.(tx, row, userId);
       // The card is what the person answered. Once outside content reached the chat, the agent's word for which card
       // they meant and what it said is not enough: it must be the only one they were just shown, and complete.
@@ -1057,13 +1147,21 @@ export function createApprovalService(
         return refuse("review_needed");
       if (input.outcome === "approved") {
         if (link?.privateReview || link?.blocked) return refuse("review_needed");
-        // ADR-0171: where permission given with the call would do, so does a yes to the card it left waiting.
-        const called = (await kind.needsCard?.(tx, row)) ? null : await kind.asCalled?.(tx, row);
-        const approvable =
-          (!outside || (await answersOnly(tx, proof, row.id))) &&
-          ((await (kind.answerable?.(tx, row, { outside }) ?? (!outside || link?.display === "exact"))) ||
-            (!!called && (await unproved(tx, row, proof, called.args, called.session)) === null));
-        if (!approvable) return refuse("review_needed", undefined, called ? APPROVAL_SHOW_TEXT : undefined);
+        if (outside && kind.judged) {
+          // ADR-0181: whether this is the card they answered stays a fact; what they meant is the model's to read.
+          if (!(await answersOnly(tx, proof, row.id))) return refuse("review_needed");
+          const missing = await unproved(tx, row, proof, {}, undefined, checked);
+          const open = START_CHECK_REASONS.find((r) => missing === `start_${r}`);
+          if (missing) return refuse("review_needed", undefined, START_ANSWER_SENTENCES[open ?? "unchecked"]);
+        } else {
+          // ADR-0171: where permission given with the call would do, so does a yes to the card it left waiting.
+          const called = (await kind.needsCard?.(tx, row)) ? null : await kind.asCalled?.(tx, row);
+          const approvable =
+            (!outside || (await answersOnly(tx, proof, row.id))) &&
+            ((await (kind.answerable?.(tx, row, { outside }) ?? (!outside || link?.display === "exact"))) ||
+              (!!called && (await unproved(tx, row, proof, called.args, called.session)) === null));
+          if (!approvable) return refuse("review_needed", undefined, called ? APPROVAL_SHOW_TEXT : undefined);
+        }
       }
       try {
         const out = await withSavepoint(

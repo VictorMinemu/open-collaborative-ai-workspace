@@ -67,6 +67,7 @@ export function SessionRowActions({
   testId = "session-row-actions",
   className,
   lead,
+  arrange,
   trigger,
   triggerClassName,
 }: {
@@ -79,6 +80,8 @@ export function SessionRowActions({
   className?: string;
   /** Items drawn before the shared ones in both menus (a separator follows when shared items come after). */
   lead?: ReactNode;
+  /** The sidebar's "Move up", "Move down" and "Reset order" (ADR-0177); null when the row cannot be moved. */
+  arrange?: ReactNode;
   /** The ⋯ element to render instead of the hover-revealed one (its own look; it keeps the name and testid). */
   trigger?: ReactElement;
   /** The right-click area's classes (it wraps the link). */
@@ -95,7 +98,7 @@ export function SessionRowActions({
   // (07.13.1.1.2-05: a long sidebar mounts one of these per row).
   menu.ask = !!useAskMyAgent();
   const shared = menuEntries(menu).length > 0;
-  if (!shared && lead === undefined) return <>{children}</>;
+  if (!shared && lead === undefined && !arrange) return <>{children}</>;
   return (
     <RowActionsMenu
       session={session}
@@ -104,6 +107,7 @@ export function SessionRowActions({
       testId={testId}
       className={className}
       lead={lead}
+      arrange={arrange}
       trigger={trigger}
       triggerClassName={triggerClassName}
     >
@@ -120,6 +124,7 @@ function RowActionsMenu({
   testId,
   className,
   lead,
+  arrange,
   trigger,
   triggerClassName,
 }: {
@@ -130,6 +135,7 @@ function RowActionsMenu({
   testId: string;
   className: string | undefined;
   lead: ReactNode | undefined;
+  arrange: ReactNode;
   trigger: ReactElement | undefined;
   triggerClassName: string | undefined;
 }) {
@@ -160,7 +166,7 @@ function RowActionsMenu({
     <>
       {lead}
       {lead !== undefined && shared ? <DropdownMenuSeparator /> : null}
-      <SessionMenuItems menu={menu} onSelect={actions.onSelect} />
+      <SessionMenuItems menu={menu} onSelect={actions.onSelect} arrange={arrange} />
     </>
   );
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {

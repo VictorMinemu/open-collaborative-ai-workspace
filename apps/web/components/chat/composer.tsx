@@ -25,6 +25,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { toast } from "sonner";
 import { DictationBar, DictationButton } from "@/components/dictation/dictation-controls";
 import { Button } from "@/components/ui/button";
 import {
@@ -52,7 +53,7 @@ import { type Dictation, useDictation } from "@/lib/use-dictation";
 import { useGrowthInput } from "@/lib/use-growth-input";
 import { cn } from "@/lib/utils";
 import { AttachmentTray, useAttachmentQueue } from "./attachments/attachment-tray";
-import { formatBytes } from "./attachments/files";
+import { attachRefusal, formatBytes } from "./attachments/files";
 import { ChatSecretWarning } from "./chat-secret-warning";
 import { dispatchOnce } from "./composer-viewport";
 import { FeedbackSelector } from "./feedback-selector";
@@ -752,9 +753,13 @@ export function Composer({
    * text of the paste still goes into the message, except a bare file name the system adds next to the file.
    */
   const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
-    if (!canAttach) return;
     const files = Array.from(e.clipboardData?.files ?? []);
     if (files.length === 0) return;
+    if (!canAttach) {
+      const refusal = conversationId && attachments && !disabled ? attachRefusal(filesConfig.data) : null;
+      if (refusal) toast.error(refusal);
+      return;
+    }
     const text = e.clipboardData.getData("text/plain").trim();
     if (hasChatSecret(text)) {
       setWarned(true);

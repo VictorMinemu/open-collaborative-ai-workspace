@@ -187,6 +187,7 @@ test("people report, the night looks into it, and the owner only starts or disca
     const card = page.getByTestId("agent-card").filter({ hasText: "Charge VAT once on invoices" });
     await expect(card.getByTestId("agent-card-finding")).toContainText("src/invoice/total.ts");
     await expect(card.getByTestId("agent-card-fields")).toContainText("Issues · 2 entries");
+    await expect(card.getByTestId("agent-card-wz-prompt")).toContainText("an order of 100 € net is 121 €");
     await card.scrollIntoViewIfNeeded();
     await expectNoSidewaysScroll(page);
     await expectNoSeriousA11y(page, "[data-testid=agent-card]");
@@ -198,6 +199,7 @@ test("people report, the night looks into it, and the owner only starts or disca
     const money = items.filter({ hasText: "Charge VAT once on invoices" });
     const dark = items.filter({ hasText: "Add a dark mode" });
     await expect(money.getByTestId("approval-item-finding")).toBeVisible();
+    await expect(money.getByTestId("approval-item-prompt")).toContainText("an order of 100 € net is 121 €");
     await expect(dark).toBeVisible();
     await expectNoSidewaysScroll(page);
     await shot(page, `36-review-inbox-${at}`);

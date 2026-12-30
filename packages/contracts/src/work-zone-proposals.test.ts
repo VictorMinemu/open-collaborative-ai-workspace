@@ -110,6 +110,8 @@ describe("Work Zone proposal contracts (D-03, P-08)", () => {
       "unknown_turn",
       "not_in_turn",
       "tainted",
+      "unattended",
+      "watch_chat",
       "cap_reached",
       "not_allowed",
       "prompt_not_allowed",

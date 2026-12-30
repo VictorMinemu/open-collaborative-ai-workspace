@@ -376,6 +376,8 @@ interface Session {
   launchedPersonal: boolean;
   /** The process whose CLI said that it ignores the owner's saved approvals; no other one with their setup gets a message. */
   personalConfirmed: QueryHandle | null;
+  /** The process that answered `setPermissionMode`, so `applied.permissionMode` is no longer only what was asked at launch. */
+  modeConfirmed: QueryHandle | null;
   /** The CLI did not confirm that it ignores the owner's saved approvals: this session runs without their setup. */
   personalRefused: boolean;
 }
@@ -783,6 +785,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       personalSetup: options.personalSetup === true,
       launchedPersonal: false,
       personalConfirmed: null,
+      modeConfirmed: null,
       personalRefused: false,
     };
     // Start-time effort / fast mode / context window go through the same between-turn path (first turn).
@@ -1560,7 +1563,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
   }
 
   /**
-   * Puts the runtime in `min(configured mode, cap)` (P-07); no request when it already runs that mode. A turn in
+   * Puts the runtime in `min(configured mode, cap)` (P-07); no request when it is known to run that mode. A turn in
    * fullAccess needs the device gate open right now; crossing the fullAccess boundary relaunches the CLI (P-11).
    */
   private async syncMode(s: Session, cap: PermissionMode | undefined): Promise<void> {
@@ -1570,11 +1573,15 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       throw new RuntimeError("Full access is not enabled on this device", "permission_mode_rejected");
     }
     if (full !== s.bypass) await this.relaunch(s, target);
-    // The launch mode in applied is optimistic. Claude can start in default and only
-    // report that after receiving input. Confirm each authorized Full access turn first.
-    if (target === s.applied.permissionMode && !(full && s.running)) return;
-    if (!s.q) throw new Error("runtime not started");
-    await s.q.setPermissionMode(full ? "bypassPermissions" : sdkPermissionMode(target));
+    // The launch mode in applied is optimistic: Claude (2.1.358) starts in default whatever mode it was launched with,
+    // and only reports that after receiving input. So before its message is sent, the first turn of a process in any
+    // other mode confirms it, and every Full access turn does.
+    const q = s.q;
+    const settled = !s.running || target === "default" || (!full && s.modeConfirmed === q);
+    if (target === s.applied.permissionMode && settled) return;
+    if (!q) throw new Error("runtime not started");
+    await q.setPermissionMode(full ? "bypassPermissions" : sdkPermissionMode(target));
+    s.modeConfirmed = q;
     s.applied.permissionMode = target;
   }
 

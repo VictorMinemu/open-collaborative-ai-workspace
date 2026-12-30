@@ -126,6 +126,10 @@ export const WorkZoneProposalRefusal = z.enum([
   "unknown_turn",
   "not_in_turn",
   "tainted",
+  /** ADR-0181: outside content was read and nobody is there to decide the card. */
+  "unattended",
+  /** ADR-0181: a watch's own chat, where new work is never proposed (ADR-0157). */
+  "watch_chat",
   "cap_reached",
   "not_allowed",
   "prompt_not_allowed",
@@ -171,6 +175,13 @@ export const WorkZoneProposalView = z.object({
   mode: z.literal("default"),
   /** The bot's full prompt (untrusted, plain text). */
   prompt: z.string().max(WORK_ZONE_PROPOSAL_LIMITS.promptChars),
+  /**
+   * ADR-0181: the requester's own last messages before the proposal, copied by the server, oldest first. What they
+   * asked for stands apart from what the agent wrote.
+   */
+  written: z.array(z.string().max(4_000)).max(3).optional(),
+  /** ADR-0181: why the person should look closely: it came after outside content, or what their words left open. */
+  notices: z.array(z.string().max(300)).max(3).optional(),
   agent: Person,
   requestedFor: Person,
   origin: ApprovalOrigin.nullable(),

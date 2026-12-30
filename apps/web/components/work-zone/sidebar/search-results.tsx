@@ -2,6 +2,7 @@
 
 import type { WorkSession } from "@ocw/contracts";
 import { type ReactNode, useEffect, useState } from "react";
+import { useWorkZone } from "../work-zone-context";
 import { isActiveSession, rowProject, rowStatusText, type SearchGroup, type SearchModel } from "./model";
 import { BadgeSessionRow, InlineMore } from "./needs-you-section";
 import { ProjectRow, RepoRow } from "./rows";
@@ -103,6 +104,7 @@ export function SidebarSearchResults({
   result,
   ...ctx
 }: { query: string; result: SearchModel } & RowContext) {
+  const { openShareFolder } = useWorkZone();
   const announced = useDebouncedText(plural(result.count, "result", "results"), 300);
   return (
     <section
@@ -158,7 +160,7 @@ export function SidebarSearchResults({
       >
         {(r) => (
           <li key={r.projectId}>
-            <RepoRow repo={r} />
+            <RepoRow repo={r} onShare={() => openShareFolder(r.projectId)} />
           </li>
         )}
       </Group>

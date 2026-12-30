@@ -132,6 +132,7 @@ export function modelFromView(
   viewerId: string | null | undefined,
   projectCount: number | null,
   canChange = true,
+  canShare = false,
 ): PanelModel {
   const owner = { userId: v.owner.userId, name: v.owner.name, viewerIsOwner: viewerId === v.owner.userId };
   const ownerCtx = { ownerName: owner.name, viewerIsOwner: owner.viewerIsOwner };
@@ -174,6 +175,7 @@ export function modelFromView(
       ...place,
       projectCount: v.kind === "project" ? v.viewers.count : projectCount,
       hasTeams: teams.some((t) => t.active),
+      canShare,
     }),
     leftProject: v.viewerState === "left_project" && v.project.kind === "team" ? v.project.name : null,
     footer: {
@@ -191,7 +193,7 @@ export function modelFromView(
 /** Where a session that is not started yet would run (the new-session dialog knows the repository). */
 export type DraftPlace =
   | { kind: "team"; unitId: string; name: string; defaultVisibility: "project" | "owner" }
-  | { kind: "personal"; name: string; deviceName: string };
+  | { kind: "personal"; name: string; deviceName: string; canShare?: boolean };
 
 /** The model of the draft panel: the dialog's local choice, the project's teams and the API's preview. */
 export function modelFromDraft(d: {
@@ -247,6 +249,7 @@ export function modelFromDraft(d: {
       ...place,
       projectCount: d.value.kind === "project" && count !== null ? count : null,
       hasTeams: d.teams.length > 0,
+      canShare: d.place.kind === "personal" && d.place.canShare === true,
     }),
     leftProject: null,
     footer: {
@@ -295,6 +298,8 @@ export interface PanelBodyProps {
   /** The change would take the session away from the viewer too (07.9-06 broken-window 4): ask first. */
   wouldLoseAccess?: ((input: SessionAudienceInput) => boolean) | undefined;
   search: PeopleSearch & { onOpen?: (() => void) | undefined };
+  /** Opens "Share {project}" (ADR-0127); only for the owner of a personal project. */
+  onShareProject?: (() => void) | undefined;
   /** The last applied change, for the polite live region (rule 5). */
   announce: string;
   /** Tests: See all open, the people options shown. */
@@ -319,6 +324,7 @@ export function PanelBody({
   apply,
   wouldLoseAccess,
   search,
+  onShareProject,
   announce,
   initialSeeAll = false,
   initialSearchOpen = false,
@@ -495,6 +501,11 @@ export function PanelBody({
           model.mode === "edit" && model.unitId && !model.place.personal
             ? { href: `/work-zone/projects/${model.unitId}?tab=settings`, label: ADD_TEAMS_LINK }
             : null
+        }
+        shareProject={
+          onShareProject && model.place.personal
+            ? { label: `Share ${model.place.projectName}…`, onClick: onShareProject }
+            : undefined
         }
         pickers={{
           teams: (
@@ -748,6 +759,7 @@ type EditProps = Pick<ReturnType<typeof useUpdateSessionVisibility>, "update" | 
   checking: boolean;
   triggerId: string;
   undo: ReturnType<typeof createAudienceUndo>;
+  onShareProject?: (() => void) | undefined;
 };
 
 export type VisibilityPanelProps =
@@ -771,7 +783,17 @@ export function VisibilityPanel(props: VisibilityPanelProps) {
   return props.mode === "edit" ? <EditPanel {...props} /> : <DraftPanel {...props} />;
 }
 
-function EditPanel({ sessionId, surface, canChange, checking, update, scope, undo, triggerId }: EditProps) {
+function EditPanel({
+  sessionId,
+  surface,
+  canChange,
+  checking,
+  update,
+  scope,
+  undo,
+  triggerId,
+  onShareProject,
+}: EditProps) {
   const qc = useQueryClient();
   const viewerId = useMe({ enabled: false }).data?.user.id ?? null;
   const view = useSessionVisibility(sessionId, { enabled: !checking });
@@ -889,7 +911,7 @@ function EditPanel({ sessionId, surface, canChange, checking, update, scope, und
   return (
     <PanelBody
       key={editable ? "editor" : "reader"}
-      model={modelFromView(current, viewerId, projectCount.current, canChange)}
+      model={modelFromView(current, viewerId, projectCount.current, canChange, !!onShareProject)}
       surface={surface}
       apply={apply}
       wouldLoseAccess={(input) => loseAccessOnChange(current, viewerId, input)}
@@ -900,6 +922,7 @@ function EditPanel({ sessionId, surface, canChange, checking, update, scope, und
         searching: editable && people.isFetching,
         onOpen,
       }}
+      onShareProject={onShareProject}
       announce={editable ? announce : ""}
     />
   );

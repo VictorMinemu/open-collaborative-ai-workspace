@@ -6,17 +6,32 @@ import {
   PlaceSidebarChatRequest,
   SIDEBAR_GROUP_ITEMS_MAX,
   SIDEBAR_GROUPS_MAX,
+  SIDEBAR_ORDER_LISTS_MAX,
+  SIDEBAR_ORDER_TOTAL_MAX,
   SIDEBAR_SECTIONS_MAX,
+  SIDEBAR_SECTIONS_ORDER,
   type SidebarGroup,
   SidebarGroupList,
+  type SidebarOrders,
   SidebarState,
   type SidebarUpdatedEvent,
   UpdateSidebarGroupRequest,
+  UpdateSidebarOrdersRequest,
+  UpdateSidebarOrdersResponse,
   UpdateSidebarSectionsRequest,
   UpdateSidebarSectionsResponse,
 } from "@ocw/contracts";
-import { sidebarGroupItems, sidebarGroups, sidebarSections, type Tx } from "@ocw/db";
-import { and, asc, count, eq, isNull, sql } from "drizzle-orm";
+import {
+  orgUnits,
+  projects,
+  sidebarGroupItems,
+  sidebarGroups,
+  sidebarOrders,
+  sidebarSections,
+  type Tx,
+  workSessions,
+} from "@ocw/db";
+import { and, asc, count, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { markDecided } from "../../authz";
 import { type ApiModule, type App, authOf, type Core, tenant } from "../../core";
@@ -25,7 +40,8 @@ import { agentChatOf, BOT_TURN_KINDS, createConversationAccess, ownPersonalAgent
 import { createPermissionService } from "../organization";
 
 /**
- * A person's own sidebar (ADR-0159): which sections they keep open and their groups of chats, on every device. The
+ * A person's own sidebar (ADR-0159): which sections they keep open, their groups of chats and their own order of the
+ * Work Zone (ADR-0177), on every device. The
  * rows are theirs alone (`personal_owner_only`), and no route can name another person.
  *
  * A group is a private view: placing a chat in it changes no permission and tells nobody. The rows hold ids; the chats'
@@ -53,6 +69,62 @@ async function loadSections(tx: Tx, userId: string): Promise<Record<string, bool
     .from(sidebarSections)
     .where(eq(sidebarSections.userId, userId));
   return Object.fromEntries(rows.map((r) => [r.key, r.open]));
+}
+
+async function loadOrders(tx: Tx, userId: string): Promise<SidebarOrders> {
+  const rows = await tx
+    .select({ key: sidebarOrders.key, items: sidebarOrders.items })
+    .from(sidebarOrders)
+    .where(eq(sidebarOrders.userId, userId));
+  return Object.fromEntries(rows.map((r) => [r.key, r.items]));
+}
+
+type OrderedKind = "unit" | "repo" | "session";
+
+/** What an ordered list belongs to: a project of the sidebar is an org unit, a repository a device's project. */
+function listOwner(key: string): { kind: OrderedKind; id: string } | null {
+  const [, type, id] = key.split(":");
+  if (!id) return null;
+  return { kind: type === "repo" ? "repo" : type === "session" ? "session" : "unit", id };
+}
+
+/** What an ordered list holds. */
+function listHolds(key: string): OrderedKind {
+  if (key === SIDEBAR_SECTIONS_ORDER || key.startsWith("wz:unit:")) return "unit";
+  return key === "wz:personal" ? "repo" : "session";
+}
+
+/**
+ * Which of these the caller's own transaction can see and that are still there (not deleted, forgotten or archived).
+ * Row security answers, so a row of someone else and one that never existed are the same.
+ */
+async function stillThere(tx: Tx, ids: Record<OrderedKind, ReadonlySet<string>>): Promise<Set<string>> {
+  const there = new Set<string>(["personal"]);
+  const add = (rows: ReadonlyArray<{ id: string }>) => {
+    for (const r of rows) there.add(r.id);
+  };
+  if (ids.unit.size > 0)
+    add(
+      await tx
+        .select({ id: orgUnits.id })
+        .from(orgUnits)
+        .where(inArray(orgUnits.id, [...ids.unit])),
+    );
+  if (ids.repo.size > 0)
+    add(
+      await tx
+        .select({ id: projects.id })
+        .from(projects)
+        .where(and(inArray(projects.id, [...ids.repo]), isNull(projects.forgottenAt))),
+    );
+  if (ids.session.size > 0)
+    add(
+      await tx
+        .select({ id: workSessions.id })
+        .from(workSessions)
+        .where(and(inArray(workSessions.id, [...ids.session]), ne(workSessions.status, "archived"))),
+    );
+  return there;
 }
 
 const inArea = (userId: string, group: Pick<GroupRow, "area" | "agentId">) =>
@@ -169,7 +241,11 @@ export function createSidebarModule(core: Core): ApiModule {
         core.db.withTenant(tenant(req), async (tx) => {
           const { userId } = authOf(req);
           markDecided(req);
-          return { sections: await loadSections(tx, userId), groups: await loadGroups(tx, userId) };
+          return {
+            sections: await loadSections(tx, userId),
+            groups: await loadGroups(tx, userId),
+            orders: await loadOrders(tx, userId),
+          };
         }),
       );
 
@@ -216,6 +292,80 @@ export function createSidebarModule(core: Core): ApiModule {
               await announce(tx, userId, "sections");
             }
             return { sections: await loadSections(tx, userId) };
+          }),
+      );
+
+      // The whole list, not a move: the same change can be sent again after being offline, and the last one wins.
+      app.patch(
+        "/me/sidebar/orders",
+        {
+          ...guarded,
+          schema: { tags, body: UpdateSidebarOrdersRequest, response: { 200: UpdateSidebarOrdersResponse } },
+        },
+        async (req) =>
+          core.db.withTenant(tenant(req), async (tx) => {
+            const { userId, organizationId } = authOf(req);
+            markDecided(req);
+            await lockSidebar(tx, organizationId, userId);
+            const given = Object.entries(req.body.orders);
+            const held = await tx
+              .select({ key: sidebarOrders.key })
+              .from(sidebarOrders)
+              .where(eq(sidebarOrders.userId, userId));
+            // Every write also drops what no longer exists: lists of a deleted project, and the ids it brings.
+            const keys = new Set([...held.map((r) => r.key), ...given.map(([key]) => key)]);
+            const named = { unit: new Set<string>(), repo: new Set<string>(), session: new Set<string>() };
+            for (const key of keys) {
+              const owner = listOwner(key);
+              if (owner) named[owner.kind].add(owner.id);
+            }
+            for (const [key, items] of given)
+              for (const id of items) if (id !== "personal") named[listHolds(key)].add(id);
+            const there = await stillThere(tx, named);
+
+            const kept: Array<[string, string[]]> = [];
+            const removed = new Set<string>();
+            for (const key of keys) {
+              const owner = listOwner(key);
+              if (owner && !there.has(owner.id)) removed.add(key);
+            }
+            for (const [key, all] of given) {
+              if (removed.has(key)) continue;
+              const items = all.filter((id) => there.has(id));
+              if (items.length > 0) kept.push([key, items]);
+              else removed.add(key);
+            }
+            let changed = 0;
+            if (removed.size > 0) {
+              const gone = await tx
+                .delete(sidebarOrders)
+                .where(and(eq(sidebarOrders.userId, userId), inArray(sidebarOrders.key, [...removed])))
+                .returning({ key: sidebarOrders.key });
+              changed += gone.length;
+            }
+            if (kept.length > 0) {
+              const updatedAt = new Date().toISOString();
+              const written = await tx
+                .insert(sidebarOrders)
+                .values(kept.map(([key, items]) => ({ organizationId, userId, key, items, updatedAt })))
+                .onConflictDoUpdate({
+                  target: [sidebarOrders.organizationId, sidebarOrders.userId, sidebarOrders.key],
+                  set: { items: sql`excluded.items`, updatedAt: sql`excluded.updated_at` },
+                  setWhere: sql`${sidebarOrders.items} is distinct from excluded.items`,
+                })
+                .returning({ key: sidebarOrders.key });
+              changed += written.length;
+              // The lists changed longest ago leave first, by number and by what they hold together.
+              await tx.execute(sql`
+                delete from app.sidebar_orders where user_id = ${userId}::uuid and key in (
+                  select key from (
+                    select key, row_number() over w as n, sum(cardinality(items)) over w as held
+                    from app.sidebar_orders where user_id = ${userId}::uuid
+                    window w as (order by updated_at desc, key rows unbounded preceding)) o
+                  where n > ${SIDEBAR_ORDER_LISTS_MAX} or held > ${SIDEBAR_ORDER_TOTAL_MAX})`);
+            }
+            if (changed > 0) await announce(tx, userId, "orders");
+            return { orders: await loadOrders(tx, userId) };
           }),
       );
 

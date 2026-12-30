@@ -39,10 +39,11 @@ import {
   Workflow,
 } from "lucide-react";
 import Link from "next/link";
-import { type ReactNode, useEffect, useRef } from "react";
+import { type ReactNode, useEffect, useId, useRef } from "react";
 import { toast } from "sonner";
 import { expiringMinutes } from "@/components/approvals/approval-review";
 import { EmailProviderIcon } from "@/components/approvals/email-provider";
+import { LongText } from "@/components/approvals/long-text";
 import { QuorumProgress } from "@/components/approvals/quorum-progress";
 import { UntrustedText } from "@/components/approvals/untrusted-text";
 import { PrincipalAvatar } from "@/components/chat/principal-avatar";
@@ -258,20 +259,33 @@ function ItemChips({ chips, approvalId }: { chips: ItemChip[]; approvalId: strin
   );
 }
 
-/** ADR-0173: why a review proposes it and what could go wrong, enough to answer without opening it. */
+/** ADR-0173: why a review proposes it, what could go wrong and the whole order, to answer without opening it. */
 function FindingBrief({ approvalId }: { approvalId: string }) {
   const { data } = useApproval(approvalId);
+  const promptId = useId();
   const finding = data?.view.type === "work_zone_proposal" ? data.view.finding : null;
-  if (!finding) return null;
+  if (data?.view.type !== "work_zone_proposal" || !finding) return null;
   return (
-    <div data-testid="approval-item-finding" className="grid gap-1 text-[13px] leading-5">
+    <div data-testid="approval-item-finding" className="grid min-w-0 gap-1 text-[13px] leading-5">
       <UntrustedText text={finding.cause} clampLines={3} />
       <p className="text-muted-foreground">
         <span className="font-medium">Risk:</span> <UntrustedText text={finding.risk} />
       </p>
       <p className="text-muted-foreground text-xs">
-        Written from what people put in {finding.app.name}. Open it to see the whole prompt.
+        Written from what people put in {finding.app.name}. Read the prompt before you start it.
       </p>
+      <p id={promptId} className="mt-1 text-muted-foreground text-xs">
+        Prompt
+      </p>
+      <LongText
+        labelledBy={promptId}
+        testId="approval-item-prompt"
+        className="whitespace-pre-wrap px-3 py-2"
+        maxHeight="max-h-28"
+        more="Show the whole order"
+      >
+        <UntrustedText text={data.view.prompt} />
+      </LongText>
     </div>
   );
 }

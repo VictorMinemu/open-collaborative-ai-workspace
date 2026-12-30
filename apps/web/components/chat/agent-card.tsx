@@ -90,6 +90,7 @@ import {
   pillOf,
   decisionError as reviewDecisionError,
 } from "@/components/approvals/approval-review";
+import { LongText } from "@/components/approvals/long-text";
 import { matchesPrivateReview, QuorumProgress } from "@/components/approvals/quorum-progress";
 import { sessionChangeFailed, sessionTextLabel } from "@/components/approvals/session-change";
 import { UntrustedText } from "@/components/approvals/untrusted-text";
@@ -133,7 +134,14 @@ import { accountName } from "@/lib/account-name";
 import { isMiniAppCard, openTargetOf } from "@/lib/agent-cards";
 import { errorMessage, isApiError } from "@/lib/api";
 import { useApproval, useDecideApproval } from "@/lib/approval-queries";
-import { decideCard, followCard, refreshCard, useAgentCard, workCardSource } from "@/lib/card-queries";
+import {
+  cardKeys,
+  decideCard,
+  followCard,
+  refreshCard,
+  useAgentCard,
+  workCardSource,
+} from "@/lib/card-queries";
 import { clockFormat } from "@/lib/clock";
 import { useMe, useMembers } from "@/lib/queries";
 import { useSkillDraftDiff, useUndoSkillDraft } from "@/lib/skill-chat-queries";
@@ -1304,10 +1312,13 @@ function CardDecision({
   approve,
   deny,
   copy,
+  read = false,
   onDecided,
 }: {
   messageId: string;
   link: AgentCardApprovalLink;
+  /** The whole action is on screen, loaded from the review: the decision goes there. */
+  read?: boolean;
   approve: { label: string; icon: LucideIcon; testId: string; disabledBy?: string | null } | null;
   deny: { label: string; testId: string };
   /** Without `approved`, approving takes one press: the card already says everything the dialog would (ADR-0154). */
@@ -1315,6 +1326,7 @@ function CardDecision({
   onDecided: (outcome: "approved" | "denied", decided: AgentCard, scope: ApprovalScope) => void;
 }) {
   const qc = useQueryClient();
+  const decide = useDecideApproval();
   const noteId = useId();
   const cancelRef = useRef<HTMLButtonElement>(null);
   const [asking, setAsking] = useState<"approved" | "denied" | null>(null);
@@ -1334,14 +1346,20 @@ function CardDecision({
   const confirm = async (outcome: "approved" | "denied") => {
     setBusy(true);
     try {
-      const decided = await decideCard(qc, messageId, {
+      const decision = {
         outcome,
         actionHash: link.actionHash,
         ...scopeRequest(outcome, scope),
         note: copy[outcome]?.note ? note.trim() || undefined : undefined,
-      });
+      };
+      let decided: AgentCard | undefined;
+      if (read) {
+        await decide.mutateAsync({ id: link.id, ...decision });
+        await refreshCard(qc, messageId);
+        decided = qc.getQueryData<AgentCard>(cardKeys.card(messageId));
+      } else decided = await decideCard(qc, messageId, decision);
       setAsking(null);
-      onDecided(outcome, decided, scope);
+      if (decided) onDecided(outcome, decided, scope);
     } catch (err) {
       toast.error(cardDecisionError(err, link.kind));
       setAsking(null);
@@ -1964,6 +1982,7 @@ function WorkZoneProposalCard({
   const now = useNow(link.status === "approved" ? link.useBy : link.expiresAt);
   const after = useFocusAfterDecision(!!card.decision);
   const reasonId = useId();
+  const promptId = useId();
   const devices = useDevices().data;
   // Device presence on the org stream keeps the list live (R9: the card is never re-posted for it).
   useWorkZoneOrgSync();
@@ -1984,7 +2003,16 @@ function WorkZoneProposalCard({
     "claude-code";
   const forValue = fieldOf(card, "For");
   const person = forValue?.split(" · proposed by ")[0]?.trim() || "the person it was proposed for";
-  const prompt = fieldOf(card, "Prompt");
+  // ADR-0181: an order the card cuts, or one written after outside content, starts only with all of it on screen. It
+  // comes from the review, and the decision goes there.
+  const partial = pending && requester && mayDecide && !showsAll(link);
+  const review = useApproval(partial ? link.id : null);
+  const whole =
+    partial && review.data?.actionHash === link.actionHash && review.data.view.type === "work_zone_proposal"
+      ? review.data.view
+      : null;
+  const prompt = whole?.prompt ?? fieldOf(card, "Prompt");
+  const startable = !partial || !!whole;
   // The proposal as the shared Work Zone helpers read it, from the server's card fields and link.
   const online = !/ · Offline$/.test(deviceField ?? "");
   const proposal: Pick<WorkZoneProposalView, "device" | "runtime" | "project" | "startBlocked"> = {
@@ -2022,7 +2050,7 @@ function WorkZoneProposalCard({
       : null;
   const showButtons = pending && requester && known;
   const readonly = pending && known && !requester;
-  // ADR-0173: found by a mini app's review. Each answer is one press; the whole prompt is one link away.
+  // ADR-0173: found by a mini app's review. Each answer is one press; the whole prompt is on the card (ADR-0181).
   const cause = fieldOf(card, "Cause");
   const finding = cause !== null;
 
@@ -2094,16 +2122,44 @@ function WorkZoneProposalCard({
               )}
           {forValue ? field("For", "agent-card-wz-for", null, forValue, true) : null}
         </dl>
-        {prompt ? (
+        {prompt || partial ? (
           <div className="grid min-w-0 gap-1">
-            <p className="text-[11.5px] text-muted-foreground">Prompt</p>
-            <div
-              data-testid="agent-card-wz-prompt"
-              className="min-w-0 rounded-lg bg-muted/50 px-3 py-2 text-sm dark:bg-white/[0.03]"
-            >
-              {/* Open while someone has to read it to decide (ADR-0154); a decided card folds a long prompt. */}
-              <UntrustedText text={prompt} {...(pending ? {} : { clampLines: 4 })} />
-            </div>
+            <p id={promptId} className="text-[11.5px] text-muted-foreground">
+              Prompt
+            </p>
+            {/* Open while someone has to read it to decide (ADR-0154); a decided card folds a long prompt. */}
+            {whole ? (
+              <LongText
+                labelledBy={promptId}
+                testId="agent-card-wz-prompt"
+                data-whole
+                className="px-3 py-2"
+                // Several findings wait together in one chat, each with its cause and plan above (ADR-0173).
+                maxHeight={finding ? "max-h-28" : "max-h-[min(28rem,60vh)]"}
+                more="Show the whole order"
+              >
+                <UntrustedText text={whole.prompt} />
+              </LongText>
+            ) : prompt ? (
+              <div
+                data-testid="agent-card-wz-prompt"
+                data-whole={startable}
+                className="min-w-0 rounded-lg bg-muted/50 px-3 py-2 text-sm dark:bg-white/[0.03]"
+              >
+                <UntrustedText text={prompt} {...(pending ? {} : { clampLines: 4 })} />
+              </div>
+            ) : null}
+            {partial && !whole ? (
+              <p role="status" className="flex items-center gap-2 text-muted-foreground text-xs leading-4">
+                {review.isLoading ? (
+                  <>
+                    <Spinner /> Loading the whole prompt…
+                  </>
+                ) : (
+                  "The whole prompt could not be loaded here. Open the review to read it and start."
+                )}
+              </p>
+            ) : null}
           </div>
         ) : null}
         {link.status === "pending" || link.status === "approved" ? (
@@ -2146,9 +2202,17 @@ function WorkZoneProposalCard({
             <Link
               href={openTarget}
               data-testid="agent-card-open"
-              className={cn(buttonVariants({ size: "sm", variant: "outline" }), "max-lg:h-11 max-sm:w-full")}
+              className={cn(
+                buttonVariants({
+                  size: "sm",
+                  variant: startable || review.isLoading ? "outline" : "default",
+                }),
+                "max-lg:h-11 max-sm:w-full",
+              )}
             >
-              {card.actions.find((a) => a.kind === "open")?.label ?? "Review"}
+              {startable
+                ? (card.actions.find((a) => a.kind === "open")?.label ?? "Review")
+                : "Review and start"}
               <ArrowRight />
             </Link>
           ) : null}
@@ -2157,12 +2221,17 @@ function WorkZoneProposalCard({
               <CardDecision
                 messageId={messageId}
                 link={link}
-                approve={{
-                  label: finding ? "Start" : "Start session",
-                  icon: Play,
-                  testId: "agent-card-start",
-                  disabledBy: block ? reasonId : null,
-                }}
+                read={!!whole}
+                approve={
+                  startable
+                    ? {
+                        label: finding ? "Start" : "Start session",
+                        icon: Play,
+                        testId: "agent-card-start",
+                        disabledBy: block ? reasonId : null,
+                      }
+                    : null
+                }
                 deny={{ label: finding ? "Discard" : "Dismiss", testId: "agent-card-dismiss" }}
                 copy={
                   finding

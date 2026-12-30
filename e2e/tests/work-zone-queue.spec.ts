@@ -369,9 +369,11 @@ test("two controllers replace the next slot without interrupting the running pro
     await linkRepo(admin, team.unitId, device.projectId);
     await shareDevice(admin, device.deviceId, member);
     for (const subjectId of [owner, member]) {
-      for (const permission of [G.PROMPT, G.QUEUE, G.REORDER_QUEUE, G.CANCEL]) {
+      // Whoever may write may also steer (ADR-0176): only a deny takes it away, and with it the shortcut.
+      for (const permission of [G.PROMPT, G.QUEUE, G.REORDER_QUEUE, G.CANCEL, G.STEER]) {
+        const effect = permission === G.STEER ? "deny" : "allow";
         const rule = await admin.post("/api/v1/permission-rules", {
-          data: { effect: "allow", permission, subjectKind: "user", subjectId, scopeUnitId: team.unitId },
+          data: { effect, permission, subjectKind: "user", subjectId, scopeUnitId: team.unitId },
         });
         expect(rule.status()).toBe(200);
         const ruleId = Id.parse((await rule.json()).id);
