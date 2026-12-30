@@ -95,14 +95,7 @@ export type PersonalReady = (
   ref: { organizationId: string; linkId: string },
   timeoutMs: number,
 ) => Promise<void>;
-/** ADR-0201: undecrypted incoming messages of a link not told to its owner yet (a count; see MessagingService). */
-export type PersonalUnreadable = { count(linkId: string): number; seen(linkId: string, n: number): void };
-type Deps = {
-  core: Core;
-  perms: PermissionService;
-  ready?: PersonalReady | undefined;
-  unreadable?: PersonalUnreadable | undefined;
-};
+type Deps = { core: Core; perms: PermissionService; ready?: PersonalReady | undefined };
 const unknown = () => notFound("Turn not found", "unknown_turn");
 const refusal = (code: WhatsAppRefusal) => ({ ok: false as const, code, sentence: WHATSAPP_SENTENCES[code] });
 
@@ -309,6 +302,15 @@ const lastSyncOf = async (tx: Tx, linkId: string) => {
     .limit(1);
   return personal?.lastSyncAt ? new Date(personal.lastSyncAt).toISOString() : null;
 };
+/** ADR-0201: undecrypted incoming messages its owner was not told yet (the owner's own row). */
+const untoldOf = async (tx: Tx, linkId: string) => {
+  const [row] = await tx
+    .select({ n: messagingPersonal.undecryptedUntold })
+    .from(messagingPersonal)
+    .where(eq(messagingPersonal.linkId, linkId))
+    .limit(1);
+  return row?.n ?? 0;
+};
 const stale = (lastSyncAt: string | null) =>
   Date.now() - (lastSyncAt ? Date.parse(lastSyncAt) : 0) > STALE_MS;
 
@@ -376,7 +378,6 @@ async function read(
   p: WhatsAppReadRequest,
   view: View = 1,
   fresh: Fresh | null = null,
-  out?: { seen?: { linkId: string; n: number } },
 ): Promise<WhatsAppReadResponse | null> {
   const { core } = d;
   const { eventId, agentId } = p;
@@ -535,8 +536,17 @@ async function read(
   const state3 = linkState(link);
   // ADR-0201: incoming messages its workers could not decrypt since the owner was last told, in the owner's own turns
   // only. A number: which chat they came from is not known, so they are never placed in a chat.
-  const undecrypted = view >= 3 && owner && status ? (d.unreadable?.count(link.id) ?? 0) : 0;
-  if (undecrypted > 0 && out) out.seen = { linkId: link.id, n: undecrypted };
+  const undecrypted = view >= 3 && owner && status ? await untoldOf(tx, link.id) : 0;
+  // Told in this answer, so it comes off in its own transaction: it commits with the answer or not at all. Relative, so
+  // any a window stored meanwhile stay counted for the next question.
+  if (undecrypted > 0)
+    await tx
+      .update(messagingPersonal)
+      .set({
+        undecryptedUntold: sql`greatest(0, ${messagingPersonal.undecryptedUntold} - ${undecrypted})`,
+        updatedAt: sql`now()`,
+      })
+      .where(eq(messagingPersonal.linkId, link.id));
   const extra: Partial<WhatsAppReadStatus> =
     view >= 3
       ? {
@@ -765,13 +775,10 @@ export async function whatsappReadCall(
   const userId = await turnHuman(d.core, cell, body, READ);
   if (!userId) throw unknown();
   const fresh = await catchUp(d, cell, body, userId, signal);
-  const out: { seen?: { linkId: string; n: number } } = {};
   const result = await d.core.db.withTenant({ organizationId: cell.organizationId, userId }, (tx) =>
-    read(tx, d, cell, body, view, fresh, out),
+    read(tx, d, cell, body, view, fresh),
   );
   if (!result) throw unknown();
-  // Told once the answer committed; any that came meanwhile stay counted for the next question.
-  if (result.ok && out.seen) d.unreadable?.seen(out.seen.linkId, out.seen.n);
   return result;
 }
 

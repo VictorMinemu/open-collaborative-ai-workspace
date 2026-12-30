@@ -1064,7 +1064,6 @@ export function createAgentChannelModule(
             core,
             perms,
             ready: opts.messaging?.personalReady,
-            unreadable: opts.messaging?.personalUnreadable,
           });
           // ADR-0185: the card where the owner connects a computer or chooses a folder on it (`ocw_computer`).
           registerComputerRoutes(scope, { core, perms });

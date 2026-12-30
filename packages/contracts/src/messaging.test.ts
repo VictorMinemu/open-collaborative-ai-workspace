@@ -1,6 +1,13 @@
 import { expect, it } from "vitest";
 import { MessagingAccountCreate, MessagingAccountEdit, messagingControl } from "./messaging";
-import { MessagingFrameSchema, MessagingJid, PAIR_CODE_WINDOW_MS, PersonalJid } from "./messaging-link";
+import {
+  MessagingFrameSchema,
+  MessagingJid,
+  PAIR_CODE_WINDOW_MS,
+  PERSONAL_TRACE_V2,
+  PERSONAL_TRACE_V3,
+  PersonalJid,
+} from "./messaging-link";
 
 it("uses the same exact human requests before routing, on the worker and in the client", () => {
   for (const word of [
@@ -70,6 +77,14 @@ it("starts an org or a personal session, and a pairing phone only for a personal
   expect(parseFrame({ ...start, holdLive: true })).toBe(false);
   expect(parseFrame({ ...start, frames: 3 })).toBe(false);
   expect(parseFrame({ ...start, mode: "personal", holdLive: false })).toBe(false);
+  // ADR-0201: frames 4 (the recovered word), personal only; nothing past it.
+  expect(parseFrame({ ...start, mode: "personal", frames: 4, holdLive: true })).toBe(true);
+  expect(parseFrame({ ...start, frames: 4 })).toBe(false);
+  expect(parseFrame({ ...start, mode: "personal", frames: 5 })).toBe(false);
+  expect(parseFrame({ kind: "trace", counts: { undecrypted_recovered: 1 } })).toBe(true);
+  expect(PERSONAL_TRACE_V3).not.toContain("undecrypted_recovered");
+  expect(PERSONAL_TRACE_V3).toContain("held_live");
+  expect(PERSONAL_TRACE_V2).not.toContain("undecrypted_recovered");
 });
 it("bounds personal messages, chat lists, pairing codes and the scope", () => {
   expect(parseFrame({ kind: "personal", items: [text()] })).toBe(true);

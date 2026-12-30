@@ -196,10 +196,17 @@ export const PersonalTrace = z.enum([
   "held_live",
   "discarded_live",
   "unpaired",
+  // Frames 4 (ADR-0201): an incoming message this worker could not decrypt, later decrypted when the phone sent it
+  // again. A count only; which message never leaves the worker.
+  "undecrypted_recovered",
 ]);
 export type PersonalTrace = z.infer<typeof PersonalTrace>;
-/** The trace words an API that announced `frames: 2` accepts (ADR-0190): all but the frames-3 ones. */
-export const PERSONAL_TRACE_V2: readonly PersonalTrace[] = PersonalTrace.options.filter(
+/** The trace words an API that announced `frames: 3` accepts (ADR-0201): all but the frames-4 one. */
+export const PERSONAL_TRACE_V3: readonly PersonalTrace[] = PersonalTrace.options.filter(
+  (w) => w !== "undecrypted_recovered",
+);
+/** The trace words an API that announced `frames: 2` accepts (ADR-0190): all but the frames-3 and frames-4 ones. */
+export const PERSONAL_TRACE_V2: readonly PersonalTrace[] = PERSONAL_TRACE_V3.filter(
   (w) => w !== "held_live" && w !== "discarded_live" && w !== "unpaired",
 );
 /** ADR-0190: the trace words of ADR-0180, all an API from before ADR-0190 accepts. */
@@ -252,9 +259,9 @@ export const MessagingFrameSchema = z.discriminatedUnion("kind", [
       /**
        * ADR-0190: this API takes `anchors` frames, the kinds audio, sticker and other, and the ADR-0190 trace words.
        * An older API never sends it, so a newer worker started by it during a deploy keeps to what that API reads.
-       * `3` also takes the trace words `held_live`, `discarded_live` and `unpaired`.
+       * `3` also takes the trace words `held_live`, `discarded_live` and `unpaired`; `4` also `undecrypted_recovered`.
        */
-      frames: z.union([z.literal(2), z.literal(3)]).optional(),
+      frames: z.union([z.literal(2), z.literal(3), z.literal(4)]).optional(),
       /**
        * ADR-0201: this link's chats were never chosen, so the worker holds live messages of every chat in memory until
        * the first scope frame, then releases the chosen chats' and deletes the rest.

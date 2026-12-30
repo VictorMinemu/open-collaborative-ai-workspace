@@ -45,11 +45,6 @@ export interface MessagingService {
    * cap, and resolves once its worker caught up. Rejects after `timeoutMs` or when the link cannot sync.
    */
   personalReady(ref: { organizationId: string; linkId: string }, timeoutMs: number): Promise<void>;
-  /**
-   * ADR-0201: incoming messages of a personal link that its workers could not decrypt and its owner was not told yet
-   * (`count`), and the owner told of `n` of them (`seen`). A number only, never a chat.
-   */
-  personalUnreadable: { count(linkId: string): number; seen(linkId: string, n: number): void };
 }
 
 export type { ConnectWorker } from "./worker-link";
@@ -99,10 +94,6 @@ export function createMessagingModule(
       generate: (cell, body) => runExternalGeneration(d, cell, body),
       claim: (cell, body) => claimExternal(d, cell, body),
       personalReady: (ref, timeoutMs) => connections.ready(ref, timeoutMs),
-      personalUnreadable: {
-        count: (linkId) => whatsapp?.windows.unreadable(linkId) ?? 0,
-        seen: (linkId, n) => whatsapp?.windows.unreadableSeen(linkId, n),
-      },
     },
     async close() {
       connections.frames.close();

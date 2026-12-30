@@ -42,7 +42,7 @@ interface SessionOptions {
    * Phase 34: a member's own number. The org inbox omits it. `phone` asks for a pairing code instead of a QR; the
    * session takes it out of these options at once and drops it right after the one request.
    */
-  personal?: { scope: PersonalScope; phone?: string; names?: true; frames?: 2 | 3; holdLive?: true };
+  personal?: { scope: PersonalScope; phone?: string; names?: true; frames?: 2 | 3 | 4; holdLive?: true };
   /** Tests only: how long a pairing waits for the phone's history before it asks for the names. */
   namesAfterMs?: number;
 }
@@ -50,6 +50,10 @@ interface SessionOptions {
 const NAMES_AFTER_MS = 45_000;
 const TRACE_EVERY_MS = 1_000;
 const ANCHORS_EVERY_MS = 2_000;
+/** ADR-0201: how many undecrypted message ids a session remembers (the oldest go first). */
+export const UNREADABLE_IDS = 2_000;
+/** The release's stub for a message it could not decrypt (`WebMessageInfo.StubType.CIPHERTEXT`). */
+const CIPHERTEXT_STUB = 2;
 type Ticket = { outboxId: string; until: number };
 export type WorkerSession = Awaited<ReturnType<typeof startSession>>;
 export async function startSession(opts: SessionOptions) {
@@ -63,6 +67,7 @@ export async function startSession(opts: SessionOptions) {
     historyLost,
     fromPhone,
     own: (id) => typeof id === "string" && self(peer).includes(id.replace(/:\d+@/, "@")),
+    undecrypted,
   });
   const earlyPersonal: MessagingFrame[] = [];
   let phone = opts.pairing ? opts.personal?.phone : undefined;
@@ -94,6 +99,9 @@ export async function startSession(opts: SessionOptions) {
   // ADR-0190: the contacts' collector outlives the first read until contacts came (the phone's key may come late).
   let contacts: ContactWatch | undefined;
   const traced = new Map<PersonalTrace, number>();
+  // ADR-0201: ids of incoming messages this session could not decrypt, in memory only and bounded, so one its sender
+  // sent again and that then decrypted is counted as recovered. No id leaves the worker.
+  const unreadable = new Set<string>();
   let shutdown: Promise<boolean> | undefined;
   function revoke() {
     version++;
@@ -123,6 +131,7 @@ export async function startSession(opts: SessionOptions) {
     filter?.wipe();
     peer.ws.off("frame", seePhone);
     phoneIds.clear();
+    unreadable.clear();
     for (const [name, fn] of listeners) peer.ev.off(name, fn);
     listeners.clear();
     aliases.clear();
@@ -166,6 +175,25 @@ export async function startSession(opts: SessionOptions) {
   function fromPhone(line: string) {
     for (const id of phoneIds) if (line.includes(` id='${id}'`)) return phoneIds.delete(id);
     return false;
+  }
+  function undecrypted(key: unknown) {
+    const { id } = fields(key);
+    if (!filter || stopped || typeof id !== "string" || !/^[A-Za-z0-9_.:-]{8,128}$/.test(id)) return;
+    const [oldest] = unreadable;
+    if (unreadable.size >= UNREADABLE_IDS && oldest !== undefined) unreadable.delete(oldest);
+    unreadable.add(id);
+  }
+  /** ADR-0201: rows of a batch that carry a message this session could not decrypt before. */
+  function recovered(messages: unknown[]) {
+    if (!unreadable.size) return;
+    for (const row of messages) {
+      const m = fields(row);
+      const { id } = fields(m.key);
+      if (typeof id !== "string" || !unreadable.has(id)) continue;
+      if (m.message == null || m.messageStubType === CIPHERTEXT_STUB) continue;
+      unreadable.delete(id);
+      trace("undecrypted_recovered");
+    }
   }
   /** Counts of fixed words, sent together so that a busy phone does not become a stream of frames. */
   function trace(event: PersonalTrace, n = 1) {
@@ -451,6 +479,7 @@ export async function startSession(opts: SessionOptions) {
       (batch.type === "append" || batch.type === "notify") && processing.decoded(batch.messages);
     if (filter) {
       trace("messages", batch.messages.length);
+      recovered(batch.messages);
       const found = filter.observe(batch, drained && !offline, aliases, trace);
       moved();
       const frames = [...chatFrames(filter.takeFresh()), ...personalFrames(found)];
