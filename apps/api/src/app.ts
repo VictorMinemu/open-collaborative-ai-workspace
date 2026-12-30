@@ -56,7 +56,7 @@ import { RedisBus } from "./lib/redis";
 import { createRerankClient } from "./lib/rerank";
 import { createEnvFileSecretStore, type SecretStore } from "./lib/secret-store";
 import { createAccountPoolModule, createDeviceAccountHandler } from "./modules/account-pool";
-import { createAgentModule, notifyCellOfPoolChange } from "./modules/agent";
+import { createAgentModule, modelCheckPorts, notifyCellOfPoolChange } from "./modules/agent";
 import {
   type BrowserBudgets,
   createAgentChannelModule,
@@ -153,6 +153,7 @@ import {
 } from "./modules/organization";
 import { createPersonalExportModule } from "./modules/personal-export";
 import { createPluginsModule } from "./modules/plugins";
+import { createProviderModelsModule } from "./modules/provider-models";
 import { createOnlineSet, createRealtimeModule, createRealtimeService } from "./modules/realtime";
 import { createSandboxModule, pushPolicy, type SandboxModule } from "./modules/sandbox";
 import { createSearchModule } from "./modules/search";
@@ -950,6 +951,8 @@ export async function buildApp(
       browser,
       connectors: { onBotDeleted: (tx, id) => onBotDeleted(core, tx, id) },
     }),
+    // ADR-0187: what models each provider has, checked every day
+    createProviderModelsModule(core, modelCheckPorts),
     // Phase 3.1: capabilities, bot policy, governance; 07.2-11: notes on files; 07.8-11: the Sandbox and Browser rows
     createBotCapabilitiesModule(core, { memory, sandbox: sandbox.service }),
     workspaceMcp,

@@ -27,6 +27,7 @@ export {
   type StreamObserver,
 } from "./forward";
 export {
+  ANTHROPIC_PROBE_VERSION,
   anthropicProbeHeaders,
   anthropicUpstreamHeaders,
   OAUTH_BETA,
