@@ -164,6 +164,25 @@ describe("a message", () => {
     expect(await p.said()).toHaveLength(2);
   });
 
+  it("with a secret in it never leaves, and one kept in mind does not skip the second look", async () => {
+    const secret = ["sk", "proj-abcdefghijklmnopqrstuvwxyz0123456789ABCD"].join("-");
+    const p = await aboutStop();
+    p.judge.second_look = "wait";
+    await p.report(p.ev, {
+      ...about(p.thing.key),
+      matters: [{ what: `Key ${secret}` }, { what: "Ask Ana" }],
+    });
+    await p.look();
+    expect(p.judge.asked).toMatchObject([{ input: { ask: "second_look", matters: [{ what: "Ask Ana" }] } }]);
+    expect(await last(p)).toMatchObject({ reason: "held", verdict: "wait" });
+    p.clock.set("2027-01-05T09:00:00Z");
+    await p.report((await p.wake()).ev, { ...about(p.thing.key), draft: `Use ${secret}` });
+    await p.look();
+    expect(p.judge.asked).toHaveLength(1);
+    expect(await last(p)).toMatchObject({ reason: "held", verdict: null });
+    expect(await p.said()).toEqual([]);
+  });
+
   it("is told again the day it promised to come back, once per answer of the person", async () => {
     const p = await aboutStop();
     const later = { what: "Decide about Invoices", lookAgainAt: "2027-01-05T09:00:00Z" };

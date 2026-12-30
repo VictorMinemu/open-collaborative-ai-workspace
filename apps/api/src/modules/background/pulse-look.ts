@@ -153,6 +153,12 @@ async function secondLook(
     await sendPending(tx, deps, person, wake, check, "unchecked", now);
     return null;
   }
+  // A secret goes neither to the small model nor to the chat. Anything around it is left out, so that a check is never
+  // skipped because of what somebody once wrote.
+  if (hasChatSecret(`${wake.pending.message}\n${wake.pending.draft ?? ""}`)) {
+    await endWake(tx, deps, wake, "done", "held", now);
+    return null;
+  }
   const { messages: earlier } = await pulseHistory(tx, { pulseId: person.id, userId: person.userId });
   const said = await saidLately(
     tx,
@@ -173,8 +179,10 @@ async function secondLook(
       draft: wake.pending.draft,
       about: check.about,
       said: said.filter((s) => !hasChatSecret(s.text)),
-      matters: matters.map(({ tainted: _, ...m }) => m),
-      earlier,
+      matters: matters.flatMap(({ tainted: _, ...m }) =>
+        hasChatSecret(`${m.what}\n${m.why ?? ""}`) ? [] : [m],
+      ),
+      earlier: earlier.filter((m) => !hasChatSecret(`${m.text}\n${m.answer ?? ""}`)),
     },
   };
 }
