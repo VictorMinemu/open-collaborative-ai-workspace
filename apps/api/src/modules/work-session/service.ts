@@ -142,6 +142,8 @@ import {
   type DeviceSessionHandler,
   isVerifiedDeviceSocket,
   lostDeviceAccess,
+  nextDeliveryId,
+  SENT_TOO_OFTEN,
 } from "../device";
 import type { IdentityService } from "../identity";
 import type { FolderServices } from "../local-folders";
@@ -3212,6 +3214,12 @@ export class WorkSessionService implements DeviceSessionHandler {
         await this.refreshSkills(tx, s, "backstop");
         if (skillsPending(s)) return null;
       }
+      // A runtime drops an id it has already had: without an unused writing the turn would never end.
+      if ((await nextDeliveryId(tx, s.id, next.id)) === null) {
+        await this.refusePrompt(tx, s, next, "sent_too_often");
+        await this.setStatus(tx, s, s.status, { lastError: SENT_TOO_OFTEN });
+        continue;
+      }
       const mode = decided.mode;
       // D-05, P-08, ADR-0045: the model can change while a prompt with attachments waits. Images it reads go inline;
       // every other file (an image it cannot read included) goes into the working tree. A device that cannot take
@@ -3534,7 +3542,8 @@ export class WorkSessionService implements DeviceSessionHandler {
       | "mode_not_allowed"
       | PromptFilesDispatchRefusal
       | "bot_not_allowed"
-      | "no_account",
+      | "no_account"
+      | "sent_too_often",
   ): Promise<void> {
     const [row] = await tx
       .update(workPrompts)

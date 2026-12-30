@@ -305,6 +305,8 @@ interface Session {
    * without it and the CLI still holds it, so it runs as its own next turn.
    */
   steering: SteerItem[];
+  /** Steers the CLI gave back, now waiting to run as turns: it would drop the same `uuid` a second time, silently. */
+  withdrawn: Set<string>;
   /**
    * 07.13.1.1.4 review CR-03, WR-04: the `own` steer that is `running` while the CLI has not started its turn yet. Its
    * `prompt.started` and per-turn setup wait for the turn's first message; the timer ends it if that never comes.
@@ -425,9 +427,12 @@ function isUuid(id: string): id is UUID {
 /**
  * The user message of a prompt. 07.13.1.1.4 (D-05, ADR-0051): `uuid` = the prompt id (UUIDs only), so the CLI's echo
  * (`user_message_uuid(s)`) names which sends a turn consumed; a steer adds `priority: "next"` (taken at the next tool
- * boundary). Never `"now"`: it cancels in-flight tools.
+ * boundary). Never `"now"`: it cancels in-flight tools. The CLI takes each `uuid` once; `again` = it has had this one.
  */
-function toUserMessage(prompt: PromptPayload, priority?: "next"): SDKUserMessage {
+function toUserMessage(
+  prompt: PromptPayload,
+  { priority, again }: { priority?: "next"; again?: boolean } = {},
+): SDKUserMessage {
   const content =
     prompt.images && prompt.images.length > 0
       ? [
@@ -442,7 +447,7 @@ function toUserMessage(prompt: PromptPayload, priority?: "next"): SDKUserMessage
     type: "user",
     message: { role: "user", content },
     parent_tool_use_id: null,
-    ...(isUuid(prompt.promptId) ? { uuid: prompt.promptId } : {}),
+    ...(isUuid(prompt.promptId) ? { uuid: again ? randomUUID() : prompt.promptId } : {}),
     ...(priority ? { priority } : {}),
   };
 }
@@ -737,6 +742,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       queue: [],
       running: null,
       steering: [],
+      withdrawn: new Set(),
       ownWait: null,
       interruptRequested: false,
       approvals: new Map(),
@@ -1120,7 +1126,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       afterStep: false,
     });
     s.folder?.check();
-    s.input.push(toUserMessage(prompt, "next"));
+    s.input.push(toUserMessage(prompt, { priority: "next" }));
   }
 
   /**
@@ -1436,7 +1442,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     }
     s.mapper.currentPromptId = prompt.promptId;
     s.folder?.check();
-    s.input.push(toUserMessage(prompt));
+    s.input.push(toUserMessage(prompt, { again: s.withdrawn.delete(prompt.promptId) }));
   }
 
   /** Runs `fn` after every earlier control request of this session (never two at once). */
@@ -1818,6 +1824,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
         requeue.push(item.prompt);
       }
     }
+    for (const prompt of requeue) s.withdrawn.add(prompt.promptId);
     s.queue.unshift(...requeue);
   }
 
@@ -1867,6 +1874,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       if (reason === "stop") this.emit(s, cancelled);
       else requeue.push(item.prompt);
     }
+    for (const prompt of requeue) s.withdrawn.add(prompt.promptId);
     s.queue.unshift(...requeue);
   }
 

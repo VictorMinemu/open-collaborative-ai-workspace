@@ -3,7 +3,7 @@ import { WORK_SESSION_GRAINS as G, isExposed, type RuntimeCatalog } from "@ocw/c
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
-import { eventually, FakeDevice, type Frame, sleep } from "../../testing-device";
+import { eventually, FakeDevice, type Frame, sentAgain, sleep } from "../../testing-device";
 import { moveToNewOrganization } from "../../testing-dictation";
 import { grantSessionActions } from "../../testing-work-session-core";
 import {
@@ -551,7 +551,7 @@ describe("live delivery authorization", () => {
     const retry = await mac.command("prompt", s2);
     finish(mac, retry);
     await idle(s2);
-    expect(retry.payload).toMatchObject({ promptId: id, permissionMode: "plan" });
+    expect(retry.payload).toMatchObject({ promptId: sentAgain(id), permissionMode: "plan" });
   });
 });
 

@@ -8,6 +8,20 @@ import { connectWithProject, pairDevice } from "../../testing-workzone";
 import { workspaceHandoff } from "./testing-device-handoff";
 
 const setup = mcpFixture();
+it("answers a turn that was sent again with the id its device knows it by", async () => {
+  const { device, open } = setup();
+  const lease = await open();
+  const promptId = lease.promptId.toUpperCase();
+  expect(promptId).not.toBe(lease.promptId);
+  for (const id of [promptId, lease.promptId]) {
+    const requestId = randomUUID();
+    const call = { name: "whoami", arguments: {} };
+    device.send({ type: "workspace.mcp.call", ...lease, promptId: id, requestId, call });
+    const answer = await device.next((m) => m.type === "workspace.mcp.result" && m.requestId === requestId);
+    expect(answer).toMatchObject({ promptId: id, response: { status: "ok", name: "whoami" } });
+  }
+});
+
 it("answers the specific paired socket with a correlated projection and never persists its payload", async () => {
   const { f, device, open } = setup();
   const lease = await open();

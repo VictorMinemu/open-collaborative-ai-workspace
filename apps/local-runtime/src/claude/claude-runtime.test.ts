@@ -70,7 +70,11 @@ class FakeQuery implements QueryHandle {
     for (const [name, server] of Object.entries(params.options.mcpServers ?? {}))
       this.connected.set(name, server);
     void (async () => {
+      const seen = new Set<string>();
       for await (const m of params.prompt) {
+        // The real CLI drops a message whose uuid it has already had, answered or withdrawn, and says nothing.
+        if (m.uuid && seen.has(m.uuid)) continue;
+        if (m.uuid) seen.add(m.uuid);
         this.prompts.push(m);
         this.log.push(`prompt:${String(m.message.content)}`);
       }
@@ -3517,8 +3521,10 @@ describe("ClaudeCodeRuntime — steer (07.13.1.1.4, D-05)", () => {
     expect(sends(q)).toEqual([
       { uuid: MAIN, priority: undefined },
       { uuid: STEER, priority: "next" },
-      { uuid: STEER, priority: undefined },
+      { uuid: expect.stringMatching(/^[0-9a-f-]{36}$/), priority: undefined },
     ]);
+    // The CLI has had the steer's own id: with it the turn would never end.
+    expect(sends(q)[2]!.uuid).not.toBe(STEER);
     expect(lifecycle(events).map((e) => [e.type, (e as { promptId: string }).promptId])).toEqual([
       ["prompt.started", MAIN],
       ["prompt.completed", MAIN],

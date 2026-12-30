@@ -760,6 +760,16 @@ function asBuffer(data: WebSocket.RawData): Buffer {
 
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/**
+ * Matches the id of prompt `id` as a device gets it when the prompt is sent again: the same UUID in another writing
+ * (`device/delivery-id.ts`), because a runtime drops a message whose id it has already had.
+ */
+export const sentAgain = (id: string) => ({
+  asymmetricMatch: (seen: unknown) =>
+    typeof seen === "string" && seen !== id && seen.toLowerCase() === id.toLowerCase(),
+  toString: () => `sentAgain(${id})`,
+});
+
 export async function eventually<T>(fn: () => Promise<T | undefined | false>, timeoutMs = 8000): Promise<T> {
   const until = Date.now() + timeoutMs;
   let last: unknown;

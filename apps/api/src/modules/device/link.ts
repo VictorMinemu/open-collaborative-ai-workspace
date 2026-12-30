@@ -562,6 +562,7 @@ export function registerDeviceLink(app: App, core: Core, hub: DeviceHub): void {
         let decoded: unknown;
         try {
           decoded = JSON.parse(raw);
+          hub.readPromptIds(device, socket, decoded);
         } catch {
           /* Preserve ordered invalid-frame handling. */
         }

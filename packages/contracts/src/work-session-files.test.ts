@@ -456,4 +456,11 @@ describe("Work Zone result paths", () => {
     ].join("\n");
     expect(workResultPaths(text, "turn")).toEqual(files.slice(0, 5).map((name) => dir + name));
   });
+
+  it("belong to a turn sent to its device again, whose folder has the same id in other letter case", () => {
+    const id = "01a2c8e1-0538-754d-a6e7-07a8c17f12e4";
+    const path = `OCW-Results/${id.toUpperCase()}/report.md`;
+    expect(workResultPaths(`Here: \`${path}\``, id)).toEqual([path]);
+    expect(workResultPaths(`Here: \`${path}\``, id.replace("e4", "e5"))).toEqual([]);
+  });
 });

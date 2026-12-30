@@ -65,7 +65,12 @@ in `.planning/phases/03.2-work-zone-session-controls/03.2-VALIDATION.md`).
      that is not the version they pin. Without `--offline` they use the local login (a manual refresh only).
 4. Update `PINNED_RUNTIME_VERSIONS` and the rows in `packages/contracts/src/runtime-controls/` (status, reason,
    evidence) to what the new fixtures show; run `pnpm --filter @ocw/local-runtime test`.
-5. Regenerate the tables of this page:
+5. Prove that a turn can still be sent again. Both tests start the real Claude Code of the SDK with a fake model on
+   loopback, so they also run with every upgrade of the SDK; run them for the new CLI too:
+   `OCW_TEST_CLAUDE_BIN=<path> pnpm exec vitest run apps/local-runtime/src/claude/message-id.test.ts
+   apps/api/src/modules/work-session/repeated-message.int.test.ts`. Red means that the CLI no longer compares message
+   ids as text, and every turn that is sent again would hang in silence (`apps/api/src/modules/device/delivery-id.ts`).
+6. Regenerate the tables of this page:
    `pnpm exec tsx packages/contracts/src/runtime-controls/render-doc.ts --write`, then `pnpm verify`.
 
 Never edit the text between the markers by hand: the next `--write` replaces it and the test fails until it does.

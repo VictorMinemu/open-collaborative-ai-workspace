@@ -2,7 +2,7 @@ import { MODEL_PROXY_TOKEN_TTL_SECONDS } from "@ocw/contracts";
 import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { TestClient } from "../../testing";
-import { eventually } from "../../testing-device";
+import { eventually, sentAgain } from "../../testing-device";
 import { moveToNewOrganization } from "../../testing-dictation";
 import { ok } from "../../testing-sandbox";
 import { attachUsageDevice, startUsageWorkspace } from "../../testing-usage";
@@ -294,7 +294,7 @@ describe("a turn that met the accounts' usage limit", () => {
     await sweep();
     const sent = await again(s.id);
     // The prompt itself, ahead of the later message, as a continuation: its text is never sent a second time.
-    expect(sent.promptId).toBe(s.promptId);
+    expect(sent.promptId).toEqual(sentAgain(s.promptId));
     expect(sent.text).toContain("from where it stopped");
     expect(sent.text).not.toContain("Summarize a fixture.");
     started(s.id, s.promptId);
@@ -335,7 +335,7 @@ describe("a turn that met the accounts' usage limit", () => {
     const s = await waiting();
     await w.su.query("update app.account_pool_accounts set cooldown_until = now() - interval '1 second'");
     await sweep();
-    expect((await again(s.id)).promptId).toBe(s.promptId);
+    expect((await again(s.id)).promptId).toEqual(sentAgain(s.promptId));
   });
 
   it("a prompt that never ran waits with its own text", async () => {
@@ -358,7 +358,7 @@ describe("a turn that met the accounts' usage limit", () => {
     const foreign = await w.other.client.request("POST", `/api/v1/work-sessions/${s.id}/continue`);
     expect(foreign.status).toBe(404);
     await ok(w.client.request("POST", `/api/v1/work-sessions/${s.id}/continue`));
-    expect((await again(s.id)).promptId).toBe(s.promptId);
+    expect((await again(s.id)).promptId).toEqual(sentAgain(s.promptId));
 
     const t = await waiting();
     await ok(w.client.request("POST", `/api/v1/work-sessions/${t.id}/interrupt`));
@@ -419,7 +419,7 @@ describe("a turn whose credential was refused", () => {
     expect(start.account.token).not.toBe(s.jwt);
     const sent = await again(s.id);
     expect(sent).toMatchObject({
-      promptId: s.promptId,
+      promptId: sentAgain(s.promptId),
       text: expect.stringContaining("from where it stopped"),
     });
     started(s.id, s.promptId);
@@ -447,7 +447,7 @@ describe("a turn whose credential was refused", () => {
       );
       await sweep();
       const start = await replaced(s.id);
-      expect((await again(s.id)).promptId).toBe(s.promptId);
+      expect((await again(s.id)).promptId).toEqual(sentAgain(s.promptId));
       started(s.id, s.promptId);
       await eventually(async () => (await promptRow(s.promptId)).status === "running");
       s = { ...s, jwt: start.account.token };
