@@ -330,6 +330,9 @@ describe("pickAccount: own default, then the most specific shared account (steps
       expect(chosen(pickAccount({ candidates, requestedLabel }))).toBe(id);
     // The same names whatever order they come in.
     expect(accountCallNames([...candidates].reverse())).toEqual(names);
+    // The order is the caller's (own first, then the most specific): a list of names shown to a model keeps it.
+    for (const given of [candidates, [...candidates].reverse()])
+      expect([...accountCallNames(given).keys()]).toEqual(given.map((c) => c.accountId));
     // Two long names cut to the same text stay apart.
     const long = "a".repeat(60);
     const cut = [cand(long, "owner"), cand(long, "units"), cand(long, "company")];
