@@ -296,6 +296,15 @@ describe("a saved key stays with the server it was entered for (ADR-0195)", () =
     expect(await row()).toMatchObject({ secret_ref, enabled: true });
   });
 
+  // Decided, not forgotten: only the server counts, so a path (a version, a gateway's route) is changed freely.
+  it("another path on the same server is saved without the key", async () => {
+    const { secret_ref } = await row();
+    for (const baseUrl of ["https://models.acme.example/team-a/v2", HOME]) {
+      await ok(save({ baseUrl }));
+      expect(await row()).toMatchObject({ base_url: baseUrl, secret_ref });
+    }
+  });
+
   it.each([
     "https://other.example/v1",
     "http://models.acme.example/v1",
