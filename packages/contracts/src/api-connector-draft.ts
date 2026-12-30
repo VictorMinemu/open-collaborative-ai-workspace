@@ -6,7 +6,7 @@ import { ConnectorSafeName, jsonBytes } from "./connectors";
 
 /** 07.44 D-02. The agent may select operations. Only the person can save them. */
 export const API_DRAFT_LIMITS = {
-  stagedPerTurn: 3,
+  stagedPerTurn: 6,
   perDay: 30,
   indexCallsPerTurn: 8,
   indexRows: 500,
@@ -64,6 +64,8 @@ const selection = z
     url: specUrl,
     /** Exact keys, or "all" for every operation of the document (the first `include` of them). */
     include: z.union([z.literal("all"), z.array(operationKey).min(1).max(API_DRAFT_LIMITS.include)]),
+    /** Adds to the draft of this request, or to the connection, what it does not have. Nothing it has changes. */
+    add: z.literal(true).optional(),
     exclude: z.array(operationKey).max(API_DRAFT_LIMITS.include).optional(),
     /** With "all": only the actions of these areas of the index. */
     areas: z.array(draftText(80)).min(1).max(API_DRAFT_LIMITS.areas).optional(),
@@ -79,6 +81,8 @@ const selection = z
     title: draftText(120).optional(),
   })
   .refine((v) => {
+    // A connection keeps its name and its kind of key.
+    if (v.add && (v.auth !== undefined || v.title !== undefined)) return false;
     if (v.include === "all") return true;
     if (v.areas) return false;
     const selected = new Set(v.include);
@@ -136,6 +140,9 @@ export const ApiDraftRefusal = z.enum([
   "spec_invalid",
   "parser_busy",
   "edit_conflict",
+  "nothing_new",
+  "connection_full",
+  "other_service",
   "not_in_turn",
 ]);
 export type ApiDraftRefusal = z.infer<typeof ApiDraftRefusal>;
@@ -157,6 +164,11 @@ export const API_DRAFT_REFUSAL_SENTENCES = {
   spec_invalid: "The document is invalid. Ask for a corrected document.",
   parser_busy: "The document reader is busy. Try again later.",
   edit_conflict: "The connection changed. Read the current version and try again.",
+  nothing_new: "The connection already has every one of those actions that can be used.",
+  connection_full:
+    "The connection holds as many actions as one can. Start another connection for this area, or leave some out with a full definition.",
+  other_service:
+    "The document answers at another address than this connection. If this is the connection's own server, pass its baseUrl. If not, start another connection.",
   not_in_turn: "Drafting a connection is unavailable on this turn.",
 } as const satisfies Record<ApiDraftRefusal, string>;
 export const ApiOperation = z.strictObject({
@@ -216,6 +228,9 @@ export const AgentChannelApiDraftResponse = z.discriminatedUnion("status", [
     total: z.int().positive().optional(),
     dropped: z.array(ApiDropped).max(API_DRAFT_LIMITS.droppedListed).optional(),
     droppedCount: z.int().nonnegative().optional(),
+    /** Of an addition: how many are new, and how many the connection already had. */
+    added: z.int().positive().optional(),
+    already: z.int().nonnegative().optional(),
     signIns: z.array(ApiSignIn).max(API_DRAFT_LIMITS.signIns).optional(),
   }),
   z.strictObject({ status: z.literal("same_draft"), draftId: Id }),

@@ -21,6 +21,8 @@ const {
   indexAreas,
   maxTools,
   files = [],
+  have = [],
+  taken = [],
 } = JSON.parse(options);
 const MAX_FIELDS = 64;
 const MAX_DEPTH = 3;
@@ -660,6 +662,16 @@ function toolOf({ op, path, method, parameters, summary, legacy }, resolve, used
     ...(fixedHeaders.length ? { headers: fixedHeaders } : {}),
   };
 }
+const unnamed = (path) => path.replace(/\{[^{}]*\}/gu, "{}");
+/** How a connection already sends this action: the method and the whole path, whatever its placeholders are called. */
+function sentAs(row) {
+  try {
+    const prefix = new URL(baseUrl ?? server(row)).pathname.replace(/\/$/u, "");
+    return unnamed(`${row.method} ${prefix}${row.path}`);
+  } catch {
+    return "";
+  }
+}
 function convert({ doc, others }) {
   const resolve = resolver(doc, others);
   const found = operations(doc, resolve);
@@ -684,7 +696,9 @@ function convert({ doc, others }) {
   const wanted = [...new Set(chosen)];
   // What cannot be read is named, and takes no action's place.
   const dropped = all.filter((row) => row.broken).map((row) => ({ key: row.key, reason: row.broken })),
-    used = new Set();
+    used = new Set(taken);
+  const had = new Set(have.map(unnamed));
+  let already = 0;
   const elsewhere = all.filter((row) => row.broken === "external_ref");
   let kept = [];
   let room = answerBytes / 2;
@@ -699,6 +713,10 @@ function convert({ doc, others }) {
     try {
       if (!row) refuse("not_found");
       if (row.broken) refuse(row.broken);
+      if (had.size && had.has(sentAs(row))) {
+        already++;
+        continue;
+      }
       const tool = toolOf(row, resolve, used);
       // Far more than a connection holds: the parent shortens what is here, the rest is named.
       const size = Buffer.byteLength(JSON.stringify(tool));
@@ -718,7 +736,7 @@ function convert({ doc, others }) {
   // First the files that finish an action already found, then those that hold more actions.
   for (const row of elsewhere.slice(0, maxTools - kept.length)) need(row.raw, resolve);
   const needs = [...missing].slice(0, 500);
-  if (!kept.length) return { status: "nothing", dropped: dropped.slice(0, 200), needs };
+  if (!kept.length) return { status: "nothing", dropped: dropped.slice(0, 200), needs, already };
   // OpenAPI operations override their path's servers, which override the document. An account pins one address, so
   // the actions at another one are left out rather than sent somewhere else.
   let base = baseUrl;
@@ -752,6 +770,7 @@ function convert({ doc, others }) {
     dropped: dropped.slice(0, 200),
     total: found.count,
     needs,
+    already,
   };
 }
 let reply;

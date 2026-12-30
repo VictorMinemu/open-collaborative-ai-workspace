@@ -34,6 +34,8 @@ const limits = API_DRAFT_LIMITS;
 const dropped = z.array(ApiDropped).max(limits.include);
 /** The files the chosen actions refer to and the child does not have: the parent decides which ones it fetches. */
 const needs = z.array(z.string().max(2048)).max(500);
+/** Actions of the document the connection it is added to has already. */
+const already = z.int().nonnegative();
 const answer = z.discriminatedUnion("status", [
   z.strictObject({
     status: z.literal("refused"),
@@ -63,7 +65,13 @@ const answer = z.discriminatedUnion("status", [
       .array(
         z.strictObject({
           key: ApiOperation.shape.key,
-          tool: z.object({ name: z.string() }).catchall(z.unknown()),
+          tool: z
+            .object({
+              name: z.string(),
+              pathTemplate: z.string(),
+              headers: z.array(z.object({ name: z.string(), value: z.string() })).optional(),
+            })
+            .catchall(z.unknown()),
         }),
       )
       .min(1)
@@ -71,8 +79,9 @@ const answer = z.discriminatedUnion("status", [
     dropped,
     total: z.int().min(1),
     needs,
+    already,
   }),
-  z.strictObject({ status: z.literal("nothing"), dropped, needs }),
+  z.strictObject({ status: z.literal("nothing"), dropped, needs, already }),
 ]);
 type Refusal = Extract<AgentChannelApiDraftResponse, { status: "refused" }>;
 export const draftRefusal = (code: ApiDraftRefusal): Refusal => ({
@@ -80,8 +89,10 @@ export const draftRefusal = (code: ApiDraftRefusal): Refusal => ({
   code,
   sentence: API_DRAFT_REFUSAL_SENTENCES[code],
 });
-type Selection = Omit<Extract<ApiDraftSource, { mode: "include" }>, "mode" | "kind" | "url"> & {
+type Selection = Omit<Extract<ApiDraftSource, { mode: "include" }>, "mode" | "kind" | "url" | "add"> & {
   specUrl: string;
+  /** The connection these actions are added to. Nothing it has changes. */
+  base?: ApiConnectorDefinition;
 };
 /** Fetches files the document refers to. What cannot be had is not in the answer. */
 export type MoreFiles = (urls: string[]) => Promise<ReadonlyMap<string, Uint8Array>>;
@@ -100,7 +111,6 @@ async function readOnce(
     answer,
     args: [
       JSON.stringify({
-        ...selection,
         files: [...files].map(([url, file]) => ({ url, size: file.byteLength })),
         maxBytes: limits.specBytes,
         indexRows: limits.indexRows,
@@ -108,6 +118,7 @@ async function readOnce(
         indexAreas: limits.areas,
         answerBytes: OPENAPI_PARSE_CAPS.answerBytes,
         maxTools: limits.include,
+        ...selection,
       }),
     ],
   });
@@ -187,24 +198,51 @@ function bare(value: unknown): unknown {
   );
 }
 
-/** What the version gate would refuse in this one action: it would take the rest with it. */
-const isUnsafe = (auth: ApiAuth, baseUrl: string, tool: ApiTool) => {
-  const alone = { format: API_CONNECTOR_FORMAT, name: "x", baseUrl, auth, tools: [tool] };
-  return scanApiConnectorDefinition({ ...alone, fixedHeaders: [], fixedQuery: [] }).some(
-    (f) => f.tool === 0 && f.severity === "block",
-  );
-};
+type Shell = Pick<ApiConnectorDefinition, "baseUrl" | "auth" | "fixedHeaders" | "fixedQuery">;
+/** The connection with this action only: what is refused here would take every other action with it. */
+const alone = (shell: Shell, tool: ApiTool) =>
+  ApiConnectorDefinition.safeParse({ format: API_CONNECTOR_FORMAT, name: "x", ...shell, tools: [tool] }).data;
+const isSafe = (definition: ApiConnectorDefinition) =>
+  !scanApiConnectorDefinition(definition).some((f) => f.tool === 0 && f.severity === "block");
+
+const pathOf = (url: string) => new URL(url).pathname.replace(/\/$/u, "");
+/** The action's path from the connection's own address, or null when it answers somewhere else. */
+function pathWithin(baseUrl: string, at: string, template: string): string | null {
+  if (new URL(baseUrl).origin !== new URL(at).origin) return null;
+  const prefix = pathOf(baseUrl);
+  const whole = pathOf(at) + template;
+  return whole.startsWith(`${prefix}/`) ? whole.slice(prefix.length) : null;
+}
+
+/** What a key is sent in. */
+const keyPlace = (auth: ApiAuth) =>
+  auth.kind === "api_key_header" ? auth.header : auth.kind === "api_key_query" ? auth.param : undefined;
+const sameWay = (a: ApiAuth, b: ApiAuth) =>
+  a.kind === b.kind && keyPlace(a)?.toLowerCase() === keyPlace(b)?.toLowerCase();
+
+/** A name no other action has: a new action never takes the place of one that was there. */
+function freeName(name: string, taken: Set<string>): string {
+  let free = name;
+  for (let i = 2; taken.has(free); i++) free = `${name.slice(0, 47 - String(i).length)}_${i}`;
+  taken.add(free);
+  return free;
+}
 
 /**
- * The connection a document gives (ADR-0194). Each operation stands or falls alone: what this workspace cannot run is
- * left out and named, so the agent and the person know the connection is not the whole service.
+ * The connection a document gives (ADR-0194), or what it adds to one there is (ADR-0204). Each operation stands or
+ * falls alone: what this workspace cannot run is left out and named, so the agent and the person know the connection is
+ * not the whole service.
  */
 export async function openApiCandidate(bytes: Uint8Array, options: Selection, more?: MoreFiles) {
-  const { include, areas, exclude, specUrl, names, descriptions, keyCheck, title, baseUrl, headers } =
+  const { include, areas, exclude, specUrl, names, descriptions, keyCheck, title, baseUrl, headers, base } =
     options;
   const given = options.auth === undefined ? null : ApiAuth.safeParse(options.auth);
   if (given && !given.success)
     return { ...draftRefusal("api_definition_invalid"), issues: issuesOf(given.error, "auth") };
+  const old = base?.tools ?? [];
+  if (old.length >= limits.include) return draftRefusal("connection_full");
+  // A connection keeps its key. What a document says about it only tells which actions need another one.
+  let auth = base?.auth ?? given?.data ?? null;
   const asked = {
     specUrl,
     include,
@@ -212,55 +250,88 @@ export async function openApiCandidate(bytes: Uint8Array, options: Selection, mo
     exclude,
     baseUrl,
     headers: Object.fromEntries(Object.entries(headers ?? {}).map(([k, v]) => [k.toLowerCase(), v])),
-    authHeader: given?.data.kind === "api_key_header" ? given.data.header.toLowerCase() : undefined,
+    authHeader: auth?.kind === "api_key_header" ? auth.header.toLowerCase() : undefined,
+    maxTools: limits.include - old.length,
+    taken: old.map((tool) => tool.name),
+    have: base && old.map((tool) => `${tool.method} ${pathOf(base.baseUrl)}${tool.pathTemplate}`),
   };
   const result = await readWithFiles(bytes, asked, more);
   if (result.status === "refused") return result;
   if (result.status === "nothing")
-    return { ...draftRefusal("spec_invalid"), dropped: result.dropped.slice(0, limits.droppedListed) };
+    return {
+      ...draftRefusal(result.already > 0 ? "nothing_new" : "spec_invalid"),
+      dropped: result.dropped.slice(0, limits.droppedListed),
+    };
   if (result.status !== "candidate") return draftRefusal("spec_invalid");
 
   const left: ApiDropped[] = [...result.dropped];
   const drop = (key: string, reason: ApiDropReason) => left.push({ key, reason });
   let selected = result.selected;
-  let auth = given?.data ?? null;
   let signIns: ApiSignIn[] = [];
-  if (!auth) {
-    // The first sign-in of the document the contract accepts: a document often names several.
+  if (!given) {
     const choices = result.auths.flatMap(({ covered, auth, note }) => {
       const { data } = ApiAuth.safeParse(auth);
       return data ? [{ covered: new Set(covered), auth: data, note }] : [];
     });
-    const [usable] = choices;
-    if (!usable) return draftRefusal("unsupported_auth");
-    auth = usable.auth;
-    signIns = choices.slice(0, limits.signIns).map((c) => ({
-      kind: c.auth.kind,
-      ...(c.auth.kind === "api_key_header" ? { name: c.auth.header } : {}),
-      ...(c.auth.kind === "api_key_query" ? { name: c.auth.param } : {}),
-      ...(c.note ? { note: c.note } : {}),
-      ...(c === usable ? { used: true as const } : {}),
-    }));
-    for (const [at, row] of selected.entries()) if (!usable.covered.has(at)) drop(row.key, "other_sign_in");
-    selected = selected.filter((_, at) => usable.covered.has(at));
+    // The connection's own way in, else the first one the contract accepts: a document often names several.
+    const usable = base ? choices.find((c) => sameWay(c.auth, base.auth)) : choices[0];
+    auth ??= usable?.auth ?? null;
+    signIns = choices.slice(0, limits.signIns).map((c) => {
+      const name = keyPlace(c.auth);
+      return {
+        kind: c.auth.kind,
+        ...(name ? { name } : {}),
+        ...(c.note ? { note: c.note } : {}),
+        ...(c === usable ? { used: true as const } : {}),
+      };
+    });
+    if (usable) {
+      for (const [at, row] of selected.entries()) if (!usable.covered.has(at)) drop(row.key, "other_sign_in");
+      selected = selected.filter((_, at) => usable.covered.has(at));
+    }
   }
+  if (!auth) return draftRefusal("unsupported_auth");
+  const shell: Shell = base
+    ? { baseUrl: base.baseUrl, auth, fixedHeaders: base.fixedHeaders, fixedQuery: base.fixedQuery }
+    : { baseUrl: result.baseUrl, auth, fixedHeaders: [], fixedQuery: [] };
+
+  const always = new Map(shell.fixedHeaders.map((h) => [h.name.toLowerCase(), h.value]));
+  const taken = new Set(old.map((tool) => tool.name));
   let tools: ApiTool[] = [];
   const keys: string[] = [];
+  let elsewhere = 0;
   for (const { key, tool } of selected) {
+    const pathTemplate = base
+      ? pathWithin(base.baseUrl, result.baseUrl, tool.pathTemplate)
+      : tool.pathTemplate;
+    if (pathTemplate === null) {
+      elsewhere++;
+      drop(key, "other_address");
+      continue;
+    }
+    // What the connection always sends is not sent twice; an action that needs another value is not this connection's.
+    const { headers: own = [], ...rest } = tool;
+    if (own.some((h) => (always.get(h.name.toLowerCase()) ?? h.value) !== h.value)) {
+      drop(key, "header_parameter");
+      continue;
+    }
+    const sent = own.filter((h) => !always.has(h.name.toLowerCase()));
     const draft = {
-      ...tool,
+      ...rest,
+      ...(sent.length > 0 ? { headers: sent } : {}),
+      pathTemplate,
       name: names?.[key] ?? tool.name,
       ...(descriptions?.[key] !== undefined ? { description: descriptions[key] } : {}),
     };
     // Documentation often shows a call with a key in it. Such wording is shortened, then left out; the action stays.
     const wordless = { ...Object(bare(draft)), description: draft.name };
     const fits = [draft, relaxed(draft), wordless].flatMap((v) => ApiTool.safeParse(v).data ?? []);
-    const { baseUrl } = result;
-    const safe = fits.find((v) => !isUnsafe(auth, baseUrl, v));
+    const possible = fits.flatMap((v) => alone(shell, v) ?? []);
+    const safe = possible.find(isSafe)?.tools[0];
     if (safe) {
-      tools.push(safe);
+      tools.push({ ...safe, name: freeName(safe.name, taken) });
       keys.push(key);
-    } else if (fits.length > 0) {
+    } else if (possible.length > 0) {
       drop(key, "unsafe_text");
     } else {
       const error = ApiTool.safeParse(draft).error;
@@ -270,26 +341,29 @@ export async function openApiCandidate(bytes: Uint8Array, options: Selection, mo
       drop(key, error?.issues.some((e) => e.message === "too_large") ? "too_large" : "schema_unsupported");
     }
   }
-  if (!tools.length) return { ...draftRefusal("spec_invalid"), dropped: left.slice(0, limits.droppedListed) };
+  const nothing = (code: ApiDraftRefusal) => ({
+    ...draftRefusal(code),
+    dropped: left.slice(0, limits.droppedListed),
+  });
+  if (!tools.length) return nothing(elsewhere > 0 ? "other_service" : "spec_invalid");
   // The whole must fit the stored version (jsonb adds spaces): first shorter wording, then fewer actions, each named.
-  const room = API_CONNECTOR_LIMITS.definitionBytes * 0.85;
+  // What the connection had is neither shortened nor left out.
+  const room = API_CONNECTOR_LIMITS.definitionBytes * 0.85 - (old.length > 0 ? jsonBytes(old) : 0);
   for (const words of [160, 60, 0])
     if (jsonBytes(tools) > room)
       tools = tools.map((tool) => {
         const short = { ...Object(relaxed(tool, words)), description: tool.description.slice(0, 160) };
         return ApiTool.safeParse(short).data ?? tool;
       });
-  while (tools.length > 1 && jsonBytes(tools) > room) {
+  while (tools.length > 0 && jsonBytes(tools) > room) {
     tools.pop();
     drop(keys.pop() ?? "", "too_large");
   }
+  if (!tools.length) return nothing(base ? "connection_full" : "spec_too_large");
   const check = keyCheck === undefined ? undefined : tools[keys.indexOf(keyCheck)]?.name;
   const parsed = ApiConnectorDefinition.safeParse({
-    format: API_CONNECTOR_FORMAT,
-    name: title ?? result.name,
-    baseUrl: result.baseUrl,
-    auth,
-    tools,
+    ...(base ?? { format: API_CONNECTOR_FORMAT, name: title ?? result.name, baseUrl: result.baseUrl, auth }),
+    tools: [...old, ...tools],
     ...(keyCheck !== undefined ? { keyCheck: check ?? "" } : {}),
   });
   if (!parsed.success) return { ...draftRefusal("api_definition_invalid"), issues: issuesOf(parsed.error) };
@@ -300,5 +374,7 @@ export async function openApiCandidate(bytes: Uint8Array, options: Selection, mo
     total: result.total,
     // The document's choices, when the agent named none: it knows which key the person has.
     signIns,
+    added: tools.length,
+    already: result.already,
   };
 }

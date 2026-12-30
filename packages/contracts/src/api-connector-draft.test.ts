@@ -43,7 +43,7 @@ describe("the API drafting boundary", () => {
   it("binds each draft to exactly one target and keeps the current read for edits", () => {
     expect(apiOperationKey("get", "/v1/items")).toEqual(key);
     expect(API_DRAFT_LIMITS).toEqual({
-      stagedPerTurn: 3,
+      stagedPerTurn: 6,
       perDay: 30,
       indexCallsPerTurn: 8,
       indexRows: 500,
