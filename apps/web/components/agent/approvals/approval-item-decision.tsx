@@ -780,10 +780,11 @@ export function ApprovalItemDecision({
     item.approval.headline?.title.startsWith("Add ")
   )
     labels = { ...labels, approve: "Add folder" };
-  if (item.decision === "open" || !labels)
-    return <OpenLink href={itemOpenHref(item)} label={item.approval.headline?.open?.label} />;
+  const open = <OpenLink href={itemOpenHref(item)} label={item.approval.headline?.open?.label} />;
+  if (labels && item.approval.kind === "work_zone.start")
+    return <WorkZoneDecision {...{ item, labels, desktop, onOutcome, onActive }} open={open} />;
+  if (item.decision === "open" || !labels) return open;
   const props = { item, labels, desktop, onOutcome, onActive };
-  if (item.approval.kind === "work_zone.start") return <WorkZoneDecision {...props} />;
   return <InlineDecision {...props} block={null} />;
 }
 
@@ -799,8 +800,11 @@ type InlineProps = {
  * Work Zone Start (UI-SPEC § 3.3): the proposal's detail is read at once, and Start stays `aria-disabled` with the
  * card's visible reason while the device (live from `useDevices`), its runtime or the project blocks it. The API decides
  * again on Start whatever this says.
+ *
+ * ADR-0181: an order the list may not decide only opens. A finding of a review is the exception (ADR-0173): the item
+ * itself shows all of its order, read from the review, so it is answered here, in one press, on the review's route.
  */
-function WorkZoneDecision(props: InlineProps) {
+function WorkZoneDecision({ open, ...props }: InlineProps & { open: ReactNode }) {
   useWorkZoneOrgSync();
   const approval = props.item.approval;
   const detail = useApproval(approval.id);
@@ -813,8 +817,9 @@ function WorkZoneDecision(props: InlineProps) {
     const blocked = liveStartBlock(view, device, approval.viewerCan.includes("decide"));
     block = blocked ? startBlockedText(blocked, view, device) : null;
   }
-  // ADR-0173: what a review found is on the item itself, so each answer is one press.
-  if (view?.finding) return <InlineDecision {...props} labels={FINDING_LABELS} block={block} oneTap />;
+  if (view?.finding && detail.data?.actionHash === approval.actionHash)
+    return <InlineDecision {...props} labels={FINDING_LABELS} block={block} oneTap read />;
+  if (props.item.decision === "open") return open;
   return <InlineDecision {...props} block={block} />;
 }
 
@@ -827,11 +832,14 @@ function InlineDecision({
   desktop,
   block,
   oneTap = false,
+  read = false,
   onOutcome,
   onActive,
 }: InlineProps & {
   /** No confirmation: the press decides. */
   oneTap?: boolean;
+  /** The whole action is on the item, loaded from the review: the decision goes there. */
+  read?: boolean;
   /** Why approve is unavailable now, in words (Work Zone Start); null when it may be pressed. */
   block: string | null;
 }) {
@@ -921,7 +929,7 @@ function InlineDecision({
 
   const confirm = async (outcome: "approved" | "denied") => {
     if (!oneTap && outcome === "approved" && (folder.blocked || (gate && gate.state !== "ready"))) return;
-    const target = inboxDecisionTarget(item);
+    const target: DecisionTarget = read ? { kind: "approval", id: approval.id } : inboxDecisionTarget(item);
     const sent = copy[outcome].note ? note.trim() || undefined : undefined;
     setBusy(true);
     try {

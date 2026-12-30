@@ -1,6 +1,6 @@
 import { INLINE_IMAGE_TYPES, type ModelControl } from "@ocw/contracts";
 import { describe, expect, it } from "vitest";
-import { attachmentGate } from "./image-gate";
+import { attachmentGate, sessionAttachRefusal } from "./image-gate";
 
 /**
  * 06.1 and ADR-0045: the session composer takes any file. Images the model reads go inline; everything else goes into
@@ -125,5 +125,29 @@ describe("attachmentGate", () => {
       ok: true,
       route: "inline",
     });
+  });
+});
+
+describe("why a session takes no files from this viewer (ADR-0176)", () => {
+  const ok = {
+    archived: false,
+    folder: false,
+    canPrompt: true,
+    canUpload: true,
+    online: true,
+    config: { enabled: true, reason: null },
+  };
+  it("is silent for whoever may prompt and upload, and names each other case", () => {
+    expect(sessionAttachRefusal(ok)).toBeNull();
+    expect(sessionAttachRefusal({ ...ok, config: undefined })).toBeNull();
+    for (const [change, text] of [
+      [{ archived: true, canPrompt: false }, /archived/],
+      [{ canPrompt: false }, /can't send prompts/],
+      [{ folder: true }, /can't take attached files/],
+      [{ canUpload: false }, /Ask an administrator/],
+      [{ config: { enabled: false, reason: "not_configured" as const } }, /turned off/],
+      [{ online: false }, /offline/],
+    ] as const)
+      expect(sessionAttachRefusal({ ...ok, ...change })).toMatch(text);
   });
 });

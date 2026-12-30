@@ -434,7 +434,8 @@ export async function decideSandboxCall(
     .update(agentTurns)
     .set({
       sandboxCalls: sql`${agentTurns.sandboxCalls} + 1`,
-      tainted: flags.untrustedOutput ? true : sql`${agentTurns.tainted}`,
+      // Named only when this call reads outside content: naming it ends `taint_inherited` (ADR-0181).
+      ...(flags.untrustedOutput ? { tainted: true } : {}),
     })
     .where(and(...conditions))
     .returning({ eventId: agentTurns.eventId });

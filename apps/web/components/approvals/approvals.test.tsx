@@ -188,10 +188,36 @@ describe("Work Zone proposal review", () => {
     expect(html).not.toMatch(/<a[\s>]/);
     expect(html).not.toContain("<b>");
     expect(html).toContain("whitespace-pre-wrap");
-    expect(html).toContain("Written by Scout. Read it before starting: it runs on your device, as you.");
+    expect(html).toContain("What Scout wrote");
+    expect(html).toContain(
+      "This is the whole order. Read it before starting: it runs on your device, as you.",
+    );
     expect(html).toContain(
       "Bots never choose Full access. You can change the mode after the session starts.",
     );
+  });
+
+  it("keeps what the person wrote apart from what the bot wrote, and says why to look closely (ADR-0181)", () => {
+    const html = renderToStaticMarkup(
+      <WorkZoneProposalView
+        view={view({
+          written: ["mira la web", "arregla <b>eso</b>"],
+          notices: ["Proposed after reading outside content."],
+        })}
+        device="online"
+      />,
+    );
+    const [mine, theirs] = [html.indexOf("What you wrote"), html.indexOf("What Scout wrote")];
+    expect(mine).toBeGreaterThan(0);
+    expect(theirs).toBeGreaterThan(mine);
+    expect(html.slice(mine, theirs)).toContain("arregla &lt;b&gt;eso&lt;/b&gt;");
+    expect(html.slice(mine, theirs)).not.toContain("Fix the rounding error");
+    expect(html.slice(theirs)).not.toContain("mira la web");
+    expect(html).toContain("Proposed after reading outside content.");
+    // An older API sends neither.
+    const old = renderToStaticMarkup(<WorkZoneProposalView view={view()} device="online" />);
+    expect(old).not.toContain("What you wrote");
+    expect(old).not.toContain("work-zone-notices");
   });
 
   it("shows the mode as Ask first, never Default or Full access (07.22 D-11)", () => {

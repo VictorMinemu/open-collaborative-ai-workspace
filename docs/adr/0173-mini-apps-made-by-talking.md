@@ -143,8 +143,9 @@ its content, and cannot give it to themselves.
   and one notice. Nothing is posted at night, and nothing at all when there is nothing to decide.
 - **The result is an ordinary Work Zone proposal** (ADR-0026, ADR-0154) with its cause, plan, files, risk, whole prompt
   and app. It is stored as coming from outside content, lasts 14 days, and starts only when the person presses Start on
-  Tandem's own screen. That press is the only confirmation, because the whole prompt can be read there. Words in the
-  chat never answer it, and an agent has no way to start one.
+  Tandem's own screen. That press is the only confirmation: the card and the inbox carry the whole prompt beside it, and
+  neither offers Start before it has loaded (ADR-0181). Words in the chat never answer it, the model of ADR-0181 is never
+  asked about it, and an agent has no way to start one.
 - A row is proposed once. It comes back only when its text changes; moving it to another column is not that.
 - The state of the work (investigating, investigated, waiting, in progress, done, discarded) is written by Tandem beside
   the row, from the proposal and its session. The app shows it and cannot set it. The link to the session reaches only

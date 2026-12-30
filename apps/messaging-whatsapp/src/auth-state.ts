@@ -47,6 +47,7 @@ export async function createAuthState(
   rpc: StateRpc,
   revision: number,
   pairing: boolean,
+  personal = false,
 ) {
   const encode = (v: unknown) => JSON.stringify(v, provider.BufferJSON.replacer);
   // Phase 34: requestPairingCode puts the code and a placeholder identity (the member's number) in the creds. Neither
@@ -90,6 +91,11 @@ export async function createAuthState(
   const creds = saved ? decode(saved) : provider.initAuthCreds();
   if (!record(creds) || !Object.keys(creds).length) throw unavailable();
   if (!saved) await commit([{ ...cred, value: encode(creds) }]);
+  // ADR-0180: where a synced collection stands grows with the member's contacts, past what the controller stores in one
+  // value, and a refused write ends the link. It is only a cache: a personal session keeps it in memory and reads the
+  // collection again when it needs one.
+  const versions = new Map<string, unknown>();
+  const inMemory = (kind: string) => personal && kind === "app-state-sync-version";
   const state: AuthState = {
     creds,
     keys: {
@@ -98,6 +104,10 @@ export async function createAuthState(
           if (!kinds.has(kind)) throw unavailable();
           const values: Record<string, unknown> = Object.create(null);
           const list = [...new Set(ids)];
+          if (inMemory(kind)) {
+            for (const id of list) if (versions.has(id)) values[id] = versions.get(id);
+            return values;
+          }
           for (let start = 0; start < list.length; start += 256) {
             const chunk = list.slice(start, start + 256);
             const result = await rpc.read(chunk.map((id) => ({ kind, id })));
@@ -122,7 +132,10 @@ export async function createAuthState(
           for (const [kind, entries] of Object.entries(data)) {
             if (!kinds.has(kind)) throw unavailable();
             for (const [id, value] of Object.entries(entries))
-              changes.push({ kind, id, value: value === null ? null : encode(value) });
+              if (inMemory(kind)) {
+                if (value === null) versions.delete(id);
+                else versions.set(id, value);
+              } else changes.push({ kind, id, value: value === null ? null : encode(value) });
           }
         } catch {
           failed = true;

@@ -1,3 +1,4 @@
+import type { AttachmentsConfig } from "@ocw/contracts";
 import { ApiRequestError, AUTH_UNAVAILABLE_TEXT } from "@/lib/api";
 
 /**
@@ -67,6 +68,24 @@ export function screenFiles<F extends { name: string; size: number }>(
   };
 }
 
+/** Why nobody can attach for lack of the right itself: what happened and who can change it. */
+export const UPLOAD_NOT_ALLOWED = "You don't have permission to attach files. Ask an administrator.";
+export const ATTACH_READ_ONLY = "You can't write here, so you can't attach files.";
+const STORAGE_OFF = "File sharing is turned off on this server";
+const STORAGE_UNREACHABLE = "File storage is unreachable right now. Try again.";
+
+/**
+ * Why this member cannot attach anywhere, from `GET /attachments/config`; null when they can, or while it is unknown.
+ * A paste or a drop says it instead of doing nothing (the paperclip is not offered).
+ */
+export function attachRefusal(
+  config: Pick<AttachmentsConfig, "enabled" | "reason"> | null | undefined,
+): string | null {
+  if (!config || config.enabled) return null;
+  if (config.reason === "not_configured") return STORAGE_OFF;
+  return config.reason === "unavailable" ? STORAGE_UNREACHABLE : UPLOAD_NOT_ALLOWED;
+}
+
 /** A readable reason for a failed presign, PUT or complete. */
 export function uploadErrorText(err: unknown, maxBytes?: number): string {
   if (err instanceof ApiRequestError) {
@@ -74,6 +93,11 @@ export function uploadErrorText(err: unknown, maxBytes?: number): string {
     if (err.status === 429) return "Too many uploads at once. Wait a minute and try again.";
     // A 401 also re-checks `/me` (lib/api.ts), so an ended session opens sign-in rather than leaving the chip here.
     if (err.status === 401) return "Your session has ended. Sign in again to upload this file.";
+    // A right that changed after the composer was drawn: which one, never the resolver's own words.
+    if (err.status === 403) {
+      const denied = (err.details as { permission?: unknown } | null | undefined)?.permission;
+      return denied === undefined || denied === "attachment.upload" ? UPLOAD_NOT_ALLOWED : ATTACH_READ_ONLY;
+    }
     switch (err.code) {
       case "auth_unavailable":
         return AUTH_UNAVAILABLE_TEXT;
@@ -87,9 +111,9 @@ export function uploadErrorText(err: unknown, maxBytes?: number): string {
       case "image_too_large":
         return "This image is too large to process";
       case "storage_unavailable":
-        return "File storage is unreachable right now. Try again.";
+        return STORAGE_UNREACHABLE;
       case "attachments_disabled":
-        return "File sharing is turned off on this server";
+        return STORAGE_OFF;
       default:
         return err.message;
     }

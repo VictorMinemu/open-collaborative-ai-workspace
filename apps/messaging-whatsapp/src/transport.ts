@@ -15,7 +15,7 @@ const dataOrigin = "https://mmg.whatsapp.net";
 // Personal mode adds the history archives the member's own phone announces, each
 // by its exact path (ADR-0170): a pattern would have to guess WhatsApp's path
 // names, and would let other media through. No other host, never media.
-export function allowData(url: string, archives?: ReadonlySet<string>) {
+export function allowData(url: string, archives?: { has(path: string): boolean }) {
   if (url.length > 4096 || !url.startsWith(dataOrigin)) return false;
   const path = url.slice(dataOrigin.length);
   if (/^\/mms\/md-app-state\/[A-Za-z0-9_-]{1,512}\.enc(?:\?[A-Za-z0-9_=&.%-]+)?$/.test(path)) return true;
@@ -64,7 +64,7 @@ export function uplink(endpoint: Endpoint, personal = false) {
     add(req, opts);
   };
   const active = new Set<http.ClientRequest>();
-  const archives = new Set<string>();
+  const archives = new Map<string, "history" | "names">();
   let failedArchive = () => {};
   agent.createConnection = (_options, callback) => {
     if (!callback) throw refused();
@@ -132,7 +132,7 @@ export function uplink(endpoint: Endpoint, personal = false) {
     maxResponseSize: 16 * 1024 * 1024,
   });
   const guarded = proxy.compose((dispatch) => (opts, handler) => {
-    const archive = archives.has(opts.path);
+    const archive = archives.get(opts.path) === "history";
     if (
       opts.method !== "GET" ||
       opts.body != null ||
@@ -167,12 +167,15 @@ export function uplink(endpoint: Endpoint, personal = false) {
   return {
     agent,
     dispatcher,
-    /** Personal mode only: the path of a history archive the member's phone announced. False when it is refused. */
-    allowArchive(path: unknown) {
+    /**
+     * Personal mode only: the path of a history archive the member's phone announced, or of the member's own contact
+     * names that WhatsApp's answer gave (ADR-0180). False when it is refused.
+     */
+    allowArchive(path: unknown, what: "history" | "names" = "history") {
       if (!personal || !archivePath(path)) return false;
-      const [oldest] = archives;
+      const [oldest] = archives.keys();
       if (archives.size >= ARCHIVES && oldest !== undefined) archives.delete(oldest);
-      archives.add(path);
+      archives.set(path, what);
       return true;
     },
     /** Called when the download of an announced archive fails. */

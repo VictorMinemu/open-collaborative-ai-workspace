@@ -300,6 +300,8 @@ import {
   SidebarGroupList,
   SidebarState,
   UpdateSidebarGroupRequest,
+  UpdateSidebarOrdersRequest,
+  UpdateSidebarOrdersResponse,
   UpdateSidebarSectionsRequest,
   UpdateSidebarSectionsResponse,
 } from "./sidebar";
@@ -845,6 +847,7 @@ const operations = new Map<string, Operation>([
   ["GET me/work-zone-preferences", member(WorkZoneUserPreferences)],
   ["GET me/sidebar", member(SidebarState)],
   ["PATCH me/sidebar/sections", member(UpdateSidebarSectionsResponse, UpdateSidebarSectionsRequest)],
+  ["PATCH me/sidebar/orders", member(UpdateSidebarOrdersResponse, UpdateSidebarOrdersRequest)],
   ["POST me/sidebar/groups", member(CreateSidebarGroupResponse, CreateSidebarGroupRequest)],
   ["PATCH me/sidebar/groups/:id", member(SidebarGroupList, UpdateSidebarGroupRequest)],
   ["DELETE me/sidebar/groups/:id", member(SidebarGroupList)],

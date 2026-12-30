@@ -306,6 +306,8 @@ export const JOB_QUEUES = {
   "notice.native_sweep": Empty,
   "notice.native_alert": z.strictObject({ organizationId: Id, userId: Id, deliveryId: Id }),
   "work_session.approval_scan": Empty,
+  // ADR-0178: turns waiting for usage, an account or a new sign-in.
+  "work_session.pause_scan": Empty,
   "work_session.archive_scan": Empty,
   "device.reconcile_sessions": z.strictObject({ organizationId: Id, deviceId: Id, ownerUserId: Id }),
   // Phase 07.41 (D-04, ADR-0115): the hourly registry mirror sync. Public data, no tenant: the payload is empty.
@@ -379,6 +381,7 @@ export type TickQueue =
   | "maintenance.daily"
   | "file_rendition.sweep"
   | "work_session.approval_scan"
+  | "work_session.pause_scan"
   | "work_session.archive_scan"
   | "work_session.scratch_scan"
   | "consult.tick"

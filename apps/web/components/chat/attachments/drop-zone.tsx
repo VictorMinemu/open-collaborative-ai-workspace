@@ -11,7 +11,7 @@ const carriesFiles = (e: DragEvent | globalThis.DragEvent) =>
  * Drag-and-drop target for a conversation pane (CHAT-12): while files are dragged over it, an overlay says where
  * they will go; dropping hands them to the composer. Disabled (no storage, or no permission), it is a plain wrapper
  * and the browser's default drop behaviour is untouched (P-10). Enabled, a file dropped just outside the pane does
- * not navigate the tab away to the file.
+ * not navigate the tab away to the file. With `refusal`, the overlay says why nothing can be dropped and nothing is.
  */
 export function DropZone({
   conversationLabel,
@@ -19,6 +19,7 @@ export function DropZone({
   onFiles,
   children,
   hint,
+  refusal = null,
   className,
 }: {
   conversationLabel: string;
@@ -27,13 +28,16 @@ export function DropZone({
   children: ReactNode;
   /** A second line, e.g. the limits. */
   hint?: string;
+  /** Not `enabled`, for a reason the person should read. */
+  refusal?: string | null;
   className?: string;
 }) {
   const [over, setOver] = useState(false);
   const depth = useRef(0);
+  const active = enabled || refusal !== null;
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!active) return;
     const guard = (e: globalThis.DragEvent) => {
       if (carriesFiles(e)) e.preventDefault();
     };
@@ -43,14 +47,14 @@ export function DropZone({
       window.removeEventListener("dragover", guard);
       window.removeEventListener("drop", guard);
     };
-  }, [enabled]);
+  }, [active]);
 
   useEffect(() => {
-    if (!enabled) {
+    if (!active) {
       depth.current = 0;
       setOver(false);
     }
-  }, [enabled]);
+  }, [active]);
 
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: a drop target; the paperclip is the keyboard path
@@ -59,28 +63,28 @@ export function DropZone({
       data-dragging={over ? "true" : undefined}
       className={cn("relative flex min-h-0 flex-1 flex-col", className)}
       onDragEnter={(e) => {
-        if (!enabled || !carriesFiles(e)) return;
+        if (!active || !carriesFiles(e)) return;
         e.preventDefault();
         depth.current += 1;
         setOver(true);
       }}
       onDragOver={(e) => {
-        if (!enabled || !carriesFiles(e)) return;
+        if (!active || !carriesFiles(e)) return;
         e.preventDefault();
-        e.dataTransfer.dropEffect = "copy";
+        e.dataTransfer.dropEffect = enabled ? "copy" : "none";
       }}
       onDragLeave={() => {
-        if (!enabled) return;
+        if (!active) return;
         depth.current = Math.max(0, depth.current - 1);
         if (depth.current === 0) setOver(false);
       }}
       onDrop={(e) => {
-        if (!enabled) return;
+        if (!active) return;
         e.preventDefault();
         depth.current = 0;
         setOver(false);
         const files = Array.from(e.dataTransfer.files ?? []);
-        if (files.length > 0) onFiles(files);
+        if (enabled && files.length > 0) onFiles(files);
       }}
     >
       {children}
@@ -94,9 +98,9 @@ export function DropZone({
           </span>
           <div className="px-6">
             <p className="font-semibold text-[15px] tracking-tight">
-              Drop files to share in {conversationLabel}
+              {enabled ? `Drop files to share in ${conversationLabel}` : refusal}
             </p>
-            {hint ? <p className="mt-0.5 text-muted-foreground text-xs">{hint}</p> : null}
+            {enabled && hint ? <p className="mt-0.5 text-muted-foreground text-xs">{hint}</p> : null}
           </div>
         </div>
       ) : null}

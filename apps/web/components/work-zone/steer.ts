@@ -83,6 +83,10 @@ export function steerShortcutAction(mode: ComposerSteer): "steer" | "explain" | 
   return mode === "ready" ? "steer" : mode === "files" ? "explain" : "none";
 }
 
+/** While a turn runs, for someone who may write here but not queue: what is missing, where Send would be. */
+export const QUEUE_NOT_ALLOWED =
+  "You don't have permission to send messages while the agent is working. Ask an administrator.";
+
 /**
  * 07.13.1.1.6 (D-06): the composer's hint while its prompt will wait: it shows in the chat right away, and either Steer
  * sends it into the running turn or it says its place in the queue.

@@ -25,6 +25,10 @@ export type RuntimeId = z.infer<typeof RuntimeId>;
 export const PermissionMode = z.enum(["default", "acceptEdits", "plan", "auto", "fullAccess"]);
 export type PermissionMode = z.infer<typeof PermissionMode>;
 
+/** ADR-0178: the walls a turn waits at, none of which takes a right away. */
+export const WorkPauseReason = z.enum(["usage", "account", "access"]);
+export type WorkPauseReason = z.infer<typeof WorkPauseReason>;
+
 /** The mode ladder (P-03): every cap (policy, device grant, per-turn) is a rank on it. */
 export const PERMISSION_MODE_RANK: Readonly<Record<PermissionMode, number>> = {
   plan: 0,
@@ -270,6 +274,8 @@ export const SessionEvent = z.discriminatedUnion("type", [
      * (`steeredInto` set) and starts as its own turn (the web's "Ran as the next turn"); a device's value is dropped.
      */
     fromSteer: z.literal(true).optional(),
+    /** ADR-0178: written by the API only: a turn that waited goes on; a device's value is dropped. */
+    resumed: z.literal(true).optional(),
   }),
   /**
    * 07.13.1.1.4 (D-03, ADR-0051; the PRD's `execution.steered`): the device confirms that `promptId`, sent with
@@ -383,6 +389,8 @@ export const SessionEvent = z.discriminatedUnion("type", [
      * is dropped. Absent = a turn or a joined steer, whatever its usage.
      */
     steerEnded: z.literal(true).optional(),
+    /** ADR-0178: written by the API only: the turn did not end, it waits for this and goes on by itself. */
+    paused: WorkPauseReason.optional(),
   }),
   ev("session.error", { message: eventText }),
   /**

@@ -48,6 +48,7 @@ import type { App, Core } from "../../core";
 import { HttpError, notFound } from "../../lib/errors";
 import type { AgentSettings } from "../agent-settings";
 // Types only: the automation module imports this module's index (run delivery), so a value import would be a cycle.
+import type { StartJudge } from "../ai-chat";
 import type { ApprovalService } from "../approval";
 import type { AppTools } from "../apps";
 import type {
@@ -72,6 +73,7 @@ import {
   taintReturnTurns,
 } from "./claim";
 import { isOneHumanDm } from "./memory-files";
+import { checkStart } from "./start-check";
 
 /**
  * Phase 07.24 (D-16, D-18, D-19, D-23, D-31, D-34; AGS2-05): `POST /agent-channel/v1/reminders`, `/reminders/list` and
@@ -152,7 +154,9 @@ export interface ReminderDeps {
   };
   proposals: AutomationProposals;
   /** ADR-0150: absent = `/approvals/answer` is not served. */
-  approvals?: Pick<ApprovalService, "answerWaiting"> | undefined;
+  approvals?: Pick<ApprovalService, "answerWaiting" | "prepareAnswer"> | undefined;
+  /** ADR-0181: reads whether a yes in words is for exactly the session the card shows. */
+  judge?: StartJudge | undefined;
 }
 
 /**
@@ -468,12 +472,24 @@ export function registerReminderRoutes(scope: App, core: Core, deps: ReminderDep
       },
       async (req): Promise<AgentChannelApprovalAnswerResponse> => {
         const body = req.body;
+        const cell = cellOf(req);
+        const checked = await checkStart(
+          core,
+          deps.judge,
+          { cell, body, tool: BUILTIN_TOOLS.approvalAnswer },
+          (tx) => approvals.prepareAnswer(tx, body),
+        );
         const out = await inOwnerTurn<AgentChannelApprovalAnswerResponse>(
-          cellOf(req),
+          cell,
           body,
           BUILTIN_TOOLS.approvalAnswer,
           APPROVAL_ANSWER_FLAGS,
-          async (t) => (await claimPrivate(t)) ?? approvals.answerWaiting(t.tx, body),
+          async (t) =>
+            // Marks it only started with leave the card of a new session to `answerWaiting`, and nothing else.
+            (await claimPrivate(
+              t,
+              t.turn.taintInherited ? { outsideContent: true, sessionOutputExempt: true } : {},
+            )) ?? approvals.answerWaiting(t.tx, body, checked),
         );
         // The shared prelude refuses with the reminder codes.
         const known = AgentChannelApprovalAnswerResponse.safeParse(out);

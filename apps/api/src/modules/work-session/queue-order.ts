@@ -1,4 +1,5 @@
 import type {
+  AuthzDenial,
   Permission,
   UpdatePromptRequest,
   WorkPrompt,
@@ -39,6 +40,64 @@ function humanAuthor(row: Evidence, userId: string) {
   return row.authorUserId === userId && !row.authorAgentId && !row.proposedByAgentId && !row.sourceSessionId;
 }
 
+export type PromptAuthor = Pick<Evidence, "authorUserId" | "authorAgentId">;
+
+/** Whose queued message this is for `userId` (ADR-0176). One a bot wrote is the bot's, whoever sponsors it. */
+export const queuedPromptOf = (row: PromptAuthor, userId: string) =>
+  row.authorUserId === userId && !row.authorAgentId ? ("own" as const) : ("other" as const);
+
+/** The same from its id. One that does not exist counts as theirs, so whoever may write is told it is missing. */
+export async function queuedPromptById(tx: Tx, sessionId: string, promptId: string, userId: string) {
+  const [row] = await tx
+    .select({ authorUserId: workPrompts.authorUserId, authorAgentId: workPrompts.authorAgentId })
+    .from(workPrompts)
+    .where(and(eq(workPrompts.workSessionId, sessionId), eq(workPrompts.id, promptId)));
+  return row ? queuedPromptOf(row, userId) : "own";
+}
+
+const QUEUE_REFUSAL: Partial<Record<Permission, string>> = {
+  "work_session.prompt": "You do not have permission to write in this session.",
+  "work_session.queue": "You do not have permission to send messages while the agent is working.",
+  "work_session.steer": "You do not have permission to steer the running turn.",
+  "work_session.reorder_queue": "You do not have permission to move other people's messages in the queue.",
+  "work_session.cancel": "You do not have permission to cancel other people's messages.",
+};
+
+/** The denial as the person reads it: which right is missing, not only that one is. */
+export const queueDenied = (denial: AuthzDenial) =>
+  new AuthzDeniedError(denial, { message: QUEUE_REFUSAL[denial.permission] });
+
+/**
+ * Whether `userId` may put messages before or after other people's. Without a rule naming them they may only arrange
+ * their own, and only so that nobody else's message changes place.
+ */
+async function movesOthers(
+  tx: Tx,
+  svc: Pick<WorkSessionControllerDeps["svc"], "promptPermission">,
+  s: SessionRow,
+  userId: string,
+) {
+  return (await svc.promptPermission(tx, s, userId, null, "work_session.reorder_queue", "other")).allowed;
+}
+
+/** Whether they may pin or prioritise: with someone else's message waiting, that would change its place. */
+export async function mayJump(
+  tx: Tx,
+  svc: Pick<WorkSessionControllerDeps["svc"], "promptPermission">,
+  s: SessionRow,
+  userId: string,
+) {
+  const waiting = await tx
+    .select({ authorUserId: workPrompts.authorUserId, authorAgentId: workPrompts.authorAgentId })
+    .from(workPrompts)
+    .where(waitingFor(s.organizationId, s.id));
+  return (
+    waiting.every((row) => queuedPromptOf(row, userId) === "own") || (await movesOthers(tx, svc, s, userId))
+  );
+}
+export const othersWaiting = () =>
+  queueDenied({ permission: "work_session.reorder_queue", layer: "resource", reason: "others_waiting" });
+
 /** A requeue can clear dispatchedAt. It cannot erase the decision made at first dispatch. */
 function unstarted(row: Evidence, granted: boolean) {
   return (
@@ -57,11 +116,12 @@ export async function promptChoices(
   prompts: WorkPrompt[],
   viewer: string,
   rights: readonly Permission[],
+  /** The same rights about a queued message of the viewer's own, and about someone else's (ADR-0176). */
+  about: Record<"own" | "other", readonly Permission[]>,
 ) {
   const result: Record<string, WorkPromptActions> = {};
   const active = prompts.some((p) => !p.steeredInto && (p.status === "running" || p.status === "dispatched"));
   const canPrompt = rights.includes("work_session.prompt") && session.status !== "archived";
-  const queue = canPrompt && rights.includes("work_session.queue");
   const rows = await tx
     .select({
       id: workPrompts.id,
@@ -81,20 +141,30 @@ export async function promptChoices(
     .where(waitingFor(tenantOf(tx).organizationId, session.id));
   const waiting = new Map(rows.map((r) => [r.id, r]));
   const reviewed = rows.length ? await awaitingHandoff(tx, session.id) : undefined;
+  const broad = about.other.includes("work_session.reorder_queue");
+  const ownRows = prompts.filter((p) => {
+    const row = p.status === "queued" ? waiting.get(p.id) : undefined;
+    return row && queuedPromptOf(row, viewer) === "own";
+  });
+  const alone = ownRows.length === rows.length;
+  const band = (p: WorkPrompt) => `${p.runNext === true}:${p.priority}`;
   for (const p of prompts) {
     const row = p.status === "queued" ? waiting.get(p.id) : undefined;
-    const reorder = !!row && reviewed !== p.id && queue && rights.includes("work_session.reorder_queue");
+    const held = row ? about[queuedPromptOf(row, viewer)] : [];
+    const queue = canPrompt && held.includes("work_session.queue");
+    const move = !!row && reviewed !== p.id && queue && held.includes("work_session.reorder_queue");
+    const jump = move && (broad || alone);
     result[p.id] = {
       edit: !!row && reviewed !== p.id && queue && humanAuthor(row, viewer) && unstarted(row, row.granted),
-      cancel: !!row && queue && rights.includes("work_session.cancel"),
-      reorder,
-      priority: reorder,
-      runNext: reorder,
+      cancel: !!row && queue && held.includes("work_session.cancel"),
+      reorder: jump || (move && ownRows.some((o) => o.id !== p.id && band(o) === band(p))),
+      priority: jump,
+      runNext: jump,
       steer:
         reviewed !== p.id &&
         !!row &&
         canPrompt &&
-        rights.includes("work_session.steer") &&
+        held.includes("work_session.steer") &&
         !row.authorAgentId &&
         !row.hasFiles &&
         !!session.steerable &&
@@ -140,7 +210,8 @@ export function queueOrder(project?: Pick<Prompt, "id"> & Pick<UpdatePromptReque
       : sql`case when ${workPrompts.id}=${project.id} then ${project.priority} else ${workPrompts.priority} end`;
   return [
     asc(sql`case when ${workPrompts.status}<>'queued' or ${workPrompts.steeredInto} is not null then -1
-   when ${pin} then 0 when (${priority})='high' then 1 when (${priority})='normal' then 2 else 3 end`),
+   when ${pin} then 0 when (${workPrompts.pause}->>'continues')::boolean then 1
+   when (${priority})='high' then 2 when (${priority})='normal' then 3 else 4 end`),
     asc(workPrompts.position),
     asc(workPrompts.createdAt),
     asc(workPrompts.id),
@@ -336,6 +407,7 @@ export async function changePrompt(
       patch: { status: "cancelled", runNext: false, completedAt: new Date().toISOString() },
     });
   else {
+    if (change.index === undefined && !(await mayJump(tx, svc, s, actor.userId))) throw othersWaiting();
     const ordered = await waitingRows(tx, s, {
       id: p.id,
       runNext: change.runNext,
@@ -346,11 +418,14 @@ export async function changePrompt(
       const other = ordered[index];
       if (!other || other.priority !== p.priority || other.runNext !== p.runNext)
         throw stale(s, p, "priority_band");
-      ordered.splice(
-        ordered.findIndex((r) => r.id === p.id),
-        1,
-      );
-      ordered.splice(index, 0, p);
+      // Without the right over other people's messages, only the places one's own already hold change hands.
+      const slots = (await movesOthers(tx, svc, s, actor.userId))
+        ? ordered.map((_, i) => i)
+        : ordered.flatMap((row, i) => (queuedPromptOf(row, actor.userId) === "own" ? [i] : []));
+      if (!slots.includes(index)) throw othersWaiting();
+      const moved = slots.map((i) => ordered[i]!).filter((row) => row.id !== p.id);
+      moved.splice(slots.indexOf(index), 0, p);
+      for (const [n, i] of slots.entries()) ordered[i] = moved[n]!;
     }
     const base = firstPosition(ordered);
     for (const [i, row] of ordered.entries()) {

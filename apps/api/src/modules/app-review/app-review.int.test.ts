@@ -358,7 +358,7 @@ describe("the review of a mini app", () => {
       JSON.stringify(
         (await query("select * from app.message_cards where message_id=$1", [card.card_message_id]))[0],
       ),
-    ).toContain("See the prompt before you start it");
+    ).toContain("Read the prompt before you start it");
     const [said] = await chatOf(automationId);
     const says = async (body: string) => {
       const message = await ok(
