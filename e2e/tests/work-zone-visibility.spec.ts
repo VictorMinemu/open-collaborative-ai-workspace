@@ -22,11 +22,11 @@ import {
 import { finishedBodies } from "../support/responses";
 import {
   hideDetails,
-  inDetails,
+  inLine,
   onPhone,
   sessionActions,
   sessionHeader,
-  showDetails,
+  showLine,
 } from "../support/session-controls";
 import { unfoldWorkZone } from "../support/sidebar";
 import { grantSessionAction } from "../support/work-zone-actions";
@@ -145,7 +145,7 @@ const panel = (page: Page) => page.getByTestId("visibility-panel");
 
 /** Opens the chip's popover (≥ 640) or sheet (< 640) and waits for the API's answer. */
 async function openPanel(page: Page): Promise<Locator> {
-  await showDetails(page);
+  await showLine(page);
   await chip(page).click();
   const p = panel(page);
   await expect(p).toBeVisible();
@@ -165,7 +165,7 @@ async function closePanel(page: Page): Promise<void> {
 async function chipSays(page: Page, says: { kind?: string; label?: string; name?: string }): Promise<void> {
   const reopen = onPhone(page) && (await panel(page).isVisible());
   if (reopen) await closePanel(page);
-  await inDetails(page, async () => {
+  await inLine(page, async () => {
     if (says.kind) await expect(chip(page)).toHaveAttribute("data-kind", says.kind);
     if (says.label) await expect(chip(page).getByTestId("visibility-chip-label")).toHaveText(says.label);
     if (says.name) await expect(chip(page)).toHaveAccessibleName(says.name);
@@ -258,7 +258,7 @@ test("narrow from the header: Only me takes the session from Leo live, Undo give
       label: "Project",
       name: `Visible to Everyone in Portal ${run}. Change who can see this session`,
     });
-    await showDetails(ana.page);
+    await showLine(ana.page);
     // The project segment of the breadcrumb opens the team project.
     await expect(ana.page.getByTestId("session-project-link")).toHaveAttribute(
       "href",
@@ -370,7 +370,7 @@ test("narrow from the header: Only me takes the session from Leo live, Undo give
     if ((await panel(ana.page).count()) > 0) await closePanel(ana.page);
     await chipSays(ana.page, { kind: "owner" });
     await blur(ana.page);
-    await showDetails(ana.page);
+    await showLine(ana.page);
     await captureReview(ana.page, `session-chip-${tag}`);
     if (mobile) await expectChipHitArea(ana.page);
     await hideDetails(ana.page);
@@ -615,7 +615,7 @@ test("the whole panel: teams, people, inactive entries, See all, read-only, pers
     );
     await closePanel(pia.page);
     await sessionActions(pia.page).click();
-    await pia.page.getByRole(mobile ? "button" : "menuitem", { name: "Archive session" }).click();
+    await pia.page.getByRole("button", { name: "Archive session" }).click();
     // 07.13.1.1.2 review WR-05: Archive asks first.
     await expect(pia.page.getByTestId("archive-session")).toContainText("This can't be undone.");
     await pia.page.getByTestId("archive-session-submit").click();
@@ -653,7 +653,7 @@ test("the chip and its sheet keep the header calm at 390 and the icon readable i
     expect(more?.height ?? 0, "Session actions height").toBeGreaterThanOrEqual(44);
     await expect(chip(page)).toHaveCount(0);
     await expectNoSidewaysScroll(page, "session header");
-    await showDetails(page);
+    await showLine(page);
     const icon = chip(page).locator("svg").first();
     expect(await contrastOf(icon)).toBeGreaterThanOrEqual(3);
     await page.emulateMedia({ colorScheme: "dark" });
@@ -740,7 +740,7 @@ test("an explicit owner denial clears a private picker and revokes Undo without 
       await expect(page.getByTestId("people-picker")).toHaveCount(0);
     }
 
-    await showDetails(page);
+    await showLine(page);
     await expect(share).toContainText("Share", { timeout });
     await chip(page).press("Enter");
     await expect(panel(page)).toHaveAttribute("data-editable", "true");
@@ -799,7 +799,7 @@ test("an explicit owner denial clears a private picker and revokes Undo without 
     await expect.poll(puts, { timeout }).toBe(2);
     await closePanel(page);
     await expect(onPhone(page) ? sessionActions(page) : chip(page)).toBeFocused();
-    await inDetails(page, () => expect(chip(page)).toHaveAttribute("data-kind", "project", { timeout }));
+    await inLine(page, () => expect(chip(page)).toHaveAttribute("data-kind", "project", { timeout }));
   } finally {
     try {
       if (denyId) await f.del(`/api/v1/permission-rules/${denyId}`);

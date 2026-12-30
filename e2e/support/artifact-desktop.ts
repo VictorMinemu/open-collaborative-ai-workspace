@@ -1294,11 +1294,10 @@ async function shareRecordedFile({ page, team, host }: Scene) {
   check((await list()).items.length === 0);
   const open = async (client: Page) => {
     const panel = client.getByTestId("session-panel");
-    if (!(await panel.count()))
-      await client
-        .getByTestId("session-header")
-        .getByTestId(/^(?:tab|open)-queue$/u)
-        .press("Enter", deadline);
+    if (!(await panel.count())) {
+      const { openPanel } = await import("./session-controls.ts");
+      await openPanel(client, "queue");
+    }
     await panel.getByRole("tab", { name: "Files", exact: true }).press("Enter", deadline);
     await expect(panel).toHaveAttribute("data-panel", "files", deadline);
     return panel.getByRole("region", { name: "Session files", exact: true });

@@ -1,6 +1,6 @@
 # ADR-0203 · Terminals in the Work Zone
 
-**Status** Proposed
+**Status** Accepted
 
 **Date** 2026-12-30
 

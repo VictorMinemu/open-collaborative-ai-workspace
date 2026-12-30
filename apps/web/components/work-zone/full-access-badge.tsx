@@ -19,7 +19,7 @@ export function FullAccessBadge({ className }: { className?: string }) {
         )}
       >
         <LockOpen aria-hidden className="size-3.5" />
-        Full access
+        <span className="@max-xl:sr-only">Full access</span>
       </span>
     </Tooltip>
   );

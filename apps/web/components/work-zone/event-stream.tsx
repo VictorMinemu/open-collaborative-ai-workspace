@@ -544,11 +544,7 @@ function formatTokens(n: number) {
 }
 
 interface StreamProps {
-  /** A phone keeps the views and Activity in the session sheet, so the transcript starts at the top. */
-  toolbar?: boolean;
-  activityButton: ReactNode;
   mode: StreamMode;
-  onModeChange: (mode: StreamMode) => void;
   state: LiveSession;
   session: WorkSession;
   /** The "N changed files · Open diff" card, shown after the latest completed turn (ref-4). */
@@ -560,15 +556,8 @@ interface StreamProps {
 export function EventStream({ history, ...props }: StreamProps & { history: HistoryResult }) {
   const restore = useRef(false);
   if (history.data || history.pending || history.error) {
-    return (
-      <HistoryTimeline
-        history={history}
-        onClose={() => {
-          restore.current = true;
-          history.close();
-        }}
-      />
-    );
+    restore.current = true;
+    return <HistoryTimeline history={history} />;
   }
   return (
     <LiveEventStream
@@ -585,7 +574,28 @@ export function EventStream({ history, ...props }: StreamProps & { history: Hist
 
 type HistoryResult = ReturnType<typeof useWorkTranscript>;
 
-function HistoryTimeline({ history, onClose }: { history: HistoryResult; onClose: () => void }) {
+/** Which part of the session is on screen and the way back: a line above the transcript, never over it. */
+export function HistoryBar({ history }: { history: HistoryResult }) {
+  if (!history.data && !history.pending && !history.error) return null;
+  return (
+    <div
+      data-testid="work-history-bar"
+      className="flex shrink-0 items-center justify-between gap-2 border-y bg-muted/40 px-4 py-1.5 sm:px-6"
+    >
+      <h2 className="font-medium text-sm">Session history</h2>
+      {history.pending ? (
+        <span role="status" className="text-muted-foreground text-sm" data-testid="work-history-pending">
+          Loading…
+        </span>
+      ) : null}
+      <Button size="sm" variant="outline" className="max-md:h-11" onClick={history.close}>
+        Back to latest
+      </Button>
+    </div>
+  );
+}
+
+function HistoryTimeline({ history }: { history: HistoryResult }) {
   const { data, pending, error, load } = history;
   const members = useMembers().data?.members;
   const nameOf = (id: string) => members?.find((m) => m.userId === id)?.displayName ?? null;
@@ -596,17 +606,6 @@ function HistoryTimeline({ history, onClose }: { history: HistoryResult; onClose
   }, []);
   return (
     <div data-testid="event-stream" className="mx-auto grid w-full max-w-3xl gap-4 px-4 py-6 sm:px-6">
-      <div className="sticky top-4 z-10 flex items-center justify-between gap-2 rounded-lg border bg-background px-3 py-2">
-        <h2 className="text-sm font-medium">Session history</h2>
-        {pending ? (
-          <span role="status" className="text-sm text-muted-foreground" data-testid="work-history-pending">
-            Loading…
-          </span>
-        ) : null}
-        <Button size="sm" variant="outline" onClick={onClose}>
-          Back to latest
-        </Button>
-      </div>
       {error ? (
         <p role="alert">
           {data
@@ -748,7 +747,7 @@ function HistoryRow({ row, nameOf }: { row: WorkTranscriptItem; nameOf: (id: str
   }
 }
 
-/** Normal, Verbose or Summary: in the transcript's toolbar, and in the session sheet on a phone. */
+/** Normal, Verbose or Summary: a choice in the menu behind the header's ⋯, never over the transcript. */
 export function TranscriptViews({
   mode,
   onChange,
@@ -787,31 +786,8 @@ export function TranscriptViews({
   );
 }
 
-function StreamToolbar({
-  mode,
-  onChange,
-  activityButton,
-}: {
-  mode: StreamMode;
-  onChange: (mode: StreamMode) => void;
-  activityButton: ReactNode;
-}) {
-  return (
-    <div
-      data-testid="stream-toolbar"
-      className="sticky top-3 z-10 flex min-w-0 flex-wrap items-center justify-between gap-1 bg-background py-1"
-    >
-      <TranscriptViews mode={mode} onChange={onChange} />
-      {activityButton}
-    </div>
-  );
-}
-
 function LiveEventStream({
-  toolbar = true,
-  activityButton,
   mode,
-  onModeChange,
   state,
   session,
   changesCard,
@@ -866,7 +842,6 @@ function LiveEventStream({
       data-testid="event-stream"
       className="mx-auto grid w-full max-w-3xl grid-cols-[minmax(0,1fr)] gap-5 px-4 py-4 sm:px-6 sm:py-8"
     >
-      {toolbar ? <StreamToolbar mode={mode} onChange={onModeChange} activityButton={activityButton} /> : null}
       {missingStart(events) ? (
         <p data-testid="partial-history" className="text-muted-foreground text-xs">
           Earlier events may be outside this view.

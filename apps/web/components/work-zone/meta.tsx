@@ -213,31 +213,40 @@ export function hostAvailable(session: Pick<WorkSession, "deviceOnline" | "statu
   return session.deviceOnline && !isParked(session);
 }
 
-/** A full row on both desktop and compact layouts leaves room for localized dates. */
-export function OfflineStatus({ status, offlineSince }: Presence) {
+/** When a parked session's device went off, in the viewer's own clock; null when it is not, or nobody knows. */
+export function offlineSinceText({ status, offlineSince }: Presence): string | null {
+  const first = isParked({ status, offlineSince }) && offlineSince ? new Date(offlineSince) : null;
+  return first && Number.isFinite(first.getTime())
+    ? dateTimeText(first, undefined, { dateStyle: "medium", timeStyle: "short" })
+    : null;
+}
+
+/** Off, and since when. In a narrow column (a phone, a small window) the time gives way to the words. */
+export function OfflineStatus({ status, offlineSince, className }: Presence & { className?: string }) {
   if (!isParked({ status, offlineSince })) return null;
-  const first = offlineSince ? new Date(offlineSince) : null;
+  const since = offlineSinceText({ status, offlineSince });
   return (
-    <div
+    <span
       role="status"
       data-testid="session-status"
       data-status={status}
-      className="mt-1 flex min-w-0 items-center gap-1.5 text-muted-foreground text-xs"
+      title={since ? `Host offline since ${since}` : undefined}
+      suppressHydrationWarning
+      className={cn("inline-flex min-w-0 items-center gap-1.5 text-muted-foreground text-xs", className)}
     >
       <CloudOff aria-hidden className="size-3.5 shrink-0" />
-      <span>
+      <span className="truncate">
         Host offline
-        {first && Number.isFinite(first.getTime()) ? (
-          <>
-            {" "}
-            since{" "}
+        {since ? (
+          <span className="@max-3xl:sr-only">
+            {" since "}
             <time dateTime={offlineSince ?? undefined} suppressHydrationWarning>
-              {dateTimeText(first, undefined, { dateStyle: "medium", timeStyle: "short" })}
+              {since}
             </time>
-          </>
+          </span>
         ) : null}
       </span>
-    </div>
+    </span>
   );
 }
 

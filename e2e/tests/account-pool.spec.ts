@@ -38,7 +38,7 @@ import { ADMIN, API_URL } from "./env";
  *   (D-15; 07.22 D-11: the account line shows only on a problem). The device runs with
  *   `OCW_RUNTIME_FAKE_LIMIT_PREFIX=limited-`, so the first turn on limited-a hits a five-hour limit (as a Claude
  *   subscription does); the platform cools it and re-runs the same turn on b: the timeline says "Switched to account b:
- *   limited-a reached its limit until <time>", the answer comes from b, the header reads "Account: b", and Settings
+ *   limited-a reached its limit until <time>", the answer comes from b, the session's details read "Account b", and Settings
  *   shows limited-a cooling. With b turned off and no fallback to the device's login, nothing is free: the dialog
  *   moves to Codex and Claude Code's group in the Model surface says "No pool account is ready".
  * - ChatGPT for bots: the organization's existing ChatGPT sign-in (Settings › Models) is the pool's first account
@@ -208,8 +208,13 @@ test("Claude pool: a member's session moves to the next account when the first o
     await expect(s.getByTestId("assistant-message").filter({ hasText: `(account: ${LIMITED})` })).toHaveCount(
       0,
     );
-    // A phone keeps the account with the rest of the session's details, behind ⋯.
-    await inDetails(s, () => expect(s.getByTestId("session-account")).toContainText(`Account: ${NEXT}`));
+    // The account is with the rest of the session's details, behind ⋯.
+    await inDetails(s, () =>
+      expect(s.getByTestId("session-account")).toHaveAttribute(
+        "title",
+        new RegExp(`^Pool account ${NEXT} `, "u"),
+      ),
+    );
     // The session after the switch: the header chip and the switch line, readable in both themes.
     await axeBothThemes(s, '[data-testid="session-header"]');
     await axeBothThemes(s, '[data-testid="event-stream"]');

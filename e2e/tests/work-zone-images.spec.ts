@@ -10,7 +10,7 @@ import { WORK_SESSION_GRAINS as G } from "../../packages/contracts/src/permissio
 import { expectNoSeriousA11y } from "../support/a11y";
 import { apiAs, BASE_URL, ensureMember, openAs, SAM, userIdOf } from "../support/actors";
 import { bothThemes, dropFiles, type FileSpec, mockup, pasteFiles } from "../support/files";
-import { inOptions, openPhonePanel } from "../support/session-controls";
+import { inOptions, openPanel } from "../support/session-controls";
 import { grantSessionAction } from "../support/work-zone-actions";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
 import { ADMIN } from "./env";
@@ -236,8 +236,7 @@ const fileDrag = (page: Page) =>
 
 /** Opens the Queue: the side panel on a wide screen, the sheet on a phone. */
 async function openQueue(page: Page, mobile: boolean) {
-  if (mobile) await openPhonePanel(page, "queue");
-  else await page.getByTestId("tab-queue").click();
+  await openPanel(page, "queue");
   await expect(page.getByTestId("queue-panel")).toBeVisible();
 }
 

@@ -477,8 +477,10 @@ export async function openArtifactFiles(page: Page) {
     if (page.viewportSize()?.width === 390) await item.tap(timeout);
     else await item.press("Enter", timeout);
   };
-  if (!(await panel.count()))
-    await activate(page.getByTestId("session-header").getByTestId(/^(?:tab|open)-queue$/u));
+  if (!(await panel.count())) {
+    const { openPanel } = await import("./session-controls.ts");
+    await openPanel(page, "queue");
+  }
   if ((await panel.getAttribute("data-panel", timeout)) !== "files")
     await activate(panel.getByRole("tab", { name: "Files", exact: true }));
   await expect(panel).toHaveAttribute("data-panel", "files", timeout);
