@@ -47,10 +47,12 @@ const sent = () => reached().filter((c) => c.tool === SEND);
 
 it("lists each account with its address, and which one is the default", async () => {
   expect((await (await outlookTurn(o, o.ana)).list()).accounts).toEqual([
-    { name: "personal", address: PERSONAL, default: false },
-    { name: STUDIO, default: true },
+    { name: "personal", address: PERSONAL, whose: "own", default: false },
+    { name: STUDIO, whose: "own", default: true },
   ]);
-  expect((await (await outlookTurn(o, ben)).list()).accounts).toEqual([{ name: BEN, default: true }]);
+  expect((await (await outlookTurn(o, ben)).list()).accounts).toEqual([
+    { name: BEN, whose: "own", default: true },
+  ]);
 }, 60000);
 
 it("reads from the default and says which account answered", async () => {
@@ -189,6 +191,7 @@ it("never falls back to the other account when the named one fails or must sign 
     expect((await turn.call(tool, MAIL, "personal")).body?.error).toMatchObject({ code: "needs_reconnect" });
   expect((await turn.list()).accounts).toContainEqual({
     name: "personal",
+    whose: "own",
     address: PERSONAL,
     default: false,
     needsReconnect: true,

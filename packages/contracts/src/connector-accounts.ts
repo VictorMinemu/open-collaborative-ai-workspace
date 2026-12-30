@@ -222,3 +222,36 @@ export const CONNECTOR_ACCOUNT_AUDIENCE_REFUSAL_CODES = [
   "target_not_found",
 ] as const;
 export type ConnectorAccountAudienceRefusalCode = (typeof CONNECTOR_ACCOUNT_AUDIENCE_REFUSAL_CODES)[number];
+
+/**
+ * ADR-0166: one account as the agent tells it apart. `name` is what `account` takes. `address` is what the provider
+ * calls the person's own account (a mailbox), only when it says more than the name.
+ */
+export const AgentChannelAccount = z.object({
+  name: z.string().min(1).max(60),
+  address: z.string().min(1).max(200).optional(),
+});
+export type AgentChannelAccount = z.infer<typeof AgentChannelAccount>;
+
+/**
+ * ADR-0191: how many accounts one answer names. `accounts` keeps the bound a plugin from before ADR-0191 reads (it
+ * refuses a longer list), the rest go in `moreAccounts`, and what fits in neither is counted in `accountsNotShown`.
+ */
+export const ACCOUNT_LIST_LIMITS = Object.freeze({
+  accounts: 5,
+  more: 45,
+  teams: 5,
+  /** Characters of `moreAccounts` in a refusal: a plugin reads the first 4,000 of an error's body. */
+  refusalChars: 2_500,
+});
+
+/** ADR-0191: an account the person may use, and whose it is, so the agent can tell which one they mean. */
+export const AgentChannelUsableAccount = AgentChannelAccount.extend({
+  /** `teams`: shared with a team the person is in. `people`: shared with them by name. */
+  whose: z.enum(["own", "company", "teams", "people"]).optional(),
+  /** Those teams by name, never another one, and only in the person's private chat. */
+  teams: z.array(z.string().min(1).max(80)).max(ACCOUNT_LIST_LIMITS.teams).optional(),
+  /** This account must sign in again before it can answer; the others keep working. */
+  needsReconnect: z.literal(true).optional(),
+});
+export type AgentChannelUsableAccount = z.infer<typeof AgentChannelUsableAccount>;

@@ -147,6 +147,8 @@ export type ResolvedCallAccount =
       status: "connected" | "needs_reconnect" | "not_connected";
       /** Another account could have answered too, so the answer says which one did (ADR-0166). */
       several: boolean;
+      /** The accounts it was picked from: the ones that may answer this call. */
+      kept: AccountCandidate[];
     }
   /** `tie`: the accounts `accounts` names, for the person to choose from; empty unless `account_choice_required`. */
   | { refused: AccountPickRefusal; accounts: string[]; nameIt?: true; tie: AccountCandidate[] }
@@ -381,7 +383,7 @@ export function createConnectorCallService(
       const reference = await deps.credentialReference(tx, key);
       const stored = reference?.status;
       const status = stored === "connected" || stored === "needs_reconnect" ? stored : "not_connected";
-      return { account, key, reference, status, several: kept.length > 1 };
+      return { account, key, reference, status, several: kept.length > 1, kept };
     },
 
     async execute({ key: accountKey, server, tool, arguments: args, fixed, signal, api }) {

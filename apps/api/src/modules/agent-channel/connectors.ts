@@ -1,11 +1,11 @@
 import {
-  type AgentChannelAccount,
   AgentChannelConnectorCall,
   AgentChannelConnectorCallResponse,
   type AgentChannelConnectorEntry,
   AgentChannelConnectorList,
   AgentChannelConnectorListResponse,
   type AgentChannelToolRefusal,
+  type AgentChannelUsableAccount,
   BUILTIN_TOOLS,
   CONNECTOR_LIST_LIMITS,
   CONNECTOR_PROXY_MODES,
@@ -36,21 +36,11 @@ import { egressFor } from "../../lib/egress";
 import { HttpError } from "../../lib/errors";
 import { audienceOf } from "../ai-chat";
 import { adaptiveObservation } from "../approval";
+import { companyServicesFor, currentTurn } from "../bot-capabilities";
 import {
-  type AccountGroupReason,
-  accountGroupCheck,
-  accountsUsableHere,
-  companyServicesFor,
-  currentTurn,
-  memberAccountFacts,
-} from "../bot-capabilities";
-import {
-  ACCOUNT_CHOICE_LABELS_MAX,
   type AccountCandidate,
-  type AccountFilter,
   type AccountKey,
   type AccountReference,
-  accountName,
   type BotTurnPrincipal,
   botConfigurerName,
   botConnectionFor,
@@ -63,6 +53,7 @@ import {
   connectorFailureOf,
   createConnectorCallService,
   credentialReference,
+  describeAccounts,
   orgCredentialSentence,
   type PreparedApiConnectorCall,
   pickAccount,
@@ -80,6 +71,8 @@ import {
   inventoryBinding,
   startAdaptiveCall,
 } from "../tool-approval";
+import { accountNamesShown, accountsShown } from "./account-lists";
+import { alone, type Here, hereOf, usableHere } from "./accounts-here";
 import { proxyActivity } from "./activity-report";
 import { type CellPrincipal, cellOf } from "./auth";
 import { noTrigger } from "./cards";
@@ -241,60 +234,23 @@ const noAccountAudit = (
   surface: surfaceOf(principal),
 });
 
-/** The turn as the call service sees it, its conversation read once per request (turn policy reads the same facts). */
-interface Here {
-  principal: BotTurnPrincipal;
-  /** The organization's own checks for one tool. */
-  group: (tool: string) => Promise<AccountGroupReason | null>;
-}
-
-async function hereOf(
+/** The account a call used, as the answer names it: called as in the listing, with whose it is. */
+async function usedAccount(
   tx: Tx,
-  perms: PermissionService,
-  organizationId: string,
-  turn: AgentTurnRow,
-): Promise<Here> {
-  const audience = turn.conversationKind === "ai_chat" ? await audienceOf(tx, turn.conversationId) : null;
-  const facts = await memberAccountFacts(
-    tx,
-    {
-      agentId: turn.agentId,
-      conversationId: turn.conversationId,
-      conversationKind: turn.conversationKind,
-      humanUserId: turn.userId,
-    },
-    audience,
-  );
-  return {
-    principal: {
-      kind: "bot_turn",
-      organizationId,
-      humanUserId: turn.userId,
-      agentId: turn.agentId,
-      eventId: turn.eventId,
-      facts: { scopeKind: facts.scopeKind, aiChatShared: facts.aiChatShared, judged: facts.judged },
-      audience,
-    },
-    group: await accountGroupCheck(tx, perms, { agentId: turn.agentId, humanUserId: turn.userId, audience }),
-  };
+  here: Here,
+  kept: readonly AccountCandidate[],
+  chosen: AccountCandidate,
+): Promise<AgentChannelUsableAccount | null> {
+  const described = await describeAccounts(tx, {
+    userId: here.principal.humanUserId,
+    accounts: kept,
+    named: alone(here),
+  });
+  const used = described[kept.findIndex((a) => a.accountId === chosen.accountId)];
+  if (!used) return null;
+  const { default: _default, needsReconnect: _needsReconnect, ...account } = used;
+  return account;
 }
-
-/**
- * 07.40 (D-03, D-04, R-02; gate parity): the one conversation filter turn policy offered `tool` with
- * (`accountsUsableHere`, the organization's checks included), for the listing and the call alike. The call service gives
- * it the candidates of the turn's human on one server (their own, the turn's bot's, and the shared ones whose audience
- * holds them, in the custodies the server's mode runs with) and it keeps their order (bot, own, then shared by rank).
- */
-const usableHere =
-  ({ principal, group }: Here, tool: string, only: ReadonlySet<string> | undefined): AccountFilter =>
-  async (tx, all) => {
-    const { humanUserId, facts, audience } = principal;
-    const here = { humanUserId, facts, audience, group: () => group(tool) };
-    // ADR-0166: a private default runs only with the accounts turn policy offered it for. A bot's fixed account still
-    // excludes every other one, so a default never reaches it.
-    const { kept } = await accountsUsableHere(tx, here, all);
-    return only ? kept.filter((a) => only.has(a.accountId)) : kept;
-  };
 
 /**
  * The account an approved card re-enters with (07.5-11): the turn's trigger is that card, and its grant names the
@@ -395,7 +351,7 @@ async function decideNow(tx: Tx, perms: PermissionService, core: Core, turn: Age
       humanUserId: turn.userId,
       conversationKind: turn.conversationKind,
       conversationId: turn.conversationId,
-      companyServices: companyServicesFor(turn.originKind),
+      companyServices: companyServicesFor(turn),
       ...(turn.taskId && (turn.originKind === "task" || turn.originKind === "work_session")
         ? { unattended: true, taskContinuation: { taskId: turn.taskId, eventId: turn.eventId } }
         : {}),
@@ -446,7 +402,7 @@ type CallDecided =
         audit: ConnectorCallAudit;
         api: PreparedApiConnectorCall | undefined;
         /** ADR-0166: the account the answer names, so the agent can say which one it used. */
-        named: AgentChannelAccount | null;
+        named: AgentChannelUsableAccount | null;
         /** ADR-0183: a cut answer of this call may be saved in the agent's sandbox. */
         saves: boolean;
       };
@@ -626,10 +582,13 @@ async function listedConnectors(
       : [],
   );
   // 07.40 (D-03, D-04): each server reports the accounts a call could use here (the same resolver and filter as
-  // `ocw_connector_call`), own first, then shared by rank, at most five labels, never another person's; its status is the
-  // one the call would meet without a label. A bot's fixed account is the only one used (07.26 D-31): no labels then.
+  // `ocw_connector_call`), own first, then shared by rank, with whose each one is (ADR-0191), never another person's; its
+  // status is the one the call would meet without a label. A bot's fixed account is the only one used (07.26 D-31): no labels then.
   const statuses = new Map<string, AgentChannelConnectorEntry["status"]>();
-  const accountMap = new Map<string, NonNullable<AgentChannelConnectorEntry["accounts"]>>();
+  const accountMap = new Map<
+    string,
+    Pick<AgentChannelConnectorEntry, "accounts" | "moreAccounts" | "accountsNotShown">
+  >();
   const here = groups.some((g) => !isInventoryMode(g.server.authMode))
     ? await hereOf(tx, perms, ctx.organizationId, ctx.turn)
     : null;
@@ -662,11 +621,13 @@ async function listedConnectors(
     if (kept.length > 0 && !kept.some((a) => a.audienceKind === "bot"))
       accountMap.set(
         g.server.id,
-        kept.slice(0, ACCOUNT_CHOICE_LABELS_MAX).map((a) => ({
-          ...accountName(a),
-          default: a.audienceKind === "owner" && a.isDefault,
-          ...(a.status === "needs_reconnect" ? { needsReconnect: true as const } : {}),
-        })),
+        accountsShown(
+          await describeAccounts(tx, {
+            userId: ctx.userId,
+            accounts: kept,
+            named: alone(here),
+          }),
+        ),
       );
   }
   function schemaFor(server: ListServer, t: ListTool) {
@@ -677,7 +638,7 @@ async function listedConnectors(
   }
   const connectors = groups.map(({ server, tools: serverTools, kept }) => ({
     connector: server.safeName,
-    ...(accountMap.has(server.id) ? { accounts: accountMap.get(server.id) } : {}),
+    ...accountMap.get(server.id),
     name: server.name,
     status: statuses.get(server.id) ?? "not_connected",
     tools: kept.slice(0, details).map((t) => ({
@@ -812,7 +773,12 @@ export function registerConnectorRoutes(
           );
           // ADR-0151: what this run says goes to a colleague, so it never learns its owner's keys or account labels.
           const forColleague = turn.originKind === "person_request";
-          if (forColleague) for (const c of listing.connectors) delete c.accounts;
+          if (forColleague)
+            for (const c of listing.connectors) {
+              delete c.accounts;
+              delete c.moreAccounts;
+              delete c.accountsNotShown;
+            }
           const keys = (forColleague ? [] : now.keys.usable)
             .slice(0, CONNECTOR_TOOL_LIMITS.keys)
             .map((k) => ({
@@ -1063,13 +1029,13 @@ export async function callConnector(
       // ADR-0151: what a run for a colleague says goes to them, so it never learns its owner's account names.
       const forColleague = turn.originKind === "person_request";
       if ("refused" in pick) {
-        const accounts = forColleague ? [] : pick.accounts;
+        const names = accountNamesShown(forColleague ? [] : pick.accounts);
         await refuse(pick.refused, flags);
         // The model picks one by name and calls again (the request, the conversation and its memory tell it which).
         if (pick.nameIt)
           return {
             refused: pick.refused,
-            details: { accounts, nameIt: true },
+            details: { ...names, nameIt: true },
             message: NAME_IT,
           };
         if (pick.refused === "account_choice_required" && asks) {
@@ -1084,13 +1050,13 @@ export async function callConnector(
           });
           return {
             refused: pick.refused,
-            details: { accounts },
+            details: { ...names },
             accountChoice: { turn, server, tie, plan },
           };
         }
         return {
           refused: pick.refused,
-          details: { accounts },
+          details: { ...names },
         };
       }
       if ("none" in pick) {
@@ -1142,7 +1108,10 @@ export async function callConnector(
       // 07.5-11 (D-04, APPROVE-01): the approval decision on the logical tool and these arguments, before any token
       // or outbound call. With a rule, the caps first (a failed claim does not consume the grant).
       if (
-        (turn.privateKind || api?.floor || now.toolFlags[logical]?.approval) &&
+        (turn.privateKind ||
+          api?.floor ||
+          now.toolFlags[logical]?.approval ||
+          now.sharedWrites.get(logical)?.has(chosen.accountId)) &&
         (await turnAtCap(tx, turn.eventId, false))
       ) {
         return refuse("cap_reached", flags);
@@ -1162,6 +1131,8 @@ export async function callConnector(
       const requireOwner =
         api?.floor ||
         rule === "always" ||
+        // ADR-0191: a change through an account the company holds asks, whatever the person's own account would do.
+        now.sharedWrites.get(logical)?.has(chosen.accountId) ||
         (rule === "when_tainted" && !direct) ||
         (turn.originKind === "person_request" && flags.sideEffecting) ||
         // Once the run read an account only its owner has, they also see what goes to any other service.
@@ -1213,7 +1184,9 @@ export async function callConnector(
           serverId: server.id,
           accountId: chosen.accountId,
         });
-      const named = !fixed && !forColleague && (pick.several || chosen.address) ? accountName(chosen) : null;
+      // ADR-0191: a shared account is always said, so nobody takes the team's mailbox for their own.
+      const says = !fixed && !forColleague && (pick.several || chosen.address || chosen.custody === "org");
+      const named = says ? await usedAccount(tx, here, pick.kept, chosen) : null;
       const saves = !!saving?.sandbox && (await savesResults(tx, turn));
       return {
         go: { turn, server, tool, callId: claim.callId, key, fixed, account, audit, api, named, saves },

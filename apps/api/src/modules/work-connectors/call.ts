@@ -155,6 +155,15 @@ const refusal = (code: ConnectorBridgeRefusal, message = SENTENCES[code]): Conne
   message: cut(message),
 });
 
+/** The names that fit in the message beside `sentence`, and how many do not (ADR-0191): never cut in silence. */
+function namesWithin(names: readonly string[], sentence: string): string {
+  const said = (n: number) =>
+    names.slice(0, n).join(", ") + (n < names.length ? `, and ${names.length - n} more` : "");
+  let n = names.length;
+  while (n > 1 && sentence.length + 1 + said(n).length > CONNECTOR_BRIDGE_LIMITS.messageChars) n -= 1;
+  return said(n);
+}
+
 /** Waiting for a session another turn holds must not outlast the device's patience. */
 export const boundLockWait = (tx: Tx) => tx.execute(sql`set local lock_timeout='12s'`);
 
@@ -500,9 +509,8 @@ async function decideAndRun(
     if ("none" in pick) return stop(refusal(pick.any ? "account_not_found" : "not_connected"));
     if ("refused" in pick) {
       if (pick.refused !== "account_choice_required") return stop(refusal("account_not_found"));
-      const labels = pick.accounts.slice(0, CONNECTOR_BRIDGE_LIMITS.labels).join(", ");
       const sentence = pick.nameIt ? NAME_THE_ACCOUNT : SENTENCES.account_choice_required;
-      return stop(refusal("account_choice_required", `${sentence} ${labels}`));
+      return stop(refusal("account_choice_required", `${sentence} ${namesWithin(pick.accounts, sentence)}`));
     }
     const account = deps.calls.auditFields(principal, pick.account);
     const { accountId, label, custody } = pick.account;

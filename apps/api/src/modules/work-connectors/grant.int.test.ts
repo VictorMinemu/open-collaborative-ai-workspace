@@ -522,7 +522,7 @@ describe("the account a tool may name", () => {
         ocw_account: {
           type: "string",
           enum: ["Personal", "Sales"],
-          description: "Which of your accounts to use",
+          description: "Which account to use: the person's own or one shared with them",
         },
       },
     });
@@ -534,7 +534,7 @@ describe("the account a tool may name", () => {
     expect(prepare?.({ q: "x" })).toEqual({ arguments: { q: "x" } });
   });
 
-  it("is not offered for one account, for one label twice, or over the tool's own argument", async () => {
+  it("is not offered for one account or over the tool's own argument, and tells one label twice apart", async () => {
     const one = await memberServer();
     await account(one);
     const twice = await memberServer();
@@ -552,7 +552,7 @@ describe("the account a tool may name", () => {
     const minted = await mint();
     const toolOf = (server: Json) => toolsOf(minted, server)[0];
     expect(fieldOf(toolOf(one))).toBeUndefined();
-    expect(fieldOf(toolOf(twice))).toBeUndefined();
+    expect(fieldOf(toolOf(twice))).toMatchObject({ enum: ["Ventas", "ventas (shared)"] });
     expect(fieldOf(toolOf(own))).toEqual({ type: "number" });
     const prepared = (server: Json, args: Json) =>
       minted.entries.get(toolOf(server)?.name ?? "")?.prepare(args);

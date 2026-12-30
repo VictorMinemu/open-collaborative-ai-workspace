@@ -162,6 +162,7 @@ import {
   companyCellTools,
   connectedTools,
   servicesOwnersMayNotUse,
+  storedToolFlags,
   type TaskContinuation,
 } from "./connected-tools";
 import { delegationOffer } from "./delegation-offer";
@@ -216,6 +217,8 @@ export type CurrentTurnTools = TurnTools & {
   connectorWriteRules: ReadonlyMap<string, "always" | "when_tainted">;
   /** ADR-0166: a private default runs only with these accounts; a tool that is not here has no such limit. */
   connectorAccounts: ReadonlyMap<string, ReadonlySet<string>>;
+  /** ADR-0191: per tool, the shared accounts whose changes always ask, whatever the tool's own rule is. */
+  sharedWrites: ReadonlyMap<string, ReadonlySet<string>>;
   keys: TurnKeys;
   withheld: Withheld;
   /** Phase 07.17.1.1.2 (D-04): the bot may run long tasks on this turn (`computeTurn.longTasks`). */
@@ -623,6 +626,8 @@ interface ComputedTurn extends AssembledTools {
   readTools: ReadonlySet<string>;
   /** ADR-0166: a private default runs only with these accounts; a tool that is not here has no such limit. */
   connectorAccounts: ReadonlyMap<string, ReadonlySet<string>>;
+  /** ADR-0191: per tool, the shared accounts whose changes always ask, whatever the tool's own rule is. */
+  sharedWrites: ReadonlyMap<string, ReadonlySet<string>>;
   keys: TurnKeys;
   effective: BotCapabilityView["effective"];
   /** The bot's display name and the daily limit that applies today (D-11). */
@@ -789,6 +794,7 @@ export async function computeTurn(
   const catalog = await loadCatalog(tx, { descriptions: false });
   const connectorWriteRules = new Map<string, "always" | "when_tainted">();
   let connectorAccounts: ReadonlyMap<string, ReadonlySet<string>> = new Map();
+  let sharedWrites: ReadonlyMap<string, ReadonlySet<string>> = new Map();
   let privateDefaults: ReadonlySet<string> = new Set();
   const longTasks = taskPolicyFor({ scope: row.scope, caps, policy }).enabled;
   const grants = await loadGrants(tx, row.id);
@@ -810,6 +816,7 @@ export async function computeTurn(
     const defaults = await connectedTools(tx, row, p.humanUserId, catalog, grants, loadOffers, wake, company);
     for (const name of defaults.writes) connectorWriteRules.set(name, "always");
     connectorAccounts = defaults.accounts;
+    sharedWrites = defaults.sharedWrites;
     privateDefaults = new Set(defaults.enabled.map(toolKey));
     grants.push(...defaults.enabled);
   }
@@ -1174,6 +1181,7 @@ export async function computeTurn(
     connectorWriteRules,
     readTools,
     connectorAccounts,
+    sharedWrites,
     keys: { usable, memberAccount, unitAudience },
     sandboxOffered,
     defaultModelRef: `${row.modelProvider}/${row.modelId}`,
@@ -1282,6 +1290,7 @@ export async function currentTurn(
         toolFlags: turn.toolFlags,
         connectorWriteRules: turn.connectorWriteRules,
         connectorAccounts: turn.connectorAccounts,
+        sharedWrites: turn.sharedWrites,
         keys: turn.keys,
         withheld: turn.withheld,
         longTasks: turn.longTasks,
@@ -1291,6 +1300,7 @@ export async function currentTurn(
         toolFlags: {},
         connectorWriteRules: new Map(),
         connectorAccounts: new Map(),
+        sharedWrites: new Map(),
         keys: { usable: [], memberAccount: [], unitAudience: [] },
         withheld: [],
         longTasks: false,
@@ -2603,7 +2613,7 @@ export async function turnPolicy(
     conversationKind: p.conversationKind,
     messageId: p.messageId,
     tools: turn.tools,
-    toolFlags: turn.toolFlags,
+    toolFlags: storedToolFlags(turn.toolFlags, !broughtNothing),
     backgroundScopeHash: turn.tools.includes(BUILTIN_TOOLS.subagentLaunch)
       ? (task?.helperScope ?? null)
       : null,
