@@ -32,7 +32,12 @@ Real page, real model, real check of the platform, in the browser image of the w
 
 ## Verification
 
-VERIFICATION
+- Integration, one file at a time on the v0.8.3 base: `signin-steps` 32, `signin` 13, `takeover` 22, `signin-real` 4,
+  `agent-channel/browser` 30, `upgrade` 56, `migration-order` 3. `leak-sweep` 3, on the commit before that base.
+- Real Chromium against local sites (`infra/sandbox/test`): 44, with hostile pages, decoy fields and unknown shapes.
+  Fake broker: 55.
+- Unit (contracts, plugin, the card, words and sites): 5,687. Types and guard clean.
+- Real model, 13 pages in several languages: 13 of 13 with Claude and with Codex, on a subscription.
 
 ## Not tested
 
