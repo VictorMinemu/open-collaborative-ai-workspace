@@ -64,7 +64,8 @@
 # the API's untrusted block; a `model_no_images` refusal reaches the model as its fixed sentence; after a turn's 8 gated
 # calls (and a 9th blocked at the cap) two reads still run on their own budget; once the bot's model is image-capable
 # an image answer reaches the model as an image part of the tool result; no model request or cell log carries a URL, a
-# storage key, a file name (logs) or the file's content outside the read's tool result.
+# storage key, a file name (logs) or the file's content outside the read's tool result. Then a Claude and a GPT on a key
+# that this OpenClaw does not ship (ADR-0187) answer and get the photo: adaptive thinking, and the Responses API.
 # Scenario keepalive (07.13.1.1.1 / PKA-05, PKA-06, D-06, D-11): an `account_pool.keepalive.v1` naming a ChatGPT pool
 # profile the cell does not hold reaches the plugin's keep-alive, which loads OpenClaw's own `agent-runtime` SDK module
 # in the real gateway, finds no such profile and reports it on `POST /pool-health` as `needs_sign_in` / `missing` (log
@@ -348,6 +349,8 @@ docker run -d --name "${P}-model" "${OOM[@]}" --network "$NET" --network-alias f
   -e FAKE_MODEL_DEBUG="${FAKE_MODEL_DEBUG:-0}" \
   -v "$ROOT/infra/fake-model/server.mjs:/app/server.mjs:ro" \
   -v "$ROOT/infra/fake-model/fake-mcp.mjs:/app/fake-mcp.mjs:ro" \
+  -v "$ROOT/infra/fake-model/fake-responses.mjs:/app/fake-responses.mjs:ro" \
+  -v "$ROOT/infra/fake-model/fake-models.mjs:/app/fake-models.mjs:ro" \
   -v "$ROOT/infra/fake-model/fake-clawhub.mjs:/app/fake-clawhub.mjs:ro" \
   -v "$ROOT/infra/fake-model/fixtures/clawhub:/app/fixtures/clawhub:ro" \
   -v "$ARTIFACTS:/artifacts:ro" \
@@ -1986,6 +1989,63 @@ if (leaks.length > 0 || outside > 0) { console.log("FAIL: a URL, key or file con
 ATT_LOGS="$(docker logs "${P}-openclaw" 2>&1 | grep -cE "$ATT_SENTINEL|http://garage|/att/|X-Amz-|photo\.png|notes\.md" || true)"
 echo "   cell logs  : $ATT_LOGS line(s) carry file content, a file name, a URL or a key"
 [[ "$ATT_LOGS" -eq 0 ]] || { echo "FAIL: the cell logged attachment data"; exit 1; }
+
+# ADR-0187: a model released after this OpenClaw, known only from what the API says about it, answers and gets the photo.
+future_model() { # <suffix> <provider id> <api> <base URL> <model id> <capture kind>
+  echo "== [bot_attachments] $5, which OpenClaw does not ship, reads the photo"
+  local ref="$2/$5" found="" fixture state
+  api_exec "
+const headers = { authorization: 'Bearer ' + process.env.FAKE_API_TOKEN };
+const cfg = await (await fetch('http://127.0.0.1:4000/agent-channel/v1/cell', { headers })).json();
+await fetch('http://127.0.0.1:4000/__test/cell', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({
+  agents: cfg.agents.map((a) => ({ ...a, modelRef: '$ref' })),
+  providers: [...cfg.providers.filter((p) => p.id !== '$2'), { id: '$2', kind: '$2', api: '$3', baseUrl: '$4', apiKey: 'future-key-not-secret', models: ['$5'], imageModels: ['$5'],
+    modelInfo: [{ id: '$5', name: 'Future $5', contextWindow: 1000000, maxOutputTokens: 128000, reasoning: true, efforts: ['low', 'medium', 'high'] }] }],
+  reason: 'provider.updated',
+}) });
+"
+  for i in $(seq 1 60); do
+    found="$(docker exec "${P}-openclaw" cat /home/node/.openclaw/openclaw.json | REF="$ref" node -e '
+const text = require("fs").readFileSync(0, "utf8");
+const [provider, id] = process.env.REF.split("/");
+const m = (JSON.parse(text).models?.providers?.[provider]?.models ?? []).find((x) => x.id === id);
+process.stdout.write(m?.input?.includes("image") && text.includes(`"${process.env.REF}"`) ? "yes" : "");
+')"
+    [[ -n "$found" ]] && break
+    sleep 1
+  done
+  [[ -n "$found" ]] || { echo "FAIL: the reconciler did not declare $ref with image input"; exit 1; }
+  att_mark "$1"
+  fixture="$(confined_mention "$1" "what is in the photo [[call ocw_attachment_read {\"attachmentId\":\"$ATT_PHOTO\"}]]" "$(att_turn "$1" '["ocw_attachment_read"]')" "0199a6f0-0000-7000-8000-00000000c5$1")"
+  state="$(inject_and_wait "$fixture" "0199a6f0-0000-7000-8000-00000000d5$1")"
+  echo "$state" | SUFFIX="$1" node -e '
+const s = JSON.parse(require("fs").readFileSync(0, "utf8"));
+const m = s.messages.find((x) => x.inReplyToMessageId === `0199a6f0-0000-7000-8000-00000000d5${process.env.SUFFIX}`);
+if (!m) { console.log("FAIL: no reply from the new model"); process.exit(1); }
+console.log("   reply      :", m.text);
+'
+  att_requests "$1" | ATT_PNG="$ATT_PNG" MODEL="$5" KIND="$6" node -e '
+const { ATT_PNG, MODEL, KIND } = process.env;
+const reqs = JSON.parse(require("fs").readFileSync(0, "utf8")).filter((r) => r.file.endsWith(`-${KIND}.json`)).map((r) => JSON.parse(r.text));
+const mine = reqs.filter((r) => r.model === MODEL);
+const pictures = mine.filter((r) => JSON.stringify(r.messages ?? r.input).includes(ATT_PNG));
+const last = mine.at(-1) ?? {};
+console.log(`   requests   : ${mine.length} ${KIND} to ${MODEL}, ${pictures.length} with the photo, thinking ${JSON.stringify(last.thinking ?? null)}, reasoning ${JSON.stringify(last.reasoning ?? null)}`);
+if (pictures.length === 0) { console.log("FAIL: the photo did not reach the new model"); process.exit(1); }
+if (mine.some((r) => r.thinking?.type === "disabled" || r.thinking?.budget_tokens)) { console.log("FAIL: a new Claude was asked to think as an old one"); process.exit(1); }
+'
+}
+confined_control attachments "{ results: { \"$ATT_PHOTO\": { kind: 'image', attachmentId: '$ATT_PHOTO', name: 'photo.png', mimeType: 'image/png', data: '$ATT_PNG', width: 8, height: 8 } } }"
+future_model c6 anthropic anthropic-messages http://fake-model:18999 claude-opus-6 anthropic
+future_model c7 openai openai-completions http://fake-model:18999/v1 gpt-7.1-sol responses
+# The bot goes back to the model every later scenario expects.
+api_exec "
+const headers = { authorization: 'Bearer ' + process.env.FAKE_API_TOKEN };
+const cfg = await (await fetch('http://127.0.0.1:4000/agent-channel/v1/cell', { headers })).json();
+await fetch('http://127.0.0.1:4000/__test/cell', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({
+  agents: cfg.agents.map((a) => ({ ...a, modelRef: 'fake/mock-1' })), providers: cfg.providers.filter((p) => p.id === 'fake'), reason: 'provider.updated',
+}) });
+"
 confined_control attachments '{}'
 echo "PASS bot_attachments"
 fi
