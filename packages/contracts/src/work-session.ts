@@ -1136,9 +1136,9 @@ export const PROJECT_FOLDER_UNAVAILABLE_MESSAGE =
   "The project folder isn’t available on the device (it may be on a disk that isn’t mounted yet). Start the session again once the folder is back.";
 
 /**
- * ADR-0199: the path-free code a device gives when the folder or the copy a session worked in no longer exists, or
- * another one is in its place. Waiting does not bring it back, unlike `checkout_unavailable`, which may pass. A runtime
- * from before this code answers `checkout_unavailable` for both.
+ * ADR-0199: the path-free code a device gives when it is shown that a session's own copy no longer exists, or that
+ * another folder is in the place of its folder or copy. Waiting does not bring it back, unlike `checkout_unavailable`,
+ * which may pass and is also the answer in any doubt. A runtime from before this code answers that one for both.
  */
 export const CHECKOUT_GONE = "checkout_gone";
 export const CHECKOUT_GONE_MESSAGE =

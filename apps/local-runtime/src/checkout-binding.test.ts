@@ -487,6 +487,18 @@ describe.skipIf(process.platform === "win32")("after a restart that renumbered t
     const now = statSync(project, { bigint: true }).ino;
     writeFileSync(file(), readFileSync(file(), "utf8").replaceAll(`:${ino}"`, `:${now}"`));
     renumber();
+    await expect(bind({ resume: true, capture: false })).rejects.toThrow(/^checkout_unavailable$/);
+  });
+
+  it("does not say gone when only a bare number says which disk it was", async () => {
+    const first = await bind();
+    await first.lease.release();
+    const text = readFileSync(`${file()}.volumes`, "utf8");
+    rmSync(`${file()}.volumes`);
+    renameSync(project, join(home, "prior"));
+    mkdirSync(project);
+    await expect(bind({ resume: true, capture: false })).rejects.toThrow(/^checkout_unavailable$/);
+    writeFileSync(`${file()}.volumes`, text, { mode: 0o600 });
     await expect(bind({ resume: true, capture: false })).rejects.toThrow(/^checkout_gone$/);
   });
 

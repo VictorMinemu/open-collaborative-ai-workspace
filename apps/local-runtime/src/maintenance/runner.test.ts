@@ -373,6 +373,8 @@ describe("runUpdate (Phase 07.11, PD-11)", () => {
     expect(await locks.acquire("/an/install")).toBe("busy");
     writeFileSync(file, JSON.stringify({ ...owner, installerPid: process.pid, boot: "another-start" }));
     const next = await locks.acquire("/an/install");
+    // Windows only counts its starts: not proof enough where nothing else guards two installers.
+    if (process.platform === "win32") return expect(next).toBe("busy");
     if (next === "busy") throw new Error("still busy");
     await next.release();
     expect(readdirSync(lockDir())).toEqual([]);

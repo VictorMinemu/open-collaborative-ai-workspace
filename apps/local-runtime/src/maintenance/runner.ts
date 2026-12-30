@@ -93,7 +93,8 @@ export interface HeldInstallLock {
  * installers on one install (Pitfall 5). A lock is taken over only when neither its daemon nor its installer's process
  * group is alive: a daemon restarted mid-install waits for the orphaned installer (07.11 review HI-04). A lock from
  * another start of the system has neither, whoever has those numbers now (ADR-0199). Only an exact name of that start
- * proves it, never the clock: nothing else guards two installers.
+ * proves it, never the clock: nothing else guards two installers. Windows only counts its starts, which is not taken as
+ * proof here.
  */
 export class InstallLock {
   constructor(
@@ -195,7 +196,8 @@ export class InstallLock {
     }
     if (isPid(owner.pid)) {
       const { session } = currentBoot();
-      if (session && typeof owner.boot === "string" && owner.boot !== session) return true;
+      const exact = session !== null && process.platform !== "win32";
+      if (exact && typeof owner.boot === "string" && owner.boot !== session) return true;
       if (pidAlive(owner.pid)) return false;
       return !(isPid(owner.installerPid) && groupAlive(owner.installerPid));
     }

@@ -283,7 +283,15 @@ async function today<T extends RecordData | Allocation>(
   data: T,
   project: string,
 ): Promise<T> {
-  if (process.platform === "win32") return data;
+  /** Another folder, on the very disk the session's was on. */
+  const replaced = async (registration: string) => {
+    const folder = await physical(project);
+    return folder !== registration && deviceOf(folder) === deviceOf(registration);
+  };
+  if (process.platform === "win32") {
+    if (await replaced(data.registration)) throw gone();
+    return data;
+  }
   const saved = await readPrivate(volumesOf(store), volumeRecord);
   if (!saved) {
     const folder = await lstat(project, { bigint: true });
@@ -295,7 +303,6 @@ async function today<T extends RecordData | Allocation>(
       if (!home && folder.birthtimeNs > written.birthtimeNs) throw unavailable();
       return data;
     }
-    if (String(folder.dev) === device) throw gone();
     if (
       !home ||
       data.registration !== `${device}:${folder.ino}` ||
@@ -318,7 +325,10 @@ async function today<T extends RecordData | Allocation>(
   // A number without a lasting name cannot have become the number of a known volume.
   const known = new Set(now.values());
   for (const device of devices(data)) if (!now.has(device) && known.has(device)) throw unavailable();
-  return renumber(data, now);
+  const current = renumber(data, now);
+  // Only a disk known by its name proves it: a bare number may be another disk's by now.
+  if (now.has(deviceOf(data.registration)) && (await replaced(current.registration))) throw gone();
+  return current;
 }
 
 /** An older record names no disk. On another disk than the records' own, a folder that already existed is good evidence
@@ -471,8 +481,7 @@ export async function bindCheckout(scope: Request, current: () => boolean): Prom
     const stored = store ? await read(store) : null;
     if (stored && !!stored.linked !== scope.worktree) throw unavailable();
     const existing = store && stored ? await today(store, stored, scope.project) : null;
-    if (existing && existing.registration !== registration)
-      throw deviceOf(existing.registration) === deviceOf(registration) ? gone() : unavailable();
+    if (existing && existing.registration !== registration) throw unavailable();
     const capture = !!store && scope.negotiated && scope.capture && !scope.resume;
     if (scope.worktree && !existing && (scope.resume || (scope.negotiated && !capture))) throw unavailable();
     const journal =

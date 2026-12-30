@@ -44,10 +44,12 @@ a live process with that number stops every start.
    any other disk is refused: nothing recorded tells it from another disk with the same inode. Nothing is tied to a disk
    from an old record when the project is the top folder of that disk, whose inode is the same on every disk, or when
    the record spans several disks. If the system does not answer who a disk is, nothing is written and the next start
-   asks again.
-4. **"Gone" is told from "not now".** `checkout_gone` is final and only said when shown: on the disk where the folder
-   was, the folder or the copy is missing or is another one. Everything else is `checkout_unavailable`, for example a
-   disk that is not connected, or connected but not mounted. `project_folder_unavailable` keeps its meaning. History (`diff.request`) still answers only `checkout_unavailable`.
+   asks again, by the same rules.
+4. **"Gone" is told from "not now".** `checkout_gone` is final and only said when shown: the session's own copy is
+   missing, or another folder is in the place of its folder or its copy, on a disk known by its name and not by a bare
+   number. A missing project folder is never proof, because its disk may not be mounted. Everything else is
+   `checkout_unavailable`, for example a disk that is not connected, or connected but not mounted.
+   `project_folder_unavailable` keeps its meaning. History (`diff.request`) still answers only `checkout_unavailable`.
 5. **The control record of an `account-file` host** no longer includes the number. A record with the old scope stays
    valid while its number is right. Any other one authorizes nobody, and the daemon, holding the installation's lock,
    writes a new credential.
@@ -57,13 +59,14 @@ a live process with that number stops every start.
    `launch_record_unreadable`, `process_not_answering`, `endpoint_unverified` and `installation_lock_refused`, never a
    path or another error's text. A live process that this app did not launch and that has not answered for 30 seconds
    is `process_not_answering` too. The sentence stays while each new attempt runs.
-8. **The launch record names the start of the system it was written in**: `kern.bootsessionuuid` on macOS, `boot_id` on
-   Linux, Windows' own count of its starts. Both are compared for equality, never by the clock. A process number from
-   another start vetoes nothing. A record without that name counts as older only when it was written more than two
-   minutes before this start; in doubt, the veto stays. `ocw-runtime service install` reads that record the same way.
-   The lock that keeps two CLI installers apart also names its start, and there only another name frees it, never the
-   clock, because nothing else guards it. The number still never proves an owner nor allows a signal: a
-   start needs, as before, that nobody listens and that the installation's exclusive lock is granted.
+8. **The launch record names the start of the system it was written in**: `kern.bootsessionuuid` on macOS, `boot_id`
+   on Linux, Windows' own count of its starts. Both are compared for equality, never by the clock. A process number
+   from another start vetoes nothing. A record without that name counts as older only when it was written more than
+   two minutes before this start; in doubt, the veto stays. `ocw-runtime service install` reads that record the same
+   way. The lock that keeps two CLI installers apart also names its start, and there only another name frees it, never
+   the clock, because nothing else guards it. Windows' count is not taken as proof for that lock. The number still
+   never proves an owner nor allows a signal: a start needs, as before, that nobody listens and that the
+   installation's exclusive lock is granted.
 
 ## Consequences
 
@@ -71,6 +74,11 @@ a live process with that number stops every start.
   registered. The project was on another disk, and today a folder on the home disk, older than the record, has the same
   inode there. Or another disk now has both the recorded number and, at that path, an older folder with the same inode
   (the top folder of a disk always does). The second one was already so.
+- Those rules use when a folder was made. Where the filesystem does not say it, an old session is refused after a
+  renumbering, on the home disk too. Where it gives the last change instead, or a server's clock is ahead, an old session
+  outside the home disk may be refused although its number matches.
+- If the names could not be written at a session's first start, its record counts as an old one. A project at the top of
+  a disk, or one that spans several, then never gets them and does not survive a renumbering.
 - A volume without a UUID that names it alone (network, btrfs) keeps the old behaviour outside the home disk.
 - A session on an external disk whose number changed before its first start with this version answers
   `checkout_unavailable` until the disk gets that number again. In practice it has to be started again.
