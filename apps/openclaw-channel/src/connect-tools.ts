@@ -19,6 +19,7 @@ import {
   type ConnectListedAccount,
   ConnectOutcome,
   ConnectRefusal,
+  ConnectWay,
   type ConnectWidget,
 } from "./agent-channel-protocol.js";
 import { type AgentChannelClient, AgentChannelHttpError } from "./api-client.js";
@@ -33,7 +34,7 @@ import { CONNECT_TOOL_NAME, CONNECTIONS_TOOL_NAME } from "./turn-scoped-tools.js
  *   - Each resolves the active OCW turn from the trusted tool context and refuses locally without one, or when the turn
  *     does not offer it.
  *   - Each posts only the turn's event and agent (from the gate, never from the model) and an allowlist of the model's
- *     closed words: `{service, account?, for?, language?, workspace?}` for `/connect` and
+ *     closed words: `{service, account?, for?, language?, workspace?, way?}` for `/connect` and
  *     `{action, service, account?, for?, language?}` for `/connections`. Any other key is dropped before the call; the
  *     rest is checked with the contracts' rules (the API re-validates).
  *   - The route decides everything else: the asker's rights, the audience, the way in, 3 (connect) or 5 (connections)
@@ -125,7 +126,7 @@ const AUDIENCE_TEXT = {
 } as const;
 
 /** The only keys each tool takes from the model (the turn's ids are added by the tool). */
-const CONNECT_KEYS: readonly string[] = ["service", "account", "for", "language", "workspace"];
+const CONNECT_KEYS: readonly string[] = ["service", "account", "for", "language", "workspace", "way"];
 const CONNECTIONS_KEYS: readonly string[] = ["action", "service", "account", "for", "language"];
 
 const asParams = (params: unknown): Record<string, unknown> =>
@@ -374,6 +375,12 @@ const CONNECT_PARAMETERS = {
       maxLength: 63,
       description:
         "Only when the service needs it and the person gave it: their company's workspace name, one word of letters, digits and hyphens.",
+    },
+    way: {
+      type: "string",
+      enum: [...ConnectWay.options],
+      description:
+        "Only when the person said where the connection should come from. own_api: the company's own connection, built from the service's API documentation. public_list: see the unreviewed servers other people publish.",
     },
   },
   required: ["service"],

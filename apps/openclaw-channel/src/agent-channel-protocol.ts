@@ -3682,6 +3682,9 @@ export const ConnectWhoFor = z.discriminatedUnion("kind", [
 ]);
 export type ConnectWhoFor = z.infer<typeof ConnectWhoFor>;
 
+/** Contracts `ConnectWay` (ADR-0194): the source the person asked for. */
+export const ConnectWay = z.enum(["own_api", "public_list"]);
+
 /** `POST /connect` (`ocw_connect`): strict, the turn's event and bot and the model's closed words. */
 export const AgentChannelConnect = z.strictObject({
   eventId: Id,
@@ -3691,6 +3694,7 @@ export const AgentChannelConnect = z.strictObject({
   for: ConnectWhoFor.optional(),
   language: ConnectLanguage.optional(),
   workspace: ConnectWorkspace.optional(),
+  way: ConnectWay.optional(),
 });
 export type AgentChannelConnect = z.infer<typeof AgentChannelConnect>;
 
@@ -3824,7 +3828,7 @@ export const CONNECT_MODEL_SENTENCES: Readonly<
       "{service} is already connected. To add another account, call ocw_connect again with account: its address or a short name.",
     not_found: "I couldn't find a service called {service}.",
     has_api:
-      "Check ocw_connector_find for an official connection. If it has a different name, retry ocw_connect with that name. Only use ocw_api_draft with this request id if the documentation covers the requested task.",
+      "Check ocw_connector_find for an official connection under another name; if there is one, retry ocw_connect with it. If not, read the service's own documentation and use ocw_api_draft with this request id.",
     registry_off_ask_admin: "Ask an admin to add this service for your company.",
     has_api_not_yet: "{service} can't be connected by chat yet.",
     advanced_not_yet: "{service} needs advanced connections, which your company hasn't turned on yet.",
@@ -3850,7 +3854,7 @@ export const CONNECT_MODEL_SENTENCES: Readonly<
       "{service} ya está conectado. Para añadir otra cuenta, llama otra vez a ocw_connect con account: su dirección o un nombre corto.",
     not_found: "No encontré ningún servicio llamado {service}.",
     has_api:
-      "Busca una conexión oficial con ocw_connector_find. Si tiene otro nombre, reintenta ocw_connect con ese nombre. Usa ocw_api_draft con este id solo si la documentación permite la tarea solicitada.",
+      "Busca con ocw_connector_find una conexión oficial con otro nombre; si la hay, reintenta ocw_connect con él. Si no, lee la documentación del servicio y usa ocw_api_draft con este id.",
     registry_off_ask_admin: "Pide a un administrador que añada este servicio para tu empresa.",
     has_api_not_yet: "{service} todavía no se puede conectar desde el chat.",
     advanced_not_yet: "{service} necesita conexiones avanzadas, que tu empresa aún no ha activado.",
@@ -3879,7 +3883,7 @@ export const CONNECTIONS_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEf
 
 /** Plugin-local: what the model is told about `ocw_connect` (D-01, D-05; no URL, key or technical step). */
 export const CONNECT_TOOL_DESCRIPTION =
-  "Use this whenever the person wants to connect or sign in to a service (an app they use, such as Notion or Outlook). It posts a card the person taps to sign in or paste their key; never ask for links, keys or passwords in the chat. Give the service's name as they said it, and an account name (like info@) only when they named one. Leave `for` out when the person did not say who it is for: it is then only for them, and the card says so, so never ask them. Pass it when they said who (the whole company, teams or people by name, or one bot by its name, for that bot's own account), and kind ask only when they said it is for other people without saying which. Pass `language` as the language of this conversation (es or en). Use ocw_connector_find only to look up what exists, and ocw_connections to say who can use a service or to give, remove or disconnect access.";
+  "Use this whenever the person wants to connect or sign in to a service (an app they use, such as Notion or Outlook). It posts a card the person taps to sign in or paste their key; never ask for links, keys or passwords in the chat. Give the service's name as they said it, and an account name (like info@) only when they named one. Leave `for` out when the person did not say who it is for: it is then only for them, and the card says so, so never ask them. Pass it when they said who (the whole company, teams or people by name, or one bot by its name, for that bot's own account), and kind ask only when they said it is for other people without saying which. Any service with a web API can be connected: when there is no official connection the answer is has_api and you build the company's own one with ocw_api_draft. Pass `language` as the language of this conversation (es or en). Use ocw_connector_find only to look up what exists, and ocw_connections to say who can use a service or to give, remove or disconnect access.";
 /** Plugin-local: what the model is told about `ocw_connections` (D-01, D-05, R-05). */
 export const CONNECTIONS_TOOL_DESCRIPTION =
   "Use this to say who can use a connected service (action list), or to give, remove or disconnect access (grant, revoke, disconnect). A change posts a card the person confirms; nothing changes until they do. Give the service's name, the account name when there is more than one, and `for` only when the person said who (teams, people or one bot by name). Pass `language` as the language of this conversation (es or en). Use ocw_connect to connect a new account; never ask for links, keys or passwords in the chat.";
@@ -7070,8 +7074,8 @@ const currentDefinition = z
             description: z.string().min(1).max(1024),
             method: z.enum(["GET", "POST", "PUT", "PATCH", "DELETE"]),
             pathTemplate: z.string().min(1).max(512),
-            query: z.array(z.string().max(64)).max(32).default([]),
-            body: z.array(z.string().max(64)).max(32).default([]),
+            query: z.array(z.string().max(64)).max(64).default([]),
+            body: z.array(z.string().max(64)).max(64).default([]),
             inputSchema: z.strictObject({
               type: z.literal("object"),
               description: z.string().max(1024).optional(),
@@ -7080,20 +7084,26 @@ const currentDefinition = z
               additionalProperties: z.literal(false).default(false),
             }),
             readOnly: z.boolean(),
+            headers: z
+              .array(z.strictObject({ name: z.string().max(64), value: z.string().max(256) }))
+              .max(4)
+              .optional(),
           })
           .refine((t) => t.method === "GET" || !t.readOnly),
       )
       .min(1)
-      .max(64),
+      .max(200),
   })
-  .refine((v) => draftBytes(v) <= 65536);
+  .refine((v) => draftBytes(v) <= 262144);
 export const API_DRAFT_LIMITS = {
-  stagedPerTurn: 1,
-  perDay: 10,
+  stagedPerTurn: 3,
+  perDay: 30,
   indexCallsPerTurn: 3,
   indexRows: 500,
   indexBytes: 32768,
-  include: 64,
+  include: 200,
+  callsPerTurn: 12,
+  droppedListed: 40,
   specBytes: 4194304,
   specMs: 20000,
   draftTtlDays: 14,
@@ -7128,13 +7138,19 @@ const selection = z
     kind: z.literal("openapi"),
     mode: z.literal("include"),
     url: specUrl,
-    include: z.array(operationKey).min(1).max(API_DRAFT_LIMITS.include),
+    include: z.union([z.literal("all"), z.array(operationKey).min(1).max(API_DRAFT_LIMITS.include)]),
+    exclude: z.array(operationKey).max(API_DRAFT_LIMITS.include).optional(),
+    auth: z.unknown().optional(),
+    baseUrl: draftText(2048).optional(),
+    /** Constant headers the documentation asks for and the document does not fix (an API version). */
+    headers: z.record(z.string().regex(/^[A-Za-z0-9_-]{1,64}$/u), draftText(256)).optional(),
     names: z.record(operationKey, z.string().regex(/^[a-z][a-z0-9_]{0,47}$/u)).optional(),
     descriptions: z.record(operationKey, draftText(1024)).optional(),
     keyCheck: operationKey.optional(),
     title: draftText(120).optional(),
   })
   .refine((v) => {
+    if (v.include === "all") return true;
     const selected = new Set(v.include);
     return (
       selected.size === v.include.length &&
@@ -7144,7 +7160,7 @@ const selection = z
   });
 const inlineDefinition = z.unknown().refine((v) => {
   const bytes = draftBytes(v);
-  return bytes > 0 && bytes <= 65536;
+  return bytes > 0 && bytes <= 262144;
 });
 export const ApiDraftSource = z.union([
   z.strictObject({
@@ -7182,6 +7198,7 @@ export const ApiDraftRefusal = z.enum([
   "spec_too_large",
   "unsupported_spec",
   "unsupported_auth",
+  "address_unknown",
   "spec_invalid",
   "parser_busy",
   "edit_conflict",
@@ -7193,12 +7210,15 @@ export const API_DRAFT_REFUSAL_SENTENCES = {
   not_editor: "You cannot edit this connection.",
   api_draft_turn_limit: "Wait for the next turn before drafting again.",
   api_draft_daily_limit: "You have reached today's limit for connection drafts.",
-  api_definition_invalid: "Correct the listed fields before drafting again.",
+  api_definition_invalid: "Correct the listed fields, then draft again in this turn.",
   api_definition_refused: "The draft failed a safety check. Remove secrets and check the service address.",
   spec_unreachable: "The document was unreachable. Ask for its final public address.",
   spec_too_large: "Ask for a smaller document.",
   unsupported_spec: "Ask for an OpenAPI 3 document or read the service documentation.",
-  unsupported_auth: "This sign-in method is unavailable.",
+  unsupported_auth:
+    "The document does not say a sign-in this workspace can use. Read how the key is sent in the documentation and pass it as auth.",
+  address_unknown:
+    "The document does not say the service's address. Pass it as baseUrl. If it runs on the company's own server, ask the person.",
   spec_invalid: "The document is invalid. Ask for a corrected document.",
   parser_busy: "The document reader is busy. Try again later.",
   edit_conflict: "The connection changed. Read the current version and try again.",
@@ -7210,6 +7230,20 @@ export const ApiOperation = z.strictObject({
   readOnlyCandidate: z.boolean(),
 });
 export type ApiOperation = z.infer<typeof ApiOperation>;
+export const ApiDropReason = z.enum([
+  "not_found",
+  "external_ref",
+  "ref_cycle",
+  "schema_unsupported",
+  "file_upload",
+  "header_parameter",
+  "other_sign_in",
+  "other_address",
+  "too_large",
+]);
+export type ApiDropReason = z.infer<typeof ApiDropReason>;
+export const ApiDropped = z.strictObject({ key: operationKey, reason: ApiDropReason });
+export type ApiDropped = z.infer<typeof ApiDropped>;
 const draftCode = z.string().regex(/^[a-z0-9_]{1,80}$/u);
 const ApiScanWarningCode = z.enum([
   "invisible_unicode",
@@ -7230,8 +7264,12 @@ export const AgentChannelApiDraftResponse = z.discriminatedUnion("status", [
   z.strictObject({
     status: z.literal("card_posted"),
     draftId: z.uuid(),
-    tools: z.int().min(1).max(64),
+    tools: z.int().min(1).max(200),
     warnings: draftWarnings,
+    host: draftHost.optional(),
+    total: z.int().positive().optional(),
+    dropped: z.array(ApiDropped).max(API_DRAFT_LIMITS.droppedListed).optional(),
+    droppedCount: z.int().nonnegative().optional(),
   }),
   z.strictObject({ status: z.literal("same_draft"), draftId: z.uuid() }),
   z.strictObject({
@@ -7250,6 +7288,7 @@ export const AgentChannelApiDraftResponse = z.discriminatedUnion("status", [
         .optional(),
       codes: z.array(draftCode).max(256).optional(),
       redirectHost: draftHost.optional(),
+      dropped: z.array(ApiDropped).max(API_DRAFT_LIMITS.droppedListed).optional(),
     })
     .refine((r) => !r.redirectHost || r.code === "spec_unreachable"),
 ]);
