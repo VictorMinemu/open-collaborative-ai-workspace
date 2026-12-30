@@ -167,6 +167,7 @@ export * from "./work-session";
 export * from "./work-session-files";
 export * from "./work-session-tools";
 export * from "./work-steer";
+export * from "./work-terminals";
 export * from "./work-zone-control";
 export * from "./work-zone-memory";
 export * from "./work-zone-policy";

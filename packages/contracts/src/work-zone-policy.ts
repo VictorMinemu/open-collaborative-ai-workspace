@@ -110,6 +110,11 @@ export const WorkZonePolicy = z.object({
    */
   allowBrowser: z.boolean().optional(),
   /**
+   * ADR-0203: whether people may open terminals on their own computers. Effective only with the computer's local switch,
+   * decided by the API and again on the device. Absent = false.
+   */
+  allowTerminals: z.boolean().optional(),
+  /**
    * 07.13.1.1 (D-08, PD-16): the organization's session naming rule, followed by the automatic title generator and
    * shown to every session's agent with its rename tool (a project's rule comes after it). Untrusted wording data,
    * never logged or audited as text. null = none; absent = an older API.
@@ -137,6 +142,7 @@ export const DEFAULT_WORK_ZONE_POLICY: Omit<WorkZonePolicy, "updatedAt"> = {
   allowFastMode: false,
   runtimeUpdates: "automatic",
   allowBrowser: false,
+  allowTerminals: false,
   sessionNamingRule: null,
   allowedCloneHosts: [...DEFAULT_CLONE_HOSTS],
 };

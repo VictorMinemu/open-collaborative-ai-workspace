@@ -13506,6 +13506,19 @@ BEGIN
 END
 $sidebar_orders$;
 
+-- ADR-0203: a terminal is its owner's alone, in the same way: an admin, a teammate and a session without a user read 0
+-- rows. The Device Link acts as the device's owner.
+DO $work_terminals$
+BEGIN
+  IF to_regclass('app.work_terminals') IS NULL THEN RETURN; END IF;
+  REVOKE TRUNCATE ON app.work_terminals FROM ocw_app;
+  DROP POLICY IF EXISTS personal_owner_only ON app.work_terminals;
+  CREATE POLICY personal_owner_only ON app.work_terminals AS RESTRICTIVE FOR ALL
+    USING (user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+    WITH CHECK (user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+END
+$work_terminals$;
+
 -- ADR-0163: a company's look is one tenant row (the generic policy above). TRUNCATE ignores RLS, so the app role never
 -- truncates it. Its columns in app.person_preferences follow that table's owner backstop.
 DO $appearance$

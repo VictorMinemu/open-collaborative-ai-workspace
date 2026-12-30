@@ -60,8 +60,8 @@ describe("permission vocabulary", () => {
     // grains (D-15, D-18, D-27). ADR-0072 adds three local folder permissions. ADR-0070 adds four messaging permissions and ADR-0073 adds four for mini apps.
     // ADR-0074 adds three delegation permissions. ADR-0079 adds twelve Work Zone actions. 07.40-05 appends
     // `connector.share` (ADR-0115, D-02, R-06). Phase 34 (34-02, D-01) appends `messaging.personal`.
-    expect(Permission.options).toHaveLength(116);
-    expect(new Set(Permission.options).size).toBe(116);
+    expect(Permission.options).toHaveLength(117);
+    expect(new Set(Permission.options).size).toBe(117);
   });
 
   it("Phase 07.40 `connector.share` is a team grain for admins and for leads on the units they lead (D-02, R-06)", () => {
@@ -168,7 +168,8 @@ describe("permission vocabulary", () => {
   });
 
   it("Phase 34 `messaging.personal` is a member bots grain the Bots module can take away (D-01)", () => {
-    expect(Permission.options.at(-1)).toBe("messaging.personal");
+    expect(Permission.options.at(-2)).toBe("messaging.personal");
+    expect(Permission.options.at(-1)).toBe("device.terminal");
     expect(PERMISSION_SURFACE["messaging.personal"]).toBe("bots");
     for (const role of OrgRole.options) expect(ROLE_PERMISSIONS[role], role).toContain("messaging.personal");
     // Not admin-only, not a bot capability, not something only a lead holds.
@@ -808,6 +809,7 @@ describe("permission vocabulary", () => {
       "cell.sync",
       "device.link",
       "device.full_access",
+      "device.terminal",
     ] as const) {
       expect(ROLE_PERMISSIONS.admin).not.toContain(p);
     }
@@ -910,7 +912,7 @@ describe("permission vocabulary", () => {
     expect(Object.keys(PERMISSION_DESCRIPTIONS).sort()).toEqual([...Permission.options].sort());
   });
 
-  it("non-delegable permissions are exactly the admin- and runtime-surface permissions plus device.full_access, device.update, device.maintain and explicit folder rights", () => {
+  it("non-delegable permissions are exactly the admin- and runtime-surface permissions plus device.full_access, device.update, device.maintain, device.terminal and explicit folder rights", () => {
     const expected = Permission.options.filter(
       (p) =>
         PERMISSION_SURFACE[p] === "admin" ||
@@ -918,6 +920,7 @@ describe("permission vocabulary", () => {
         p === "device.full_access" ||
         p === "device.update" ||
         p === "device.maintain" ||
+        p === "device.terminal" ||
         p === "local_folder.manage" ||
         p === "local_folder.use" ||
         p === "local_folder.transfer",

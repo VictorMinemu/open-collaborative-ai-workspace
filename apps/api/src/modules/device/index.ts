@@ -46,6 +46,7 @@ export {
   DeviceHub,
   type DeviceRef,
   type DeviceSessionHandler,
+  type DeviceTerminalHandler,
   type DeviceWorkspaceFactory,
   type DeviceWorkspaceRelay,
   type EnqueueCommand,
