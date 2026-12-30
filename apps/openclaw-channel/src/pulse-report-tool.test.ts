@@ -116,7 +116,9 @@ describe("the tool", () => {
       await guard.beforeToolCall({ toolName: TOOL, toolCallId: "tc-1", params: SPOKEN }, ctx),
     ).not.toMatchObject({ block: true });
     expect(await call(SPOKEN)).toEqual({ text: PULSE_REPORT_TOOL_SENTENCES.taken, details: { ok: true } });
-    expect(api.pulseReports).toEqual([{ eventId: EVENT, agentId: BOT, ...SPOKEN, draft: null, matters: [] }]);
+    expect(api.pulseReports).toEqual([
+      { eventId: EVENT, agentId: BOT, ...SPOKEN, draft: null, matters: [], unwanted: false },
+    ]);
     expect(guard.activeTurn(SESSION)?.task?.reported).toBe(true);
     expect(logs.join("\n")).not.toContain("Acme");
   });
@@ -138,6 +140,7 @@ describe("the tool", () => {
         draft: null,
         about: [],
         matters: [{ id: MATTER, lookAgainAt: null }],
+        unwanted: false,
       },
     ]);
   });

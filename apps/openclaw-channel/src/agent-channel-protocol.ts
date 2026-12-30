@@ -3037,7 +3037,7 @@ export const PulseLess = z
     days: z.array(z.number().int().min(0).max(6)).min(1).max(7),
     start: pulseClock,
     end: pulseClock,
-    close: z.array(Id).min(1).max(20),
+    close: z.array(z.uuid()).min(1).max(20),
   })
   .partial()
   .refine((less) => Object.values(less).some((v) => v !== undefined));

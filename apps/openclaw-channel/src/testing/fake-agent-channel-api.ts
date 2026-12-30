@@ -342,7 +342,15 @@ const AUTOMATION_PROPOSE_KEYS = [
   "maxRunsPerDay",
   "watch",
 ] as const;
-const PULSE_REPORT_KEYS: readonly string[] = ["eventId", "agentId", "message", "draft", "about", "matters"];
+const PULSE_REPORT_KEYS: readonly string[] = [
+  "eventId",
+  "agentId",
+  "message",
+  "draft",
+  "about",
+  "matters",
+  "unwanted",
+];
 const WATCH_REPORT_KEYS: readonly string[] = ["eventId", "agentId", "items", "summary", "unavailable"];
 const RECORD_UPDATE_KEYS = ["eventId", "agentId", "changes"] as const;
 const refusalKnob = (v: unknown): FakeAutomations["proposeRefusal"] => {
