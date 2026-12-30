@@ -121,6 +121,19 @@ describe("FileCard in a chat that hosts the viewer (07.25-31, D-42, UI-SPEC § 1
     expect(html).toContain(`data-attachment-id="${README.id}"`);
   });
 
+  it("brings its own width, so a bubble with nothing but the file is as wide as the card", () => {
+    const html = render(<FileCard attachment={README} viewer={viewer} />);
+    // A size container adds nothing to the width of a bubble that fits its content, and neither does a percentage:
+    // with `w-full` the card was 20 px wide and 270 px tall. The wrapper of the right-click menu needs it too.
+    const card = classesOf(tag(html, "file-card"));
+    const wrapper = classesOf(html.match(/^<div\b[^>]*>/)?.[0] ?? "");
+    for (const classes of [card, wrapper]) {
+      expect(classes).toContain("w-[22rem]");
+      expect(classes).toContain("max-w-full");
+      expect(classes).not.toContain("w-full");
+    }
+  });
+
   it("without a chat host the card is today's: no Open, no menu", () => {
     const html = render(<FileCard attachment={README} />);
     expect(html).not.toContain('data-testid="file-open"');
