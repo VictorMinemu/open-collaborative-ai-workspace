@@ -233,3 +233,37 @@ it("fits in its size with everything full, and keeps what is open", async () => 
   expect(reasons.at(-1)).toBe(false);
   expect(all.tainted).toBe(true);
 });
+
+it("never cuts an emoji in half: the database takes no half of one, and Pulse would never wake again", async () => {
+  const p = humanPulse(f);
+  const { s } = p;
+  const L = PULSE_REPORT_LIMITS;
+  /** An emoji on both sides of `max`. */
+  const upTo = (max: number) => `${"x".repeat(max - 1)}😀 and more`;
+  const chat = (await ok(
+    s.sam.request("POST", `/api/v1/agents/${p.actor.agentId}/chats`, { body: "Hello" }) as Promise<Res>,
+  )) as Json;
+  const say = (conversationId: string, body: string) =>
+    ok(
+      s.sam.request("POST", `/api/v1/conversations/${conversationId}/messages`, {
+        body,
+        learningInput: { kind: "typed" },
+      }) as Promise<Res>,
+    );
+  await say(chat.chat.id, upTo(1_000));
+  // A message of Pulse with a draft past the size, and its long answer.
+  const { ev } = await p.wake();
+  const message = "I will write here.";
+  await p.report(ev, {
+    message,
+    draft: upTo(L.messageMax - message.length - 2),
+    about: [{ key: "introduction" }],
+  });
+  await p.look();
+  await say(ev.conversation.id, upTo(1_000));
+  const all = (await facts()).facts;
+  expect(all.said.length).toBeGreaterThan(0);
+  expect(all.messages).toMatchObject([{ fate: "answered" }]);
+  // Only half an emoji is written as an escape.
+  expect(JSON.stringify(all)).not.toMatch(/\\ud[89a-f]/u);
+});

@@ -1,5 +1,6 @@
 import type { Tx } from "@ocw/db";
 import { sql } from "drizzle-orm";
+import { cutChars } from "../artifact";
 import { cleanLearningChat } from "../chat";
 import { typedByPerson } from "./chat-evidence";
 
@@ -35,7 +36,7 @@ export async function ownRecentWords(
       clean.set(m.conversation_id, ok);
     }
     const text = m.body.trim();
-    if (ok && text) out.push({ at: new Date(m.at).toISOString(), text: text.slice(0, p.maxChars) });
+    if (ok && text) out.push({ at: new Date(m.at).toISOString(), text: cutChars(text, p.maxChars).text });
   }
   return out;
 }

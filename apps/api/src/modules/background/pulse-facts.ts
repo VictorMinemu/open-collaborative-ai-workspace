@@ -21,6 +21,7 @@ import {
 } from "@ocw/db";
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, ne } from "drizzle-orm";
 import type { Core } from "../../core";
+import { cutChars } from "../artifact";
 import { externalKeyHash, itemKeySecret } from "../automation";
 import { agentChatOf, createConversationAccess } from "../chat";
 import { unreadMentions, workZoneSessions } from "../digest";
@@ -55,10 +56,10 @@ type Reader = (
 ) => Promise<PulseThing[]>;
 
 const iso = (at: string | Date) => new Date(at).toISOString();
-const line = (text: string) => text.replace(/\s+/gu, " ").trim().slice(0, 400);
+const line = (text: string) => cutChars(text.replace(/\s+/gu, " ").trim(), 400).text;
 /** How something that somebody else wrote begins. */
 const begins = (body: string): { words?: string } => {
-  const words = snippetOf(withoutChatSecrets(body)).slice(0, LIMITS.wordsMax).trim();
+  const words = cutChars(snippetOf(withoutChatSecrets(body)), LIMITS.wordsMax).text.trim();
   return words ? { words } : {};
 };
 const thing = (
@@ -388,7 +389,7 @@ export async function pulseHistory(tx: Tx, p: { pulseId: string; userId: string 
         .limit(1);
       const until = before.get(sent.conversationId);
       if (first && (until === undefined || first.seq < until)) {
-        answer = withoutChatSecrets(first.body).slice(0, 1_000);
+        answer = cutChars(withoutChatSecrets(first.body), 1_000).text;
         tainted ||= (await agentChatOf(tx, sent.conversationId))?.tainted === true;
       }
       before.set(sent.conversationId, sent.seq);
@@ -405,7 +406,7 @@ export async function pulseHistory(tx: Tx, p: { pulseId: string; userId: string 
     tainted ||= w.tainted;
     list.push({
       at: iso(w.finishedAt ?? w.createdAt),
-      text: [message, draft].filter(Boolean).join("\n\n").slice(0, LIMITS.messageMax),
+      text: cutChars([message, draft].filter(Boolean).join("\n\n"), LIMITS.messageMax).text,
       fate,
       answer,
     });

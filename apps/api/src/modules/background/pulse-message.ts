@@ -1,4 +1,5 @@
 import type { PulsePending } from "@ocw/contracts";
+import { cutChars } from "../artifact";
 import { defuseMentions, inertMarkdown } from "../automation";
 
 /** Where a thing of Tandem opens. Only the API writes these: a link of the agent's own never leaves as one. */
@@ -44,7 +45,7 @@ export function pulseMessage(
     ...(shown.length
       ? [
           shown
-            .map((l) => `[${inertWords(l.title.replace(/\s+/gu, " ").slice(0, 80))}](${l.href})`)
+            .map((l) => `[${inertWords(cutChars(l.title.replace(/\s+/gu, " "), 80).text)}](${l.href})`)
             .join(" · "),
         ]
       : []),
