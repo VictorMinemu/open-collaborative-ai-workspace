@@ -80,6 +80,11 @@ export interface ApprovalKind {
    */
   said?(tx: Tx, row: ApprovalRow): Promise<Said>;
   /**
+   * ADR-0189: `said` must stand in the message that gives permission itself, or in what the agent showed just before
+   * it, not in anything else the person wrote that day (a chat they asked about is not one they asked to write to).
+   */
+  readonly saidNow?: boolean;
+  /**
    * ADR-0184: words of the agent's in the request that it reads again another day. Once outside content reached the chat,
    * the person must have written or seen them, else the card waits. Null: it keeps none.
    */

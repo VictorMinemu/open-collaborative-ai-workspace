@@ -26,6 +26,7 @@ import {
   START_ANSWER_SENTENCES,
   START_CHECK_REASONS,
   TOOL_CALL_KIND,
+  WHATSAPP_SEND_KIND,
 } from "@ocw/contracts";
 import { approvalRequests, messageCards, messages, type Tx, tenantOf, withSavepoint } from "@ocw/db";
 import { and, asc, desc, eq, inArray, isNull, lt, ne, type SQL, sql } from "drizzle-orm";
@@ -394,6 +395,8 @@ const CONSENT_KINDS: ReadonlySet<string> = new Set([
   SETTINGS_CHANGE_KIND,
   // ADR-0173: one of their own mini apps, with somebody they named.
   APP_SHARE_KIND,
+  // ADR-0189: one WhatsApp from their own number, to a chat they named.
+  WHATSAPP_SEND_KIND,
 ]);
 
 /** Their text is read again in later turns, or runs on its own. */
@@ -820,7 +823,8 @@ export function createApprovalService(
     const text = typeof exact?.text === "string" ? { text: exact.text } : args;
     // A kind that names the values it sets has nothing else of the agent's in it (an operation's name is no address).
     const said = await registry.get(row.kind)?.said?.(tx, row);
-    if (said && !(await valuesSaid(tx, proof, said))) return "values";
+    const now = registry.get(row.kind)?.saidNow ? "now" : undefined;
+    if (said && !(await valuesSaid(tx, proof, said, now))) return "values";
     const kept = await registry.get(row.kind)?.keeps?.(tx, row);
     if (kept && !(await textShown(tx, proof, { text: kept }))) return "outside_content";
     if (

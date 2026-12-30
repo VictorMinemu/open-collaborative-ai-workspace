@@ -564,9 +564,9 @@ export async function publishedWith(tx: Tx, p: ConsentProof): Promise<Record<str
     .filter((args) => args.action === "publish");
 }
 
-/** ADR-0161: whether the person wrote, or was shown, every one of these values. */
-export async function valuesSaid(tx: Tx, p: ConsentProof, said: Said): Promise<boolean> {
-  return said.length === 0 || valuesShown(said, await evidenceFor(tx, p));
+/** ADR-0161: whether the person wrote, or was shown, every one of these values. `now`: in this message (ADR-0189). */
+export async function valuesSaid(tx: Tx, p: ConsentProof, said: Said, when?: "now"): Promise<boolean> {
+  return said.length === 0 || valuesShown(said, await evidenceFor(tx, p, when));
 }
 
 const fold = (s: string) =>

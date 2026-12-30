@@ -555,28 +555,46 @@ describe("the whatsapp card and drafts", () => {
     await s.done(event);
   });
 
-  it("returns a reply drafted after a read as text only while sending after approval is off", async () => {
+  it("leaves one card that would turn sending on for a reply drafted after a read while sending is off", async () => {
     const { event } = await s.open("Draft an answer to Ana");
     const before = (
       await s.su.query("select count(*)::int n from app.message_cards where conversation_id = $1", [
         event.conversation.id,
       ])
     ).rows[0]?.n;
-    expect((await read(event, { action: "read", chatRef: chats.Ana })).ok).toBe(true);
+    const seen = await read(event, { action: "read", chatRef: chats.Ana });
+    if (!seen.ok || !seen.messages?.[0]) throw new Error("nothing read");
     expect(await tainted(event)).toBe(true);
-    const reply = await draft(event, { action: "reply", chatRef: chats.Ana, text: "Sure, see you at one." });
-    expect(reply).toMatchObject({ ok: true, status: "draft_only", text: "Sure, see you at one." });
+    const reply = await draft(event, {
+      action: "reply",
+      chatRef: chats.Ana,
+      text: "Sure, see you at one.",
+      replyTo: seen.messages[0].messageRef,
+    });
+    // ADR-0189: the draft is kept on a card that turns sending on and sends it, with the risk sentence; nothing is sent
+    // and the setting stays off until the owner decides. A reply is a new message in that chat, and says so.
+    expect(reply).toMatchObject({ ok: true, status: "card_posted" });
+    if (!reply.ok || reply.status !== "card_posted") throw new Error("not posted");
+    expect(reply.sentence).toContain("unofficial WhatsApp Web connection");
+    expect(reply.sentence).toContain("not as a quoted reply");
     const after = (
       await s.su.query("select count(*)::int n from app.message_cards where conversation_id = $1", [
         event.conversation.id,
       ])
     ).rows[0]?.n;
-    expect(after).toBe(before);
+    expect(after).toBe(before + 1);
     const approvals = await s.su.query(
-      "select 1 from app.approval_requests where organization_id = $1 and kind = 'whatsapp.send'",
-      [s.orgA],
+      `select r.status, d.enable_send, d.state from app.approval_requests r
+         join app.messaging_personal_drafts d on d.id = r.resource_id
+        where r.organization_id = $1 and r.kind = 'whatsapp.send' and d.event_id = $2`,
+      [s.orgA, event.eventId],
     );
-    expect(approvals.rowCount).toBe(0);
+    expect(approvals.rows).toEqual([{ status: "pending", enable_send: true, state: "pending" }]);
+    const setting = await s.su.query(
+      "select allow_send from app.messaging_personal where owner_user_id = $1",
+      [s.samId],
+    );
+    expect(setting.rows[0]?.allow_send).toBe(false);
     const claim = await s.su.query(
       "select decision from app.agent_tool_calls where event_id = $1 and tool = $2",
       [event.eventId, BUILTIN_TOOLS.whatsappDraft],
