@@ -4,6 +4,7 @@ import {
   WhatsAppChatName,
   type WhatsAppChatView,
   type WhatsAppMessageView,
+  type WhatsAppReadStatus,
   WhatsAppSenderName,
 } from "@ocw/contracts";
 import {
@@ -244,6 +245,37 @@ async function allowedChatRow(tx: Tx, linkId: string, chatRef: string) {
       and(eq(messagingPersonalChats.linkId, linkId), eq(messagingPersonalChats.id, chatRef), allowedChat),
     );
   return row ?? null;
+}
+
+/**
+ * ADR-0190: where the link stands, from the owner's own rows and never from message content: the oldest visible
+ * message of a chat the agent may read, the older-history request's state, the history window and whether any chat
+ * has a name from the member's contacts. Null when the link has no personal settings.
+ */
+export async function readStatus(tx: Tx, linkId: string): Promise<WhatsAppReadStatus | null> {
+  const [p] = await tx
+    .select({ historyDays: messagingPersonal.historyDays, history: messagingPersonal.historyState })
+    .from(messagingPersonal)
+    .where(eq(messagingPersonal.linkId, linkId))
+    .limit(1);
+  if (!p) return null;
+  const [oldest] = await tx
+    .select({ at: sql<string | null>`min(${messagingPersonalMessages.sentAt})` })
+    .from(messagingPersonalMessages)
+    .innerJoin(messagingPersonalChats, chatOfMessage)
+    .innerJoin(messagingPersonal, personalOfChat)
+    .where(and(eq(messagingPersonalMessages.linkId, linkId), allowedChat, visibleMessage));
+  const [named] = await tx
+    .select({ id: messagingPersonalChats.id })
+    .from(messagingPersonalChats)
+    .where(and(eq(messagingPersonalChats.linkId, linkId), eq(messagingPersonalChats.nameSource, "contact")))
+    .limit(1);
+  return {
+    historyDays: p.historyDays,
+    history: p.history,
+    oldestAt: oldest?.at ? isoOf(oldest.at) : null,
+    contactNames: !!named,
+  };
 }
 
 /**

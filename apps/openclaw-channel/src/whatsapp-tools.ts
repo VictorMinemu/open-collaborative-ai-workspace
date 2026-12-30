@@ -13,6 +13,7 @@ import {
   WHATSAPP_READ_TOOL_DESCRIPTION,
   WhatsAppDraftRequest,
   WhatsAppReadRequest,
+  type WhatsAppReadStatus,
 } from "./agent-channel-protocol.js";
 import {
   answer,
@@ -87,6 +88,32 @@ function withTurn(params: unknown, t: { eventId: string; agentId: string }): Rec
   return { ...params, eventId: t.eventId, agentId: t.agentId };
 }
 
+/**
+ * ADR-0190: where the link stands, in fixed sentences built from the API's own fields (never message content), so it
+ * sits outside the envelope. It says what exists, what is missing and since when, and never promises a new link.
+ */
+export function statusLine(status: WhatsAppReadStatus | undefined): string {
+  if (!status) return "";
+  const out = [
+    status.oldestAt
+      ? `You can read messages from ${status.oldestAt.slice(0, 10)} on in the chats you may read.`
+      : "No messages are stored yet in the chats you may read; new ones arrive as they are sent.",
+  ];
+  if (status.history === "pending") out.push("Older messages are still being asked from your owner's phone.");
+  else if (status.history === "done")
+    out.push(
+      `Older messages of the last ${status.historyDays} days were asked from the phone; what came is here.`,
+    );
+  else if (status.history === "unavailable")
+    out.push(
+      "WhatsApp did not send older messages for these chats: only messages from the link on are here.",
+    );
+  if (!status.contactNames)
+    out.push("Contact names have not come from the phone yet, so some chats have no name.");
+  out.push("Linking WhatsApp again does not bring older messages back: do not suggest it for that.");
+  return `${out.join(" ")}\n`;
+}
+
 /** Everything a read returns is someone else's text: JSON with the envelope delimiters escaped. */
 function envelope(value: unknown): string {
   const content = JSON.stringify(value).replaceAll("<", "\\u003c").replaceAll(">", "\\u003e");
@@ -110,13 +137,14 @@ export function createWhatsAppReadTool(deps: ConfinedToolDeps, ctx: WhatsAppTool
         if (!r.ok) return answer(r.sentence, false, r.code);
         t.tainted = true;
         return answer(
-          envelope({
-            action: r.action,
-            chats: r.chats,
-            messages: r.messages,
-            more: r.more,
-            nextCursor: r.nextCursor,
-          }),
+          statusLine(r.status) +
+            envelope({
+              action: r.action,
+              chats: r.chats,
+              messages: r.messages,
+              more: r.more,
+              nextCursor: r.nextCursor,
+            }),
           true,
         );
       } catch {

@@ -1,11 +1,11 @@
 import { type MessagingFrame, PersonalJid, type PersonalTrace } from "@ocw/contracts";
 import { messagingLinks, messagingPersonal, messagingPersonalChats, type Tx } from "@ocw/db";
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import type { Deps } from "./access";
 import { changeLink } from "./accounts";
 import { clearCredentials, openRecord } from "./credentials";
 import { acquireLease, fence, type Lease, type Link, lockLink } from "./leases";
-import { loadPersonalScope } from "./personal-ingest";
+import { loadPersonalScope, openAnchor } from "./personal-ingest";
 import { type PersonalSyncReason, personalLinkAllowed, requestPersonalSync } from "./personal-state";
 
 // Phase 34 (PWA-03, PWA-05; 34-RESEARCH Pitfalls 2, 10 and 11). A member's WhatsApp worker does not run all the time:
@@ -26,6 +26,11 @@ export const PERSONAL_WINDOW_IDLE_MS = 60_000;
  * and sends it only once: a window that ends before then leaves the member with no chats until they link again.
  */
 export const PERSONAL_FIRST_HISTORY_MS = 5 * 60_000;
+/**
+ * ADR-0190: at most this many chats per history request, the most recently active first. Only chats with a stored
+ * newest message (an anchor) are asked: WhatsApp answers an on-demand request only from a known message.
+ */
+export const PERSONAL_HISTORY_CHATS = 50;
 /** One history request every 2 s per link (ban risk grows with bursts, Pitfall 11). */
 export const PERSONAL_HISTORY_PACE_MS = 2_000;
 export const PERSONAL_HISTORY_PAGE = 50;
@@ -45,7 +50,11 @@ export type WindowOptions = {
   historyWaitMs: number;
   /** A window a sync opened stops when its worker has not drained by then (a stuck worker never holds a slot). */
   drainMs: number;
+  /** ADR-0190: at most one `messaging.personal_window_progress` audit per this long while a window is open. */
+  progressMs: number;
 };
+/** ADR-0190: a long window says what its worker saw so far, once a minute at most, before it closes. */
+export const PERSONAL_WINDOW_PROGRESS_MS = 60_000;
 /** A personal link by id. Every call re-reads the link (and its owner's access) from the database. */
 export type PersonalRef = { organizationId: string; linkId: string };
 export type PersonalSyncResult = "opened" | "extended" | "denied" | "skipped";
@@ -92,6 +101,9 @@ type Win = {
   counts: { messages: number; chats: number; keyBatches: number };
   /** What the worker saw, as counts of fixed words (ADR-0180). In the window's audit when there is any. */
   trace: Partial<Record<PersonalTrace, number>>;
+  /** When the last progress audit was written (or the window opened), and whether the trace moved since. */
+  progressAt: number;
+  progressDirty: boolean;
   waiters: Set<Waiter>;
   history: Promise<unknown>;
   lastRequestAt: number;
@@ -174,6 +186,7 @@ export class PersonalWindows {
       paceMs: opts.paceMs ?? PERSONAL_HISTORY_PACE_MS,
       historyWaitMs: opts.historyWaitMs ?? 30_000,
       drainMs: opts.drainMs ?? 5 * 60_000,
+      progressMs: opts.progressMs ?? PERSONAL_WINDOW_PROGRESS_MS,
     };
   }
 
@@ -218,6 +231,8 @@ export class PersonalWindows {
       fetching: 0,
       counts: { messages: 0, chats: 0, keyBatches: 0 },
       trace: {},
+      progressAt: Date.now(),
+      progressDirty: false,
       waiters: new Set(),
       history: Promise.resolve(),
       lastRequestAt: 0,
@@ -271,6 +286,8 @@ export class PersonalWindows {
       case "trace":
         for (const [event, n] of Object.entries(f.counts) as [PersonalTrace, number][])
           w.trace[event] = (w.trace[event] ?? 0) + n;
+        w.progressDirty = true;
+        void this.#progress(w).catch(() => {});
         break;
       case "history_done":
         // One lost part is not the end: the phone may still send another one, so a pairing keeps waiting for it.
@@ -436,7 +453,9 @@ export class PersonalWindows {
    */
   async fetchHistory(ref: PersonalRef, chatIds: string[]): Promise<PersonalHistoryResult> {
     const target = await this.#historyTargets(ref, chatIds);
-    if (!target?.chats.length) return "done";
+    if (!target) return "done";
+    // ADR-0190: allowed chats without any known message cannot be asked; nothing is sent and nothing waits for them.
+    if (!target.chats.length) return target.allowed ? "unavailable" : "done";
     await this.ready(ref, 60_000);
     const w = this.#wins.get(ref.linkId);
     if (!w || w.closing) throw unavailable();
@@ -462,6 +481,26 @@ export class PersonalWindows {
   }
 
   // --- Internals --------------------------------------------------------------------------------------------------
+
+  /**
+   * ADR-0190: while a window is open, what its worker saw so far (counts of fixed words, the same metadata as the
+   * closing audit, cumulative), at most once per `progressMs` and only when the trace moved. Ids and counts only.
+   */
+  async #progress(w: Win) {
+    if (w.closing || !w.progressDirty || Date.now() - w.progressAt < this.#opts.progressMs) return;
+    w.progressAt = Date.now();
+    w.progressDirty = false;
+    const seconds = Math.max(0, Math.round((Date.now() - w.openedAt) / 1000));
+    const metadata = { ...w.counts, seconds, trace: { ...w.trace } };
+    await this.#d.core.db.withTenant(userless(w.lease), (tx) =>
+      this.#d.core.audit.record(tx, {
+        action: "messaging.personal_window_progress",
+        resourceType: "messaging_link",
+        resourceId: w.lease.linkId,
+        metadata,
+      }),
+    );
+  }
 
   #end(linkId: string, w: Win) {
     this.#wins.delete(linkId);
@@ -546,7 +585,11 @@ export class PersonalWindows {
     return { link: l, owner: { organizationId: ref.organizationId, userId: l.ownerUserId } };
   }
 
-  /** The owner's allowed chats among `chatIds`, their ids opened from the seals, and the N-day boundary. */
+  /**
+   * The owner's allowed chats among `chatIds` that have a stored anchor, the most recently active first (at most
+   * `PERSONAL_HISTORY_CHATS`), their ids and anchors opened from the seals, and the N-day boundary. When allowed
+   * chats are there but none has an anchor, history is `unavailable` at once (ADR-0190).
+   */
   async #historyTargets(ref: PersonalRef, chatIds: string[]) {
     const found = await this.#owner(ref);
     if (!found || !chatIds.length) return null;
@@ -564,12 +607,18 @@ export class PersonalWindows {
             inArray(messagingPersonalChats.id, chatIds.slice(0, 500)),
           ),
         );
-      // In the caller's order (the database returns rows in any order): one chat's pages, then the next chat's.
+      // The most recently active first, then in the caller's order: one chat's pages, then the next chat's.
       const order = new Map(chatIds.map((chatId, i) => [chatId, i]));
-      rows.sort((x, y) => (order.get(x.id) ?? 0) - (order.get(y.id) ?? 0));
-      const chats: string[] = [];
+      const recent = (r: (typeof rows)[number]) => (r.lastAt ? Date.parse(r.lastAt) : 0);
+      rows.sort((x, y) => recent(y) - recent(x) || (order.get(x.id) ?? 0) - (order.get(y.id) ?? 0));
+      const chats: { jid: string; before: Anchor }[] = [];
+      let allowed = 0;
       for (const row of rows) {
         if ((p.scope === "chosen" && !row.allowed) || !row.addressId) continue;
+        allowed++;
+        if (chats.length >= PERSONAL_HISTORY_CHATS) continue;
+        const before = await openAnchor(tx, core, l, row);
+        if (!before) continue;
         // The same binding as the ingest's seal (personal-ingest.ts addressBinding).
         const binding = {
           organizationId: l.organizationId,
@@ -582,22 +631,26 @@ export class PersonalWindows {
         const jid = PersonalJid.safeParse(
           await openRecord(tx, core, binding, row.addressId).catch(() => null),
         );
-        if (jid.success) chats.push(jid.data);
+        if (jid.success) chats.push({ jid: jid.data, before });
       }
-      if (chats.length)
+      if (chats.length || allowed)
         await tx
           .update(messagingPersonal)
-          .set({ historyState: "pending", updatedAt: sql`now()` })
+          .set({ historyState: chats.length ? "pending" : "unavailable", updatedAt: sql`now()` })
           .where(eq(messagingPersonal.linkId, l.id));
-      return { chats, since: Date.now() - p.historyDays * DAY, owner };
+      return { chats, allowed, since: Date.now() - p.historyDays * DAY, owner };
     });
   }
 
-  async #fetchAll(w: Win, chats: string[], since: number): Promise<PersonalHistoryResult> {
+  async #fetchAll(
+    w: Win,
+    chats: { jid: string; before: Anchor }[],
+    since: number,
+  ): Promise<PersonalHistoryResult> {
     const id = w.lease.linkId;
     let fetched = 0;
-    for (const chat of chats) {
-      let before: Anchor | undefined;
+    for (const { jid: chat, before: anchor } of chats) {
+      let before: Anchor | undefined = anchor;
       let pages = 0;
       while (pages < PERSONAL_HISTORY_MAX_PAGES && !w.closing) {
         const wait = w.lastRequestAt + this.#opts.paceMs - Date.now();
@@ -660,12 +713,13 @@ export class PersonalWindows {
           and(
             eq(messagingPersonalChats.linkId, ref.linkId),
             p.scope === "chosen" ? eq(messagingPersonalChats.allowed, true) : undefined,
+            isNotNull(messagingPersonalChats.anchorId),
             sql`not exists (select 1 from app.messaging_personal_messages m
                  where m.chat_id = ${messagingPersonalChats.id} and m.source = 'history')`,
           ),
         )
         .orderBy(desc(messagingPersonalChats.lastAt))
-        .limit(50);
+        .limit(PERSONAL_HISTORY_CHATS);
       if (!rows.length)
         await tx
           .update(messagingPersonal)

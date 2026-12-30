@@ -131,6 +131,12 @@ describe("listing", () => {
     const missing = view({ rows: [], total: 0, hasMore: false, historyMissing: true });
     expect(missing).toContain(es["picker.noHistoryHeading"]);
     expect(missing).toContain(es["picker.noHistoryBody"]);
+    // ADR-0190: names come on their own; a new link is only something that may bring earlier messages.
+    for (const body of [es["picker.noHistoryBody"], PERSONAL_WA_COPY.en["picker.noHistoryBody"]]) {
+      expect(body).not.toMatch(/^(Disconnect|Desconecta)/u);
+      expect(body).toMatch(/may bring|puede traerlos/u);
+      expect(body).toMatch(/don't need to unlink|no hace falta desvincular/u);
+    }
     expect(missing).not.toContain(es["picker.emptyBody"]);
   });
 
