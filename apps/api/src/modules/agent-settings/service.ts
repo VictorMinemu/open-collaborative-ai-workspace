@@ -308,7 +308,8 @@ function settingsKind(
         card: {
           kind: "approval",
           title: TITLE[payload.area],
-          summary: "Nothing changes until you approve.",
+          // Read before and after the decision, so it holds in both.
+          summary: "Applied only with your approval.",
           fields: payload.rows,
           status: "pending",
           actions: [{ kind: "open", label: "Review", target: `/approvals/${row.id}` }],

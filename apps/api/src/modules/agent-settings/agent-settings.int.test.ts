@@ -596,10 +596,10 @@ describe("the person's own words are the approval (ADR-0150)", () => {
     const onScreen = () => ok(lee.client.request("GET", `/api/v1/background/${lee.agentId}/pulse`));
     const cardText = async (approvalId: string) => {
       const [row] = await rows(
-        "select c.fields from app.approval_requests r join app.message_cards c on c.message_id = r.card_message_id where r.id = $1",
+        "select m.body, c.fields from app.approval_requests r join app.message_cards c on c.message_id = r.card_message_id join app.messages m on m.id = c.message_id where r.id = $1",
         [approvalId],
       );
-      return JSON.stringify(row!.fields);
+      return JSON.stringify([row!.body, row!.fields]);
     };
     beforeEach(() => outside(lee, false));
 
@@ -617,6 +617,7 @@ describe("the person's own words are the approval (ADR-0150)", () => {
       expect(await cardText(on.approvalId)).toContain(
         "off → Monday to Friday, 09:00–17:00, every hour (America/Lima)",
       );
+      expect(await cardText(on.approvalId)).not.toContain("until you approve");
       expect(await onScreen()).toMatchObject({
         enabled: true,
         settings: { days: [1, 2, 3, 4, 5], intervalMinutes: 60, timeZone: "America/Lima" },
