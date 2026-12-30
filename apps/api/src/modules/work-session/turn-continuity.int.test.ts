@@ -5,7 +5,7 @@ import type { TestClient } from "../../testing";
 import { eventually } from "../../testing-device";
 import { moveToNewOrganization } from "../../testing-dictation";
 import { ok } from "../../testing-sandbox";
-import { startUsageWorkspace } from "../../testing-usage";
+import { attachUsageDevice, startUsageWorkspace } from "../../testing-usage";
 import { grantSessionActions } from "../../testing-work-session-core";
 import { createTokenService } from "../identity/jwt";
 
@@ -550,8 +550,22 @@ describe("a waiting session never outlives the right it needs", () => {
     await ok(w.client.request("POST", `/api/v1/work-sessions/${s.id}/interrupt`));
   });
 
-  it("a removed member's turn is not continued", async () => {
+  it("an unpaired device's session is over", async () => {
     await addToken("A", TA);
+    const s = await waitingAfterReset();
+    const { device_id } = await sessionRow(s.id);
+    await ok(w.client.request("DELETE", `/api/v1/devices/${device_id}`));
+    await w.su.query("update app.account_pool_accounts set cooldown_until = null");
+    await sweep().catch(() => {});
+    expect((await sessionRow(s.id)).status).toBe("failed");
+    expect(prompts(s.id)).toEqual([]);
+    expect((await send(s.jwt)).status).toBe(401);
+  });
+
+  // Last: a frame of the device that arrives while its owner is deactivated closes its link, as it must.
+  it("a removed member's turn is not continued", async () => {
+    // The case before took the only computer away.
+    Object.assign(w, await attachUsageDevice(w.stack, w.su, admin, w.client, true));
     const s = await waitingAfterReset();
     await w.su.query("update app.account_pool_accounts set cooldown_until = null");
     await deactivate(false);
@@ -563,17 +577,5 @@ describe("a waiting session never outlives the right it needs", () => {
     } finally {
       await deactivate(true);
     }
-  });
-
-  it("an unpaired device's session is over", async () => {
-    await addToken("A", TA);
-    const s = await waitingAfterReset();
-    const { device_id } = await sessionRow(s.id);
-    await ok(w.client.request("DELETE", `/api/v1/devices/${device_id}`));
-    await w.su.query("update app.account_pool_accounts set cooldown_until = null");
-    await sweep().catch(() => {});
-    expect((await sessionRow(s.id)).status).toBe("failed");
-    expect(prompts(s.id)).toEqual([]);
-    expect((await send(s.jwt)).status).toBe(401);
   });
 });
