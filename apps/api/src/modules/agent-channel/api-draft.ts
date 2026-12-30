@@ -118,7 +118,7 @@ async function claimDraft(
 
 type Base = {
   definition: ApiConnectorDefinition;
-  source: { total?: number; read?: string[] } | null;
+  source: { host?: string | null; total?: number; read?: string[] } | null;
   /** The draft on the card it is added to; a saved version otherwise. */
   draftId?: string;
   requestId?: string | null;
@@ -191,13 +191,14 @@ async function produce(
     };
   }
   let definition: unknown;
+  let host: string | null = null;
   let read: Read | null = null;
   const base =
     source.kind === "openapi" && source.mode === "include" && source.add
       ? await core.db.withTenant(ctx, (tx) => baseOf(tx, { request: body.request, edit, conversationId }))
       : null;
   if (source.kind === "openapi") {
-    const parsed = await withDocumentRoom(async () => {
+    const parsed = await withDocumentRoom(userId, async () => {
       const fetched = await fetchOpenApiDocument(core, source.url);
       if (fetched.status === "refused") return fetched;
       const { bytes } = fetched;
@@ -211,6 +212,9 @@ async function produce(
     if (parsed.status !== "candidate") return parsed;
     definition = parsed.definition;
     read = readOf(source.url, parsed, base);
+    // The card names where the documentation is only when all of it is there.
+    const { hostname } = new URL(source.url);
+    host = !base || base.source?.host === hostname ? hostname : null;
   } else definition = source.definition;
   const requestId = body.request ?? base?.requestId ?? null;
   const staged = await stageApiDraft(core, ctx, {
@@ -224,7 +228,7 @@ async function produce(
       source.kind === "openapi"
         ? {
             kind: "openapi",
-            host: new URL(source.url).hostname,
+            host,
             ...(read ? { total: read.total, read: read.documents } : {}),
           }
         : { kind: "docs", host: null },

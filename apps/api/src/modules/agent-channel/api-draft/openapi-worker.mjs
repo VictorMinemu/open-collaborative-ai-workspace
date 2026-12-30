@@ -128,6 +128,8 @@ const clean = (v, n) =>
     : "";
 /** What another file says about the address never counts: only the document itself does. */
 const foreign = new WeakSet();
+/** Nor what it says about the sign-in: it can only leave its own action out. */
+const foreignSignIn = new WeakSet();
 /** Names inside another file are relative to that file: they are made whole once, when it is read. */
 function adopt(data, url) {
   const queue = [data];
@@ -135,6 +137,7 @@ function adopt(data, url) {
   for (const item of queue) {
     if (!item || typeof item !== "object") continue;
     if (Object.hasOwn(item, "servers")) foreign.add(item);
+    if (Object.hasOwn(item, "security")) foreignSignIn.add(item);
     if (typeof item.$ref === "string" && URL.canParse(item.$ref, url))
       item.$ref = new URL(item.$ref, url).href;
     for (const child of Object.values(item)) {
@@ -162,7 +165,7 @@ function resolver(doc, others) {
     if (url.href === root) return { file: doc, name: root, pointer };
     if (!others.has(url.href)) {
       // The parent decides which addresses may be called.
-      if (/^https?:$/u.test(url.protocol) && url.href.length <= 2048) missing.add(url.href);
+      if (/^https?:$/u.test(url.protocol) && url.href.length <= 512) missing.add(url.href);
       refuse("external_ref");
     }
     return { file: others.get(url.href), name: url.href, pointer };
@@ -239,7 +242,7 @@ function operations(doc, resolve) {
   found.count = 0;
   for (const [path, item] of Object.entries(doc.paths ?? {})) {
     if (path.startsWith("x-")) continue;
-    const readable = /^\/\S*$/u.test(path) && path.length <= 512;
+    const readable = /^\/[^\s\p{Cc}]*$/u.test(path) && path.length <= 512;
     let methods;
     try {
       methods = resolve(item);
@@ -382,6 +385,14 @@ function authFor(s) {
   }
   return null;
 }
+/** What signs an action: any one of these. One that is not a list of names is a sign-in this workspace cannot give. */
+function rulesOf(said) {
+  const set = said ?? [];
+  const valid =
+    Array.isArray(set) && set.every((rule) => rule && typeof rule === "object" && !Array.isArray(rule));
+  return valid ? set : [{ unknown: [], sign_in: [] }];
+}
+const names = (rule, key) => Object.keys(rule).length === 1 && Object.hasOwn(rule, key);
 const AUTH_ORDER = ["api_key_header", "bearer", "api_key_query", "basic", "oauth_company_app"];
 /**
  * One credential signs every action. Every scheme of the document that this workspace can use, with the actions it
@@ -392,7 +403,10 @@ function authChoices(doc, ops) {
   // Where a key goes is never taken from another file, not even one that was read for an action.
   const resolve = resolver(doc, new Map());
   const schemes = doc.components?.securitySchemes ?? {};
-  const rules = ops.map(({ op }) => op.security ?? doc.security ?? []);
+  const rules = ops.map(({ op }) =>
+    rulesOf(foreignSignIn.has(op) ? doc.security : (op.security ?? doc.security)),
+  );
+  const theirs = ops.map(({ op }) => (foreignSignIn.has(op) ? rulesOf(op.security) : []));
   const said = rules.some((set) => set.length > 0);
   const choices = [];
   for (const key of Object.keys(schemes)) {
@@ -407,24 +421,30 @@ function authChoices(doc, ops) {
     }
     if (!auth) continue;
     const covered = [];
+    // How much of the document this sign-in is for. Another file has no say in which one is taken.
+    let weight = 0;
     const scopes = new Set();
     rules.forEach((set, at) => {
-      const rule = set.find((r) => Object.keys(r).length === 1 && Object.hasOwn(r, key));
+      const rule = set.find((r) => names(r, key));
       // An action open to everybody, or a document that defines sign-ins without saying where they apply.
       const open = !said || set.length === 0 || set.some((r) => Object.keys(r).length === 0);
       if (!rule && !open) return;
-      covered.push(at);
-      for (const scope of rule?.[key] ?? []) scopes.add(scope);
+      weight++;
+      if (Array.isArray(rule?.[key])) for (const scope of rule[key]) scopes.add(scope);
+      const own = theirs[at];
+      if (!own.length || own.some((r) => names(r, key) || !Object.keys(r).length)) covered.push(at);
     });
     if (auth.kind === "oauth_company_app") auth.scopes = [...scopes];
-    if (rules.some((set, at) => set.length > 0 && covered.includes(at)) || !said)
-      choices.push({ auth, covered, ...(note ? { note } : {}) });
+    if (rules.some((set) => set.some((r) => names(r, key))) || !said)
+      choices.push({ weight, choice: { auth, covered, ...(note ? { note } : {}) } });
   }
-  return choices.sort(
-    (a, b) =>
-      b.covered.length - a.covered.length ||
-      AUTH_ORDER.indexOf(a.auth.kind) - AUTH_ORDER.indexOf(b.auth.kind),
-  );
+  return choices
+    .sort(
+      (a, b) =>
+        b.weight - a.weight ||
+        AUTH_ORDER.indexOf(a.choice.auth.kind) - AUTH_ORDER.indexOf(b.choice.auth.kind),
+    )
+    .map(({ choice }) => choice);
 }
 function objectSchema() {
   return { type: "object", properties: Object.create(null), required: [], additionalProperties: false };
@@ -664,11 +684,11 @@ function toolOf({ op, path, method, parameters, summary, legacy }, resolve, used
   };
 }
 const unnamed = (path) => path.replace(/\{[^{}]*\}/gu, "{}");
-/** How a connection already sends this action: the method and the whole path, whatever its placeholders are called. */
+/** How a connection already sends this action: the method and the whole address, whatever its placeholders are called. */
 function sentAs(row) {
   try {
-    const prefix = new URL(baseUrl ?? server(row)).pathname.replace(/\/$/u, "");
-    return unnamed(`${row.method} ${prefix}${row.path}`);
+    const { origin, pathname } = new URL(baseUrl ?? server(row));
+    return unnamed(`${row.method} ${origin}${pathname.replace(/\/$/u, "")}${row.path}`);
   } catch {
     return "";
   }
@@ -683,15 +703,16 @@ function convert({ doc, others }) {
   const rows = [...found.values()];
   const groupsOf = areasOf(found);
   const inAreas = (row) => !areas || groupsOf(row).some((name) => areas.includes(name));
-  const all = include === "all" ? rows.filter((row) => !exclude.includes(row.key) && inAreas(row)) : [];
   // "ANY /path" is a path described in another file: once that is read, it is every action of the path.
+  const unwanted = (row) => exclude.includes(row.key) || exclude.includes(`ANY ${row.path}`);
+  const all = include === "all" ? rows.filter((row) => !unwanted(row) && inAreas(row)) : [];
   const chosen =
     include === "all"
       ? all.filter((row) => !row.broken).map((row) => row.key)
       : include.flatMap((key) => {
           const path = key.slice(4);
           if (!key.startsWith("ANY ") || found.has(key)) return [key];
-          const inside = rows.filter((row) => row.path === path && !exclude.includes(row.key));
+          const inside = rows.filter((row) => row.path === path && !unwanted(row));
           return inside.length ? inside.map((row) => row.key) : [key];
         });
   const wanted = [...new Set(chosen)];

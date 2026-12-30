@@ -361,6 +361,51 @@ describe("a document split over several files", () => {
     expect(away).toMatchObject({ status: "refused", code: "unsupported_auth" });
   });
 
+  it("lets another file neither choose the sign-in nor ask for more of it", async () => {
+    const oauth = {
+      type: "oauth2",
+      flows: {
+        clientCredentials: { tokenUrl: "https://lists.example/token", scopes: {} },
+      },
+    };
+    const master = { type: "apiKey", in: "query", name: "master" };
+    const inFile = (security: unknown) => ({
+      [at("paths/lists.json")]: {
+        get: { operationId: "getLists", security },
+        post: { operationId: "createList", security },
+      },
+    });
+    const own = { "/ping": root.paths["/ping"], "/lists": root.paths["/lists"] };
+    const two = { ...root, paths: own, components: { securitySchemes: { key: oauth, master } } };
+    const asks = { ...two, security: [{ key: ["read"] }] };
+    const chosen = await split({}, inFile([{ master: [] }]), asks);
+    expect(chosen.r).toMatchObject({
+      definition: { auth: { kind: "oauth_company_app", scopes: ["read"] }, tools: [{ name: "ping" }] },
+      dropped: [
+        { key: "GET /lists", reason: "other_sign_in" },
+        { key: "POST /lists", reason: "other_sign_in" },
+      ],
+    });
+    const wider = await split({}, inFile([{ key: ["admin"] }]), asks);
+    expect(wider.r).toMatchObject({ added: 3, definition: { auth: { scopes: ["read"] } } });
+    // A sign-in that is not a list says nothing, and takes no other action with it.
+    for (const bad of [{}, [null], "key", [{ key: {} }]])
+      expect(await split({}, inFile(bad), asks)).toMatchObject({ r: { status: "candidate" } });
+  });
+
+  it("leaves out a path the agent named before its file was read", async () => {
+    // The same file has another path, so it is read, and what was one unknown path becomes its actions.
+    const paths = { ...root.paths, "/groups": root.paths["/lists"] };
+    const { r } = await split({ exclude: ["ANY /lists"] }, undefined, { ...root, paths });
+    if (r.status !== "candidate") throw Error(JSON.stringify(r));
+    expect(r.definition.tools.map((t) => t.pathTemplate).sort()).toEqual([
+      "/groups",
+      "/groups",
+      "/lists/{id}",
+      "/ping",
+    ]);
+  });
+
   it("ends with circles between files, a file that is not one, and too many of them", async () => {
     const circle = {
       [at("paths/lists.json")]: { $ref: "../a.json" },

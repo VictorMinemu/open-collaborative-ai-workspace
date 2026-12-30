@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { API_DRAFT_LIMITS } from "@ocw/contracts";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import {
   type ApiConnectorsStack,
   fakeItemsDefinition,
@@ -226,7 +226,6 @@ it("drafts from Swagger 2.0 and from a document split over files", async () => {
   const old = await post(await begin(), spec("swagger2.json", { baseUrl: s.fakeRestBase }));
   expect(old).toMatchObject({ status: "card_posted", tools: 2, total: 2, droppedCount: 0 });
 
-  const calls = s.fakeRest.stats().requests.length;
   const split = await post(await begin(), spec("split.json"));
   expect(split).toMatchObject({
     status: "card_posted",
@@ -234,7 +233,7 @@ it("drafts from Swagger 2.0 and from a document split over files", async () => {
     total: 2,
     dropped: [{ key: "POST /v1/items", reason: "external_ref" }],
   });
-  const fetched = s.fakeRest.stats().requests.slice(calls);
+  const fetched = s.fakeRest.stats().requests.filter((r: Json) => r.path.includes("/split"));
   expect(fetched.map((r: Json) => r.path)).toEqual(
     expect.arrayContaining(["/rest/specs/split.json", "/rest/specs/split-items.json"]),
   );
@@ -264,22 +263,23 @@ it("grows a draft by parts on its one card, and never says a part is the whole",
   });
 });
 
-it("loses nothing when two parts arrive at once", async () => {
+it("does not replace a draft that reached the card while a document was being read", async () => {
   const target = await begin();
   await post(target, spec("items.json", { include: ["GET /v1/items"] }));
-  const answers = await Promise.all([
-    post(target, spec("orders.json", { add: true })),
-    post(target, spec("items.json", { add: true, include: ["POST /v1/items"] })),
-  ]);
-  const posted = answers.filter((a) => a.status === "card_posted");
-  for (const a of answers) if (a.status !== "card_posted") expect(a).toMatchObject({ code: "edit_conflict" });
-  const { rows } = await s.su.query("select candidate from app.connect_requests where id=$1", [
-    target.request,
-  ]);
-  const { rows: drafts } = await s.su.query("select payload from app.api_connector_drafts where id=$1", [
-    rows[0].candidate.apiDraftId,
-  ]);
-  expect(drafts[0].payload.tools).toHaveLength(1 + posted.reduce((sum, a) => sum + a.added, 0));
+  s.fakeRest.configure({ reset: true, delayMs: 1500 });
+  try {
+    const late = post(target, spec("orders.json", { add: true }));
+    // The addition has already taken what it starts from: its document is on the way.
+    await vi.waitFor(() => expect(s.fakeRest.stats().requests).toHaveLength(1), { timeout: 5000 });
+    // One person reads one document at a time.
+    expect(await post(target, spec("items.json"))).toMatchObject({ code: "parser_busy" });
+    const other = await post(target, inline());
+    expect(other).toMatchObject({ status: "card_posted" });
+    expect(await late).toMatchObject({ status: "refused", code: "edit_conflict" });
+    expect((await requestFor(other.draftId)).candidate.apiDraftId).toBe(other.draftId);
+  } finally {
+    s.fakeRest.configure({ delayMs: 0 });
+  }
 });
 
 it("adds to a saved connection: one card with what is new, one hash over the whole, conflict if it changed", async () => {

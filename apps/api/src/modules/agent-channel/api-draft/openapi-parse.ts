@@ -253,7 +253,11 @@ export async function openApiCandidate(bytes: Uint8Array, options: Selection, mo
     authHeader: auth?.kind === "api_key_header" ? auth.header.toLowerCase() : undefined,
     maxTools: limits.include - old.length,
     taken: old.map((tool) => tool.name),
-    have: base && old.map((tool) => `${tool.method} ${pathOf(base.baseUrl)}${tool.pathTemplate}`),
+    have:
+      base &&
+      old.map(
+        (tool) => `${tool.method} ${new URL(base.baseUrl).origin}${pathOf(base.baseUrl)}${tool.pathTemplate}`,
+      ),
   };
   const result = await readWithFiles(bytes, asked, more);
   if (result.status === "refused") return result;
@@ -360,11 +364,13 @@ export async function openApiCandidate(bytes: Uint8Array, options: Selection, mo
     drop(keys.pop() ?? "", "too_large");
   }
   if (!tools.length) return nothing(base ? "connection_full" : "spec_too_large");
-  const check = keyCheck === undefined ? undefined : tools[keys.indexOf(keyCheck)]?.name;
+  // The read that tries the key is part of what the connection has: adding never puts another in its place.
+  const asksCheck = keyCheck !== undefined && base?.keyCheck === undefined;
+  const check = asksCheck ? tools[keys.indexOf(keyCheck)]?.name : undefined;
   const parsed = ApiConnectorDefinition.safeParse({
     ...(base ?? { format: API_CONNECTOR_FORMAT, name: title ?? result.name, baseUrl: result.baseUrl, auth }),
     tools: [...old, ...tools],
-    ...(keyCheck !== undefined ? { keyCheck: check ?? "" } : {}),
+    ...(asksCheck ? { keyCheck: check ?? "" } : {}),
   });
   if (!parsed.success) return { ...draftRefusal("api_definition_invalid"), issues: issuesOf(parsed.error) };
   return {

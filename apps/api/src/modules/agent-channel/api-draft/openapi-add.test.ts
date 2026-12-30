@@ -120,6 +120,23 @@ describe("adding actions to a connection", () => {
     ).toMatchObject({ code: "other_service" });
   });
 
+  it("keeps the read that tries the key, and takes one only where there is none", async () => {
+    const to = base({ tools: [tool({ readOnly: true })], keyCheck: "list_items" });
+    expect((await add(doc(orders), to, { keyCheck: "GET /v1/orders" })).definition.keyCheck).toBe(
+      "list_items",
+    );
+    const none = await add(doc(orders), undefined, { keyCheck: "GET /v1/orders" });
+    expect(none.definition.keyCheck).toBe("list_orders");
+  });
+
+  it("does not take the same path at another address for an action it has", async () => {
+    const other = doc({ "/v1/items": { get: {} } }, { servers: [{ url: "https://other.example/api" }] });
+    expect(await openApiCandidate(other, { specUrl, include: "all", base: base() })).toMatchObject({
+      status: "refused",
+      code: "other_service",
+    });
+  });
+
   it("keeps the kind of key, and leaves out by name what needs another one", async () => {
     const components = {
       securitySchemes: {

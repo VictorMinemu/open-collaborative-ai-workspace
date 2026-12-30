@@ -107,14 +107,27 @@ it("keeps only a few documents in memory at once, and frees the place after an e
   const held = new Promise<void>((resolve) => {
     release = resolve;
   });
-  const running = Array.from({ length: API_DRAFT_LIMITS.documentsAtOnce }, () =>
-    withDocumentRoom(async () => {
+  const running = Array.from({ length: API_DRAFT_LIMITS.documentsAtOnce }, (_, i) =>
+    withDocumentRoom("person " + i, async () => {
       await held;
       throw Error("x");
     }).catch(() => "failed"),
   );
-  expect(await withDocumentRoom(async () => "read")).toMatchObject({ code: "parser_busy" });
+  expect(await withDocumentRoom("other", async () => "read")).toMatchObject({ code: "parser_busy" });
   release();
   expect(await Promise.all(running)).toEqual(running.map(() => "failed"));
-  expect(await withDocumentRoom(async () => "read")).toBe("read");
+  expect(await withDocumentRoom("other", async () => "read")).toBe("read");
+});
+
+it("gives one person one place, so nobody takes the reader from everybody else", async () => {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const first = withDocumentRoom("ana", () => held);
+  expect(await withDocumentRoom("ana", async () => "read")).toMatchObject({ code: "parser_busy" });
+  expect(await withDocumentRoom("bea", async () => "read")).toBe("read");
+  release();
+  await first;
+  expect(await withDocumentRoom("ana", async () => "read")).toBe("read");
 });

@@ -268,6 +268,33 @@ it("reads a whole service whose key header has an underscore, and names what it 
     { key: "GET /platform/users", reason: "other_sign_in" },
   ]);
 });
+it("leaves out one action with a sign-in or a path that is not one, never the document", async () => {
+  const security = [{ key: [] }];
+  const doc = {
+    openapi: "3.0.0",
+    info: { title: "Odd" },
+    servers: [{ url: "https://odd.example" }],
+    components: { securitySchemes: { key: { type: "http", scheme: "bearer" } } },
+    security,
+    paths: {
+      "/ok": { get: {} },
+      "/object": { get: { security: {} } },
+      "/null": { get: { security: [null] } },
+      "/con\u0001trol": { get: {} },
+    },
+  };
+  const r = await openApiCandidate(bytesOf(doc), all);
+  expect(r).toMatchObject({
+    status: "candidate",
+    total: 4,
+    definition: { tools: [{ pathTemplate: "/ok" }] },
+    dropped: [
+      { key: "GET /object", reason: "other_sign_in" },
+      { key: "GET /null", reason: "other_sign_in" },
+    ],
+  });
+});
+
 it("excludes what the agent names", async () => {
   const r = await openApiCandidate(bytesOf(paths()), { ...all, exclude: ["GET /public/survey"] });
   if (r.status !== "candidate") throw Error(JSON.stringify(r));

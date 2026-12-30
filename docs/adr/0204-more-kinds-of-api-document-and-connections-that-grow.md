@@ -26,13 +26,13 @@ actions, and the API fetches them and asks again.
 - Every file passes the checks of the document itself: `lib/egress.ts`, public hosts, HTTPS, no redirect, never a key.
 - One allowance for the whole reading: 120 files, 16 MiB with the document, 3 hosts, 5 rounds, 20 seconds. A file has
   2 MiB and 4 seconds, and is asked for once more if it fails.
-- The address, the kind of sign-in and the place it sends people to come only from the root document. An action whose file
-  names another address is left out.
+- The address, the kind of sign-in, what it asks for and the place it sends people to come only from the root document. An
+  action whose file names another address or another sign-in is left out.
 - An action that lacks a file is left out by name. It is never offered in part. Cycles of references end.
 
 **16 MiB, with the same memory.** The child keeps its limits (256 MB of heap, 512 MB in all, 20 seconds, one at a time). A
 document that passes them stops the child, not the API, and the answer is `spec_too_large`. At most three documents are
-in memory at once in an installation; the next is told the reader is busy.
+in memory at once in an installation, one for each person; the next is told the reader is busy.
 
 **An index by pages and by the document's own areas.** An area is a tag of the document, or the first part of the path
 that tells actions apart. The agent asks for an area or for the next page (`after`), and may take whole areas. The index
@@ -41,10 +41,15 @@ is outside content, as before.
 **Adding to what is there (`add`).** The API joins the new actions to the draft on the card, to the change that waits for
 an answer, or to the saved connection.
 
-- What the connection has does not change: not an action, its name, its address or its sign-in. An action it already has
-  is counted as such. A document with another address or another kind of key is refused (`other_service`).
-- The card lists what is new first, marks what changes, and says the total that remains. An action whose method, path or
-  effect changes through an ordinary new draft is marked as a change.
+- What the connection has does not change: not an action, its name, its address, its sign-in or the read that tries the
+  key. An action it already has is counted as such. A document with another address is refused (`other_service`). Where the
+  document says which actions take the connection's kind of key, the others are left out. A document that only describes
+  other kinds is still read, because the person may have built the connection with a key the document forgets; the agent
+  is told which kinds it names.
+- The card lists what changes first, then what is new, marks both and says the total that remains. An action whose method,
+  path or effect changes through an ordinary new draft is a change, and its name is always in sight, however long the
+  list is.
+- The card names where the documentation is only when all of it comes from there.
 - The action hash covers the whole resulting version. If the connection or the card's draft changed in between, the answer
   is a conflict and the agent starts from what is there now.
 - Who may publish a version is unchanged, and a connection still has 200 actions at most.

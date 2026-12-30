@@ -87,14 +87,17 @@ export function referredFiles(core: Reach, url: string, documentBytes: number): 
   };
 }
 
-let reading = 0;
-/** Documents are held in memory while they are read: only a few at once in the whole installation. */
-export async function withDocumentRoom<T>(work: () => Promise<T>) {
-  if (reading >= limits.documentsAtOnce) return draftRefusal("parser_busy");
-  reading++;
+const reading = new Set<string>();
+/**
+ * Documents are held in memory while they are read: only a few at once in the whole installation, and one for each
+ * person, so that nobody keeps everybody else out with a slow server.
+ */
+export async function withDocumentRoom<T>(userId: string, work: () => Promise<T>) {
+  if (reading.has(userId) || reading.size >= limits.documentsAtOnce) return draftRefusal("parser_busy");
+  reading.add(userId);
   try {
     return await work();
   } finally {
-    reading--;
+    reading.delete(userId);
   }
 }
