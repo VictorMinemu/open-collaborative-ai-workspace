@@ -31,8 +31,8 @@ import { z } from "zod";
 import { type App, authOf, type Core, tenant } from "../../core";
 import { sha256Hex } from "../../lib/crypto";
 import { badRequest, conflict, notFound } from "../../lib/errors";
-import type { ApprovalKind, ApprovalRow, ApprovalService } from "../approval";
-import { actionHash, wholeOnCard } from "../approval";
+import type { ApprovalKind, ApprovalRow, ApprovalService, JudgedSend, PreparedStartCheck } from "../approval";
+import { actionHash, consentScope, wholeOnCard } from "../approval";
 import { type Deps, userRoute } from "./access";
 import { opaque, openRecord } from "./credentials";
 import type { Lease } from "./leases";
@@ -310,15 +310,13 @@ async function languageOf(tx: Tx, agentId: string, ownerId: string): Promise<Lan
   return connectLanguage(row?.locale ?? null);
 }
 
-/**
- * The hash tuple of a stored draft: a changed text (or an erased one) never hashes like the approved one, and neither
- * does a chat renamed after the owner reviewed it (the recipient label shown is part of the action).
- */
-async function hashTuple(tx: Tx, d: DraftRow) {
+type SendAction = Pick<DraftRow, "ownerUserId" | "chatId" | "tainted" | "body" | "enableSend" | "linkId">;
+
+/** What a draft does, without its own id (ADR-0202: also before the draft exists, for the judge's answer). */
+async function actionAtoms(tx: Tx, d: SendAction) {
   const { label, warnings } = await recipient(tx, d.chatId);
   // The warnings shown with the recipient are part of the action (only when there are any: older hashes still hold).
   return [
-    d.id,
     d.ownerUserId,
     d.chatId,
     d.tainted,
@@ -328,6 +326,52 @@ async function hashTuple(tx: Tx, d: DraftRow) {
     // ADR-0189: approving it also turns sending on, as it is now (only when it does: older hashes still hold).
     ...(d.enableSend && !(await sendingOn(tx, d.linkId)) ? ["turns_on_sending"] : []),
   ];
+}
+
+/**
+ * The hash tuple of a stored draft: a changed text (or an erased one) never hashes like the approved one, and neither
+ * does a chat renamed after the owner reviewed it (the recipient label shown is part of the action).
+ */
+async function hashTuple(tx: Tx, d: DraftRow) {
+  return [d.id, ...(await actionAtoms(tx, d))];
+}
+
+/** ADR-0202: the WhatsApp as the judge reads it: the chat's name, whether it is a group, and the whole text. */
+async function judgedSend(tx: Tx, d: SendAction): Promise<JudgedSend | null> {
+  const label = await recipientOf(tx, d.chatId);
+  const [chat] = await tx
+    .select({ group: messagingPersonalChats.isGroup })
+    .from(messagingPersonalChats)
+    .where(eq(messagingPersonalChats.id, d.chatId));
+  if (!label || !chat || !d.body) return null;
+  return { kind: "whatsapp", chat: label, group: chat.group, text: d.body, shownWhole: wholeOnCard(d.body) };
+}
+
+/** ADR-0202: at most this many WhatsApps go out on one message's words; the next ones wait on their cards. */
+const WORDS_PER_MESSAGE = 3;
+
+/** Whether "Send when I ask in my chat" is on (it lives only with sending). */
+async function byWordsOn(tx: Tx, linkId: string) {
+  const [p] = await tx
+    .select({ allowSend: messagingPersonal.allowSend, sendByWords: messagingPersonal.sendByWords })
+    .from(messagingPersonal)
+    .where(eq(messagingPersonal.linkId, linkId));
+  return !!p?.allowSend && p.sendByWords;
+}
+
+/** How many WhatsApps this message already sent on its words (ADR-0202). */
+async function sentOnWords(tx: Tx, messageId: string) {
+  const [row] = await tx
+    .select({ n: sql<number>`count(*)::int` })
+    .from(approvalRequests)
+    .where(
+      and(
+        eq(approvalRequests.kind, WHATSAPP_SEND_KIND),
+        eq(approvalRequests.consentMessageId, messageId),
+        not(eq(approvalRequests.consentScope, "answer")),
+      ),
+    );
+  return row?.n ?? 0;
 }
 
 /**
@@ -438,6 +482,9 @@ async function viewOf(d: Deps, tx: Tx, approval: ApprovalRow, draft: DraftRow) {
   const { label, warnings } = await recipient(tx, draft.chatId);
   const shown = state === "pending" || state === "blocked" || state === "sending";
   const turnsOn = state === "pending" && draft.enableSend && !(await sendingOn(tx, draft.linkId));
+  // ADR-0202: the card offers "Next time, send without asking" while sending is on and that switch is off.
+  const wordsOff =
+    state === "pending" && (await sendingOn(tx, draft.linkId)) && !(await byWordsOn(tx, draft.linkId));
   return PersonalSendDetail.parse({
     approvalId: approval.id,
     draftId: draft.id,
@@ -457,6 +504,7 @@ async function viewOf(d: Deps, tx: Tx, approval: ApprovalRow, draft: DraftRow) {
       reason,
       recipientWarnings: warnings,
       ...(turnsOn ? { turnsOnSending: true } : {}),
+      ...(wordsOff ? { sendByWordsOff: true } : {}),
     },
   });
 }
@@ -494,9 +542,42 @@ function sendKind(d: Deps): ApprovalKind {
       if (!draft) throw conflict("This draft is gone", "draft_gone");
       return (await hashTuple(tx, draft)).slice(1);
     },
-    // ADR-0189: a WhatsApp always waits on its card; the call is never approved by the person's words. A yes typed
-    // under the card is a yes to what the card shows: the chat, its warnings and the whole text, so only when the whole
-    // text fits on the card at once, never with a warning that leaves doubt about who receives it, a group that could
+    // ADR-0202: the person's words send it only when the judge reads that they ask for exactly this, now, and only
+    // where nothing leaves the card to decide: sending and "Send when I ask in my chat" on, no warning that leaves doubt
+    // about who receives it, no group that could be anyone, no same text that may already have arrived, and fewer
+    // than three sent on this message. The rest of the proof (current message, once, per chat) is the approval's.
+    judgedAlways: true,
+    async judged(tx, row) {
+      const draft = await load(tx, row);
+      return draft?.state === "pending" ? judgedSend(tx, draft) : null;
+    },
+    async judgedHash(tx, row) {
+      const draft = await load(tx, row);
+      if (!draft) throw conflict("This draft is gone", "draft_gone");
+      return actionHash(WHATSAPP_SEND_KIND, await actionAtoms(tx, draft));
+    },
+    // One send on words per message and chat: a second text to the same chat is the card's to decide.
+    async consentKey(tx, row) {
+      const draft = await load(tx, row);
+      return draft?.chatId ?? row.resourceId;
+    },
+    async needsCard(tx, row) {
+      const draft = await load(tx, row);
+      if (!draft?.body || draft.state !== "pending" || draft.enableSend) return true;
+      if (!(await byWordsOn(tx, draft.linkId))) return true;
+      const { warnings } = await recipient(tx, draft.chatId);
+      if (
+        warnings.some((w) => DOUBT.has(w)) ||
+        (await groupInDoubt(tx, draft)) ||
+        (await maybeSent(tx, draft))
+      )
+        return true;
+      // The message the judge read (its answer is proved to be about the claim's own message after this).
+      const messageId = consentScope()?.checked?.messageId;
+      return !messageId || (await sentOnWords(tx, messageId)) >= WORDS_PER_MESSAGE;
+    },
+    // ADR-0189: a yes typed under the card is a yes to what the card shows: the chat, its warnings and the whole
+    // text, so only when the whole text fits on the card at once, never with a warning that leaves doubt about who receives it, a group that could
     // be anyone, or the same text to this chat that may already have arrived. Then only the tap counts.
     async answerable(tx, row) {
       const draft = await load(tx, row);
@@ -710,11 +791,12 @@ export type ProposeInput = {
   admit: () => Promise<void>;
 };
 /**
- * `sent`: the same text to the same chat was already approved in this turn, on its card, and its one send is queued or
- * done. Otherwise its card waits (ADR-0189: the call itself never approves it).
+ * `sent`: the same text to the same chat was already approved in this turn (ADR-0202: or for the same message, in a
+ * retried turn), and its one send is queued or done; `onWords` says it went on the person's words. `sending`: this call
+ * sent it on their words now (ADR-0202). Otherwise its card waits.
  */
 export type ProposeResult =
-  | { ok: true; approvalId: string; messageId: string; sent: boolean }
+  | { ok: true; approvalId: string; messageId: string; sent: boolean; onWords?: boolean; sending: boolean }
   | { ok: false; code: "too_many_pending" | "hidden_characters" };
 
 /**
@@ -739,11 +821,29 @@ export async function proposePersonalSend(
     sql`select pg_advisory_xact_lock(hashtextextended(${`whatsapp:send:${turn.agentId}:${turn.userId}`}, 0))`,
   );
   const digest = sha256Hex(input.text);
+  // ADR-0202: a retried turn answers the same message: what it already sent there is the same send.
+  const sameMessage = turn.messageId
+    ? inArray(
+        messagingPersonalDrafts.eventId,
+        tx
+          .select({ eventId: agentTurns.eventId })
+          .from(agentTurns)
+          .where(
+            and(
+              eq(agentTurns.messageId, turn.messageId),
+              eq(agentTurns.conversationId, turn.conversationId),
+              eq(agentTurns.agentId, turn.agentId),
+            ),
+          ),
+      )
+    : sql`false`;
+  const SENT_STATES = ["queued", "attempting", "submitted", "unknown"] as const;
   const [same] = await tx
     .select({
       id: approvalRequests.id,
       messageId: approvalRequests.cardMessageId,
       state: messagingPersonalDrafts.state,
+      consentScope: approvalRequests.consentScope,
     })
     .from(messagingPersonalDrafts)
     .innerJoin(
@@ -755,17 +855,20 @@ export async function proposePersonalSend(
     )
     .where(
       and(
-        eq(messagingPersonalDrafts.eventId, turn.eventId),
         eq(messagingPersonalDrafts.chatId, input.chatId),
         eq(messagingPersonalDrafts.digest, digest),
         or(
           and(
+            eq(messagingPersonalDrafts.eventId, turn.eventId),
             eq(messagingPersonalDrafts.state, "pending"),
             eq(approvalRequests.status, "pending"),
             sql`${approvalRequests.expiresAt} > now()`,
           ),
           // ADR-0189: the same text to the same chat already approved in this turn is that one send, never a second.
-          inArray(messagingPersonalDrafts.state, ["queued", "attempting", "submitted", "unknown"]),
+          and(
+            or(eq(messagingPersonalDrafts.eventId, turn.eventId), sameMessage),
+            inArray(messagingPersonalDrafts.state, SENT_STATES),
+          ),
         ),
       ),
     )
@@ -773,7 +876,15 @@ export async function proposePersonalSend(
     .limit(1);
   if (same?.messageId) {
     await input.admit();
-    return { ok: true, approvalId: same.id, messageId: same.messageId, sent: same.state !== "pending" };
+    const sent = same.state !== "pending";
+    return {
+      ok: true,
+      approvalId: same.id,
+      messageId: same.messageId,
+      sent,
+      ...(sent && same.consentScope && same.consentScope !== "answer" ? { onWords: true } : {}),
+      sending: false,
+    };
   }
   await replaceOlder(tx, core, input);
   const [pending] = await tx
@@ -808,7 +919,8 @@ export async function proposePersonalSend(
     })
     .returning({ id: messagingPersonalDrafts.id });
   if (!draft) throw new Error("personal draft insert returned no row");
-  // ADR-0189: the call never approves it; the owner's tap, or a yes they type under the card (`answerable`), does.
+  // ADR-0189, ADR-0202: the owner's tap, a yes they type under the card (`answerable`), or their words when the judge
+  // and every check of the kind agree (`needsCard`, `judgedAlways`) approve it; nothing else does.
   const made = await approvals.request(tx, {
     kind: WHATSAPP_SEND_KIND,
     resourceId: draft.id,
@@ -818,7 +930,44 @@ export async function proposePersonalSend(
     card: await cardTarget(tx, turn),
   });
   if (!made.cardMessageId) throw new Error("whatsapp.send card was not posted");
-  return { ok: true, approvalId: made.id, messageId: made.cardMessageId, sent: false };
+  return {
+    ok: true,
+    approvalId: made.id,
+    messageId: made.cardMessageId,
+    sent: false,
+    sending: made.consented,
+  };
+}
+
+/**
+ * ADR-0202: what the judge reads about a WhatsApp the turn's call would send, before any claim (the model answers
+ * outside a transaction). Bound to the action without the draft's own id, which does not exist yet; null when there is
+ * nothing to judge (no claim, no send kind, a text with hidden characters, a chat the owner cannot recognise).
+ */
+export async function prepareSendCheck(
+  tx: Tx,
+  core: Core,
+  p: { agentId: string; userId: string; linkId: string; chatId: string; text: string },
+): Promise<PreparedStartCheck | null> {
+  const approvals = services.get(core);
+  if (!approvals || hasHiddenCharacters(p.text)) return null;
+  const draft: SendAction = {
+    ownerUserId: p.userId,
+    chatId: p.chatId,
+    // As `proposePersonalSend` stores every send draft.
+    tainted: true,
+    body: p.text,
+    enableSend: !(await sendingOn(tx, p.linkId)),
+    linkId: p.linkId,
+  };
+  const action = await judgedSend(tx, draft);
+  if (!action) return null;
+  return approvals.prepareStart(tx, {
+    agentId: p.agentId,
+    kind: WHATSAPP_SEND_KIND,
+    atoms: await actionAtoms(tx, draft),
+    action,
+  });
 }
 
 /**

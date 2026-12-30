@@ -31,6 +31,8 @@ import {
 import { and, count, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
 import type { App, Core } from "../../core";
 import { notFound } from "../../lib/errors";
+import type { StartJudge } from "../ai-chat";
+import { bindStartCheck, consentScope } from "../approval";
 import { personalFollowUpOf, type WhatsAppOffer, whatsappOffer } from "../bot-capabilities/whatsapp-offer";
 import {
   listAllowedChats,
@@ -40,11 +42,12 @@ import {
   readStatus,
   searchMessages,
 } from "../messaging/personal-read";
-import { chatNamed, proposePersonalSend } from "../messaging/personal-send";
+import { chatNamed, prepareSendCheck, proposePersonalSend } from "../messaging/personal-send";
 import { loadPersonalLink, personalAccess, requestPersonalSync } from "../messaging/personal-state";
 import type { PermissionService } from "../organization";
 import { type CellPrincipal, cellOf } from "./auth";
 import { type AgentTurnRow, auditUnknownTurn, cellAuditBase, claimToolCall, liveTurn } from "./claim";
+import { checkStart } from "./start-check";
 import { lockWhatsAppCards, openWhatsAppCard, postWhatsAppCard, updateWhatsAppCard } from "./whatsapp-card";
 
 /**
@@ -68,7 +71,7 @@ const WORKING = new Set<string>(["syncing", "connected", "paused"]);
 /** Link states whose synced rows can be read (`attention` keeps what was synced until it is fixed or disconnected). */
 const READABLE = new Set<string>(["syncing", "connected", "paused", "attention"]);
 
-type Deps = { core: Core; perms: PermissionService };
+type Deps = { core: Core; perms: PermissionService; judge?: StartJudge | undefined };
 const unknown = () => notFound("Turn not found", "unknown_turn");
 const refusal = (code: WhatsAppRefusal) => ({ ok: false as const, code, sentence: WHATSAPP_SENTENCES[code] });
 
@@ -379,6 +382,12 @@ const NOT_QUOTED = " It goes as a new message, not a quoted reply.";
 /** The same text to the same chat in this turn, already approved on its card: the same send, never a second one. */
 const ALREADY_SENTENCE =
   "Your owner already approved this message to this chat on its card. It is the same send: do not send it again.";
+/** ADR-0202: the same text to the same chat already went on the owner's words for this message (a retried turn too). */
+const WORDS_ALREADY_SENTENCE =
+  "This message to this chat already went out when your owner asked for it. It is the same send: do not send it again.";
+/** ADR-0202: the owner's words sent it, now. */
+const SENDING_SENTENCE =
+  "Your owner asked for it, so it is on its way to this chat. Tell them so, and do not send it again.";
 /**
  * Every sentence a draft answer can carry, with the reply note when it applies. A plugin from before ADR-0189 parses
  * them with its own contract, at most 300 characters, so none may be longer (`personal-whatsapp.test.ts`).
@@ -388,7 +397,10 @@ export const DRAFT_SENTENCES = [
   SEND_CARD_SENTENCE,
   SEND_OFF_SENTENCE,
   ALREADY_SENTENCE,
+  WORDS_ALREADY_SENTENCE,
 ].flatMap((s) => [s, s + NOT_QUOTED]);
+/** ADR-0202: the sentences of a `sending` answer, which only a plugin that sent the claim reads (same 300 limit). */
+export const SENDING_SENTENCES = [SENDING_SENTENCE, SENDING_SENTENCE + NOT_QUOTED];
 
 /** Whether `chatRef` is a chat of the link the agent may read now (scope `all`, or `chosen` and chosen). */
 async function allowedChat(tx: Tx, linkId: string, chatRef: string) {
@@ -432,6 +444,35 @@ async function visibleMessageOf(tx: Tx, linkId: string, chatRef: string, message
     )
     .limit(1);
   return !!row;
+}
+
+/** The chat a reply names, found as `draftCall` finds it; null when it names none the agent may write to. */
+async function replyChat(tx: Tx, linkId: string, p: WhatsAppDraftRequest) {
+  if (p.action !== "reply") return null;
+  if (p.to !== undefined) {
+    const named = await chatNamed(tx, linkId, p.to);
+    return named.ok ? named.chatId : null;
+  }
+  return p.chatRef && (await allowedChat(tx, linkId, p.chatRef)) ? p.chatRef : null;
+}
+
+/**
+ * ADR-0202: before a reply that carries the owner's permission is claimed, the judge reads whether their words ask for
+ * exactly this WhatsApp. Nothing here decides; the call's own transaction proves it all again.
+ */
+async function prepareReply(tx: Tx, d: Deps, turn: AgentTurnRow, p: WhatsAppDraftRequest) {
+  if (p.action !== "reply") return null;
+  const link = await loadPersonalLink(tx, turn.userId);
+  if (!link || !READABLE.has(link.status)) return null;
+  const chatId = await replyChat(tx, link.id, p);
+  if (!chatId) return null;
+  return prepareSendCheck(tx, d.core, {
+    agentId: turn.agentId,
+    userId: turn.userId,
+    linkId: link.id,
+    chatId,
+    text: p.text,
+  });
 }
 
 async function draftCall(
@@ -518,13 +559,26 @@ async function draftCall(
     if (!proposed) await admit();
     await auditDraft(tx, core, cell, turn, { action: "reply", chats: 1, chars: [...p.text].length });
     const quote = p.replyTo ? NOT_QUOTED : "";
+    if (proposed?.sending)
+      return {
+        ok: true,
+        status: "sending",
+        messageId: proposed.messageId,
+        sentence: SENDING_SENTENCE + quote,
+      };
     if (proposed)
       return {
         ok: true,
         status: "card_posted",
         messageId: proposed.messageId,
         sentence:
-          (proposed.sent ? ALREADY_SENTENCE : enableSend ? SEND_OFF_SENTENCE : SEND_CARD_SENTENCE) + quote,
+          (proposed.sent
+            ? proposed.onWords
+              ? WORDS_ALREADY_SENTENCE
+              : ALREADY_SENTENCE
+            : enableSend
+              ? SEND_OFF_SENTENCE
+              : SEND_CARD_SENTENCE) + quote,
       };
     // No send kind on this core (sending is not wired): nothing is posted or sent; the agent shows the draft in chat.
     return { ok: true, status: "draft_only", text: p.text, sentence: WHATSAPP_SENTENCES.send_disabled };
@@ -624,8 +678,18 @@ export function registerPersonalWhatsAppRoutes(app: App, d: Deps) {
       const cell = cellOf(req);
       const userId = await turnHuman(core, cell, req.body, DRAFT);
       if (!userId) throw unknown();
+      const body = req.body;
+      if (body.action === "reply" && consentScope())
+        bindStartCheck(
+          await checkStart(
+            core,
+            d.judge,
+            { cell, body, tool: DRAFT, audit: "whatsapp.send_checked" },
+            (tx, turn) => prepareReply(tx, d, turn, body),
+          ),
+        );
       const result = await core.db.withTenant({ organizationId: cell.organizationId, userId }, (tx) =>
-        draftCall(tx, d, cell, req.body),
+        draftCall(tx, d, cell, body),
       );
       if (!result) throw unknown();
       return result;

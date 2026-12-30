@@ -66,7 +66,7 @@ import {
   type SandboxBudgets,
 } from "./modules/agent-channel";
 import { companySettings, createAgentSettings, mySettings } from "./modules/agent-settings";
-import { createAiChatModule, judgeStart } from "./modules/ai-chat";
+import { createAiChatModule, judgeStart, type StartJudge } from "./modules/ai-chat";
 import { type AppReviewModule, createAppReviewModule, createAskForReview } from "./modules/app-review";
 import { createAppServicesModule } from "./modules/app-services";
 import { type ApprovalService, createApprovalModule } from "./modules/approval";
@@ -246,6 +246,8 @@ export async function buildApp(
     messagingWorker?: ConnectWorker;
     /** Test hook: a shorter wait for a live view's holder whose connection dropped (ADR-0153); never from the env. */
     liveGraceMs?: number;
+    /** Test hook: the separate judge's answer (ADR-0181, ADR-0202) without a model; never from the environment. */
+    startJudge?: StartJudge;
   } = {},
 ): Promise<BuiltApp> {
   const app = Fastify({
@@ -977,7 +979,8 @@ export async function buildApp(
       memory,
       projectTools: workSession.projectTools,
       workZone: workSession.proposals, // 07.5-08: Work Zone proposals (D-03)
-      startJudge: (p) => judgeStart(core, modelGateway, p), // ADR-0181: after outside content, their words are read apart
+      // ADR-0181: after outside content, their words are read apart (ADR-0202: for a WhatsApp, always)
+      startJudge: opts.startJudge ?? ((p) => judgeStart(core, modelGateway, p)),
       workSession, // 07.16-15: a bot's own Work Zone sessions, in its sponsor's name (PD-03)
       storage: artifactModule.storage, // 07.17.1.1 review IN-04: the one storage instance the file moves use
       automations: automation.proposals, // 07.6-12: natural-language automation proposals (AUTO-03)

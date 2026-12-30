@@ -9,7 +9,8 @@
     "dev": "node --env-file-if-exists=../../.env --watch-path=src --watch-path=../../packages --import tsx --import ./src/telemetry.ts src/main.ts",
     "start": "node --import tsx --import ./src/telemetry.ts src/main.ts",
     "eval:multiplayer": "node --import tsx src/eval/multiplayer/run.ts",
-    "eval:start-check": "node --import tsx src/eval/start-check/run.ts"
+    "eval:start-check": "node --import tsx src/eval/start-check/run.ts",
+    "eval:send-check": "node --import tsx src/eval/start-check/run.ts send"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "4.0.68",

@@ -110,6 +110,18 @@ export interface ApprovalKind {
    * whether the person's own words ask for exactly this, instead of the comparisons above; every other proof stays.
    */
   judged?(tx: Tx, row: ApprovalRow): Promise<JudgedAction | null>;
+  /**
+   * ADR-0202: the model reads the person's words in every chat, not only after outside content, and permission given
+   * with the call counts only for their current message, once. Needs `judged`.
+   */
+  judgedAlways?: true;
+  /**
+   * ADR-0202: the hash the model's answer is bound to, when the model answers before the request exists (the request's
+   * own hash names rows made after it). Default: the request's hash.
+   */
+  judgedHash?(tx: Tx, row: ApprovalRow): Promise<string>;
+  /** ADR-0202: what one message approves at most once of this kind. Default: the call's route and arguments. */
+  consentKey?(tx: Tx, row: ApprovalRow): Promise<unknown>;
   /** Additional live proof required for an approval or a grant consumption. Denial stays available. */
   readyToApprove?(tx: Tx, row: ApprovalRow): Promise<boolean>;
   canDecide(tx: Tx, deciderUserId: string, row: ApprovalRow): Promise<boolean>;

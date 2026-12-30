@@ -10,6 +10,7 @@ import {
   type FakeSandboxdStats,
 } from "../../../infra/fake-model/fake-sandboxd.mjs";
 import type { BrowserBudgets, SandboxBudgets } from "./modules/agent-channel";
+import type { StartJudge } from "./modules/ai-chat";
 import { type PassResult, pushPolicy } from "./modules/sandbox";
 import {
   canUseFixtureTemplate,
@@ -288,6 +289,7 @@ export async function startSandboxStack(
     logLevel?: string;
     browserBudgetsMs?: BrowserBudgets;
     sandboxBudgetsMs?: SandboxBudgets;
+    startJudge?: StartJudge;
   } = {},
 ): Promise<SandboxStack> {
   const sandboxd = await startFakeSandboxd();
@@ -351,6 +353,7 @@ export async function startSandboxStack(
         logStream: { write: (line: string) => void logs.push(line) },
         ...(opts.browserBudgetsMs ? { browserBudgetsMs: opts.browserBudgetsMs } : {}),
         ...(opts.sandboxBudgetsMs ? { sandboxBudgetsMs: opts.sandboxBudgetsMs } : {}),
+        ...(opts.startJudge ? { startJudge: opts.startJudge } : {}),
       });
     } catch (err) {
       await db.stop().catch(() => {});
@@ -404,6 +407,7 @@ export async function startSandboxStack(
       logStream: { write: (line: string) => void logs.push(line) },
       ...(opts.browserBudgetsMs ? { browserBudgetsMs: opts.browserBudgetsMs } : {}),
       ...(opts.sandboxBudgetsMs ? { sandboxBudgetsMs: opts.sandboxBudgetsMs } : {}),
+      ...(opts.startJudge ? { startJudge: opts.startJudge } : {}),
     });
   } catch (err) {
     await sandboxd.stop();

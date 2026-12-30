@@ -13948,6 +13948,9 @@ export const messagingPersonal = appSchema.table(
     historyDays: smallint("history_days").notNull().default(14),
     retentionDays: smallint("retention_days").notNull().default(14),
     allowSend: boolean("allow_send").notNull().default(false),
+    /** ADR-0202: "Send when I ask in my chat", its own switch; off until the member turns it on, and with sending. */
+    sendByWords: boolean("send_by_words").notNull().default(false),
+    sendByWordsAt: ts("send_by_words_at"),
     riskAcknowledgedAt: ts("risk_acknowledged_at"),
     /** "Que Alter proponga los de trabajo": the member asked the agent to propose work chats. */
     suggestRequested: boolean("suggest_requested").notNull().default(false),

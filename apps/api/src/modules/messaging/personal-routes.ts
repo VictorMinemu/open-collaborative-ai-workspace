@@ -231,6 +231,7 @@ export function registerPersonalRoutes(app: App, d: Deps, c: Connections) {
                   historyDays,
                   retentionDays,
                   allowSend: false,
+                  sendByWords: false,
                   riskAcknowledgedAt: now,
                   revision: sql`${messagingPersonal.revision} + 1`,
                   updatedAt: now,

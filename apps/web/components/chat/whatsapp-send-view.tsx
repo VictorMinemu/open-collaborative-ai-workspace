@@ -3,6 +3,7 @@ import type {
   AgentCardStatus,
   ConnectLanguage,
   PersonalSendDetail,
+  PersonalSettingsPatch,
   WhatsAppSendCardView,
 } from "@ocw/contracts";
 import { Info, Pencil, Send, TriangleAlert, User, Users, X } from "lucide-react";
@@ -10,7 +11,12 @@ import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { toast } from "sonner";
 import { untrustedNodes } from "@/components/approvals/untrusted-text";
 import { ACTION, BODY, FOOTER, FOOTER_ROW, HINT } from "@/components/chat/connect-parts";
-import { useEditDraft, usePersonalSend } from "@/components/messaging/personal/api";
+import {
+  readPersonalStatus,
+  savePersonalSettings,
+  useEditDraft,
+  usePersonalSend,
+} from "@/components/messaging/personal/api";
 import { PERSONAL_WA_COPY, type PersonalWaCopyKey } from "@/components/messaging/personal-copy";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -134,6 +140,24 @@ export async function saveDraftEdit(
   return outcome && isApiError(outcome.error, CONFLICT) ? "changed" : "failed";
 }
 
+/**
+ * ADR-0202: "Next time, send without asking" turns on the page's own switch through the page's own route, with the
+ * owner's session, at the revision it reads now. It never decides this card: Send still does.
+ */
+export async function sendByWordsOn(
+  read: () => Promise<{ link: { settingsRevision: number } | null }>,
+  patch: (body: PersonalSettingsPatch) => Promise<unknown>,
+): Promise<"on" | "failed"> {
+  try {
+    const { link } = await read();
+    if (!link) return "failed";
+    await patch({ expectedRevision: link.settingsRevision, sendByWords: true });
+    return "on";
+  } catch {
+    return "failed";
+  }
+}
+
 /** The server's block codes (34-16 `SendBlock`) and their older aliases, each in the copy's words. */
 const BLOCKED: Record<string, PersonalWaCopyKey> = {
   chat_not_allowed: "send.blockedChat",
@@ -182,6 +206,9 @@ export type SendBodyProps = {
   onText: (text: string) => void;
   onSave: () => void;
   onCancelEdit: () => void;
+  /** ADR-0202: turns on "Send when I ask in my chat"; shown only while it is off and the card waits. */
+  onWordsNext?: () => void;
+  wordsBusy?: boolean;
   /** The frame's kind row with this state's pill (the card passes it; the review page has its own). */
   header?: ReactNode;
   saving?: boolean;
@@ -207,6 +234,8 @@ export function WhatsAppSendBody({
   onText,
   onSave,
   onCancelEdit,
+  onWordsNext,
+  wordsBusy = false,
   header,
   saving = false,
   resultRef,
@@ -431,6 +460,22 @@ export function WhatsAppSendBody({
               </>
             )}
           </div>
+          {state === "pending" && !editing && view.sendByWordsOff ? (
+            <div className="flex basis-full justify-end max-sm:justify-center">
+              <Button
+                variant="link"
+                size="sm"
+                data-testid="whatsapp-send-words-next"
+                className="h-auto px-0 text-muted-foreground max-lg:min-h-11"
+                disabled={wordsBusy}
+                aria-busy={wordsBusy || undefined}
+                onClick={onWordsNext}
+              >
+                {wordsBusy ? <Spinner /> : null}
+                {c["send.wordsNext"]}
+              </Button>
+            </div>
+          ) : null}
         </div>
       ) : null}
     </div>
@@ -478,6 +523,16 @@ export function WhatsAppSendView({
     if (state !== "pending" && state !== "sending") resultRef.current?.focus();
   }, [state]);
   const failed = () => toast.error(ACTION_FAILED[language]);
+  const [wordsBusy, setWordsBusy] = useState(false);
+  const wordsNext = async () => {
+    if (wordsBusy) return;
+    setWordsBusy(true);
+    const result = await sendByWordsOn(readPersonalStatus, savePersonalSettings);
+    setWordsBusy(false);
+    if (result === "on") toast.success(PERSONAL_WA_COPY[language]["send.wordsOn"]);
+    else failed();
+    refresh();
+  };
   const send = async () => {
     if (local === "sending") return;
     setLocal("sending");
@@ -528,6 +583,8 @@ export function WhatsAppSendView({
         if (editError && !editIssue(next)) setEditError(null);
       }}
       onSave={() => void save()}
+      onWordsNext={() => void wordsNext()}
+      wordsBusy={wordsBusy}
       onCancelEdit={() => {
         setEditing(false);
         setEditError(null);

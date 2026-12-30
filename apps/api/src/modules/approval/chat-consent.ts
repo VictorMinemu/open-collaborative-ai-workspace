@@ -324,9 +324,11 @@ export async function consentUsed(
   return !!used;
 }
 
-/** The action as the agent asked for it, without row ids. */
-export const scopeDigest = (scope: ConsentScope, kind: string): string =>
-  sha256Hex(canonicalJson({ kind, route: scope.route, args: scope.args }));
+/** The action as the agent asked for it, without row ids; ADR-0202: or what the kind approves once per message. */
+export const scopeDigest = (scope: ConsentScope, kind: string, key?: unknown): string =>
+  sha256Hex(
+    canonicalJson(key === undefined ? { kind, route: scope.route, args: scope.args } : { kind, key }),
+  );
 
 const APPROVED_RECIPIENT_DAYS = 180;
 const EMAILS = /[\w.%+-]+@[\w-]+(?:\.[\w-]+)+/g;

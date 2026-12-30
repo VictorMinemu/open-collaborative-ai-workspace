@@ -395,13 +395,12 @@ const CONSENT_KINDS: ReadonlySet<string> = new Set([
   SETTINGS_CHANGE_KIND,
   // ADR-0173: one of their own mini apps, with somebody they named.
   APP_SHARE_KIND,
+  // ADR-0202: one WhatsApp, on the model's reading of the person's current message, once (`judgedAlways`).
+  WHATSAPP_SEND_KIND,
 ]);
 
-/**
- * ADR-0189: cards a yes typed under them may answer (`answerable` decides), though the call that made them is never
- * approved by the person's words: a WhatsApp always waits on its card.
- */
-const ANSWERED_KINDS: readonly string[] = [TOOL_CALL_KIND, ...CONSENT_KINDS, WHATSAPP_SEND_KIND];
+/** ADR-0189: cards a yes typed under them may answer (`answerable` decides). */
+const ANSWERED_KINDS: readonly string[] = [TOOL_CALL_KIND, ...CONSENT_KINDS];
 
 /** Their text is read again in later turns, or runs on its own. */
 const STORED_TEXT_KINDS: ReadonlySet<string> = new Set([
@@ -797,7 +796,7 @@ export function createApprovalService(
     const { proof } = proved;
     const missing = await unproved(tx, row, proof, scope.args, session, scope.checked);
     if (missing) return refuse({ card: missing });
-    const digest = scopeDigest(scope, row.kind);
+    const digest = scopeDigest(scope, row.kind, await registry.get(row.kind)?.consentKey?.(tx, row));
     if (await consentUsed(tx, proof.messageId, row.kind, digest)) return refuse({ card: "used" });
     return { proof, digest };
   }
@@ -813,9 +812,11 @@ export function createApprovalService(
   ): Promise<ChatConsentRefusal | null> {
     if (proof.turn.agentId !== row.requestedByAgentId || proof.turn.userId !== row.requestedForUserId)
       return "turn";
-    const judged = registry.get(row.kind)?.judged;
-    if (judged && proof.outside !== "never")
-      return startUnproved(tx, row, proof, await judged(tx, row), checked);
+    const kind = registry.get(row.kind);
+    // ADR-0202: only the words this turn received, once, and the model reads them in every chat.
+    if (kind?.judgedAlways && (!proof.current || proof.scope !== "once")) return "message";
+    if (kind?.judged && (proof.outside !== "never" || kind.judgedAlways))
+      return startUnproved(tx, row, proof, await kind.judged(tx, row), checked);
     const sessionId = session?.id ?? undefined;
     if (
       proof.outside === "turn" &&
@@ -859,11 +860,16 @@ export function createApprovalService(
     checked: StartChecked | null | undefined,
   ): Promise<ChatConsentRefusal | null> {
     if (readHere(proof)) return "outside_content";
-    if (!action || checked?.messageId !== proof.messageId || checked.actionHash !== row.actionHash)
-      return "start_unchecked";
+    if (!action || checked?.messageId !== proof.messageId) return "start_unchecked";
+    // ADR-0202: an answer given before the request existed is bound to the action without the request's own rows.
+    const hash =
+      checked.actionHash === row.actionHash
+        ? row.actionHash
+        : await registry.get(row.kind)?.judgedHash?.(tx, row);
+    if (checked.actionHash !== hash) return "start_unchecked";
     const [missing] = checked.reasons;
     if (missing) return `start_${missing}`;
-    const input = await startCheckInput(tx, proof, row.actionHash, action);
+    const input = await startCheckInput(tx, proof, hash, action);
     return input && startInputDigest(input) === checked.inputSha256 ? null : "start_unchecked";
   }
 
@@ -1085,7 +1091,9 @@ export function createApprovalService(
       const proved = await proveConsent(tx, scope.claim);
       if (!proved.ok) return null;
       const { proof } = proved;
-      if (proof.turn.agentId !== p.agentId || proof.outside === "never" || readHere(proof)) return null;
+      const always = !!registry.get(p.kind)?.judgedAlways;
+      if (proof.turn.agentId !== p.agentId || (proof.outside === "never" && !always) || readHere(proof))
+        return null;
       const hash = actionHash(p.kind, p.atoms);
       return {
         messageId: proof.messageId,
@@ -1099,11 +1107,14 @@ export function createApprovalService(
       const proved = await proveConsent(tx, { eventId: input.eventId, message: "current", scope: "once" });
       if (!proved.ok) return null;
       const { proof } = proved;
-      if (proof.turn.agentId !== input.agentId || proof.outside === "never" || readHere(proof)) return null;
+      if (proof.turn.agentId !== input.agentId || readHere(proof)) return null;
       const [card, another] = await waitingCards(tx, proof, input.approvalId);
-      if (!card || another || !(await answersOnly(tx, proof, card.approvalId))) return null;
+      if (!card || another) return null;
       const row = await readRow(tx, card.approvalId);
-      const action = row ? await registry.get(row.kind)?.judged?.(tx, row) : null;
+      const kind = row ? registry.get(row.kind) : undefined;
+      if (proof.outside === "never" ? !kind?.judgedAlways : !(await answersOnly(tx, proof, card.approvalId)))
+        return null;
+      const action = row ? await kind?.judged?.(tx, row) : null;
       if (!row || !action) return null;
       return {
         messageId: proof.messageId,
@@ -1146,8 +1157,8 @@ export function createApprovalService(
       const row = await lockRow(tx, card.approvalId);
       const kind = row ? registry.get(row.kind) : undefined;
       if (!row || !kind || row.status !== "pending" || row.expired) return refuse("already_decided");
-      // Marks the turn started with leave only a judged action to a yes in words (ADR-0181).
-      if (proof.outside === "turn" && !kind.judged) return refuse("tainted");
+      // Marks the turn started with leave only a judged action to a yes in words (ADR-0181), never a WhatsApp (ADR-0202).
+      if (proof.outside === "turn" && (!kind.judged || kind.judgedAlways)) return refuse("tainted");
       const link = await kind.link?.(tx, row, userId);
       // The card is what the person answered. Once outside content reached the chat, the agent's word for which card
       // they meant and what it said is not enough: it must be the only one they were just shown, and complete.
@@ -1156,7 +1167,18 @@ export function createApprovalService(
         return refuse("review_needed");
       if (input.outcome === "approved") {
         if (link?.privateReview || link?.blocked) return refuse("review_needed");
-        if (outside && kind.judged) {
+        if (kind.judgedAlways) {
+          // ADR-0202 §5: never weaker than the card alone. The model's no or doubt leaves only the tap; no usable answer
+          // leaves what a yes under the card always needed (ADR-0189), and a clear one needs that too.
+          const missing = await unproved(tx, row, proof, {}, undefined, checked);
+          const open = START_CHECK_REASONS.find((r) => r !== "unchecked" && missing === `start_${r}`);
+          if (open || (missing && missing !== "start_unchecked"))
+            return refuse("review_needed", undefined, START_ANSWER_SENTENCES[open ?? "unchecked"]);
+          const approvable =
+            (!outside || (await answersOnly(tx, proof, row.id))) &&
+            !!(await kind.answerable?.(tx, row, { outside }));
+          if (!approvable) return refuse("review_needed");
+        } else if (outside && kind.judged) {
           // ADR-0181: whether this is the card they answered stays a fact; what they meant is the model's to read.
           if (!(await answersOnly(tx, proof, row.id))) return refuse("review_needed");
           const missing = await unproved(tx, row, proof, {}, undefined, checked);

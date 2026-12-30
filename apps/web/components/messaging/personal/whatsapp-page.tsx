@@ -291,6 +291,8 @@ export interface WhatsAppPageViewProps {
   onHistory: (draft: HistoryDraft) => void;
   onSaveHistory: () => void;
   onSend: (checked: boolean) => void;
+  /** ADR-0202: "Send when I ask in my chat", its own switch, shown only while sending is on. */
+  onSendByWords: (checked: boolean) => void;
   onDisconnect: () => void;
 }
 
@@ -432,6 +434,7 @@ export function WhatsAppPageView(p: WhatsAppPageViewProps) {
   const historyId = `${ids}-history`;
   const retentionId = `${ids}-retention`;
   const sendHint = `${ids}-send-hint`;
+  const wordsHint = `${ids}-words-hint`;
   const historyChanged =
     p.history.historyDays !== link.historyDays || p.history.retentionDays !== link.retentionDays;
   const capped = p.history.retentionDays < Math.max(...DAYS);
@@ -579,6 +582,26 @@ export function WhatsAppPageView(p: WhatsAppPageViewProps) {
             {c["page.sendHint"]}
           </p>
         </div>
+        {link.allowSend ? (
+          <div className="grid min-w-0 gap-1.5">
+            <div className="flex min-h-11 min-w-0 items-center justify-between gap-4">
+              <label htmlFor={`${ids}-words`} className="min-w-0 font-medium text-sm">
+                {c["page.wordsSwitch"]}
+              </label>
+              <Switch
+                id={`${ids}-words`}
+                data-testid="whatsapp-words-switch"
+                checked={link.sendByWords}
+                disabled={off || p.savingSend}
+                aria-describedby={wordsHint}
+                onCheckedChange={(checked) => p.onSendByWords(checked)}
+              />
+            </div>
+            <p id={wordsHint} className={HINT}>
+              {c["page.wordsHint"]}
+            </p>
+          </div>
+        ) : null}
       </section>
 
       {p.followUps}
@@ -714,6 +737,13 @@ export function WhatsAppPage({
     if (out.ok) toast.success(c["page.savedToast"]);
     else toast.error(errorMessage(out.error));
   };
+  const onSendByWords = async (sendByWords: boolean) => {
+    if (!link) return;
+    const out = await settingsCall.run({ expectedRevision: link.settingsRevision, sendByWords });
+    if (!out) return;
+    if (out.ok) toast.success(c["page.savedToast"]);
+    else toast.error(errorMessage(out.error));
+  };
 
   const disconnect = async () => {
     if (!link) return;
@@ -812,6 +842,7 @@ export function WhatsAppPage({
           onHistory={(next) => setDraft({ ...next, key: draftKey })}
           onSaveHistory={onSaveHistory}
           onSend={(checked) => void onSend(checked)}
+          onSendByWords={(checked) => void onSendByWords(checked)}
           onDisconnect={() => {
             setResult(null);
             setConfirm({ kind: "disconnect" });

@@ -82,6 +82,7 @@ export function createApprovalModule(core: Core): { module: ApiModule; service: 
 export { invalidateTurnReviews, invalidateUnclaimedReviews } from "./review-invalidation";
 export {
   type JudgedAction,
+  type JudgedSend,
   orderIsTheirs,
   type PreparedStartCheck,
   type StartChecked,

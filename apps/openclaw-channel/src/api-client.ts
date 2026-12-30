@@ -1267,7 +1267,7 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
         await request("POST", "/whatsapp/read", body, signal, 1, ATTACHMENT_READ_TIMEOUT_MS),
       );
     },
-    /** Phase 34 (D-03): `ocw_whatsapp_draft`. Never sends: the API posts a card the owner decides or returns the draft. */
+    /** Phase 34 (D-03): `ocw_whatsapp_draft`. The API posts a card, sends on the owner's words (ADR-0202) or returns the draft. */
     async whatsappDraft(body: WhatsAppDraftRequest, signal?: AbortSignal): Promise<WhatsAppDraftResponse> {
       return WhatsAppDraftResponse.parse(
         await request("POST", "/whatsapp/draft", body, signal, 1, ATTACHMENT_READ_TIMEOUT_MS),

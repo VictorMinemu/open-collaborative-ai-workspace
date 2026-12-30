@@ -54,6 +54,7 @@ const link = (over: Partial<PersonalLinkView> = {}): PersonalLinkView => ({
   historyDays: 14,
   retentionDays: 14,
   allowSend: false,
+  sendByWords: false,
   chosenCount: 0,
   historyState: "idle",
   revision: 3,

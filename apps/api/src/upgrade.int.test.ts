@@ -281,6 +281,8 @@ const PROVIDER_MODELS = "20270205090000_provider_model_lists";
 const WHATSAPP_ANCHORS = "20270207100000_personal_whatsapp_anchors";
 /** ADR-0189: a WhatsApp draft that also turns sending on (one column, false on every upgraded row). */
 const WHATSAPP_SEND_FROM_CHAT = "20270209090000_whatsapp_send_from_chat";
+/** ADR-0202: the member's own switch to send by words (two columns, off on every upgraded row). */
+const WHATSAPP_SEND_BY_WORDS = "20270214090000_whatsapp_send_by_words";
 const POST_MIGRATE = join(
   dirname(fileURLToPath(import.meta.url)),
   "../../../packages/db/sql/post-migrate.sql",
@@ -449,6 +451,7 @@ const HEAD_ONLY = [
   PROVIDER_MODELS,
   WHATSAPP_ANCHORS,
   WHATSAPP_SEND_FROM_CHAT,
+  WHATSAPP_SEND_BY_WORDS,
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -2745,6 +2748,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         PROVIDER_MODELS,
         WHATSAPP_ANCHORS,
         WHATSAPP_SEND_FROM_CHAT,
+        WHATSAPP_SEND_BY_WORDS,
       ]);
       const client = new pg.Client({ connectionString: urls.migrator });
       await client.connect();

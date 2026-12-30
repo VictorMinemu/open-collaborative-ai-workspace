@@ -185,6 +185,9 @@ const EN = {
   "page.sendSwitch": "Send after my approval",
   "page.sendHint":
     "Alter prepares the message and you approve each one on a card. Without this, Alter only leaves drafts in the chat. Sending carries more risk than reading only.",
+  "page.wordsSwitch": "Send when I ask in my chat",
+  "page.wordsHint":
+    "When you ask Alter in your chat to send a message, it goes out without a card if Tandem reads that you asked for that text to that chat, now. Anything in doubt still waits on its card.",
   "page.savedToast": "Changes saved.",
   "page.disconnect": "Disconnect WhatsApp",
   "page.disconnectTitle": "Disconnect your WhatsApp?",
@@ -229,6 +232,8 @@ const EN = {
   "send.send": "Send message",
   "send.turnsOn": "Sending is off. Sending this message turns it on for the messages you approve.",
   "send.turnOnAndSend": "Turn on sending and send",
+  "send.wordsNext": "Next time, send without asking",
+  "send.wordsOn": "Done. What you ask for in your chat now goes out without a card.",
   "send.edit": "Edit message",
   "send.discard": "Discard draft",
   "send.sending": "Sending…",
@@ -467,6 +472,9 @@ const ES: Readonly<Record<PersonalWaCopyKey, string>> = {
   "page.sendSwitch": "Enviar después de mi aprobación",
   "page.sendHint":
     "Alter prepara el mensaje y tú lo apruebas en una tarjeta, uno a uno. Sin esto, Alter solo te deja borradores en el chat. Enviar tiene más riesgo que solo leer.",
+  "page.wordsSwitch": "Enviar cuando lo pida en mi chat",
+  "page.wordsHint":
+    "Cuando le pidas a Alter en tu chat que envíe un mensaje, sale sin tarjeta si Tandem lee que pediste ese texto a ese chat, ahora. Lo que deje dudas sigue esperando en su tarjeta.",
   "page.savedToast": "Cambios guardados.",
   "page.disconnect": "Desconectar WhatsApp",
   "page.disconnectTitle": "¿Desconectar tu WhatsApp?",
@@ -509,6 +517,8 @@ const ES: Readonly<Record<PersonalWaCopyKey, string>> = {
   "send.send": "Enviar mensaje",
   "send.turnsOn": "El envío está desactivado. Enviar este mensaje lo activa para los mensajes que apruebes.",
   "send.turnOnAndSend": "Activar el envío y enviar",
+  "send.wordsNext": "La próxima vez, enviar sin preguntar",
+  "send.wordsOn": "Hecho. Lo que pidas en tu chat ya sale sin tarjeta.",
   "send.edit": "Editar mensaje",
   "send.discard": "Descartar borrador",
   "send.sending": "Enviando…",

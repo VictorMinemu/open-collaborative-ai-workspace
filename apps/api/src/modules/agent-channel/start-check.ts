@@ -7,14 +7,20 @@ import type { CellPrincipal } from "./auth";
 import { type AgentTurnRow, cellAuditBase, liveTurn } from "./claim";
 
 /**
- * ADR-0181: asks the separate model before a call that could start a Work Zone session is claimed, because no
- * transaction may stay open while a model answers. Nothing here decides: the call's own transaction proves everything
+ * ADR-0181: asks the separate model before a call that could start a Work Zone session (ADR-0202: or send a
+ * WhatsApp) is claimed, because no transaction may stay open while a model answers. Nothing here decides: the call's own transaction proves everything
  * again and takes the answer only for the same message, action and input. Null = nothing to ask, or no such turn.
  */
 export async function checkStart(
   core: Core,
   judge: StartJudge | undefined,
-  p: { cell: CellPrincipal; body: { eventId: string; agentId: string }; tool: string },
+  p: {
+    cell: CellPrincipal;
+    body: { eventId: string; agentId: string };
+    tool: string;
+    /** ADR-0202: the audit action (a WhatsApp send has its own). */
+    audit?: "work_zone.start_checked" | "whatsapp.send_checked";
+  },
   prepare: (tx: Tx, turn: AgentTurnRow) => Promise<PreparedStartCheck | null>,
 ): Promise<StartChecked | null> {
   const { cell, body, tool } = p;
@@ -40,7 +46,7 @@ export async function checkStart(
   await core.db.withTenant({ organizationId, userId }, (tx) =>
     core.audit.record(tx, {
       ...cellAuditBase(cell),
-      action: "work_zone.start_checked",
+      action: p.audit ?? "work_zone.start_checked",
       actorKind: "agent",
       actorId: body.agentId,
       agentId: body.agentId,

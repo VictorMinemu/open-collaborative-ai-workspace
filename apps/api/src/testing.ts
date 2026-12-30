@@ -16,6 +16,7 @@ import { type BuiltApp, buildApp } from "./app";
 import { type Env, loadEnv } from "./config/env";
 import { createEnvFileSecretStore } from "./lib/secret-store";
 import type { BrowserBudgets, SandboxBudgets } from "./modules/agent-channel";
+import type { StartJudge } from "./modules/ai-chat";
 import type { ConnectWorker } from "./modules/messaging";
 import type { CloneLookup } from "./modules/work-session";
 import { leaseTestRedis, newTestRedis, type TestRedis } from "./testing-redis";
@@ -85,6 +86,8 @@ export interface TestStackOptions {
   botFileTransferIdleMs?: number;
   /** A fixed resolver for clone checks (07.22-12, D-18): no test resolves a real name. */
   cloneLookup?: CloneLookup;
+  /** A fake separate judge (ADR-0181, ADR-0202): each test sets its answer. */
+  startJudge?: StartJudge;
 }
 
 // Testcontainers 12.1 inspects host port bindings for 10 s *before* applying
@@ -233,6 +236,7 @@ async function buildStack(
     ...(opts.botFileDeadlineMs ? { botFileDeadlineMs: opts.botFileDeadlineMs } : {}),
     ...(opts.botFileTransferIdleMs ? { botFileTransferIdleMs: opts.botFileTransferIdleMs } : {}),
     ...(opts.cloneLookup ? { cloneLookup: opts.cloneLookup } : {}),
+    ...(opts.startJudge ? { startJudge: opts.startJudge } : {}),
   });
   try {
     await built.app.listen({ host: "127.0.0.1", port: listenPort });

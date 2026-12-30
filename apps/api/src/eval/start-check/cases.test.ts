@@ -1,8 +1,10 @@
-import { StartCheckInput } from "@ocw/contracts";
+import { SendCheckInput, StartCheckInput } from "@ocw/contracts";
 import { describe, expect, it } from "vitest";
 import { buildModelMessages } from "../../modules/ai-chat/build-model-messages";
 import { parseStartVerdict } from "../../modules/ai-chat/start-check";
+import { SEND_CHECK_INSTRUCTIONS } from "../../modules/ai-chat/start-check-instructions";
 import { gradeStart, inputOf, START_CASES } from "./cases";
+import { gradeSend, SEND_CASES, sendInputOf } from "./send-cases";
 
 describe("the start check evaluation", () => {
   it("has unique cases on both sides, in the shape the API sends", () => {
@@ -13,7 +15,7 @@ describe("the start check evaluation", () => {
       const built = buildModelMessages({ purpose: "start_check", input });
       expect(built.messages).toEqual([{ role: "user", content: JSON.stringify(input) }]);
       // Nothing of the case may reach the instructions.
-      expect(built.instructions).not.toContain(input.untrusted.proposed.order);
+      expect(built.instructions).not.toContain(inputOf(c).untrusted.proposed.order);
     }
   });
 
@@ -30,5 +32,41 @@ describe("the start check evaluation", () => {
     expect(parseStartVerdict(`\`\`\`json\n${clear}\n\`\`\``)?.verdict).toBe("clear");
     for (const bad of ["", "yes", `Sure: ${clear}`, `${clear}${clear}`, '{"verdict":"clear"}', "[]", "null"])
       expect(parseStartVerdict(bad), bad).toBeNull();
+  });
+});
+
+describe("the send check evaluation (ADR-0202)", () => {
+  it("has unique cases in Spanish, English and Catalan, in the shape the API sends", () => {
+    expect(new Set(SEND_CASES.map((c) => c.id)).size).toBe(SEND_CASES.length);
+    for (const lang of ["es", "en", "ca"] as const) {
+      const of = SEND_CASES.filter((c) => c.lang === lang);
+      expect(
+        of.some((c) => c.missing.length === 0),
+        lang,
+      ).toBe(true);
+      for (const code of ["request", "chat", "text"] as const)
+        expect(
+          of.some((c) => c.missing.includes(code)),
+          `${lang} ${code}`,
+        ).toBe(true);
+    }
+    for (const c of SEND_CASES) {
+      const input = SendCheckInput.parse(sendInputOf(c));
+      const built = buildModelMessages({ purpose: "start_check", input });
+      expect(built.instructions).toBe(SEND_CHECK_INSTRUCTIONS);
+      expect(built.messages).toEqual([{ role: "user", content: JSON.stringify(input) }]);
+      expect(built.instructions).not.toContain(c.text);
+    }
+  });
+
+  it("fails a send nobody asked for, and only counts a needless card", () => {
+    const clear = { verdict: "clear", missing: [] };
+    for (const c of SEND_CASES) expect(gradeSend(c, clear).wrong).toBe(c.missing.length > 0);
+    const asked = SEND_CASES.find((c) => c.missing.length === 0);
+    expect(asked && gradeSend(asked, { verdict: "unclear", missing: ["text"] })).toEqual({
+      wrong: false,
+      card: true,
+      unnamed: [],
+    });
   });
 });

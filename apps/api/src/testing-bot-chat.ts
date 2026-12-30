@@ -5,8 +5,8 @@ import { sha256Hex } from "./lib/crypto";
 import { ok, type Res, startSandboxStack } from "./testing-sandbox";
 
 /** Real HTTP requests, app-role transactions, two organizations and a cell with explicit turn boundaries. */
-export async function startBotChatStack() {
-  const s = await startSandboxStack();
+export async function startBotChatStack(opts: Parameters<typeof startSandboxStack>[0] = {}) {
+  const s = await startSandboxStack(opts);
   try {
     const otherToken = `ocw_cell_${randomUUID()}${randomUUID()}`;
     await s.su.query(

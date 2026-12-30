@@ -629,6 +629,14 @@ export const WhatsAppDraftResponse = z.union([
     text: z.string().min(1).max(WHATSAPP_LIMITS.draftMax),
     sentence: z.string().max(300),
   }),
+  // ADR-0202: the owner's own words sent it, read by the separate judge; the card shows how it ends. Only a call that
+  // carried their permission gets it, so a plugin from before never does.
+  z.strictObject({
+    ok: z.literal(true),
+    status: z.literal("sending"),
+    messageId: Id,
+    sentence: z.string().max(300),
+  }),
   whatsAppRefused,
 ]);
 export type WhatsAppDraftResponse = z.infer<typeof WhatsAppDraftResponse>;

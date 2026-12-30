@@ -23,12 +23,13 @@ import { ownWords, visibleText } from "./consent-targets";
 
 /**
  * ADR-0181: after outside content reached a chat, a separate model reads whether the person's own words ask for exactly
- * one action. This file builds what it reads, from the database only, and the digest that ties the answer to it. Tool
+ * one action (ADR-0202: in every chat for a WhatsApp send). This file builds what it reads, from the database only, and the digest that ties the answer to it. Tool
  * results, pages, files and a colleague's words are never part of it.
  */
 
 /** One action a person's words may start, named as they would see it. */
-export interface JudgedAction {
+export interface JudgedStart {
+  kind?: never;
   project: string;
   device: string;
   runtime: string;
@@ -36,6 +37,45 @@ export interface JudgedAction {
   /** Whether the card shows the order whole. */
   shownWhole: boolean;
   others: readonly { project: string; device: string }[];
+}
+
+/** ADR-0202: one WhatsApp the person's words may send, named as they would see it. */
+export interface JudgedSend {
+  kind: "whatsapp";
+  chat: string;
+  group: boolean;
+  /** The whole text, exactly as it would go out. */
+  text: string;
+  /** Whether the card shows the text whole. */
+  shownWhole: boolean;
+}
+
+export type JudgedAction = JudgedStart | JudgedSend;
+
+/** What the model reads as proposed, or null when it must not be judged (too long, or hiding characters). */
+function proposedOf(action: JudgedAction) {
+  const words = action.kind === "whatsapp" ? action.text : action.order;
+  const max = action.kind === "whatsapp" ? LIMITS.textChars : LIMITS.orderChars;
+  // What a reader cannot see, nobody agreed to; and nobody reads this much in a chat.
+  if (words.length > max || hasHiddenCharacters(words)) return null;
+  if (action.kind === "whatsapp")
+    return {
+      proposed: {
+        action: "send_whatsapp" as const,
+        chat: action.chat,
+        group: action.group,
+        text: action.text,
+      },
+    };
+  return {
+    proposed: {
+      project: action.project,
+      device: action.device,
+      runtime: action.runtime,
+      order: action.order,
+    },
+    other_projects: action.others.slice(0, LIMITS.projects),
+  };
 }
 
 /** What waits for the model, prepared before any claim. `input` null: this cannot be judged, so the card decides. */
@@ -128,8 +168,8 @@ export async function startCheckInput(
 ): Promise<StartCheckInput | null> {
   // Only the words this turn received: whoever relies on older ones left newer ones out.
   if (!p.current) return null;
-  // What a reader cannot see, nobody agreed to; and nobody reads this much in a chat.
-  if (action.order.length > LIMITS.orderChars || hasHiddenCharacters(action.order)) return null;
+  const proposed = proposedOf(action);
+  if (!proposed) return null;
   const rows = (await own(tx, p.turn, LIMITS.messages, recent(), lte(messages.seq, p.seq))).reverse();
   const person = rows.map((m) => ({ ...m, body: ownWords(m.body) })).filter((m) => m.body);
   if (person.at(-1)?.seq !== p.seq) return null;
@@ -150,13 +190,7 @@ export async function startCheckInput(
         after: person.filter((o) => o.seq < m.seq).length,
         ...cut(m.text, LIMITS.shownChars),
       })),
-      proposed: {
-        project: action.project,
-        device: action.device,
-        runtime: action.runtime,
-        order: action.order,
-      },
-      other_projects: action.others.slice(0, LIMITS.projects),
+      ...proposed,
     },
   });
   return parsed.success ? parsed.data : null;

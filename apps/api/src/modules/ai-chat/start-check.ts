@@ -1,6 +1,8 @@
 import {
   hasChatSecret,
+  isSendCheck,
   START_CHECK_LIMITS as LIMITS,
+  SendCheckVerdict,
   type StartCheckInput,
   type StartCheckReason,
   StartCheckVerdict,
@@ -21,7 +23,7 @@ import { summaryModelFor } from "./titles";
 
 /**
  * ADR-0181: a separate model answers whether a person's own words ask for exactly one Work Zone session, once outside
- * content reached their chat. It has no tools, reads only what the API built, and answers with closed words. The person's
+ * content reached their chat. ADR-0202: the same judge, with its own prompt, for every WhatsApp sent on their words. It has no tools, reads only what the API built, and answers with closed words. The person's
  * own small model answers, else the organization's subscription pool, as for chat titles (ADR-0114): no new provider.
  *
  * It never throws and never says yes by default. No model, a late, cut or malformed answer, a second call for the same
@@ -41,11 +43,18 @@ export type StartJudge = (p: StartCheckRequest) => Promise<readonly StartCheckRe
 
 const UNCHECKED: readonly StartCheckReason[] = ["unchecked"];
 
-/** The strict answer, with at most the one code fence models like to add around it. */
-export function parseStartVerdict(text: string): StartCheckVerdict | null {
+/**
+ * The strict answer, with at most the one code fence models like to add around it. ADR-0202: a send's answer takes only
+ * the send's own codes.
+ */
+export function parseStartVerdict(
+  text: string,
+  action: "session" | "send" = "session",
+): StartCheckVerdict | SendCheckVerdict | null {
   const body = /^\s*```(?:json)?\s*\n([\s\S]*?)\n\s*```\s*$/u.exec(text)?.[1] ?? text;
   try {
-    return StartCheckVerdict.safeParse(JSON.parse(body)).data ?? null;
+    const schema = action === "send" ? SendCheckVerdict : StartCheckVerdict;
+    return schema.safeParse(JSON.parse(body)).data ?? null;
   } catch {
     return null;
   }
@@ -99,7 +108,9 @@ export async function judgeStart(
         signal,
       },
     );
-    const verdict = out.incomplete ? null : parseStartVerdict(out.text);
+    const verdict = out.incomplete
+      ? null
+      : parseStartVerdict(out.text, isSendCheck(input) ? "send" : "session");
     return verdict ? verdict.missing : UNCHECKED;
   } catch (err) {
     core.log.warn({ code: gateway.classify(err).code, userId: p.userId }, "start check fallback");
@@ -136,7 +147,12 @@ function beforeAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   });
 }
 
-function textOf({ person, untrusted }: StartCheckInput): string {
-  const { shown_to_person, proposed } = untrusted;
-  return [...person.map((m) => m.text), ...shown_to_person.map((m) => m.text), proposed.order].join("\n");
+function textOf(input: StartCheckInput): string {
+  const { person, untrusted } = input;
+  const proposed = isSendCheck(input)
+    ? [input.untrusted.proposed.chat, input.untrusted.proposed.text]
+    : [input.untrusted.proposed.order];
+  return [...person.map((m) => m.text), ...untrusted.shown_to_person.map((m) => m.text), ...proposed].join(
+    "\n",
+  );
 }

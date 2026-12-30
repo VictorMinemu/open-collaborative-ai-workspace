@@ -34,6 +34,7 @@ const link = {
   historyDays: 14,
   retentionDays: 14,
   allowSend: false,
+  sendByWords: false,
   chosenCount: 3,
   historyState: "done",
   revision: 4,

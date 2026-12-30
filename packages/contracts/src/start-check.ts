@@ -20,8 +20,25 @@ export const StartCheckVerdict = z
   .refine((v) => (v.verdict === "clear") === (v.missing.length === 0), "verdict and missing disagree");
 export type StartCheckVerdict = z.infer<typeof StartCheckVerdict>;
 
-/** Why a start waits for its card: what the words leave open, or `unchecked` when no usable answer came. */
-export const START_CHECK_REASONS = [...START_CHECK_MISSING, "unchecked"] as const;
+/** ADR-0202: what the words leave open about one WhatsApp: that they ask now, the chat, and the whole text. */
+export const SEND_CHECK_MISSING = ["request", "chat", "text"] as const;
+export const SendCheckMissing = z.enum(SEND_CHECK_MISSING);
+export type SendCheckMissing = z.infer<typeof SendCheckMissing>;
+
+/** The model's whole answer about a send, with the send's own codes only. */
+export const SendCheckVerdict = z
+  .strictObject({
+    verdict: z.enum(["clear", "unclear"]),
+    missing: z.array(SendCheckMissing).max(SEND_CHECK_MISSING.length),
+  })
+  .refine((v) => (v.verdict === "clear") === (v.missing.length === 0), "verdict and missing disagree");
+export type SendCheckVerdict = z.infer<typeof SendCheckVerdict>;
+
+/**
+ * Why a start or a send waits for its card: what the words leave open, or `unchecked` when no usable answer came.
+ * `request` is shared by both actions.
+ */
+export const START_CHECK_REASONS = [...START_CHECK_MISSING, "chat", "text", "unchecked"] as const;
 export const StartCheckReason = z.enum(START_CHECK_REASONS);
 export type StartCheckReason = z.infer<typeof StartCheckReason>;
 
@@ -41,37 +58,43 @@ export const START_CHECK_LIMITS = {
   /** A longer order is never judged: the person reads it on the review. */
   orderChars: 20_000,
   projects: 20,
+  /** ADR-0202: a WhatsApp's whole text, never cut (`WHATSAPP_LIMITS.draftMax`). */
+  textChars: 4_096,
 } as const;
 
 const text = (max: number) => z.string().max(max);
 
-/** Everything the model reads. Only `person` can ask for something; `untrusted` never can. */
-export const StartCheckInput = z.strictObject({
-  person: z
-    .array(
-      z.strictObject({
-        /** `picked`: an answer to the agent's question, which may be an option the agent worded. */
-        how: z.enum(["wrote", "picked"]),
-        text: text(START_CHECK_LIMITS.messageChars),
-        /** The message was longer than this. */
-        cut: z.literal(true).optional(),
-      }),
-    )
-    .min(1)
-    .max(START_CHECK_LIMITS.messages),
-  /** The card of this action the last message answers: `cut` shows only the start of the order. */
-  card: z.enum(["none", "whole", "cut"]),
+const Person = z
+  .array(
+    z.strictObject({
+      /** `picked`: an answer to the agent's question, which may be an option the agent worded. */
+      how: z.enum(["wrote", "picked"]),
+      text: text(START_CHECK_LIMITS.messageChars),
+      /** The message was longer than this. */
+      cut: z.literal(true).optional(),
+    }),
+  )
+  .min(1)
+  .max(START_CHECK_LIMITS.messages);
+/** The card of this action the last message answers: `cut` shows only the start of the order. */
+const Card = z.enum(["none", "whole", "cut"]);
+const Shown = z
+  .array(
+    z.strictObject({
+      /** How many of `person`'s messages were already written when they read this. */
+      after: z.number().int().nonnegative(),
+      text: text(START_CHECK_LIMITS.shownChars),
+      cut: z.literal(true).optional(),
+    }),
+  )
+  .max(START_CHECK_LIMITS.shown);
+
+/** Everything the model reads about a new session. Only `person` can ask for something; `untrusted` never can. */
+export const SessionCheckInput = z.strictObject({
+  person: Person,
+  card: Card,
   untrusted: z.strictObject({
-    shown_to_person: z
-      .array(
-        z.strictObject({
-          /** How many of `person`'s messages were already written when they read this. */
-          after: z.number().int().nonnegative(),
-          text: text(START_CHECK_LIMITS.shownChars),
-          cut: z.literal(true).optional(),
-        }),
-      )
-      .max(START_CHECK_LIMITS.shown),
+    shown_to_person: Shown,
     proposed: z.strictObject({
       project: text(200),
       device: text(120),
@@ -84,7 +107,33 @@ export const StartCheckInput = z.strictObject({
       .max(START_CHECK_LIMITS.projects),
   }),
 });
+
+/**
+ * ADR-0202: everything the model reads about one WhatsApp. The chat's name (a group's members set it) and the text (the
+ * agent wrote it) are untrusted data; the text is always whole.
+ */
+export const SendCheckInput = z.strictObject({
+  person: Person,
+  card: Card,
+  untrusted: z.strictObject({
+    shown_to_person: Shown,
+    proposed: z.strictObject({
+      action: z.literal("send_whatsapp"),
+      chat: text(200),
+      group: z.boolean(),
+      text: z.string().min(1).max(START_CHECK_LIMITS.textChars),
+    }),
+  }),
+});
+
+/** Everything the model reads: a session (ADR-0181) or a WhatsApp send (ADR-0202). */
+export const StartCheckInput = z.union([SessionCheckInput, SendCheckInput]);
 export type StartCheckInput = z.infer<typeof StartCheckInput>;
+export type SendCheckInput = z.infer<typeof SendCheckInput>;
+
+/** Whether this input is about a WhatsApp send. */
+export const isSendCheck = (input: StartCheckInput): input is SendCheckInput =>
+  "action" in input.untrusted.proposed && input.untrusted.proposed.action === "send_whatsapp";
 
 const MISSING_WORDS: Record<StartCheckMissing, string> = {
   request: "that you want it started now",
@@ -92,13 +141,25 @@ const MISSING_WORDS: Record<StartCheckMissing, string> = {
   device: "the device",
   order: "the whole order",
 };
+const SEND_WORDS: Record<SendCheckMissing, string> = {
+  request: "that you want it sent now",
+  chat: "the chat to send it to",
+  text: "the whole text",
+};
 
-/** The line on the card, for the person who decides. */
-export function startCheckNotice(reasons: readonly StartCheckReason[]): string | null {
+/** The line on the card, for the person who decides: about a session, or (ADR-0202) a send. */
+export function startCheckNotice(
+  reasons: readonly StartCheckReason[],
+  action: "session" | "send" = "session",
+): string | null {
   if (reasons.length === 0) return null;
-  const open = START_CHECK_MISSING.filter((m) => reasons.includes(m)).map((m) => MISSING_WORDS[m]);
+  const open =
+    action === "send"
+      ? SEND_CHECK_MISSING.filter((m) => reasons.includes(m)).map((m) => SEND_WORDS[m])
+      : START_CHECK_MISSING.filter((m) => reasons.includes(m)).map((m) => MISSING_WORDS[m]);
+  const verb = action === "send" ? "send" : "start";
   if (reasons.includes("unchecked") || open.length === 0)
-    return "Tandem could not check this against your messages. Read it before you start it.";
+    return `Tandem could not check this against your messages. Read it before you ${verb} it.`;
   const list = open.length === 1 ? open[0] : `${open.slice(0, -1).join(", ")} and ${open.at(-1)}`;
-  return `Your messages do not make clear ${list}. Check it before you start.`;
+  return `Your messages do not make clear ${list}. Check it before you ${verb}.`;
 }

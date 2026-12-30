@@ -8,6 +8,7 @@ import {
   growthText,
   hasChatSecret,
   Id,
+  isSendCheck,
   type MeetingRange,
   MeetingRanges,
   type PrivateEntry,
@@ -17,7 +18,7 @@ import {
 } from "@ocw/contracts";
 import type { FilePart, ModelMessage, TextPart } from "ai";
 import { z } from "zod";
-import { START_CHECK_INSTRUCTIONS } from "./start-check-instructions";
+import { SEND_CHECK_INSTRUCTIONS, START_CHECK_INSTRUCTIONS } from "./start-check-instructions";
 
 /**
  * THE prompt builder (P-05, AGENTS.md): persisted rows or ADR-0075's bounded transient inputs. Nothing else may assemble model input:
@@ -682,7 +683,7 @@ function buildStartCheck({ input }: StartCheckBuildInput): BuiltPrompt {
   const parsed = StartCheckInput.safeParse(input);
   if (!parsed.success) throw new Error("Invalid check input");
   return {
-    instructions: START_CHECK_INSTRUCTIONS,
+    instructions: isSendCheck(parsed.data) ? SEND_CHECK_INSTRUCTIONS : START_CHECK_INSTRUCTIONS,
     messages: [{ role: "user", content: JSON.stringify(parsed.data) }],
     truncated: false,
   };

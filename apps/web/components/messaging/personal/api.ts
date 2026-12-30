@@ -356,11 +356,17 @@ export const useSaveScope = () =>
     true,
   );
 
-/** `PATCH /me/whatsapp/settings`: history, retention and "send after my approval". */
+/** `PATCH /me/whatsapp/settings`: history, retention, "send after my approval" and "send when I ask in my chat". */
 export const useSaveSettings = () =>
   useCall((body: PersonalSettingsPatch, signal) =>
     api.patch(url(PERSONAL_ROUTES.settings), { schema: Ignored, body, signal }),
   );
+
+/** The same `PATCH /me/whatsapp/settings` once, outside the page (the send card's own action, ADR-0202). */
+export async function savePersonalSettings(body: PersonalSettingsPatch): Promise<void> {
+  await api.patch(url(PERSONAL_ROUTES.settings), { schema: Ignored, body });
+  invalidatePersonalStatus();
+}
 
 /**
  * `GET /me/whatsapp/sends/:approvalId` (plan 16): the owner's live view of one send request (the card stores no name

@@ -60,6 +60,9 @@ export const ChatConsentRefusal = z.enum([
   "start_project",
   "start_device",
   "start_order",
+  /** ADR-0202: what the person's words leave open about one WhatsApp (the chat, the whole text). */
+  "start_chat",
+  "start_text",
   /** ADR-0181: no usable answer about it came, so the card asks the person. */
   "start_unchecked",
   /** Another proposal for the same project already waits, so the message may mean that one. */
@@ -116,6 +119,8 @@ export const START_ANSWER_SENTENCES = {
     "Their words do not say which device they mean. Name the device of the card and ask them, or let them use the card.",
   order:
     "They have not seen all of this order or did not ask for all of it. Write its whole text in your reply and ask them. When they agree, call this tool again with approved, or let them use the card.",
+  chat: "Their words do not settle which chat this goes to. Ask them in one short question, or let them use the card.",
+  text: "They did not ask for all of this text. Show them the whole text and ask, or let them use the card.",
   unchecked:
     "Their answer could not be checked now. Nothing started. Ask them to press Start session on the card.",
 } as const;

@@ -42,6 +42,7 @@ const OURS = [
   "20270205090000_provider_model_lists",
   "20270207100000_personal_whatsapp_anchors",
   "20270209090000_whatsapp_send_from_chat",
+  "20270214090000_whatsapp_send_by_words",
 ];
 const INTEGRATION_HEAD = "20270121090000_settings_proposals";
 

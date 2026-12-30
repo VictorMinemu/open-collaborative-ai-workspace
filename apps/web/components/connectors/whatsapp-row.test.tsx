@@ -54,6 +54,7 @@ describe("the WhatsApp row", () => {
             historyDays: 14,
             retentionDays: 14,
             allowSend: false,
+            sendByWords: false,
             chosenCount: 3,
             historyState: "done",
             revision: 1,

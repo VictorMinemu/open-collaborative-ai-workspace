@@ -257,11 +257,20 @@ export async function applySettings(
     throw badRequest("History cannot be longer than retention.", "history_over_retention");
   const historyDays = body.historyDays ?? Math.min(p.historyDays, retentionDays);
   const allowSend = body.allowSend ?? p.allowSend;
-  const next = { historyDays, retentionDays, allowSend };
-  const fields = (["historyDays", "retentionDays", "allowSend"] as const).filter((k) => next[k] !== p[k]);
+  // ADR-0202 §4: sending by words is its own switch that only lives with sending; sending off turns it off too.
+  const sendByWords = allowSend && (body.sendByWords ?? p.sendByWords);
+  if (body.sendByWords && !allowSend)
+    throw badRequest("Turn sending on before sending when you ask.", "sending_off");
+  const next = { historyDays, retentionDays, allowSend, sendByWords };
+  const fields = (["historyDays", "retentionDays", "allowSend", "sendByWords"] as const).filter(
+    (k) => next[k] !== p[k],
+  );
   if (!fields.length) return false;
   const widening =
-    historyDays > p.historyDays || retentionDays > p.retentionDays || (allowSend && !p.allowSend);
+    historyDays > p.historyDays ||
+    retentionDays > p.retentionDays ||
+    (allowSend && !p.allowSend) ||
+    (sendByWords && !p.sendByWords);
   if (widening) {
     const access = await personalAccess(d, tx, userId);
     if (!access.ok)
@@ -269,7 +278,12 @@ export async function applySettings(
   }
   await tx
     .update(messagingPersonal)
-    .set({ ...next, revision: sql`${messagingPersonal.revision} + 1`, updatedAt: sql`now()` })
+    .set({
+      ...next,
+      ...(sendByWords !== p.sendByWords ? { sendByWordsAt: sql`now()` } : {}),
+      revision: sql`${messagingPersonal.revision} + 1`,
+      updatedAt: sql`now()`,
+    })
     .where(eq(messagingPersonal.linkId, l.id));
   await d.core.audit.record(tx, {
     action: "messaging.personal_settings_changed",

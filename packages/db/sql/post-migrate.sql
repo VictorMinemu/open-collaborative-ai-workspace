@@ -13273,7 +13273,7 @@ BEGIN
     DELETE FROM app.messaging_personal_aliases a WHERE a.organization_id = p_org AND a.owner_user_id = p_user;
     -- Phase 34 review WR-04: sending after approval is off again (ADR-0145 §8), so the next number never inherits it.
     UPDATE app.messaging_personal p SET suggested = NULL, history_state = 'idle', last_sync_at = NULL,
-           allow_send = false, sync_attempt_at = NULL, sync_failures = 0, updated_at = now()
+           allow_send = false, send_by_words = false, sync_attempt_at = NULL, sync_failures = 0, updated_at = now()
      WHERE p.organization_id = p_org AND p.link_id = v_link;
     RETURN QUERY SELECT v_link;
   END

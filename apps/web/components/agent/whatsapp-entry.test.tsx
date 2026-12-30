@@ -35,6 +35,7 @@ const linked = (): PersonalWhatsAppStatus["link"] => ({
   historyDays: 14,
   retentionDays: 14,
   allowSend: false,
+  sendByWords: false,
   chosenCount: 0,
   historyState: "idle",
   revision: 1,

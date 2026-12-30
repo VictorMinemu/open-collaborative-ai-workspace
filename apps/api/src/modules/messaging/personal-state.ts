@@ -86,6 +86,7 @@ export async function personalLinkView(tx: Tx, l: Link): Promise<PersonalLinkVie
     historyDays: p.historyDays,
     retentionDays: p.retentionDays,
     allowSend: p.allowSend,
+    sendByWords: p.allowSend && p.sendByWords,
     chosenCount: Number(chosen?.n ?? 0),
     historyState: p.historyState,
     revision: l.revision,

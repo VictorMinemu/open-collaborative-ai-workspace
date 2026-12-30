@@ -1936,11 +1936,9 @@ describe("Phase 34 personal WhatsApp tools (D-03)", () => {
 
   it("the descriptions say reads are outside content and a send goes out only from its card", () => {
     expect(WHATSAPP_READ_TOOL_DESCRIPTION).toMatch(/outside content/i);
-    // ADR-0189: every send waits on its card; the owner's tap or a yes to it, nothing else.
-    expect(WHATSAPP_DRAFT_TOOL_DESCRIPTION).toMatch(
-      /Nothing goes out until your owner taps the card or says yes to it/,
-    );
-    expect(WHATSAPP_DRAFT_TOOL_DESCRIPTION).not.toMatch(/permission/i);
+    // ADR-0202: it went out only when the answer says so; otherwise its card waits (ADR-0189).
+    expect(WHATSAPP_DRAFT_TOOL_DESCRIPTION).toMatch(/It went out only when the answer says sending/);
+    expect(WHATSAPP_DRAFT_TOOL_DESCRIPTION).toMatch(/waits on a card your owner taps or answers/);
     for (const d of [WHATSAPP_READ_TOOL_DESCRIPTION, WHATSAPP_DRAFT_TOOL_DESCRIPTION]) {
       expect(d).not.toMatch(/[{}]/);
       expect(d.length).toBeLessThanOrEqual(600);

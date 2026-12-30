@@ -52,6 +52,8 @@ export const PersonalLinkView = z.strictObject({
   historyDays: Days,
   retentionDays: Days,
   allowSend: z.boolean(),
+  /** ADR-0202: "Send when I ask in my chat", its own switch, only while `allowSend` is on. */
+  sendByWords: z.boolean(),
   chosenCount: z.int().nonnegative(),
   historyState: PersonalHistoryState,
   /** The link's revision: pairing, cancel and disconnect send it as `expectedRevision`. */
@@ -171,8 +173,16 @@ export const PersonalSettingsPatch = MessagingVersion.extend({
   historyDays: Days.optional(),
   retentionDays: Days.optional(),
   allowSend: z.boolean().optional(),
+  /** ADR-0202: turned on only here, by the member's own session (the page, or the card's separate action). */
+  sendByWords: z.boolean().optional(),
 })
-  .refine((p) => p.historyDays !== undefined || p.retentionDays !== undefined || p.allowSend !== undefined)
+  .refine(
+    (p) =>
+      p.historyDays !== undefined ||
+      p.retentionDays !== undefined ||
+      p.allowSend !== undefined ||
+      p.sendByWords !== undefined,
+  )
   .refine(
     (p) => p.historyDays === undefined || p.retentionDays === undefined || p.historyDays <= p.retentionDays,
     "History cannot be longer than retention.",
@@ -268,6 +278,11 @@ export const PersonalSendView = z.strictObject({
    * the card says so with the risk sentence. Absent on older answers.
    */
   turnsOnSending: z.boolean().optional(),
+  /**
+   * ADR-0202: sending is on and sending on words is off, so the card offers "Next time, send without asking" as its own
+   * action (the settings route, never part of what Send approves). Absent otherwise.
+   */
+  sendByWordsOff: z.boolean().optional(),
 });
 export type PersonalSendView = z.infer<typeof PersonalSendView>;
 /**

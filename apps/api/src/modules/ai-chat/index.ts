@@ -72,7 +72,7 @@ export {
   parseSkillInvocation,
   resolveAiInvocation,
 } from "./skills";
-export { judgeStart, type StartJudge } from "./start-check";
+export { judgeStart, type StartCheckRequest, type StartJudge } from "./start-check";
 export { createGenerationSweeper, type GenerationSweeper } from "./sweeper";
 export { createTitler, heuristicTitle, pickTitleModel, summaryModelFor, type Titler } from "./titles";
 export { toolStates, webAllowed } from "./tools-state";
