@@ -13,7 +13,7 @@ import { apiAs, BASE_URL, openAs, userIdOf } from "../support/actors";
 import { mockup, pasteFiles } from "../support/files";
 import { test } from "../support/keys-test";
 import { expectNoSidewaysScroll } from "../support/layout";
-import { onPhone, openPhonePanel } from "../support/session-controls";
+import { openPanel } from "../support/session-controls";
 import { grantSessionAction } from "../support/work-zone-actions";
 import { type FakeDeviceHandle, releaseFixtureCheckout, startFakeDevice } from "../support/work-zone-device";
 import { ADMIN, shot } from "./env";
@@ -23,13 +23,7 @@ const file = "docs/Design 文.md";
 const box = (page: Page) => page.getByRole("textbox", { name: "Prompt", exact: true });
 const choice = (page: Page) => page.getByRole("option", { name: file, exact: true });
 const chip = (page: Page) => page.getByRole("button", { name: `Remove reference ${file}`, exact: true });
-const openQueue = (page: Page) =>
-  onPhone(page)
-    ? openPhonePanel(page, "queue")
-    : page
-        .getByTestId("session-header")
-        .getByTestId(/^(?:tab|open)-queue$/u)
-        .click();
+const openQueue = (page: Page) => openPanel(page, "queue");
 type Files = NonNullable<FakeDeviceHandle["files"]>;
 interface Fixture {
   page: Page;

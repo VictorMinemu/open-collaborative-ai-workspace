@@ -81,7 +81,8 @@ export function WideSessionHeader({
               <PresenceStack people={people.viewers} max={3} label={`${watching} watching now`} />
             </div>
           ) : null}
-          {share}
+          {/* In a narrow column the title needs the room more than the word; the button keeps its own label. */}
+          <div className="empty:hidden @max-xl:[&_label]:sr-only">{share}</div>
           {showChanges && changesCount > 0 ? (
             <Tooltip content="Changes" side="bottom">
               <Button
@@ -124,7 +125,7 @@ export function WideSessionHeader({
               finalFocus={menu.finalFocus}
               className="flex max-h-[min(40rem,var(--available-height))] w-[22rem] max-w-[calc(100vw-1rem)] flex-col"
             >
-              <PopoverTitle className="line-clamp-3 shrink-0 px-4 pt-3 pb-2 font-semibold text-[14px] leading-snug [overflow-wrap:anywhere]">
+              <PopoverTitle className="scrollbar-thin max-h-32 shrink-0 overflow-y-auto px-4 pt-3 pb-2 font-semibold text-[14px] leading-snug [overflow-wrap:anywhere]">
                 {title}
               </PopoverTitle>
               <div className="scrollbar-thin grid min-h-0 gap-2.5 overflow-y-auto overscroll-contain px-2 pb-2">

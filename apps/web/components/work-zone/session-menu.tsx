@@ -157,7 +157,9 @@ export function SessionMenuBody({
           watching > 0 ? `${watching} here` : null,
           "session-people-button",
         )}
-        {people.availability === "ready" ? <SessionFollowAction follow={follow} className={TILE} /> : null}
+        {people.availability === "ready" ? (
+          <SessionFollowAction follow={follow} className={cn(TILE, "justify-start")} />
+        ) : null}
       </div>
       {people.availability === "ready" && follow.conflict ? <FollowConflict /> : null}
       <SessionUsageIndicator

@@ -139,7 +139,7 @@ export function PhoneSessionHeader({
           className="h-auto max-h-[85dvh] gap-0"
         >
           <div aria-hidden className="mx-auto mt-2 h-1 w-9 shrink-0 rounded-full bg-muted-foreground/25" />
-          <SheetTitle className="line-clamp-2 px-5 pt-3 pr-14 pb-2 text-[15px] [overflow-wrap:anywhere]">
+          <SheetTitle className="scrollbar-thin max-h-32 shrink-0 overflow-y-auto px-5 pt-3 pr-14 pb-2 text-[15px] [overflow-wrap:anywhere]">
             {title}
           </SheetTitle>
           <div className="scrollbar-thin grid min-h-0 gap-3 overflow-y-auto overscroll-contain px-3 pb-[max(1rem,env(safe-area-inset-bottom))]">

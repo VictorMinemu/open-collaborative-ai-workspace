@@ -1317,8 +1317,11 @@ async function launchActions(
   invariant(command.origin.messageId === messageId);
   invariant(WorkLaunchOpen.parse(await read(response)).sessionId === id);
   await onSession(page, id);
-  const header = page.getByTestId("session-header");
-  await expect(header.getByRole("button", { name: "Unfollow", exact: true })).toBeVisible(cold);
+  const { showDetails } = await import("./session-controls.ts");
+  await showDetails(page);
+  await expect(
+    page.getByTestId("session-details").getByRole("button", { name: "Unfollow", exact: true }),
+  ).toBeVisible(cold);
   checks.record("open");
   await page.goto(web() + pathFor(source));
   await followFromCard(f.reviewer, id, messageId, false, generation);

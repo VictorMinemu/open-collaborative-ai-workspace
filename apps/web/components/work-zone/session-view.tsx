@@ -59,7 +59,7 @@ import { Composer, type ComposerApi } from "./composer";
 import { ConnectorCallBanner, ConnectorPlaces } from "./connector-rows";
 import { EventStream, HistoryBar } from "./event-stream";
 import { sessionAttachRefusal } from "./image-gate";
-import { hostAvailable, OnlineDot, permissionModeMeta, RUNTIMES } from "./meta";
+import { hostAvailable, offlineSinceText, OnlineDot, permissionModeMeta, RUNTIMES } from "./meta";
 import { PhoneSessionHeader } from "./phone-session-header";
 import { normalQueuePosition, queuedPrompts, queueTarget } from "./prompt-state";
 import { createQueueState, QueueContext, queueSteer } from "./queue-panel";
@@ -1084,6 +1084,7 @@ export function SessionContext({
   ]
     .filter(Boolean)
     .join(" · ");
+  const offline = offlineSinceText(session);
   return (
     <div
       data-testid="session-context"
@@ -1100,6 +1101,13 @@ export function SessionContext({
           </span>
         </span>
       </DetailRow>
+      {offline ? (
+        <DetailRow label="Offline since">
+          <time dateTime={session.offlineSince ?? undefined} suppressHydrationWarning>
+            {offline}
+          </time>
+        </DetailRow>
+      ) : null}
       <DetailRow label="Agent">
         <span className="flex min-w-0 gap-1.5">
           <span data-testid="session-runtime" className="shrink-0">
@@ -1246,12 +1254,12 @@ function SessionHeader({
           href={project.href}
           data-testid="session-project-link"
           title={project.name}
-          className="min-w-0 truncate rounded-sm outline-none hover:text-foreground hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/40 @max-xl:sr-only max-md:min-w-11 max-md:leading-11"
+          className="min-w-0 truncate rounded-sm outline-none hover:text-foreground hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/40 @max-xl:hidden max-md:min-w-11 max-md:leading-11"
         >
           {project.name}
         </Link>
       ) : (
-        <span className="truncate @max-xl:sr-only" data-testid="session-project" title={project.name}>
+        <span className="truncate @max-xl:hidden" data-testid="session-project" title={project.name}>
           {project.name}
         </span>
       )}
@@ -1277,7 +1285,19 @@ function SessionHeader({
     >
       {md ? (
         <DetailRow label="Project">
-          <span className="block truncate">{session.scratch ? "Temporary folder" : project.name}</span>
+          {session.scratch ? (
+            "Temporary folder"
+          ) : project.href ? (
+            <Link
+              href={project.href}
+              title={project.name}
+              className="block truncate rounded-sm outline-none hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/40 max-lg:leading-11"
+            >
+              {project.name}
+            </Link>
+          ) : (
+            <span className="block truncate">{project.name}</span>
+          )}
         </DetailRow>
       ) : (
         <div className="col-span-2 min-w-0">

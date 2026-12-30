@@ -7,7 +7,7 @@ import { expectNoSeriousA11y } from "../support/a11y";
 import { apiAs, BASE_URL, ensureMember, openAs, userIdOf } from "../support/actors";
 import { test } from "../support/keys-test";
 import { expectNoSidewaysScroll, expectTouchTargets } from "../support/layout";
-import { inDetails, onPhone, openPhonePanel, sessionActions, showDetails } from "../support/session-controls";
+import { inDetails, openPanel, sessionActions, showDetails } from "../support/session-controls";
 import { startFakeDevice } from "../support/work-zone-device";
 import { createTeamProject, linkRepo, removeTeamProject } from "../support/work-zone-projects";
 import { ADMIN, API_URL, shot } from "./env";
@@ -33,7 +33,7 @@ async function openPeople(page: Page) {
 async function closePeople(page: Page) {
   await people(page).getByRole("button", { name: "Close panel" }).press("Escape");
   await expect(people(page)).toHaveCount(0);
-  await expect(onPhone(page) ? sessionActions(page) : trigger(page)).toBeFocused();
+  await expect(sessionActions(page)).toBeFocused();
 }
 
 // A phone sheet hides the page from assistive technology. Its header must still
@@ -190,9 +190,7 @@ test("one roster across two windows follows activity, revocation and re-entry", 
     await page.getByTestId("composer").fill("Draft review");
     await see(peer, reader, member.name, "Typing");
     await see(peer, reader, member.name, "Following");
-    if (onPhone(page)) await openPhonePanel(page, "changes");
-    else
-      await page.getByTestId("session-header").getByRole("button", { name: "Changes", exact: true }).click();
+    await openPanel(page, "changes");
     await expect(page.getByTestId("changes-panel")).toBeVisible({ timeout });
     await see(peer, reader, member.name, "Viewing diff");
     await people(page).getByRole("button", { name: "Close panel" }).click();
@@ -205,8 +203,7 @@ test("one roster across two windows follows activity, revocation and re-entry", 
     await review(peer);
     await closePeople(peer);
     await page.bringToFront();
-    if (onPhone(page)) await openPhonePanel(page, "people");
-    else await trigger(page).click();
+    await openPanel(page, "people");
     await expect(people(page)).toHaveAttribute("data-panel", "people");
     await peer.bringToFront();
     await peer.getByTestId("composer").fill("Review project changes");

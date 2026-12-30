@@ -213,14 +213,18 @@ export function hostAvailable(session: Pick<WorkSession, "deviceOnline" | "statu
   return session.deviceOnline && !isParked(session);
 }
 
+/** When a parked session's device went off, in the viewer's own clock; null when it is not, or nobody knows. */
+export function offlineSinceText({ status, offlineSince }: Presence): string | null {
+  const first = isParked({ status, offlineSince }) && offlineSince ? new Date(offlineSince) : null;
+  return first && Number.isFinite(first.getTime())
+    ? dateTimeText(first, undefined, { dateStyle: "medium", timeStyle: "short" })
+    : null;
+}
+
 /** Off, and since when. In a narrow column (a phone, a small window) the time gives way to the words. */
 export function OfflineStatus({ status, offlineSince, className }: Presence & { className?: string }) {
   if (!isParked({ status, offlineSince })) return null;
-  const first = offlineSince ? new Date(offlineSince) : null;
-  const since =
-    first && Number.isFinite(first.getTime())
-      ? dateTimeText(first, undefined, { dateStyle: "medium", timeStyle: "short" })
-      : null;
+  const since = offlineSinceText({ status, offlineSince });
   return (
     <span
       role="status"

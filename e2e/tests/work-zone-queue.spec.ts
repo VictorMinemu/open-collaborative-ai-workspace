@@ -17,7 +17,7 @@ import {
   expectTouchTargets,
   unnamedControls,
 } from "../support/layout";
-import { onPhone, openPhonePanel } from "../support/session-controls";
+import { onPhone, openPanel } from "../support/session-controls";
 import { startReplayDevice } from "../support/work-zone-device";
 import { createTeamProject, linkRepo, removeTeamProject, shareDevice } from "../support/work-zone-projects";
 import { ADMIN, API_URL } from "./env";
@@ -28,14 +28,9 @@ const headers = { origin: BASE_URL };
 const panel = (page: Page) => page.getByTestId("queue-panel");
 const rows = (page: Page) => panel(page).locator('[data-testid="queued-prompt"][data-prompt-id]');
 const row = (page: Page, id: string) => rows(page).and(page.locator(`[data-prompt-id="${id}"]`));
-const toggle = (page: Page) =>
-  page.getByTestId("session-header").getByRole("button", { name: "Queue", exact: true });
 
 async function showQueue(page: Page) {
-  if (await panel(page).isVisible()) return;
-  if (onPhone(page)) return openPhonePanel(page, "queue");
-  await expect(toggle(page)).toBeVisible({ timeout });
-  if (!(await panel(page).isVisible())) await toggle(page).press("Enter");
+  if (!(await panel(page).isVisible())) await openPanel(page, "queue");
   await expect(panel(page)).toBeVisible({ timeout });
 }
 

@@ -26,7 +26,7 @@ import {
   startSession,
 } from "../support/new-session";
 import { apiRequests, finishedBodies } from "../support/responses";
-import { hideDetails, sessionHeader, showDetails } from "../support/session-controls";
+import { hideDetails, sessionHeader, showLine } from "../support/session-controls";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
 import { opensOnAskFirst, restoreStartMode } from "../support/work-zone-preferences";
 import {
@@ -349,7 +349,7 @@ test("new session: grouped repositories, one 'Visible to' line, a draft choice a
       visibility: { kind: "owner" },
     });
     await expect(page.getByTestId("session-view")).toBeVisible({ timeout: 30_000 });
-    await showDetails(page);
+    await showLine(page);
     const chip = sessionHeader(page).getByTestId("visibility-chip");
     await expect(chip).toHaveAttribute("data-kind", "owner");
     await expect(chip).toHaveAccessibleName("Visible to Only you. Change who can see this session");

@@ -13,7 +13,7 @@ import { expectNoSeriousA11y } from "../support/a11y";
 import { apiAs, BASE_URL, ensureMember, openAs } from "../support/actors";
 import { test } from "../support/keys-test";
 import { expectNoSidewaysScroll, expectTouchTargets } from "../support/layout";
-import { onPhone, sessionActions, showDetails } from "../support/session-controls";
+import { sessionActions, showDetails } from "../support/session-controls";
 import { asSuperuser } from "../support/superuser";
 import { grantSessionAction } from "../support/work-zone-actions";
 import {
@@ -207,7 +207,7 @@ async function openPanel(page: Page, touch = false) {
 async function closePanel(page: Page) {
   await page.keyboard.press("Escape");
   await expect(page.getByTestId("session-panel")).toHaveCount(0);
-  await expect(onPhone(page) ? sessionActions(page) : page.getByTestId("session-usage")).toBeFocused();
+  await expect(sessionActions(page)).toBeFocused();
 }
 
 test("Context shows one accepted receipt and distinguishes an unknown price from a measured zero", async ({

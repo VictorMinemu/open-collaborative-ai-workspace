@@ -15,11 +15,13 @@ import { test } from "../support/keys-test";
 import { expectNoSidewaysScroll } from "../support/layout";
 import {
   hideDetails,
+  inLine,
   onPhone,
-  openPhonePanel,
+  openPanel,
   sessionActions,
   sessionHeader,
   showDetails,
+  showLine,
 } from "../support/session-controls";
 import { accessFixture, privateFile } from "../support/work-zone-access";
 import { releaseFixtureCheckout, startFakeDevice } from "../support/work-zone-device";
@@ -70,15 +72,13 @@ async function online(page: Page, title: string) {
   await expect(bar.getByTestId("session-mode")).toHaveText("Ask first");
   await expect(bar.getByTestId("session-model")).not.toBeEmpty();
   await expect(bar.getByTestId("queue-count")).toHaveText("0");
-  if (!onPhone(page)) await expect(bar.getByRole("region", { name: "Session details" })).toBeVisible();
   await expectNoSidewaysScroll(page);
   await hideDetails(page);
 }
 
 async function openQueue(page: Page) {
   if (!(await queue(page).isVisible())) {
-    if (onPhone(page)) await openPhonePanel(page, "queue");
-    else await button(page, "Queue").press("Enter");
+    await openPanel(page, "queue");
   }
   await expect(panel(page)).toHaveAttribute("data-panel", "queue", { timeout });
   await expect(queue(page)).toBeVisible({ timeout });
@@ -147,8 +147,7 @@ async function presence(page: Page, witness: Page, id: string, path: string, mob
   await text.fill("");
   await text.blur();
   await seen("Following");
-  if (mobile) await openPhonePanel(page, "changes");
-  else await button(page, "Changes").press("Enter");
+  await openPanel(page, "changes");
   await expect(page.getByTestId("changes-panel")).toBeVisible({ timeout });
   await seen("Viewing diff");
   await dismissPanel(page);
@@ -174,7 +173,7 @@ async function dismissPanel(page: Page) {
 }
 
 async function inspectPanels(page: Page, watch: Page) {
-  await showDetails(page);
+  await showLine(page);
   const share = header(page).getByTestId("session-share");
   await expect(share).toContainText("Share");
   const chip = share.getByTestId("visibility-chip");
@@ -186,9 +185,7 @@ async function inspectPanels(page: Page, watch: Page) {
   await page.keyboard.press("Escape");
   await expect(readers).toHaveCount(0);
   await expect(onPhone(page) ? sessionActions(page) : chip).toBeFocused();
-  await showDetails(watch);
-  await expect(header(watch).getByTestId("session-share")).toHaveCount(0);
-  await hideDetails(watch);
+  await inLine(watch, () => expect(header(watch).getByTestId("session-share")).toHaveCount(0));
   for (const [opener, tab] of [
     ["session-people-button", "people"],
     ["session-usage", "context"],
@@ -368,13 +365,8 @@ test("a reader coordinates the next edit with the owner while a third member obs
       await dismissPanel(b);
       // Escape closes the sheet before the focus handoff to its opener.
       // Finish that handoff before activating the next header control.
-      await expect(onPhone(b) ? sessionActions(b) : button(b, "Queue")).toBeFocused({ timeout });
-      if (onPhone(b)) await openPhonePanel(b, "changes");
-      else {
-        const changes = button(b, "Changes");
-        await expect(changes).toBeEnabled({ timeout });
-        await changes.press("Enter");
-      }
+      await expect(sessionActions(b)).toBeFocused({ timeout });
+      await openPanel(b, "changes");
       await expect(panel(b)).toHaveAttribute("data-panel", "changes", { timeout });
       await expect(b.getByTestId("changes-panel")).toBeVisible({ timeout });
       const before = reader.seen.changed;
