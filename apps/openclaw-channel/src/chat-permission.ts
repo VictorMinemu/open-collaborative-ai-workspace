@@ -57,6 +57,10 @@ export const CARD_REASONS: Record<string, string> = {
     "their words could not be checked now. Nothing started. Ask them to press Start session on the card",
 };
 
+/** ADR-0189: why a WhatsApp the person asked for still shows its card; the card names which one. */
+export const WHATSAPP_ACTION =
+  "sending is off, the chat's name could mean someone else, or the same text may already have gone out, and the card says which";
+
 export const OWNER_WAIT_TEXT =
   "The person's message started it, and it now waits for the owner of that device to allow it. It starts by itself when they do. Say so in one short sentence. Nothing is running yet, and the person has nothing to accept.";
 /** Outcomes that are not about a card the person still has to accept. */
@@ -101,7 +105,11 @@ function told(name: string, result: Result, outcome: string | null): Result {
       : result;
   const next = verdict === "card" && detail ? NEXT_STEPS[detail] : undefined;
   if (next) return { ...result, content: [{ type: "text", text: next }] };
-  const why = verdict === "card" && detail ? CARD_REASONS[detail] : undefined;
+  const why =
+    verdict === "card" && detail
+      ? ((name === "ocw_whatsapp_draft" && detail === "action" ? WHATSAPP_ACTION : undefined) ??
+        CARD_REASONS[detail])
+      : undefined;
   if (detail === "outside_content" && name === "ocw_start_work_zone")
     return { ...result, content: [...result.content, { type: "text", text: START_READ_TEXT }] };
   const read = detail === "outside_content" && name === "ocw_work_zone_control" ? ` ${SHOW_ORDER_TEXT}` : "";

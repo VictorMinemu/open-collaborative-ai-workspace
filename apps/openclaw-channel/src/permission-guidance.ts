@@ -14,7 +14,13 @@ const PROPOSALS = [
   "ocw_profile_propose",
   "ocw_settings",
 ] as const;
-const CALLS = ["ocw_connector_call", "ocw_http_request", "ocw_browser_act", "ocw_record_update"] as const;
+const CALLS = [
+  "ocw_connector_call",
+  "ocw_http_request",
+  "ocw_browser_act",
+  "ocw_record_update",
+  "ocw_whatsapp_draft",
+] as const;
 export const CHAT_PERMISSION_TOOLS: readonly string[] = [...CALLS, ...PROPOSALS];
 export const PROPOSES: ReadonlySet<string> = new Set(PROPOSALS);
 
@@ -41,6 +47,10 @@ export function permissionGuidance(tools: readonly string[]): string | null {
   if (tools.includes("ocw_connector_call"))
     lines.push(
       "When the person has several accounts of one service, their words are permission only for the account they chose. If they said another one, use that one. If they did not say, pick it from what you know and call without allowed_by_message, or ask them when you cannot tell.",
+    );
+  if (tools.includes("ocw_whatsapp_draft"))
+    lines.push(
+      "ocw_whatsapp_draft: when the person asks you to send or answer a WhatsApp, call reply with to (the chat's name as they wrote it), the text and their permission, one call per chat, without reading or listing chats first. Asking you to say something is permission even when you write the words. When they correct the text before it goes out, call again with the new text: it replaces the waiting one. Report what the answer says, sent, waiting on its card or not confirmed, and never send the same message again.",
     );
   if (tools.includes("ocw_settings"))
     lines.push(

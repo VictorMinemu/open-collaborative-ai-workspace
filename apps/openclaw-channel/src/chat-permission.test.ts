@@ -8,6 +8,7 @@ import {
   OWNER_WAIT_TEXT,
   SHOW_ORDER_TEXT,
   START_READ_TEXT,
+  WHATSAPP_ACTION,
 } from "./chat-permission.js";
 import { CHAT_CONSENT_HEADER } from "./consent-header.js";
 import { openClawAgentIdFor } from "./mention-mapper.js";
@@ -198,6 +199,48 @@ describe("the claim", () => {
       "allowed_by_message",
     );
     for (const name of CHAT_PERMISSION_TOOLS) expect(own.factories.has(name), name).toBe(true);
+  });
+});
+
+describe("ocw_whatsapp_draft (ADR-0189)", () => {
+  const WA = "ocw_whatsapp_draft";
+  const turn = { tools: [WA] };
+  const reply = { action: "reply", to: "Equipo producto", text: "Llego a las cinco." };
+  const sentence = "Your owner's own message approved it, so it is going out now. Do not send it again.";
+
+  it("carries the person's permission as ids, and reports the API's own words instead of a generic Done", async () => {
+    const { calls, properties, run } = setup(
+      [{ body: { ok: true, status: "sending", messageId: approvalId, sentence }, consent: "applied;" }],
+      turn,
+    );
+    expect(properties(WA)).toHaveProperty("allowed_by_message");
+    const text = await run(WA, { ...reply, allowed_by_message: "current" });
+    expect(text).toBe(sentence);
+    expect(calls[0]).toEqual({
+      path: "/whatsapp/draft",
+      body: { ...reply, eventId, agentId },
+      consent: `${eventId};current;once`,
+    });
+  });
+
+  it("a card says why in WhatsApp's terms, never the generic payments reason", async () => {
+    const posted = { ok: true, status: "card_posted", messageId: approvalId, sentence: "A card is waiting." };
+    const { run } = setup(
+      [
+        { body: posted, consent: "card;action" },
+        { body: posted, consent: "card;values" },
+      ],
+      turn,
+    );
+    const action = await run(WA, { ...reply, allowed_by_message: "current" });
+    expect(action).toContain(WHATSAPP_ACTION);
+    expect(action).not.toContain(CARD_REASONS.action);
+    expect(await run(WA, { ...reply, allowed_by_message: "current" })).toContain(CARD_REASONS.values);
+  });
+
+  it("the guidance tells the agent to send by the chat's name without reading WhatsApp first", () => {
+    expect(permissionGuidance([WA])).toMatch(/reply with to .* without reading or listing chats first/u);
+    expect(permissionGuidance([WA])).toMatch(/never send the same message again/u);
   });
 });
 
