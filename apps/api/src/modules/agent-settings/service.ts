@@ -49,7 +49,17 @@ const TITLE: Readonly<Record<SettingsArea, string>> = {
   hr: "Change Human resources settings",
   me: "Change your settings",
   company: "Change company settings",
+  follow_ups: "Update your follow-ups",
 };
+/** Where the approvals inbox says it belongs. */
+const PLACE: Readonly<Record<SettingsArea, string>> = {
+  hr: "Settings",
+  me: "Settings",
+  company: "Settings",
+  follow_ups: "Follow-ups",
+};
+/** Each person has their own, so only their own changes wait for each other. */
+const PERSONAL: ReadonlySet<SettingsArea> = new Set(["me", "follow_ups"]);
 
 /** The person, and the agent of theirs they are talking to. */
 type Asker = Pick<Turn, "userId" | "agentId">;
@@ -182,7 +192,7 @@ export function createAgentSettings(
         ),
       );
     if ((today?.n ?? 0) >= SETTINGS_PROPOSALS_PER_DAY)
-      return refuse("daily_limit", "Too many proposals today. They can change it in Settings.");
+      return refuse("daily_limit", "Too many proposals today. They can change it on its page.");
 
     const [proposal] = await tx
       .insert(settingsProposals)
@@ -281,6 +291,10 @@ function settingsKind(
       const { p, payload } = await load(tx, row);
       return (await areas[payload.area].said?.(tx, p.requestedBy, payload.changes)) ?? [];
     },
+    async keeps(tx, row) {
+      const { payload } = await load(tx, row);
+      return areas[payload.area].keeps?.(payload.changes) ?? null;
+    },
     // The card shows all of it, so a yes in words is enough, as for any payment; after outside content, not for pay.
     async answerable(tx, row, { outside }) {
       return !outside || !(await load(tx, row)).payload.pay;
@@ -300,7 +314,7 @@ function settingsKind(
     },
     async headline(tx, row) {
       const { payload } = await load(tx, row);
-      return { title: TITLE[payload.area], context: "Settings", requester: "Your agent", tags: [] };
+      return { title: TITLE[payload.area], context: PLACE[payload.area], requester: "Your agent", tags: [] };
     },
     async card(tx, row) {
       const { payload } = await load(tx, row);
@@ -332,7 +346,7 @@ function settingsKind(
       const { area, changes, rows } = payload;
       // One approved change of an area at a time, so what is compared is what is written over.
       await tx.execute(
-        sql`select pg_advisory_xact_lock(hashtextextended(${`settings:${area}:${area === "me" ? deciderUserId : tenantOf(tx).organizationId}`}, 0))`,
+        sql`select pg_advisory_xact_lock(hashtextextended(${`settings:${area}:${PERSONAL.has(area) ? deciderUserId : tenantOf(tx).organizationId}`}, 0))`,
       );
       try {
         await areas[area].lock?.(tx);

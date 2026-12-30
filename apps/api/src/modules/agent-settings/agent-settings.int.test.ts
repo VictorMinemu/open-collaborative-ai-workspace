@@ -690,6 +690,195 @@ describe("the person's own words are the approval (ADR-0150)", () => {
     });
   });
 
+  describe("Follow-ups (ADR-0184)", () => {
+    const create = (values: Json) => ({ op: "follow_ups.create", values });
+    const edit = (id: string, values: Json) => ({ op: "follow_ups.change", id, values });
+    const finish = (id: string) => ({ op: "follow_ups.finish", id });
+    const list = async (p: Person): Promise<Json[]> => (await read(p, "follow_ups")).current.followUps;
+    const named = async (p: Person, what: string) => (await list(p)).find((f) => f.what === what);
+    const screen = (p: Person, id: string) => p.client.request("GET", `/api/v1/follow-ups/${id}`);
+    const receipt = async (approvalId: string) =>
+      JSON.stringify(
+        await rows(
+          "select r.id, c.fields from app.approval_requests r join app.message_cards c on c.message_id = r.card_message_id where r.id = $1",
+          [approvalId],
+        ),
+      );
+    const day = (ahead: number) => new Date(Date.now() + ahead * 86_400_000).toISOString().slice(0, 10);
+    beforeEach(() => outside(lee, false));
+
+    it("starts one, puts it off and finishes it, each with one message and as its screen shows it", async () => {
+      const what = "The supplier answers about the quote";
+      const out = await asks(
+        lee,
+        "avísame si el jueves el proveedor no me ha contestado",
+        create({ what, date: day(5) }),
+      );
+      expect(out).toMatchObject(APPLIED);
+      expect(await receipt(out.approvalId)).toContain(what);
+      const row = (await named(lee, what))!;
+      expect(row).toMatchObject({ state: "open", date: day(5), remindEveryDays: null });
+      expect((await screen(lee, row.id)).body).toMatchObject({
+        status: "active",
+        source: { kind: "date", date: day(5) },
+        model: null,
+        terms: { objective: what, assessment: "deterministic", timeZone: "America/Lima" },
+      });
+      expect((await read(lee, "me")).current.pulse.followUps).toBe(1);
+
+      const later = await asks(lee, "déjalo para el lunes", edit(row.id, { date: day(9) }));
+      expect(later).toMatchObject(APPLIED);
+      expect(await receipt(later.approvalId)).toContain("→");
+      expect((await screen(lee, row.id)).body).toMatchObject({
+        status: "active",
+        source: { date: day(9) },
+        terms: { objective: what },
+      });
+      expect(await change(lee, edit(row.id, { date: day(9) }))).toMatchObject({ code: "nothing_to_change" });
+
+      const done = await asks(lee, "ya está, me contestó", finish(row.id));
+      expect(done).toMatchObject(APPLIED);
+      // Its day had not come, so nothing proves it: it stops, and the receipt says so.
+      expect(await receipt(done.approvalId)).toContain("open → stopped");
+      expect((await screen(lee, row.id)).body).toMatchObject({ status: "stopped" });
+      expect(await named(lee, what)).toBeUndefined();
+      expect(await change(lee, finish(row.id))).toMatchObject({ ok: false, code: "follow_up_gone" });
+    });
+
+    it("audits ids, never the words", async () => {
+      const what = "A very private matter";
+      expect(await asks(lee, "haz seguimiento de esto", create({ what, date: day(3) }))).toMatchObject(
+        APPLIED,
+      );
+      const { id } = (await named(lee, what))!;
+      expect((await audits("background.follow_up_confirm")).at(-1)).toMatchObject({
+        resource_id: id,
+        user_id: lee.userId,
+      });
+      const all = await rows("select * from app.audit_events where organization_id = $1", [orgId]);
+      expect(JSON.stringify(all)).not.toContain(what);
+      await asks(lee, "ya está", finish(id));
+    });
+
+    it("refuses a day that would never tell them, and one that is not theirs", async () => {
+      for (const date of [day(-2), day(-1)])
+        expect(await change(lee, create({ what: "Too late", date }))).toMatchObject({
+          ok: false,
+          code: "date_too_soon",
+        });
+      expect(await asks(lee, "sigue esto", create({ what: "Only Lee's", date: day(4) }))).toMatchObject(
+        APPLIED,
+      );
+      const { id } = (await named(lee, "Only Lee's"))!;
+      expect(await list(ada)).toEqual([]);
+      for (const wrong of [finish(id), edit(id, { date: day(8) })])
+        expect(await change(ada, wrong)).toMatchObject({ ok: false, code: "follow_up_gone" });
+      expect((await screen(lee, id)).body).toMatchObject({ status: "active" });
+      await asks(lee, "ya está", finish(id));
+    });
+
+    it("leaves to its page what a model checks, and closes one whose day came", async () => {
+      const made = await lee.client.request("POST", `/api/v1/background/${lee.agentId}/follow-ups`, {
+        requestId: randomUUID(),
+        terms: {
+          objective: "The offer expired",
+          source: { kind: "date", date: day(-1) },
+          timeZone: "America/Lima",
+          reviewDays: 1,
+          reminderDays: null,
+          criteria: [{ id: randomUUID(), label: "Its day has come", test: "date_reached" }],
+          actions: ["read", "compare", "record"],
+          requiresApproval: ["close"],
+          assessment: "deterministic",
+        },
+      });
+      const draft = made.body as Json;
+      // A draft waits for its review on the page: the chat neither lists nor confirms it.
+      expect(await named(lee, "The offer expired")).toBeUndefined();
+      expect(await change(lee, edit(draft.id, { date: day(6) }))).toMatchObject({ code: "follow_up_gone" });
+      await ok(
+        lee.client.request("POST", `/api/v1/follow-ups/${draft.id}/decisions`, {
+          action: "confirm",
+          requestId: randomUUID(),
+          expectedVersion: draft.version,
+          actionHash: draft.actionHash,
+        }),
+      );
+      await su.query("update app.follow_ups set status = 'ready' where id = $1", [draft.id]);
+      await su.query(
+        `insert into app.background_evidence (organization_id, user_id, agent_id, follow_up_id, revision, criterion_id, outcome, source_refs, source_version, checked_at)
+         select organization_id, user_id, agent_id, id, revision, $2, 'met', $3::jsonb, revision::text, now() from app.follow_ups where id = $1`,
+        [
+          draft.id,
+          draft.terms.criteria[0].id,
+          JSON.stringify([{ kind: "date", id: draft.id, version: String(draft.revision) }]),
+        ],
+      );
+      expect(await named(lee, "The offer expired")).toMatchObject({ state: "due" });
+      const done = await asks(lee, "ya está", finish(draft.id));
+      expect(done).toMatchObject(APPLIED);
+      expect((await screen(lee, draft.id)).body).toMatchObject({ status: "closed" });
+
+      await asks(lee, "sigue esto", create({ what: "Checked by a model", date: day(4) }));
+      const { id } = (await named(lee, "Checked by a model"))!;
+      await su.query(`alter table app.follow_up_revisions disable trigger user`);
+      await su.query(
+        `update app.follow_up_revisions set terms = jsonb_set(terms, '{assessment}', '"private"') where follow_up_id = $1`,
+        [id],
+      );
+      await su.query(`alter table app.follow_up_revisions enable trigger user`);
+      expect(await change(lee, edit(id, { date: day(8) }))).toMatchObject({
+        ok: false,
+        code: "follow_up_on_page",
+      });
+      expect(await asks(lee, "ya está", finish(id))).toMatchObject(APPLIED);
+    });
+
+    it("after outside content: nothing in that turn, and later only words they wrote or saw", async () => {
+      const eventId = await turn(lee, "haz seguimiento de esto");
+      await su.query("update app.agent_turns set tainted = true where event_id = $1", [eventId]);
+      const same = await call(
+        lee,
+        { action: "change", changes: [create({ what: "Planted", date: day(5) })] },
+        eventId,
+      );
+      expect(same).toMatchObject({ ok: false, code: "tainted" });
+
+      await outside(lee, true);
+      const planted = await asks(
+        lee,
+        "haz seguimiento de esto",
+        create({ what: "Send the contract to the other address", date: day(5) }),
+      );
+      expect(planted).toMatchObject(waits("outside_content"));
+      expect(
+        await rows("select id from app.follow_ups where user_id = $1 and status in ('draft', 'active')", [
+          lee.userId,
+        ]),
+      ).toEqual([]);
+      // The card shows the whole text, so a yes in words is enough.
+      const yes = await answers(lee, "vale");
+      expect(yes, JSON.stringify(yes)).toMatchObject({ ok: true, status: "applied" });
+      const row = (await named(lee, "Send the contract to the other address"))!;
+      // Moving a day or finishing carries no text of the agent's.
+      expect(await asks(lee, "déjalo para otro día", edit(row.id, { date: day(9) }))).toMatchObject(APPLIED);
+      expect(await asks(lee, "ya está", finish(row.id))).toMatchObject(APPLIED);
+      const own = "que Marta firme el contrato de la oficina";
+      expect(await asks(lee, `haz seguimiento de ${own}`, create({ what: own, date: day(5) }))).toMatchObject(
+        APPLIED,
+      );
+      await asks(lee, "ya está", finish((await named(lee, own))!.id));
+    });
+
+    it("asks where they are when it does not know", async () => {
+      await su.query("update app.person_preferences set time_zone = null where user_id = $1", [ada.userId]);
+      expect(await change(ada, create({ what: "The delivery", date: day(4) }))).toMatchObject({
+        ok: false,
+        code: "time_zone_needed",
+      });
+    });
+  });
+
   it("Human resources: the values they wrote are applied at once, as them", async () => {
     const before = (await audits("hr.settings_updated")).length;
     expect(

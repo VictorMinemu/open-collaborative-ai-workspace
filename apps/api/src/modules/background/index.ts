@@ -33,6 +33,7 @@ export type { BackgroundLifecycle } from "./reconcile";
 
 import { startBackground } from "./worker";
 
+export { followUpsArea } from "./follow-up-chat";
 export { type PulseByChat, pulseByChat } from "./pulse-chat";
 export type { ReviewPort } from "./review-result";
 export { readWorkStatus } from "./work-status";

@@ -78,7 +78,7 @@ import {
   createAutomationModule,
   createSignInMail,
 } from "./modules/automation";
-import { createBackgroundModule, pulseByChat, readWorkStatus } from "./modules/background";
+import { createBackgroundModule, followUpsArea, pulseByChat, readWorkStatus } from "./modules/background";
 import {
   createBotCapabilitiesModule,
   currentTurn,
@@ -963,6 +963,7 @@ export async function buildApp(
           hr: hr.settings,
           me: mySettings(core, perms, pulseByChat({ core, perms })),
           company: companySettings(core, perms),
+          follow_ups: followUpsArea({ core, perms }),
         }), // ADR-0161: settings by chat, each area through its own module
         apps: madeApps.tools, // ADR-0173: the owner's mini apps
         sessions: workSession.sessionControl, // ADR-0129: the owner's existing Work Zone sessions

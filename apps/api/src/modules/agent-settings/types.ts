@@ -38,6 +38,8 @@ export interface SettingsAreaHandler {
    * Absent: their own settings, where asking is enough.
    */
   said?(tx: Tx, userId: string, changes: readonly SettingsChange[]): Promise<Said>;
+  /** ADR-0184: words of the agent's these changes store and it reads again later. Absent: none. */
+  keeps?(changes: readonly SettingsChange[]): string | null;
 }
 
 export type SettingsAreas = Readonly<Record<SettingsArea, SettingsAreaHandler>>;

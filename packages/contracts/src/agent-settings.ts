@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { PulseSettings } from "./background";
+import { FollowUpTerms, PulseSettings } from "./background";
 import { Id } from "./common";
 import { UpdateMyDictationPreferencesRequest } from "./dictation";
 import {
@@ -26,7 +26,7 @@ import { WorkZonePolicy } from "./work-zone-policy";
  * screen's route calls, as the person who asked. There is no operation that takes a route, a table or a free field
  * name. Access, credentials and secrets are never here.
  */
-export const SETTINGS_AREAS = ["hr", "me", "company"] as const;
+export const SETTINGS_AREAS = ["hr", "me", "company", "follow_ups"] as const;
 export const SettingsArea = z.enum(SETTINGS_AREAS);
 export type SettingsArea = z.infer<typeof SettingsArea>;
 
@@ -85,6 +85,21 @@ export const PulseChange = z
     message: "turning it off takes nothing else",
   });
 export type PulseChange = z.infer<typeof PulseChange>;
+
+const { objective, reminderDays } = FollowUpTerms.shape;
+const followUp = { what: objective, date: z.iso.date(), remindEveryDays: reminderDays };
+/**
+ * ADR-0184: a follow-up by its day. Following a card or a feed, a check by a model and closing on its own are decided on
+ * its page, so none of them is a field here.
+ */
+export const FollowUpStart = z.strictObject({
+  ...followUp,
+  remindEveryDays: reminderDays.optional(),
+  timeZone: timeZone.optional(),
+});
+export type FollowUpStart = z.infer<typeof FollowUpStart>;
+export const FollowUpChange = z.strictObject(followUp).partial().refine(nonEmpty, NON_EMPTY);
+export type FollowUpChange = z.infer<typeof FollowUpChange>;
 
 interface OperationSpec {
   area: SettingsArea;
@@ -195,6 +210,24 @@ const OPERATIONS = {
     target: false,
     values: UpdateMyDictationPreferencesRequest,
     help: "language (es, en, auto…), or null for the company's",
+  },
+  "follow_ups.create": {
+    area: "follow_ups",
+    target: false,
+    values: FollowUpStart,
+    help: "what (one short line, without links: what they wait for, in their language), date (YYYY-MM-DD, tomorrow or later: the day it comes back to them), remindEveryDays (1-365; also before that day; leave out for one notice), timeZone (IANA, only when theirs is not known)",
+  },
+  "follow_ups.change": {
+    area: "follow_ups",
+    target: true,
+    values: FollowUpChange,
+    help: "what, date (puts it off or brings it forward; a paused one starts again), remindEveryDays (null for no reminders); only what changes",
+  },
+  "follow_ups.finish": {
+    area: "follow_ups",
+    target: true,
+    values: z.strictObject({}),
+    help: "No values. They say it is done or no longer matters: it leaves the list and tells them nothing more.",
   },
   "company.ai_chat_web": {
     area: "company",
