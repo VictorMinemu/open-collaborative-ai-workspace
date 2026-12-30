@@ -223,14 +223,43 @@ describe("more, in a clean chat", () => {
     await p.introduced();
     const ev = await says("escríbeme hasta ocho veces al día");
     expect(ev.turn.tools).toContain(BUILTIN_TOOLS.settings);
-    expect(await ok(post("/settings", ev, change({ messagesPerDay: 8 }), allowed(ev)))).toMatchObject({
-      status: "applied",
+    const { settings } = await ok(post("/settings", ev, { action: "read", area: "me" }));
+    // The one that writes to them: no interval, no follow-ups and no daily cost to talk about.
+    expect(settings.current.pulse).toEqual({
+      kind: "person",
+      enabled: true,
+      when: "Monday to Friday, 09:00–17:00 (UTC), up to 5 messages a day",
+      pausedUntil: null,
     });
+    const out = await ok(post("/settings", ev, change({ messagesPerDay: 8 }), allowed(ev)));
+    expect(out).toMatchObject({ status: "applied" });
+    const [receipt] = await p.rows(
+      "select c.fields from app.approval_requests r join app.message_cards c on c.message_id=r.card_message_id where r.id=$1",
+      [out.approvalId],
+    );
+    expect(JSON.stringify(receipt?.fields)).toContain("Writes to you");
     expect((await p.row()).plan.messagesPerDay).toBe(8);
     const again = await says("mira cada media hora");
     expect(await ok(post("/settings", again, change({ intervalMinutes: 30 })))).toMatchObject({
       code: "not_this_pulse",
     });
+  });
+
+  it("new hours do not end a pause, and turning it on does", async () => {
+    const p = humanPulse(f);
+    await p.introduced();
+    const paused = async () =>
+      (
+        await p.rows("select paused_until::text as day from app.pulse_people where user_id=$1", [p.s.samId])
+      )[0]?.day;
+    await less(await says("esta semana no"), { pauseUntil: "2027-01-11" });
+    const hours = await says("mejor hasta las ocho");
+    await ok(post("/settings", hours, change({ end: "20:00" }), allowed(hours)));
+    expect((await p.row()).plan.end).toBe("20:00");
+    expect(await paused()).toBe("2027-01-11");
+    const on = await says("vuelve ya");
+    await ok(post("/settings", on, change({ enabled: true }), allowed(on)));
+    expect(await paused()).toBeNull();
   });
 
   it("turns it on again after a stop, and only then", async () => {

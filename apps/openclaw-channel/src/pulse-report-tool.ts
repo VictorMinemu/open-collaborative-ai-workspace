@@ -93,7 +93,7 @@ const PARAMETERS = {
     message: text(LIMITS.messageMax, "What the person reads. Leave it out when there is no reason to write."),
     draft: text(
       LIMITS.draftMax,
-      "A text ready to send for them, exactly as it would go out. Only with a message, which says who it is for.",
+      "A text ready to send for them, whole: who it goes to with the exact address, the subject and the account it leaves from on its first lines, then the words as they would go out. Only with a message.",
     ),
     about: {
       type: "array",

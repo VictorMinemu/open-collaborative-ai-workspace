@@ -51,7 +51,8 @@ judgement stands and the record says so.
 
 **One chat, and answers work.** All of it happens in one private chat. The person's reply is an ordinary turn. An action
 follows ADR-0150, unchanged: the exact thing was shown and the person said yes, else a card. An answer inside a mail
-thread carries an id nobody can read, so it asks for one tap. Less of Pulse applies at once, always, because it can only
+thread carries an id nobody can read, so it asks for one tap. A yes covers only what the person could read, so a draft
+carries its recipient, its subject and the account it leaves from. Less of Pulse applies at once, always, because it can only
 reduce. More of Pulse is a card, or the person's own words while the chat holds nothing from outside. Text from outside is
 never a yes.
 
@@ -62,8 +63,8 @@ that chat, and only there, the tool stays, under four rules the server checks on
 1. Only `me.pulse`. Every other operation is refused there, and in every other marked chat nothing changes.
 2. What widens Pulse always waits for its card. The platform writes the exact values on it, never a text of the agent,
    and no yes in the chat takes the place of the tap.
-3. One such card is open at a time. After a no, the same chat cannot propose more for seven days, so a mail cannot insist.
-   The person can still change it in Settings.
+3. One such card is open at a time. After a no, or a card nobody answered, the same chat cannot propose more for seven
+   days, so a mail cannot insist. The person can still change it in Settings.
 4. A wake never has the tool. Only a turn that the person's own message started has it.
 
 **Limits.** By default 5 messages and 8 wakes a day, Monday to Friday, in the person's hours and zone. Days off are
@@ -83,6 +84,11 @@ Its wakes do not count against the agent's daily turns, so a company that turns 
 repeats only that call, only with a tool declared read-only, and compares a keyed hash. So there is no code for one mail
 service or another. The arguments of those calls are kept sealed, for that alone, and deleted with the yes. What changed
 goes once to the small model and is not stored.
+
+**Leaving.** Deactivating a person or an agent ends the wake at work and keeps the person's decision, which passes to
+their next agent. Everything goes with the membership. The export of a person's data holds memory, files, tasks and
+skills. It has no category for follow-ups or preferences, and Pulse adds none: its messages stand in the person's chat and
+its open matters are read there by asking.
 
 **What others can see.** Audit and administrators get ids, counts and cost. Never messages, matters, topics or silences.
 

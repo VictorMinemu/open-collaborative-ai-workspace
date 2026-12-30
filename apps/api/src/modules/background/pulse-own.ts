@@ -14,7 +14,7 @@ import { and, eq, inArray, isNotNull } from "drizzle-orm";
 import type { PulseTalkPort } from "../../lib/pulse";
 import type { BackgroundDeps } from "./access";
 import { backgroundNow } from "./clock";
-import { agentLives, companyPulseOn } from "./human-pulse";
+import { agentLives, myPulse } from "./human-pulse";
 import { openMatters, pulseHistory } from "./pulse-facts";
 import { introduceAt, isLess, localDay, nextPlanned } from "./pulse-plan";
 import { endWake, lockPulse, type PulsePerson } from "./pulse-wakes";
@@ -197,15 +197,10 @@ export function pulseTalk(
   clock: (who: { organizationId: string; userId: string }) => Date = (who) => backgroundNow(deps.core, who),
 ): PulseTalkPort {
   return {
-    async mine(tx) {
-      const { userId } = tenantOf(tx);
-      if (!userId || !(await companyPulseOn(tx))) return null;
-      const [row] = await tx.select({ conversationId: P.conversationId }).from(P).where(eq(P.userId, userId));
-      return row ?? null;
-    },
+    mine: myPulse,
     async own(tx, input) {
       const { organizationId, userId } = tenantOf(tx);
-      const person = userId && (await companyPulseOn(tx)) ? await lockPulse(tx, { userId }) : null;
+      const person = userId && (await myPulse(tx)) ? await lockPulse(tx, { userId }) : null;
       if (!person) return refuse("no_pulse");
       return ownPulse(tx, deps, person, input, clock({ organizationId, userId: person.userId }));
     },

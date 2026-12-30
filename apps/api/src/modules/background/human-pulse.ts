@@ -29,12 +29,12 @@ export async function companyPulseOn(tx: Tx) {
   return policy?.on ?? false;
 }
 
-/** Whether this person's Pulse is this one, also when they stopped it. ADR-0068's then waits. */
-export async function humanPulseRuns(tx: Tx) {
+/** This person's Pulse where the company has it on, also when they stopped it. ADR-0068's then waits. */
+export async function myPulse(tx: Tx) {
   const { userId } = tenantOf(tx);
-  if (!userId || !(await companyPulseOn(tx))) return false;
-  const [row] = await tx.select({ id: P.id }).from(P).where(eq(P.userId, userId));
-  return !!row;
+  if (!userId || !(await companyPulseOn(tx))) return null;
+  const [row] = await tx.select().from(P).where(eq(P.userId, userId));
+  return row ?? null;
 }
 
 export const agentLives = async (tx: Tx, agentId: string | null) => {

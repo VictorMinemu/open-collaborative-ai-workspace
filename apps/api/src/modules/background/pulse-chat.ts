@@ -7,12 +7,12 @@ import {
   pulsePlanWhen,
   pulseWhen,
 } from "@ocw/contracts";
-import { followUps as F, pulsePeople as P, type Tx, tenantOf } from "@ocw/db";
+import { followUps as F, type Tx, tenantOf } from "@ocw/db";
 import { and, count, eq, inArray, isNotNull } from "drizzle-orm";
 import { badRequest, HttpError } from "../../lib/errors";
 import type { BackgroundDeps } from "./access";
 import { backgroundNow } from "./clock";
-import { companyPulseOn } from "./human-pulse";
+import { myPulse } from "./human-pulse";
 import { confirmPulse, previewPulse, pulseView } from "./pulse";
 import { pausedUntil, savePulse, stopPulse } from "./pulse-own";
 import { lockPulse } from "./pulse-wakes";
@@ -44,16 +44,10 @@ export function pulseByChat(deps: BackgroundDeps) {
   };
   const usual = (saved: PulseSettings | null, timeZone: string | null, dailyMicros: number) =>
     saved ?? (timeZone ? { ...PULSE_DEFAULTS, timeZone, dailyMicros } : null);
-  const mine = async (tx: Tx) => {
-    const { userId } = tenantOf(tx);
-    if (!userId || !(await companyPulseOn(tx))) return null;
-    const [row] = await tx.select().from(P).where(eq(P.userId, userId));
-    return row ?? null;
-  };
 
   /** The Pulse that writes to them. Null: it did not change it, because the person has the other one. */
   async function changeMine(tx: Tx, agentId: string, change: PulseChange): Promise<boolean> {
-    const current = await mine(tx);
+    const current = await myPulse(tx);
     const person = current && (await lockPulse(tx, { userId: current.userId }));
     if (!person) return false;
     const now = nowOf(tx);
@@ -84,7 +78,7 @@ export function pulseByChat(deps: BackgroundDeps) {
   return {
     /** Null when this agent has no Pulse for this person: not theirs, disabled, or schedules are not allowed. */
     async read(tx: Tx, agentId: string, timeZone: string | null): Promise<PulseShown | null> {
-      const own = await mine(tx);
+      const own = await myPulse(tx);
       if (own)
         return {
           kind: "person",
