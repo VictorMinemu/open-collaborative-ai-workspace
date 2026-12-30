@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { useBackground } from "../../testing-background";
-import type { Json } from "../../testing-sandbox";
+import { type Json, ok, type Res } from "../../testing-sandbox";
 import { humanPulse } from "./testing-human-pulse";
 
 /**
@@ -91,7 +91,14 @@ describe("a message", () => {
     expect(text).toMatch(/^Invoices stopped\. Shall I start it again\?\n\n\[/u);
     expect(text).toContain(`](/bots/automations?edit=${p.thing.id})`);
     expect(p.judge.asked).toMatchObject([
-      { input: { ask: "second_look", about: [{ key: p.thing.key, source: "automations" }] } },
+      {
+        input: {
+          ask: "second_look",
+          about: [{ key: p.thing.key, source: "automations" }],
+          said: [],
+          matters: [],
+        },
+      },
     ]);
     expect(await last(p)).toMatchObject({ state: "done", reason: "sent", verdict: "send" });
   });
@@ -155,6 +162,50 @@ describe("a message", () => {
     await p.report(third.ev, about(p.thing.key));
     await p.look();
     expect(await p.said()).toHaveLength(2);
+  });
+
+  it("is told again the day it promised to come back, once per answer of the person", async () => {
+    const p = await aboutStop();
+    const later = { what: "Decide about Invoices", lookAgainAt: "2027-01-05T09:00:00Z" };
+    await p.report(p.ev, { ...about(p.thing.key), matters: [later] });
+    await p.look();
+    await ok(
+      p.s.sam.request("POST", `/api/v1/conversations/${p.ev.conversation.id}/messages`, {
+        body: "Tomorrow I'll tell you",
+      }) as Promise<Res>,
+    );
+    await p.rows(
+      "update app.messages set created_at='2027-01-04T13:10Z' where conversation_id=$1 and author_kind='user'",
+      [p.ev.conversation.id],
+    );
+    await p.rows("update app.agent_turns set done_at=now() where done_at is null");
+    p.clock.set("2027-01-05T09:00:00Z");
+    const next = await p.wake();
+    const [matter] = next.ev.turn.pulse.facts.matters;
+    // Setting the matter for later in the same report does not take the promise back.
+    await p.report(next.ev, {
+      ...about(p.thing.key),
+      matters: [{ id: matter.id, lookAgainAt: "2027-01-05T13:00:00Z" }],
+    });
+    await p.look();
+    expect(await last(p)).toMatchObject({ reason: "sent" });
+    expect(await p.said()).toHaveLength(2);
+    p.clock.set("2027-01-05T13:00:00Z");
+    await p.report((await p.wake()).ev, about(p.thing.key));
+    await p.look();
+    expect(await last(p)).toMatchObject({ reason: "told_before" });
+  });
+
+  it("is not told again because the agent set itself a time, when nobody answered", async () => {
+    const p = await aboutStop();
+    const later = { what: "Decide about Invoices", lookAgainAt: "2027-01-05T09:00:00Z" };
+    await p.report(p.ev, { ...about(p.thing.key), matters: [later] });
+    await p.look();
+    p.clock.set("2027-01-05T09:00:00Z");
+    await p.report((await p.wake()).ev, about(p.thing.key));
+    await p.look();
+    expect(await last(p)).toMatchObject({ reason: "told_before" });
+    expect(await p.said()).toHaveLength(1);
   });
 
   it("about something of the agent's own is told once per state, with nothing readable kept", async () => {
@@ -364,6 +415,43 @@ describe("something new", () => {
     const { ev } = await p.wake();
     expect(ev.turn.pulse.cause).toBe("news");
     expect(ev.turn.pulse.facts.items).toHaveLength(2);
+  });
+
+  it("lets the small model read how a new message begins, never whole, never a secret and never stored", async () => {
+    const p = humanPulse(f);
+    await p.introduced();
+    await p.rows("delete from app.notifications");
+    const dm = await ok(
+      p.s.alex.request("POST", "/api/v1/dms", {
+        participants: [{ kind: "user", id: p.s.samId }],
+      }) as Promise<Res>,
+    );
+    const texts = [
+      `I need your ok before 12:00. ${"And more. ".repeat(60)}`,
+      ["The key is sk", "proj-abcdefghijklmnopqrstuvwxyz0123456789ABCD"].join("-"),
+    ];
+    for (const body of texts)
+      await p.rows(
+        `with m as (insert into app.messages(organization_id,conversation_id,author_kind,author_id,body,seq,created_at)
+           select $1,$2,'user',$3,$4,coalesce(max(seq),0)+1,'2027-01-04T09:55Z' from app.messages where conversation_id=$2 returning id)
+         insert into app.notifications(organization_id,user_id,kind,conversation_id,message_id,actor_kind,actor_id,created_at)
+           select $1,$5,'dm',$2,id,'user',$3,'2027-01-04T09:55Z' from m`,
+        [p.s.orgA, dm.id, p.s.alexId, body, p.s.samId],
+      );
+    p.clock.set("2027-01-04T10:00:00Z");
+    await p.look();
+    const items = ((p.judge.asked[0]?.input ?? {}) as Json).items as Json[];
+    const words = items.map((i: Json) => i.words).sort();
+    expect(words).toHaveLength(2);
+    expect(words).toContain(null);
+    const [begins] = words.filter(Boolean);
+    expect(begins).toMatch(/^I need your ok before 12:00\./u);
+    expect(begins.length).toBeLessThanOrEqual(240);
+    const { id } = await p.row();
+    for (const table of ["pulse_people", "pulse_wakes", "audit_events"])
+      expect(JSON.stringify(await p.rows(`select * from app.${table}`)), `${table} of ${id}`).not.toContain(
+        "your ok before",
+      );
   });
 
   it("stops asking at the day's limit and never wakes when nobody could be asked", async () => {

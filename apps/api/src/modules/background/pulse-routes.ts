@@ -1,4 +1,12 @@
-import { Id, PulseConfirmation, PulsePreview, PulseReview, PulseView } from "@ocw/contracts";
+import {
+  ChangeMyPulse,
+  Id,
+  MyPulseView,
+  PulseConfirmation,
+  PulsePreview,
+  PulseReview,
+  PulseView,
+} from "@ocw/contracts";
 import { z } from "zod";
 import { type App, tenant } from "../../core";
 import { HttpError } from "../../lib/errors";
@@ -6,6 +14,7 @@ import type { BackgroundDeps } from "./access";
 import { backgroundNow } from "./clock";
 import { confirmPulse, previewPulse, pulseView } from "./pulse";
 import { auditPulse } from "./pulse-audit";
+import { changeMyPulse, myPulsePage } from "./pulse-page";
 
 export function registerPulseRoutes(app: App, deps: BackgroundDeps, now: () => Date = () => new Date()) {
   const { core } = deps;
@@ -19,6 +28,32 @@ export function registerPulseRoutes(app: App, deps: BackgroundDeps, now: () => D
       pulseView(tx, { ...deps, req }, req.params.agentId, backgroundNow(core, tenant(req), now())),
     );
   });
+  app.get(
+    `${path}/mine`,
+    { ...user, schema: { tags, params, response: { 200: MyPulseView } } },
+    async (req, reply) => {
+      reply.header("cache-control", "no-store");
+      return core.db.withTenant(tenant(req), (tx) =>
+        myPulsePage(tx, { ...deps, req }, req.params.agentId, backgroundNow(core, tenant(req), now())),
+      );
+    },
+  );
+  app.put(
+    `${path}/mine`,
+    { ...user, schema: { tags, params, body: ChangeMyPulse, response: { 200: MyPulseView } } },
+    async (req, reply) => {
+      reply.header("cache-control", "no-store");
+      return core.db.withTenant(tenant(req), (tx) =>
+        changeMyPulse(
+          tx,
+          { ...deps, req },
+          req.params.agentId,
+          req.body,
+          backgroundNow(core, tenant(req), now()),
+        ),
+      );
+    },
+  );
   app.post(
     `${path}/preview`,
     { ...user, schema: { tags, params, body: PulseReview, response: { 200: PulsePreview } } },

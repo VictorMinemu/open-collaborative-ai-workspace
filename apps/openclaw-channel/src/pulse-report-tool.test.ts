@@ -328,6 +328,8 @@ describe("parity with packages/contracts (ADR-0198)", () => {
       { ...ids, draft: "Alone" },
       { ...ids, matters: [{ what: "Call Ana", lookAgainAt: "2027-01-05T09:00:00+01:00" }] },
       { ...ids, matters: [{ why: "No words" }] },
+      { ...ids, unwanted: true },
+      { ...ids, ...SPOKEN, unwanted: true },
       { ...ids, userId: BOT },
     ]) {
       const [here, there] = [mirror.AgentChannelPulseReport, wakes.AgentChannelPulseReport].map((s) =>

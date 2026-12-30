@@ -128,6 +128,7 @@ export * from "./project-tools";
 export * from "./public-files";
 export * from "./pulse";
 export * from "./pulse-own";
+export * from "./pulse-page";
 export * from "./pulse-wake";
 export * from "./questions";
 export * from "./quorum";

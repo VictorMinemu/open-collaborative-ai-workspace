@@ -13,6 +13,8 @@ const registry = [
   `GET ${agent}/pulse`,
   `POST ${agent}/pulse/preview`,
   `PUT ${agent}/pulse`,
+  `GET ${agent}/pulse/mine`,
+  `PUT ${agent}/pulse/mine`,
   `GET ${agent}/routines`,
   `POST ${agent}/routines/{templateId}`,
   `GET ${agent}/sources`,

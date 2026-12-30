@@ -283,7 +283,7 @@ async function insisted(tx: Tx, userId: string): Promise<Refused | null> {
     ? refuse("card_open", "A card about this already waits for their tap. Point them to it and add no other.")
     : refuse(
         "declined_lately",
-        "They did not accept a card like this in the last days. Do not bring it up again. They can change it on its page.",
+        "They did not accept a card like this in the last days. Do not bring it up again. If it is them who ask for it now, say that they can change it themselves on the Pulse page of this agent, or ask you in another chat.",
       );
 }
 

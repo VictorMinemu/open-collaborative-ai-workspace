@@ -77,6 +77,7 @@ export { createTeamAgent, type TeamAgentInput } from "./create";
 export {
   beginOnboarding,
   completeOnboarding,
+  hasConfirmedProfile,
   ONBOARDING_RETRY_SECONDS,
   onboardingBlocksFor,
   onboardingStartKey,

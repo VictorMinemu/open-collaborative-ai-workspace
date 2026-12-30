@@ -229,6 +229,11 @@ export interface PostAgentMessageInput {
   /** ADR-0150: a receipt of what the person just asked for. It is stored and shown, and notifies nobody. */
   silent?: boolean;
   /**
+   * ADR-0198: the agent writes first in the chat it opened, so its owner is told like when the chat was opened and not
+   * like an answer. Do not disturb, mute and the chat's own level still win.
+   */
+  reachesOut?: boolean;
+  /**
    * Phase 07.8 (07.8-10): runs in the post's transaction right after the message row is inserted and before its
    * `message.created` is appended (the Agent Channel attaches the turn's activity and links the files the bot shared in
    * that turn to this reply). Not called on an idempotent retry.

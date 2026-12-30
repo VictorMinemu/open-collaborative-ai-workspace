@@ -1128,6 +1128,7 @@ export function createChatModule(
           mentions: result.row.mentions,
           mentionAll: null,
           threadRootId: result.root?.id ?? null,
+          ...(input.reachesOut ? { reachesOut: true } : {}),
         });
       await core.audit.record(tx, {
         action: "agent.message.posted",

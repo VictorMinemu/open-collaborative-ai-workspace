@@ -1,5 +1,7 @@
 import {
+  hasChatSecret,
   PULSE_REPORT_LIMITS as LIMITS,
+  PULSE_JUDGE_LIMITS,
   type PulseFactItem,
   PulseFacts,
   type PulseFate,
@@ -24,6 +26,7 @@ import { externalKeyHash, itemKeySecret } from "../automation";
 import { agentChatOf, createConversationAccess } from "../chat";
 import { unreadMentions, workZoneSessions } from "../digest";
 import { ownRecentWords } from "../memory-growth";
+import { snippetOf } from "../notification";
 import { memberDirectory } from "../organization";
 import type { BackgroundDeps } from "./access";
 import type { BackgroundActor } from "./occurrences";
@@ -147,7 +150,11 @@ function readers(deps: BackgroundDeps): Record<PulseSource, Reader> {
         .limit(PER_SOURCE);
       return rows.map(({ row, terms }) =>
         thing("follow_ups", row.id, {
-          text: `A follow-up is ready for you: ${terms.objective}`,
+          // Which of the two: "ready" by itself reads as if what they wait for had happened.
+          text:
+            row.sourceKind === "date"
+              ? `The day chosen to look at this follow-up came: ${terms.objective}`
+              : `Everything this follow-up checks for has happened: ${terms.objective}`,
           state: `ready ${row.revision}`,
           at: row.lastCheckedAt ?? row.createdAt,
           href: null,
@@ -230,6 +237,24 @@ export async function readPulseThings(
   return { things: things.slice(0, ITEMS), unread };
 }
 
+/** How each new message to them begins, only for the first read. The ids come from `readPulseThings`, so they may read them. */
+export async function firstWords(tx: Tx, things: readonly PulseThing[]): Promise<Map<string, string>> {
+  const ids = things.filter((t) => t.source === "messages").map((t) => t.key.slice("messages:".length));
+  if (!ids.length) return new Map();
+  const rows = await tx
+    .select({ id: messages.id, body: messages.body })
+    .from(messages)
+    .where(and(inArray(messages.id, ids), isNull(messages.deletedAt)));
+  return new Map(
+    rows.flatMap((r): [string, string][] =>
+      // One message with a secret in it must not leave the others without an answer.
+      hasChatSecret(r.body)
+        ? []
+        : [[`messages:${r.id}`, snippetOf(r.body).slice(0, PULSE_JUDGE_LIMITS.wordsMax)]],
+    ),
+  );
+}
+
 /** Which keys were told, and in which state. Both are keyed hashes: the ledger says nothing to who reads it. */
 export function pulseLedger(core: Core, p: { organizationId: string; pulseId: string }) {
   const secret = itemKeySecret(core.env.OCW_ENCRYPTION_KEY);
@@ -241,14 +266,17 @@ export function pulseLedger(core: Core, p: { organizationId: string; pulseId: st
   });
   return {
     hashes,
-    /** Told already: this very thing, as it is now. */
-    async told(tx: Tx, about: readonly { key: string; state?: string | undefined }[]): Promise<Set<string>> {
-      if (!about.length) return new Set();
+    /** Told already, and when: this very thing, as it is now. */
+    async told(
+      tx: Tx,
+      about: readonly { key: string; state?: string | undefined }[],
+    ): Promise<Map<string, string>> {
+      if (!about.length) return new Map();
       const wanted = about.map((a) => ({ key: a.key, ...hashes(a) }));
       const rows = new Map(
         (
           await tx
-            .select({ keyHash: T.keyHash, stateHash: T.stateHash })
+            .select({ keyHash: T.keyHash, stateHash: T.stateHash, toldAt: T.toldAt })
             .from(T)
             .where(
               and(
@@ -259,15 +287,15 @@ export function pulseLedger(core: Core, p: { organizationId: string; pulseId: st
                 ),
               ),
             )
-        ).map((r) => [r.keyHash, r.stateHash]),
+        ).map((r) => [r.keyHash, r]),
       );
-      return new Set(
-        wanted
-          .filter((w) => {
-            const state = rows.get(w.keyHash);
-            return state !== undefined && (w.stateHash === null || state === w.stateHash);
-          })
-          .map((w) => w.key),
+      return new Map(
+        wanted.flatMap((w): [string, string][] => {
+          const row = rows.get(w.keyHash);
+          return row && (w.stateHash === null || row.stateHash === w.stateHash)
+            ? [[w.key, iso(row.toldAt)]]
+            : [];
+        }),
       );
     },
   };
@@ -380,7 +408,44 @@ export async function openMatters(tx: Tx, pulseId: string) {
   }));
 }
 
+/**
+ * "Tomorrow I'll tell you": they answered after it was told, and this wake is the one the agent asked for since. Both are
+ * needed, and telling it again takes another answer: what nobody answered is never said twice.
+ */
+export async function promisedAgain(
+  tx: Tx,
+  p: { userId: string; conversationId: string | null },
+  dueAt: string | null,
+  toldAt: string,
+): Promise<boolean> {
+  if (!p.conversationId || !dueAt || new Date(dueAt) <= new Date(toldAt)) return false;
+  const [answer] = await tx
+    .select({ id: messages.id })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.conversationId, p.conversationId),
+        eq(messages.authorKind, "user"),
+        eq(messages.authorId, p.userId),
+        isNull(messages.deletedAt),
+        gt(messages.createdAt, toldAt),
+      ),
+    )
+    .limit(1);
+  return !!answer;
+}
+
 const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+
+/** Their own last words to this agent, newest first. */
+export const saidLately = (tx: Tx, p: { userId: string; agentId: string }, now: Date, limit: number) =>
+  ownRecentWords(tx, {
+    userId: p.userId,
+    agentId: p.agentId,
+    since: new Date(now.getTime() - SAID_MS),
+    limit,
+    maxChars: 1_000,
+  });
 
 /** What one wake is told, at most `factsBytes`. `tainted`: some of it was written after reading other people's words. */
 export async function pulseFacts(
@@ -401,13 +466,7 @@ export async function pulseFacts(
   const history = await pulseHistory(tx, p);
   const facts: PulseFacts = {
     items: things.map(({ href: _, ...item }) => ({ ...item, new: !told.has(item.key) })),
-    said: await ownRecentWords(tx, {
-      userId: p.userId,
-      agentId: p.agentId,
-      since: new Date(now.getTime() - SAID_MS),
-      limit: 30,
-      maxChars: 1_000,
-    }),
+    said: await saidLately(tx, p, now, 30),
     matters: matters.map(({ tainted: _, ...m }) => m),
     closed: closed.map((m) => m.what),
     messages: history.messages,

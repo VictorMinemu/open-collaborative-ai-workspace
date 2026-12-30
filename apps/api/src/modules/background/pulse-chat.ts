@@ -69,7 +69,12 @@ export function pulseByChat(deps: BackgroundDeps) {
       tx,
       deps,
       person,
-      { agentId, plan: plan.data, resume: enabled === true, changed: Object.keys(change) },
+      {
+        agentId,
+        plan: plan.data,
+        ...(enabled ? { pausedUntil: null } : {}),
+        changed: Object.keys(change),
+      },
       now,
     );
     return true;

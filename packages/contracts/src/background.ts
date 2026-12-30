@@ -69,6 +69,15 @@ export const PULSE_DEFAULTS = {
 };
 const PULSE_DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 /** The days of a week in words, Monday first. */
+export const PULSE_DAYS_ES = [
+  "domingo",
+  "lunes",
+  "martes",
+  "miércoles",
+  "jueves",
+  "viernes",
+  "sábado",
+] as const;
 export function pulseDays(days: readonly number[]): string {
   const week = [...days].sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7));
   if (week.length === 7) return "Every day";

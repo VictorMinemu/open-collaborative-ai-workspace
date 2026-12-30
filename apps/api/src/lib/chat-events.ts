@@ -23,6 +23,8 @@ export interface MessagePostedInput {
   mentionAll: "channel" | "here" | null;
   /** The thread root when the message is a reply. */
   threadRootId: string | null;
+  /** `PostAgentMessageInput.reachesOut`. */
+  reachesOut?: boolean;
 }
 
 export interface MessageEditedInput {

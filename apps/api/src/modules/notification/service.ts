@@ -541,6 +541,9 @@ export function createNotificationService(
           });
         }
       }
+      // ADR-0198: a later message in which the agent speaks first is told as the chat it opened, never as an answer.
+      if (input.reachesOut && !opened)
+        for (const [id, kind] of recipients) if (kind === "dm") recipients.set(id, "agent_chat_opened");
       const actor = message.author ?? authorOf(dir, input.author.kind, input.author.id);
       if (recipients.size > 0) {
         await deliver(tx, nd, {

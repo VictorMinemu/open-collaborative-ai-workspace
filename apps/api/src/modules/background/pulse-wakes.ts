@@ -3,7 +3,6 @@ import {
   AgentChannelEventTypes,
   type AgentChannelTurnDone,
   cellTopic,
-  inSpanish,
   PULSE_REPORT_LIMITS as LIMITS,
   type PulseCause,
   type PulseFactItem,
@@ -24,15 +23,17 @@ import {
 import { and, count, eq, gt, inArray, isNotNull, lt, lte, ne } from "drizzle-orm";
 import type { AgentMention, PlatformCardInput } from "../../lib/chat-agent-bridge";
 import type { PulseWakePort } from "../../lib/pulse";
+import { hasConfirmedProfile } from "../agent";
 import { buildMentionEvents } from "../agent-channel";
 import { localWallTime } from "../automation";
 import { agentChatOf, createAgentChat, markChatTainted } from "../chat";
-import { ownRecentWords } from "../memory-growth";
 import { type BackgroundDeps, personalOwner } from "./access";
 import { backgroundNow } from "./clock";
 import { companyPulseOn } from "./human-pulse";
 import type { BackgroundActor } from "./occurrences";
-import { type PulseThing, pulseFacts, pulseLedger, readPulseThings } from "./pulse-facts";
+import { pulseCard, spanish } from "./pulse-card";
+import { decide } from "./pulse-decide";
+import { type PulseThing, promisedAgain, pulseFacts, pulseLedger, readPulseThings } from "./pulse-facts";
 import { type PulseLink, pulseMessage } from "./pulse-message";
 import { inWindow, localDay, nextOpening, nextPlanned } from "./pulse-plan";
 
@@ -147,17 +148,6 @@ export async function endWake(
   await audit(tx, deps, w, "background.pulse_wake_ended", { state, reason });
 }
 
-const spanish = async (tx: Tx, person: PulsePerson, agentId: string, now: Date) => {
-  const [last] = await ownRecentWords(tx, {
-    userId: person.userId,
-    agentId,
-    since: new Date(now.getTime() - 30 * DAY_MS),
-    limit: 1,
-    maxChars: 1_000,
-  });
-  return inSpanish(last?.text ?? "");
-};
-
 /** Three failures in a row rest until the next day and are told once, in plain words. */
 export async function failWake(
   tx: Tx,
@@ -216,10 +206,7 @@ async function pulseChat(tx: Tx, deps: BackgroundDeps, person: PulsePerson, agen
       openKey: "pulse",
     },
   );
-  const es = await spanish(tx, person, agentId, now);
-  const summary = es
-    ? "Aquí te escribo cuando algo de tu trabajo merece que lo sepas. Si quieres más, menos o nada, dímelo."
-    : "I write here when something about your work is worth telling you. Want more, less or nothing? Just say so.";
+  const { summary, fields } = await pulseCard(tx, person, agentId, now);
   const card = await core.chatAgent.postAgentMessageIn(tx, {
     agentId,
     conversationId,
@@ -236,7 +223,7 @@ async function pulseChat(tx: Tx, deps: BackgroundDeps, person: PulsePerson, agen
       title: "Pulse",
       summary,
       status: "info",
-      fields: [],
+      fields,
       actions: [],
     } satisfies PlatformCardInput,
   });
@@ -298,6 +285,11 @@ export async function startWake(
       eventId: randomUUID(),
       tainted,
       day,
+      dueAt:
+        facts.matters
+          .flatMap((m) => (m.lookAgainAt && new Date(m.lookAgainAt) <= now ? [m.lookAgainAt] : []))
+          .sort()
+          .at(-1) ?? null,
       leaseUntil: new Date(now.getTime() + WAKE_LEASE_MS).toISOString(),
     })
     .returning();
@@ -465,8 +457,11 @@ export async function checkPending(
   // For what lives in Tandem the state is the server's own answer, never the agent's.
   const states = about.map(({ key, state }) => ({ key, state: current.get(key)?.state ?? state }));
   const ledger = pulseLedger(deps.core, { organizationId: person.organizationId, pulseId: person.id });
-  if ((await ledger.told(tx, states)).size === new Set(states.map((s) => s.key)).size)
-    return no("told_before");
+  const told = await ledger.told(tx, states);
+  if (told.size === new Set(states.map((s) => s.key)).size) {
+    const last = [...told.values()].sort().at(-1) ?? now.toISOString();
+    if (!(await promisedAgain(tx, person, w.dueAt, last))) return no("told_before");
+  }
   const things = about.flatMap(({ key }) => current.get(key) ?? []);
   return {
     refused: null,
@@ -501,6 +496,7 @@ export async function sendPending(
     idempotencyKey: `pulse:${w.id}`,
     onBehalfOfUserId: person.userId,
     researchReport: true,
+    reachesOut: true,
     origin: { kind: "chat_open", refId: null, turnEventId: w.eventId },
   });
   const ledger = pulseLedger(core, { organizationId: person.organizationId, pulseId: person.id });
@@ -553,6 +549,7 @@ export function pulsePort(
       if (report.message === null) {
         await endWake(tx, deps, w, "done", "silent", now, { tainted: w.tainted });
         await tx.update(P).set({ failures: 0 }).where(eq(P.id, person.id));
+        if (report.unwanted && w.cause === "introduction") await leaveAlone(tx, deps, person, now);
         return null;
       }
       const { message, draft, about } = report;
@@ -579,6 +576,15 @@ export function pulsePort(
       });
     },
   };
+}
+
+/**
+ * Their confirmed profile says that nobody writes to them first: Pulse stays off as their own decision. The agent reads
+ * what it says and the server that it exists, so words from outside cannot switch off somebody who never answered.
+ */
+async function leaveAlone(tx: Tx, deps: BackgroundDeps, person: PulsePerson, now: Date) {
+  if (!person.agentId || !(await hasConfirmedProfile(tx, person.agentId, person.userId))) return;
+  await decide(tx, deps, person, { state: "off", lookAt: null, wakeAt: null }, ["profile"], now, "system");
 }
 
 /** A person's Stop is their decision, never a failure. */

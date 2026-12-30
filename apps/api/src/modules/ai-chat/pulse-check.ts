@@ -73,11 +73,16 @@ export async function judgePulse(
 }
 
 function textOf(input: PulseJudgeInput): string {
-  const items = input.ask === "first_read" ? input.items : input.about;
-  return [
-    ...items.map((i) => i.text),
-    ...(input.ask === "second_look"
-      ? [input.message, input.draft ?? "", ...input.earlier.flatMap((m) => [m.text, m.answer ?? ""])]
-      : []),
-  ].join("\n");
+  return (
+    input.ask === "first_read"
+      ? input.items.flatMap((i) => [i.text, i.words ?? ""])
+      : [
+          ...input.about.map((i) => i.text),
+          ...input.said.map((s) => s.text),
+          ...input.matters.flatMap((m) => [m.what, m.why ?? ""]),
+          input.message,
+          input.draft ?? "",
+          ...input.earlier.flatMap((m) => [m.text, m.answer ?? ""]),
+        ]
+  ).join("\n");
 }

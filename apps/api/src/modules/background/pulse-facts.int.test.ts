@@ -105,7 +105,12 @@ it("reads what waits for the person from every source, without anybody's prose",
   expect(by("messages")).toHaveLength(1);
   expect(by("messages")[0]?.href).toContain(conversationId);
   expect(by("follow_ups")).toMatchObject([
-    { key: `follow_ups:${follow.id}`, text: expect.stringContaining("Review the delivery deadline") },
+    {
+      key: `follow_ups:${follow.id}`,
+      text: expect.stringMatching(
+        /^The day chosen to look at this follow-up came: .*Review the delivery deadline/u,
+      ),
+    },
   ]);
   expect(by("requests")).toMatchObject([
     { key: `requests:${request?.id}`, text: "Alex Kim waits for you about a request" },

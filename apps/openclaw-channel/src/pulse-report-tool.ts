@@ -135,6 +135,11 @@ export const PULSE_REPORT_PARAMETERS = {
         },
       },
     },
+    unwanted: {
+      type: "boolean",
+      description:
+        "Only in your first message: true, with no message, when the profile they confirmed says that they never want you to write first. Pulse then stays off.",
+    },
   },
 } as const;
 

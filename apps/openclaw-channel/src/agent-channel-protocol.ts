@@ -3002,9 +3002,11 @@ export const AgentChannelPulseReport = z
       )
       .max(PULSE_REPORT_LIMITS.mattersMax)
       .default([]),
+    unwanted: z.boolean().default(false),
   })
   .refine((r) => r.message !== null || r.draft === null)
-  .refine((r) => r.message === null || r.about.length > 0);
+  .refine((r) => r.message === null || r.about.length > 0)
+  .refine((r) => !r.unwanted || r.message === null);
 export type AgentChannelPulseReport = z.infer<typeof AgentChannelPulseReport>;
 
 export const PulseReportRefusal = z.enum(["not_in_turn", "already_reported", "ended"]);

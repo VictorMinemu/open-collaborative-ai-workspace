@@ -58,22 +58,31 @@ const report = {
   draft: z.string().trim().min(1).max(PULSE_REPORT_LIMITS.draftMax).nullable().default(null),
   about: z.array(PulseAbout).max(PULSE_REPORT_LIMITS.aboutMax).default([]),
   matters: z.array(PulseMatterChange).max(PULSE_REPORT_LIMITS.mattersMax).default([]),
+  /** Only in the introduction: the profile this person confirmed says that they never want to be written to first. */
+  unwanted: z.boolean().default(false),
 };
-type ReportValue = { message: string | null; draft: string | null; about: PulseAbout[] };
+type ReportValue = { message: string | null; draft: string | null; about: PulseAbout[]; unwanted: boolean };
 const spoken = (r: ReportValue) => r.message !== null || r.draft === null;
 const located = (r: ReportValue) => r.message === null || r.about.length > 0;
 const NEEDS_MESSAGE = { path: ["draft"], message: "A draft needs a message." };
+const quiet = (r: ReportValue) => !r.unwanted || r.message === null;
+const NEEDS_SILENCE = { path: ["message"], message: "Who does not want to be written to gets no message." };
 /** Without it the API could not tell that this was already said. */
 const NEEDS_ABOUT = { path: ["about"], message: "Say what the message is about." };
 
-export const PulseReport = z.strictObject(report).refine(spoken, NEEDS_MESSAGE).refine(located, NEEDS_ABOUT);
+export const PulseReport = z
+  .strictObject(report)
+  .refine(spoken, NEEDS_MESSAGE)
+  .refine(located, NEEDS_ABOUT)
+  .refine(quiet, NEEDS_SILENCE);
 export type PulseReport = z.infer<typeof PulseReport>;
 
 /** `POST /agent-channel/v1/pulse-reports` (`ocw_pulse_report`): once per wake, also when there is nothing to say. */
 export const AgentChannelPulseReport = z
   .strictObject({ eventId: Id, agentId: Id, ...report })
   .refine(spoken, NEEDS_MESSAGE)
-  .refine(located, NEEDS_ABOUT);
+  .refine(located, NEEDS_ABOUT)
+  .refine(quiet, NEEDS_SILENCE);
 export type AgentChannelPulseReport = z.infer<typeof AgentChannelPulseReport>;
 
 /** What a report leaves waiting for the second look. The draft stays whole: a yes covers exactly it. */
@@ -192,6 +201,10 @@ export const PULSE_JUDGE_LIMITS = {
   timeoutMs: 15_000,
   outputTokens: 1_024,
   outputBytes: 1_024,
+  /** How much of a new message the first read sees. */
+  wordsMax: 240,
+  /** The person's own last words that the second look sees. */
+  saidMax: 12,
   /** First reads of one person in one of their days. */
   readsPerDay: 20,
 } as const;
@@ -207,7 +220,10 @@ export const PulseJudgeInput = z.discriminatedUnion("ask", [
     ask: z.literal("first_read"),
     localTime: z.string().max(60),
     nextPlanned: z.string().max(60),
-    items: PulseFacts.shape.items,
+    /** `words`: how a message to them begins, as somebody else wrote it. Read to ask and never kept. */
+    items: z
+      .array(PulseFactItem.extend({ words: z.string().max(PULSE_JUDGE_LIMITS.wordsMax).nullable() }))
+      .max(60),
   }),
   z.strictObject({
     ask: z.literal("second_look"),
@@ -216,6 +232,9 @@ export const PulseJudgeInput = z.discriminatedUnion("ask", [
     draft: z.string().max(PULSE_REPORT_LIMITS.draftMax).nullable(),
     /** The facts it is about, as the API reads them now. */
     about: PulseFacts.shape.items,
+    /** Why it may matter: the person's own last words to the agent, and what the agent has on its mind. */
+    said: PulseFacts.shape.said.max(PULSE_JUDGE_LIMITS.saidMax),
+    matters: PulseFacts.shape.matters,
     earlier: PulseFacts.shape.messages,
   }),
 ]);

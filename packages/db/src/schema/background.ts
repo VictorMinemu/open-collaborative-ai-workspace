@@ -349,6 +349,8 @@ export const pulseWakes = appSchema.table(
     messageId: uuid("message_id"),
     /** The person's own calendar day, which the daily limit counts. */
     day: date("day").notNull(),
+    /** The latest time a matter had asked for when this wake started: what it was woken to look at again. */
+    dueAt: ts("due_at"),
     leaseUntil: ts("lease_until").notNull(),
     createdAt: createdAt(),
     finishedAt: ts("finished_at"),

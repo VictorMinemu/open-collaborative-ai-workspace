@@ -235,7 +235,7 @@ async function auditSkipRefused(
  * their personal memory scope with it, through the caller's own lens (owner-only rows). The web's interview gate reads
  * the same file, so both agree on which interview is the first one.
  */
-async function hasConfirmedProfile(tx: Tx, agentId: string, ownerUserId: string): Promise<boolean> {
+export async function hasConfirmedProfile(tx: Tx, agentId: string, ownerUserId: string): Promise<boolean> {
   const [file] = await tx
     .select({ id: memoryFiles.id })
     .from(memoryFiles)

@@ -88,6 +88,7 @@ CREATE TABLE "app"."pulse_wakes" (
 	"verdict" text,
 	"message_id" uuid,
 	"day" date NOT NULL,
+	"due_at" timestamp with time zone,
 	"lease_until" timestamp with time zone NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"finished_at" timestamp with time zone,

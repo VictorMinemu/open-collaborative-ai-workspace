@@ -9,12 +9,13 @@ import {
   PulsePlan,
   pulsePlanWhen,
 } from "@ocw/contracts";
-import { pulseMatters as M, pulsePeople as P, type Tx, tenantOf, pulseWakes as W } from "@ocw/db";
+import { pulseMatters as M, type Tx, tenantOf, pulseWakes as W } from "@ocw/db";
 import { and, eq, inArray, isNotNull } from "drizzle-orm";
 import type { PulseTalkPort } from "../../lib/pulse";
 import type { BackgroundDeps } from "./access";
 import { backgroundNow } from "./clock";
 import { agentLives, myPulse } from "./human-pulse";
+import { decide } from "./pulse-decide";
 import { openMatters, pulseHistory } from "./pulse-facts";
 import { introduceAt, isLess, localDay, nextPlanned } from "./pulse-plan";
 import { endWake, lockPulse, type PulsePerson } from "./pulse-wakes";
@@ -38,39 +39,6 @@ const settingsOf = (person: PulsePerson, now: Date): PulseOwnSettings => ({
   when: pulsePlanWhen(PulsePlan.parse(person.plan)),
   pausedUntil: pausedUntil(person, now),
 });
-
-type Change = Partial<
-  Pick<PulsePerson, "state" | "agentId" | "conversationId" | "cardMessageId" | "newsAt" | "failures">
-> &
-  Partial<Pick<PulsePerson, "plan" | "pausedUntil" | "lookAt" | "wakeAt">>;
-
-/** Stores what the person decided, with who and which settings, never their values. */
-async function decide(
-  tx: Tx,
-  deps: BackgroundDeps,
-  person: PulsePerson,
-  to: Change,
-  what: readonly string[],
-  now: Date,
-): Promise<PulsePerson> {
-  const [saved] = await tx
-    .update(P)
-    .set({ ...to, decidedBy: "person", version: person.version + 1, updatedAt: now.toISOString() })
-    .where(eq(P.id, person.id))
-    .returning();
-  if (!saved) throw new Error("a Pulse was not stored");
-  await deps.core.audit.record(tx, {
-    action: "background.pulse_changed",
-    actorKind: "user",
-    actorId: person.userId,
-    userId: person.userId,
-    agentId: saved.agentId,
-    resourceType: "pulse",
-    resourceId: person.id,
-    metadata: { version: saved.version, state: saved.state, changed: [...what] },
-  });
-  return saved;
-}
 
 /** Off until they turn it on again. A wake at work, or a message that waits, ends here. */
 export async function stopPulse(tx: Tx, deps: BackgroundDeps, person: PulsePerson, now: Date) {
@@ -100,9 +68,15 @@ export async function savePulse(
   {
     agentId,
     plan,
-    resume,
+    pausedUntil,
     changed,
-  }: { agentId: string; plan: PulsePlan; resume: boolean; changed: string[] },
+  }: {
+    agentId: string;
+    plan: PulsePlan;
+    /** Absent: a pause they have stays. */
+    pausedUntil?: string | null;
+    changed: string[];
+  },
   now: Date,
 ) {
   // The agent it had is gone: the one they are talking to takes it, with a chat of its own.
@@ -125,11 +99,42 @@ export async function savePulse(
       ...(moved ? { agentId, conversationId: null, cardMessageId: null } : {}),
       // What changed while it was off is not news.
       ...(person.state === "off" ? { failures: 0, newsAt: now.toISOString() } : {}),
-      ...(resume ? { pausedUntil: null } : {}),
+      ...(pausedUntil !== undefined ? { pausedUntil } : {}),
     },
     changed,
     now,
   );
+}
+
+/** From the day after today, at most `PULSE_PAUSE_DAYS_MAX` days away. */
+export function isPauseDay(plan: PulsePlan, day: string, now: Date): boolean {
+  const latest = localDay(plan, new Date(now.getTime() + PULSE_PAUSE_DAYS_MAX * DAY_MS));
+  return day > localDay(plan, now) && day <= latest;
+}
+
+/** False: one of them is not an open matter of theirs, and nothing changes. */
+async function closeMatters(tx: Tx, pulseId: string, ids: string[], as: "done" | "dropped", now: Date) {
+  const these = and(eq(M.pulseId, pulseId), eq(M.state, "open"), inArray(M.id, ids));
+  const found = await tx.select({ id: M.id }).from(M).where(these).for("update");
+  if (found.length !== new Set(ids).size) return false;
+  await tx
+    .update(M)
+    .set({ state: as, closedAt: now.toISOString(), updatedAt: now.toISOString() })
+    .where(these);
+  return true;
+}
+
+/** One matter closed by its person on the page of Pulse. */
+export async function closeMatter(
+  tx: Tx,
+  deps: BackgroundDeps,
+  person: PulsePerson,
+  { matterId, as }: { matterId: string; as: "done" | "dropped" },
+  now: Date,
+): Promise<boolean> {
+  if (!(await closeMatters(tx, person.id, [matterId], as, now))) return false;
+  await decide(tx, deps, person, {}, ["close"], now);
+  return true;
 }
 
 /** What the person wants less of, or why it is not less. */
@@ -149,21 +154,11 @@ async function reduce(
   const about = changed.filter((key) => key !== "stop" && key !== "close");
   if (person.state === "off" && about.length > 0 && !stop) return "pulse_off";
   if (pauseUntil !== undefined) {
-    const today = localDay(plan, now);
-    const latest = localDay(plan, new Date(now.getTime() + PULSE_PAUSE_DAYS_MAX * DAY_MS));
-    if (pauseUntil <= today || pauseUntil > latest) return "invalid_day";
+    if (!isPauseDay(plan, pauseUntil, now)) return "invalid_day";
     // An earlier day than the one it has would bring it back sooner.
     if (pauseUntil < (pausedUntil(person, now) ?? "")) return "not_less";
   }
-  if (close) {
-    const these = and(eq(M.pulseId, person.id), eq(M.state, "open"), inArray(M.id, close));
-    const found = await tx.select({ id: M.id }).from(M).where(these).for("update");
-    if (found.length !== new Set(close).size) return "matter_not_found";
-    await tx
-      .update(M)
-      .set({ state: "dropped", closedAt: now.toISOString(), updatedAt: now.toISOString() })
-      .where(these);
-  }
+  if (close && !(await closeMatters(tx, person.id, close, "dropped", now))) return "matter_not_found";
   if (stop) return stopPulse(tx, deps, person, now);
   return decide(
     tx,

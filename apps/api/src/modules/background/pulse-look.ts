@@ -1,10 +1,17 @@
-import { PULSE_JUDGE_LIMITS, PulsePlan } from "@ocw/contracts";
+import { hasChatSecret, PULSE_JUDGE_LIMITS, PulsePlan } from "@ocw/contracts";
 import { pulsePeople as P, type Tx, pulseWakes as W } from "@ocw/db";
 import { and, eq, inArray } from "drizzle-orm";
 import type { PulseCheckRequest, PulseVerdict } from "../ai-chat";
 import type { BackgroundDeps } from "./access";
 import type { BackgroundActor } from "./occurrences";
-import { pulseHistory, pulseLedger, readPulseThings } from "./pulse-facts";
+import {
+  firstWords,
+  openMatters,
+  pulseHistory,
+  pulseLedger,
+  readPulseThings,
+  saidLately,
+} from "./pulse-facts";
 import { localDay, nextOpening, nextPlanned } from "./pulse-plan";
 import {
   atWork,
@@ -105,6 +112,7 @@ async function decide(
   const told = await pulseLedger(deps.core, { ...actor, pulseId: id }).told(tx, late);
   const fresh = late.filter((t) => !told.has(t.key));
   if (!fresh.length) return null;
+  const words = await firstWords(tx, fresh);
   // Asked once: what the answer leaves out is told to the next planned wake, never asked again.
   await tx
     .update(P)
@@ -118,7 +126,11 @@ async function decide(
       ask: "first_read",
       localTime: localClock(plan, now),
       nextPlanned: localClock(plan, person.wakeAt ? new Date(person.wakeAt) : nextPlanned(plan, now)),
-      items: fresh.map(({ href: _, ...item }) => ({ ...item, new: true })),
+      items: fresh.map(({ href: _, ...item }) => ({
+        ...item,
+        new: true,
+        words: words.get(item.key) ?? null,
+      })),
     },
   };
 }
@@ -142,6 +154,13 @@ async function secondLook(
     return null;
   }
   const { messages: earlier } = await pulseHistory(tx, { pulseId: person.id, userId: person.userId });
+  const said = await saidLately(
+    tx,
+    { userId: person.userId, agentId: wake.agentId },
+    now,
+    PULSE_JUDGE_LIMITS.saidMax,
+  );
+  const matters = await openMatters(tx, person.id);
   return {
     organizationId: person.organizationId,
     userId: person.userId,
@@ -153,6 +172,8 @@ async function secondLook(
       message: wake.pending.message,
       draft: wake.pending.draft,
       about: check.about,
+      said: said.filter((s) => !hasChatSecret(s.text)),
+      matters: matters.map(({ tainted: _, ...m }) => m),
       earlier,
     },
   };
