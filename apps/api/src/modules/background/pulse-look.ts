@@ -45,6 +45,9 @@ export async function lookPulse(deps: BackgroundDeps, actor: BackgroundActor, id
   else if (verdict === "now") await db.withTenant(actor, (tx) => wakeForNews(tx, deps, actor, id, now));
 }
 
+/** A small model answers one question once, so while one look waits for the answer no other may ask or send. */
+const ASK_LEASE_MS = 2 * 60_000;
+
 const openWake = async (tx: Tx, pulseId: string): Promise<PulseWake | null> => {
   const [w] = await tx
     .select()
@@ -138,6 +141,7 @@ async function secondLook(
   wake: PulseWake,
   now: Date,
 ): Promise<PulseCheckRequest | null> {
+  if (new Date(wake.leaseUntil) > now) return null;
   const check = await checkPending(tx, deps, person, wake, now);
   if (check.refused) {
     await endWake(tx, deps, wake, check.refused.state, check.refused.reason, now);
@@ -156,6 +160,10 @@ async function secondLook(
     PULSE_JUDGE_LIMITS.saidMax,
   );
   const matters = await openMatters(tx, person.id);
+  await tx
+    .update(W)
+    .set({ leaseUntil: new Date(now.getTime() + ASK_LEASE_MS).toISOString() })
+    .where(eq(W.id, wake.id));
   return {
     organizationId: person.organizationId,
     userId: person.userId,

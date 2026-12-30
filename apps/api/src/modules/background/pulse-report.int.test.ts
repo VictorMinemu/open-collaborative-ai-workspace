@@ -353,6 +353,40 @@ describe("a message", () => {
     expect(await p.said()).toHaveLength(1);
   });
 
+  it("is asked about once: a look that comes meanwhile never sends what the answer holds back", async () => {
+    const p = await aboutStop();
+    p.judge.second_look = "wait";
+    // A small model answers one question once: whoever asks it again gets nothing.
+    p.judge.meanwhile = async () => {
+      p.judge.second_look = null;
+      p.judge.meanwhile = async () => {};
+      await p.look();
+      p.judge.second_look = "wait";
+    };
+    await p.report(p.ev, about(p.thing.key));
+    await p.look();
+    expect(p.judge.asked).toHaveLength(1);
+    expect(await p.said()).toEqual([]);
+    expect(await last(p)).toMatchObject({ reason: "held", verdict: "wait" });
+  });
+
+  it("whose question was lost in a crash goes out with a later look", async () => {
+    const p = await aboutStop();
+    p.judge.meanwhile = async () => {
+      throw new Error("the server stopped");
+    };
+    await p.report(p.ev, about(p.thing.key));
+    await expect(p.look()).rejects.toThrow("the server stopped");
+    p.judge.meanwhile = async () => {};
+    p.judge.second_look = null;
+    await p.look();
+    expect(await last(p)).toMatchObject({ state: "reported" });
+    p.clock.set("2027-01-04T13:10:00Z");
+    await p.look();
+    expect(await p.said()).toHaveLength(1);
+    expect(await last(p)).toMatchObject({ reason: "sent", verdict: "unchecked" });
+  });
+
   it("does not leave once the company switched Pulse off or the person stopped the turn", async () => {
     const p = await aboutStop();
     await p.report(p.ev, about(p.thing.key));

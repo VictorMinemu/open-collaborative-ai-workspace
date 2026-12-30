@@ -568,7 +568,12 @@ export function pulsePort(
       const { message, draft, gaps, about } = report;
       await tx
         .update(W)
-        .set({ state: "reported", tainted: w.tainted, pending: { message, draft, gaps, about } })
+        .set({
+          state: "reported",
+          tainted: w.tainted,
+          pending: { message, draft, gaps, about },
+          leaseUntil: now.toISOString(),
+        })
         .where(eq(W.id, w.id));
       // The message leaves by a job: a crash here costs a few minutes, never the message or a second one.
       await core.jobs.sendInTx(tx, "pulse.look", {
