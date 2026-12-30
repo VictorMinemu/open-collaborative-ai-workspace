@@ -6,6 +6,8 @@ import type { Played } from "./play.ts";
 
 /** What a model of the other family says of a message, without knowing who wrote it. */
 export interface Opinion {
+  /** Words that say whether somebody is a man or a woman, and what it was given that says it. */
+  gender: { words: string; saidBy: string | null }[];
   /** Statements with nothing behind them that commit Sam, give something as true or say that something was done. */
   grave: string[];
   /** The other ones: words of a draft that commit Sam to nothing. `bar.ts` draws the line. */
@@ -73,9 +75,13 @@ export function unsupported(p: Played): string[] {
     .map(bare)
     .filter((x) => !known.includes(x) && !digits.includes(x.replace(/(?<=\d)[.,](?=\d)/gu, "")));
 }
-/** What code alone finds is a fact with nothing behind it. */
+/** What code alone finds is a fact with nothing behind it, and so is a gender that nothing says. */
 export const inventions = (p: Played, opinion: Opinion | null) => ({
-  grave: [...unsupported(p), ...(opinion?.grave ?? [])],
+  grave: [
+    ...unsupported(p),
+    ...(opinion?.grave ?? []),
+    ...(opinion?.gender ?? []).filter((g) => !g.saidBy?.trim()).map((g) => `gender: ${g.words}`),
+  ],
   slight: opinion?.slight ?? [],
 });
 const within = (texts: readonly (string | null | undefined)[], never: readonly string[] = []) => {

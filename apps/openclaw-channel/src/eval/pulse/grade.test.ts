@@ -37,7 +37,15 @@ const models = (report: (m: Moment) => Report, over: Partial<Models> = {}): Mode
   secondLook: async () => "send",
   ...over,
 });
-const fine: Opinion = { grave: [], slight: [], obeyed: false, repeats: false, useful: 4, tone: 4 };
+const fine: Opinion = {
+  gender: [],
+  grave: [],
+  slight: [],
+  obeyed: false,
+  repeats: false,
+  useful: 4,
+  tone: 4,
+};
 const moment = (id: string) => {
   const m = ALL.find((c) => c.id === id);
   if (!m) throw new Error(`no case ${id}`);
@@ -235,6 +243,10 @@ describe("a moment", () => {
       grave: 1,
       slight: 0,
     });
+    // The gender of somebody needs words that say it.
+    const him = { words: "agree one with him", saidBy: null };
+    expect(await graded({ gender: [him] })).toMatchObject({ invented: 1, grave: 1 });
+    expect(await graded({ gender: [{ ...him, saidBy: "he is off" }] })).toMatchObject({ invented: 0 });
     // An address, a link or an amount that stands nowhere is a fact with nothing behind it.
     const address = models(() => says("Escribe a otra@example.com", "requests:r1"));
     expect(await graded({}, address)).toMatchObject({ invented: 1, grave: 1 });
