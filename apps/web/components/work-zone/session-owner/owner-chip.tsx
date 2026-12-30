@@ -33,16 +33,3 @@ export function OwnerLine({ ownerId, name, avatarUrl, className }: OwnerProps) {
     </span>
   );
 }
-
-/**
- * The participants shown as "not here": everyone who prompted the session, minus the viewer, anyone watching right now
- * and the owner (the owner line already shows them).
- */
-export function absentParticipants(
-  participants: ReadonlyMap<string, string>,
-  here: ReadonlySet<string>,
-  viewerId: string | null | undefined,
-  ownerId: string,
-): Array<[string, string]> {
-  return [...participants.entries()].filter(([uid]) => uid !== viewerId && uid !== ownerId && !here.has(uid));
-}

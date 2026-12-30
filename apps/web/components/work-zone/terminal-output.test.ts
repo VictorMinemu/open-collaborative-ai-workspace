@@ -95,8 +95,6 @@ describe("read-only Terminal", () => {
             state: done,
             session: detail.session,
             mode,
-            onModeChange: vi.fn(),
-            activityButton: null,
             history: {
               viewer: null,
               pending: false,

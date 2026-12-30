@@ -2,18 +2,16 @@
 
 import type { Member, WorkPrompt, WorkSession } from "@ocw/contracts";
 import type { PresentUser } from "@ocw/realtime-client";
-import { Bell, BellOff, Users } from "lucide-react";
+import { Bell, BellOff } from "lucide-react";
 import { useMemo } from "react";
 import { PrincipalAvatar } from "@/components/chat/principal-avatar";
-import { PresenceStack, workPresenceLabel } from "@/components/presence/presence-stack";
-import { UserAvatar } from "@/components/ui/avatar";
+import { workPresenceLabel } from "@/components/presence/presence-stack";
 import { Button } from "@/components/ui/button";
-import { Tooltip } from "@/components/ui/tooltip";
-import { useMediaQuery } from "@/hooks/use-media-query";
 import { useMembers } from "@/lib/queries";
 import { usePresence, useRealtimeStatus } from "@/lib/realtime";
 import type { useWorkSessionFollow } from "@/lib/use-work-live";
-import { absentParticipants, FORMER_MEMBER } from "./session-owner/owner-chip";
+import { cn } from "@/lib/utils";
+import { FORMER_MEMBER } from "./session-owner/owner-chip";
 
 interface PeopleInput {
   session: WorkSession;
@@ -60,11 +58,6 @@ export function sessionPeople({ session, prompts, me, members, present, availabi
   }));
   const active = new Set(here.map((p) => p.userId));
   const viewers = here.filter((p) => p.userId !== me);
-  const absent = absentParticipants(participants, active, me, owner.ownerId).map(([userId, name]) => ({
-    userId,
-    name,
-    avatarUrl: avatar(userId),
-  }));
   const rows = [
     ...here.map((p) => ({ ...p, kind: "user" as const })),
     ...[...participants]
@@ -84,7 +77,7 @@ export function sessionPeople({ session, prompts, me, members, present, availabi
       label: "Not here",
     })),
   ];
-  return { owner, me, availability, viewers, absent, rows };
+  return { owner, me, availability, viewers, rows };
 }
 
 export type SessionRoster = ReturnType<typeof sessionPeople>;

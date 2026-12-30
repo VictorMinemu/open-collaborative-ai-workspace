@@ -5,7 +5,7 @@ import { toneFor } from "@/components/ui/avatar";
 import { Dialog } from "@/components/ui/dialog";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { ASSIGN_DIALOG_COPY, AssignPreviewBody, AssignReasonItem, assignMenuState } from "./assign-dialog";
-import { absentParticipants, OwnerChip, OwnerLine } from "./owner-chip";
+import { OwnerLine } from "./owner-chip";
 import { RENAME_COPY, RenameForm, renameAllowed, renameError } from "./rename-dialog";
 
 /**
@@ -164,41 +164,15 @@ describe("AssignReasonItem (IN-06)", () => {
 });
 
 describe("the owner in the session header (D-02)", () => {
-  it("the desktop chip shows the first name, an avatar seeded by the owner id and the full name to tools", () => {
-    const markup = html(<OwnerChip ownerId={OWNER} name="Luis Pérez" avatarUrl={null} />);
-    expect(markup).toContain('data-testid="session-owner"');
-    expect(markup).toContain('aria-label="Owner: Luis Pérez"');
-    expect(markup).toContain(toneFor(OWNER));
-    expect(text(markup)).toContain("Luis");
-    expect(text(markup)).not.toContain("Pérez ");
-  });
-
-  it("the phone line says who owns it in full", () => {
+  it("the line of the details says who owns it in full", () => {
     const markup = html(<OwnerLine ownerId={OWNER} name="Luis Pérez" avatarUrl={null} />);
     expect(markup).toContain('data-testid="session-owner"');
-    expect(text(markup)).toContain("Owner · Luis Pérez");
+    expect(text(markup)).toBe("LP Luis Pérez");
     expect(markup).toContain(toneFor(OWNER));
   });
 
   it("an owner who left the organization reads as a former member", () => {
-    expect(text(html(<OwnerLine ownerId={OWNER} name={null} avatarUrl={null} />))).toContain(
-      "Owner · a former member",
-    );
-    const chip = html(<OwnerChip ownerId={OWNER} name={null} avatarUrl={null} />);
-    expect(chip).toContain('aria-label="Owner: a former member"');
-    expect(text(chip)).toContain("Former member");
-  });
-
-  it("the absent participants never repeat the owner, the viewer or anyone watching", () => {
-    const P1 = "01a11635-d6e7-7c87-9f17-0000000000a3";
-    const P2 = "01a11635-d6e7-7c87-9f17-0000000000a4";
-    const participants = new Map([
-      [OWNER, "Luis Pérez"],
-      [VIEWER, "Ana García"],
-      [P1, "Marta"],
-      [P2, "Jon"],
-    ]);
-    expect(absentParticipants(participants, new Set([P2]), VIEWER, OWNER)).toEqual([[P1, "Marta"]]);
+    expect(text(html(<OwnerLine ownerId={OWNER} name={null} avatarUrl={null} />))).toBe("AF a former member");
   });
 
   it("names are plain text, never markup", () => {

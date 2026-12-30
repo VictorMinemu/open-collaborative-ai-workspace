@@ -75,7 +75,7 @@ import type { SessionHeaderProps } from "./session-menu";
 import { assignMenuState } from "./session-owner/assign-dialog";
 import { OwnerLine } from "./session-owner/owner-chip";
 import { renameAllowed } from "./session-owner/rename-dialog";
-import { type PanelTab, SessionPanels, useSessionPanel } from "./session-panels";
+import { SessionPanels, useSessionPanel } from "./session-panels";
 import { useSessionPeople } from "./session-people";
 import { projectInitials } from "./session-sidebar";
 import { SessionWaiting } from "./session-waiting";

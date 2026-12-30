@@ -54,9 +54,7 @@ it("renders a delivered Word file below the answer with its authenticated downlo
         load: () => {},
         close: () => {},
       }}
-      activityButton={null}
       mode="normal"
-      onModeChange={() => undefined}
       session={session}
       state={{
         session,
