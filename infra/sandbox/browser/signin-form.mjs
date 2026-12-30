@@ -11,11 +11,14 @@
 //               navigation fits between them;
 //   choose()    points at one option of that plan, while it still says the same;
 //   asks()      whether the page still shows a password field, or a field of the last plan.
-// The button is then clicked by the agent with a real mouse event at a hit-tested point.
+// The button is then clicked by the agent with a real mouse event at a hit-tested point, and proved again right before
+// it (`ready`): the same words, no payment, no other data, still a button. Only a button, a link or a choice is ever
+// pressed, and never one that is or holds a frame: what is inside is somebody else's (a robot check, a payment). A form
+// with a robot check nobody answered is not sent either. The person does that step in the live view.
 //
-// Words are used in one place only, `secret()`: it refuses to let the BOT type in a field that looks like a password or a
-// code, and hides what the person types there. It never decides what a card asks, and a page it does not recognise still
-// gets its card.
+// Words only refuse: `secret()` keeps the BOT from typing in a field that looks like a password or a code, and hides what
+// the person types there, and nothing that calls itself a robot check is pressed. They never decide what a card asks, and
+// a page it does not recognise still gets its card.
 //
 // Text the page shows is untrusted: it goes to the person's card, quoted as the page's. Frames are never written.
 
@@ -233,6 +236,18 @@ export function installSignInWorld() {
   };
   /** Smaller than this, a password field is a page's trap for programs, not a question. */
   const REAL_PX = 8;
+  const groupInputs = (el) => {
+    const group = groupOf(el);
+    return (group === document ? all() : all(group)).filter(isTextInput);
+  };
+  /** The form of `el` asks for something else than a sign-in, or for a new password twice. */
+  const asksOther = (el) => {
+    const shown = groupInputs(el).filter((x) => visible(x, REAL_PX));
+    return (
+      [el, ...shown].some((x) => NOT_SIGN_IN.test(autocomplete(x))) ||
+      shown.filter((x) => x.type === "password" && x.maxLength !== 1).length > 1
+    );
+  };
   const doc = Math.random().toString(36).slice(2) + Date.now().toString(36);
   /** The last description, with its elements: this document only. */
   let plan = null;
@@ -264,6 +279,61 @@ export function installSignInWorld() {
       90,
     );
 
+  // ---- what may be pressed
+
+  const BUTTONS = new Set(["button", "link"]);
+  const WAYS = new Set([...BUTTONS, "radio", "menuitem", "menuitemradio", "option", "tab"]);
+  const roleOf = (el) => {
+    const said = (el.getAttribute("role") ?? "").trim().split(/\s+/)[0].toLowerCase();
+    if (said) return said;
+    if (el.localName === "button") return "button";
+    if (el.localName === "a" && el.hasAttribute("href")) return "link";
+    if (el.localName !== "input") return null;
+    if (/^(submit|button|image)$/.test(el.type)) return "button";
+    return el.type === "radio" ? "radio" : null;
+  };
+  /**
+   * `frames`: every element of the page that shows another document, closed shadow roots included (the agent finds them:
+   * from here a closed root cannot be entered).
+   */
+  const holdsFrame = (el, frames) =>
+    [el, ...all(el)].some((x) => /^(iframe|frame|fencedframe|object|embed|portal)$/.test(x.localName)) ||
+    frames.some((f) => contains(el, f));
+  const mayPress = (el, frames) => !holdsFrame(el, frames) && !CAPTCHA.test(`${wordsNow(el)} ${labelOf(el)}`);
+  /** The button, link or choice that `node` is, labels or is a part of; null when it is none that may be pressed. */
+  const pressable = (node, roles, frames) => {
+    let el = elementOf(node);
+    if (isTextInput(el)) return null;
+    if (el?.localName === "label" && el.control) el = el.control;
+    while (el && !roles.has(roleOf(el))) el = el.parentElement ?? el.getRootNode()?.host ?? null;
+    return el && mayPress(el, frames) ? el : null;
+  };
+  /**
+   * A robot check in the form of `el` that nobody answered: a frame drawn there next to a hidden answer that is empty, or
+   * letters to copy that nobody wrote. By its structure, not by whose it is. A mark that floats over the page (`fixed`)
+   * asks nothing. One without an answer field is taken for unanswered when it calls itself a check.
+   */
+  const unanswered = (el, frames) => {
+    const group = groupOf(el);
+    const inputs = groupInputs(el);
+    if (inputs.some((x) => visible(x, REAL_PX) && !x.value && CAPTCHA.test(wordsOf(x)))) return true;
+    return frames.some((f) => {
+      if (!contains(group, f) || !present(f) || f.getBoundingClientRect().height < REAL_PX) return false;
+      for (let n = f; n && n !== group && n !== document.body; n = n.parentElement ?? n.getRootNode()?.host) {
+        if (styleOf(n).position === "fixed") return false;
+        const inside = all(n);
+        // This is the form itself, not the check in it.
+        if (inside.some((x) => isTextInput(x) && visible(x))) break;
+        const answers = inside.filter(
+          (x) =>
+            (x.localName === "textarea" && !visible(x)) || (x.localName === "input" && x.type === "hidden"),
+        );
+        if (answers.length > 0) return answers.every((x) => !x.value);
+      }
+      return CAPTCHA.test(`${f.src ?? ""} ${f.title ?? ""}`);
+    });
+  };
+
   /**
    * What a field is, at its strictest. The bot says which one it is; the page can only make it more secret: a one-time
    * code is one whatever the bot says, a field that is masked or that the bot itself could not type in (`secret`) is
@@ -280,10 +350,13 @@ export function installSignInWorld() {
 
   /**
    * `spec`: `{ id, fields: [{ id, kind }], options: [{ id }], submit, remember }`; `nodes` the elements it means, in
-   * that order (`submit`, `remember` last, when true). Answers `{ ok: false, code }` or the page's facts, in its words.
+   * that order (`submit`, `remember` last, when true), and after them the page's `frames`. Answers `{ ok: false, code }` or
+   * the page's facts, in its words.
    */
   function describe(spec, ...nodes) {
     if (window.top !== window) return { ok: false, code: "gone" };
+    const asked = spec.fields.length + spec.options.length + (spec.submit ? 1 : 0) + (spec.remember ? 1 : 0);
+    const frames = nodes.splice(asked);
     const fields = [];
     const taken = new Set();
     for (const f of spec.fields) {
@@ -291,43 +364,46 @@ export function installSignInWorld() {
       if (!elementOf(node)?.isConnected) return { ok: false, code: "gone" };
       const el = fieldOf(node);
       if (!el || !present(el)) return { ok: false, code: "not_field" };
-      const list = Array.from((groupOf(el) === document ? all() : all(groupOf(el))).filter(isTextInput));
-      const boxes = splitCode(list, el);
+      const boxes = splitCode(groupInputs(el), el);
       const els = boxes.length ? boxes : [el];
       if (els.some((x) => taken.has(x))) return { ok: false, code: "not_field" };
       for (const x of els) taken.add(x);
-      const shown = list.filter((x) => visible(x, REAL_PX));
-      if (
-        [el, ...shown].some((x) => NOT_SIGN_IN.test(autocomplete(x))) ||
-        shown.filter((x) => x.type === "password" && x.maxLength !== 1).length > 1
-      )
-        return { ok: false, code: "not_signin" };
+      if (asksOther(el)) return { ok: false, code: "not_signin" };
       fields.push({ id: f.id, els, ...strict(el, f.kind, boxes.length > 0), label: labelOf(el) });
     }
     const options = [];
     for (const o of spec.options) {
-      const el = elementOf(nodes.shift());
-      if (!el?.isConnected) return { ok: false, code: "gone" };
+      const node = nodes.shift();
+      if (!elementOf(node)?.isConnected) return { ok: false, code: "gone" };
+      const el = pressable(node, WAYS, frames);
+      if (!el) return { ok: false, code: "not_field" };
       if (!present(el) && !Array.from(el.labels ?? []).some(present)) return { ok: false, code: "gone" };
-      if (fieldOf(el) === el) return { ok: false, code: "not_field" };
       if (pays(el)) return { ok: false, code: "not_signin" };
       options.push({ id: o.id, el, label: wordsNow(el) });
     }
-    const submit = spec.submit ? elementOf(nodes.shift()) : null;
+    const button = spec.submit ? nodes.shift() : null;
     const remember = spec.remember ? elementOf(nodes.shift()) : null;
-    if ((spec.submit && !present(submit)) || (spec.remember && !remember?.isConnected))
+    if ((spec.submit && !elementOf(button)?.isConnected) || (spec.remember && !remember?.isConnected))
       return { ok: false, code: "gone" };
-    if (submit && isTextInput(submit)) return { ok: false, code: "not_field" };
+    const submit = spec.submit ? pressable(button, BUTTONS, frames) : null;
+    if (spec.submit && !submit) return { ok: false, code: "not_field" };
+    if (submit && !present(submit)) return { ok: false, code: "gone" };
     if (submit && pays(submit)) return { ok: false, code: "not_signin" };
     const box = remember?.control ?? remember;
     const form = fields[0]?.els[0].form ?? null;
-    const inForm = (el) => !el || (!!form && (el.form === form || contains(form, el)));
+    // One way to send it, and it is the one the bot means: with two, only a person tells them apart.
+    const sends = submittersOf(form);
+    const only = submit ? sends.filter((el) => visible(el)) : sends;
     const oneForm =
-      fields.every((f) => f.els.every((el) => el.form === form)) && inForm(submit) && inForm(box);
+      !!form &&
+      fields.every((f) => f.els.every((el) => el.form === form)) &&
+      only.length === 1 &&
+      (!submit || submit === only[0]) &&
+      (!box || box.form === form || contains(form, box));
     if (
       remember &&
-      !(box.localName === "input" && box.type === "checkbox") &&
-      box.getAttribute("role") !== "checkbox"
+      ((!(box.localName === "input" && box.type === "checkbox") && box.getAttribute("role") !== "checkbox") ||
+        !mayPress(box, frames))
     )
       return { ok: false, code: "not_field" };
     for (const f of fields) if (f.secret) for (const el of f.els) known.add(el);
@@ -346,6 +422,16 @@ export function installSignInWorld() {
       door: fields.map((f) => marksOf(f.els[0])),
     };
   }
+  /** The buttons that send `form`, in the order of the page: an Enter presses the first one. */
+  const submittersOf = (form) =>
+    form
+      ? all().filter(
+          (el) =>
+            el.form === form &&
+            ((el.localName === "button" && el.type === "submit") ||
+              (el.localName === "input" && /^(submit|image)$/.test(el.type))),
+        )
+      : [];
   const marksOf = (el) =>
     [el.getAttribute("type") ?? "", el.getAttribute("name") ?? "", autocomplete(el), labelOf(el)].join("|");
 
@@ -421,10 +507,10 @@ export function installSignInWorld() {
 
   /**
    * Writes the person's values. Refused (nothing written) unless this top-level document's origin is `origin`, over
-   * https, the plan is the one the person answered, its elements are still there and still what they were, and their
-   * form posts to its own site only.
+   * https, the plan is the one the person answered, its elements are still there and still what they were, the button
+   * included, and their form posts to its own site only.
    */
-  function fill(planId, origin, values, remember, site) {
+  function fill(planId, origin, values, remember, site, ...frames) {
     if (!here(origin)) return { ok: false, code: "origin" };
     if (!plan || plan.id !== planId) return { ok: false, code: "changed" };
     const given = plan.fields.filter((f) => values[f.id] !== undefined);
@@ -434,7 +520,8 @@ export function installSignInWorld() {
       given.some((f) => f.els.some((el) => !present(el) || !isTextInput(el)) || labelOf(f.els[0]) !== f.label)
     )
       return { ok: false, code: "changed" };
-    if (plan.submit && !plan.submit.isConnected) return { ok: false, code: "changed" };
+    if (given.some((f) => f.els.some(asksOther))) return { ok: false, code: "changed" };
+    if (plan.submit && !sameButton(plan.submit, plan.words, frames)) return { ok: false, code: "changed" };
     const forms = new Set([plan.submit?.form, ...given.flatMap((f) => f.els.map((el) => el.form))]);
     for (const form of forms)
       if (!postsSafely(form ?? null, plan.submit, site)) return { ok: false, code: "insecure_form" };
@@ -447,36 +534,61 @@ export function installSignInWorld() {
     if (remember && box?.isConnected && !(box.checked || box.getAttribute("aria-checked") === "true"))
       box.click();
     press.el = plan.submit;
+    press.words = plan.words;
     press.last = given.at(-1).els.at(-1);
+    press.fields = given.flatMap((f) => f.els);
+    press.site = site;
     return { ok: true };
   }
 
   /** The same words; a countdown in them ("Resend (29)") is no difference, a number on its own is. */
   const sameWords = (a, b) =>
     a === b || (/\p{L}{2}/u.test(a) && a.replace(/\d+/g, "") === b.replace(/\d+/g, ""));
+  /** Still the button, link or choice that was described, by what it is and by what it says, and where nothing is paid. */
+  const sameButton = (el, words, frames) =>
+    el.isConnected &&
+    WAYS.has(roleOf(el)) &&
+    mayPress(el, frames) &&
+    sameWords(wordsNow(el), words) &&
+    !pays(el);
   /** Points at one of the options of the plan: the same element, saying the same. */
-  function choose(planId, origin, id) {
+  function choose(planId, origin, id, ...frames) {
     if (!here(origin)) return { ok: false, code: "origin" };
     const found = plan?.id === planId ? plan.options.find((o) => o.id === id) : null;
-    if (!found?.el.isConnected || !sameWords(wordsNow(found.el), found.label))
-      return { ok: false, code: "changed" };
-    press.last = null;
-    if (found.el.type === "radio" || found.el.getAttribute("role") === "radio") {
+    if (!found || !sameButton(found.el, found.label, frames)) return { ok: false, code: "changed" };
+    Object.assign(press, { el: found.el, words: found.label, last: null, fields: [], site: undefined });
+    if (roleOf(found.el) === "radio") {
       found.el.click();
       press.el = plan.submit;
-      return { ok: true };
+      press.words = plan.words;
     }
-    press.el = found.el;
     return { ok: true };
   }
 
-  /** What the agent clicks next (`el`), or the field an Enter goes to when there is nothing to click (`last`). */
-  const press = { el: null, last: null };
-  /** Where to click: the button's centre, `hit` when nothing covers it; null when there is none. */
-  function target() {
+  /**
+   * What the agent clicks next (`el`, which says `words`), or the field an Enter goes to when there is nothing to click
+   * (`last`); the fields just written, and the site their form may post to.
+   */
+  const press = { el: null, words: null, last: null, fields: [], site: undefined };
+  /** The form still is what the person answered: nothing else is asked in it and it goes nowhere else. */
+  const sameForm = (submit) => {
+    const fields = press.fields.filter((el) => el.isConnected);
+    const forms = new Set([submit?.form, ...fields.map((el) => el.form)]);
+    return (
+      !fields.some(asksOther) &&
+      (press.site === undefined || [...forms].every((form) => postsSafely(form ?? null, submit, press.site)))
+    );
+  };
+  /**
+   * Where to click: the button's centre, `hit` when nothing covers it; null when there is none. `held`: not to be pressed
+   * by a program (it is not the button of the card any more, or a frame lies over it). `wait`: not yet.
+   */
+  function target(...frames) {
     const { el } = press;
     if (!el?.isConnected) return null;
-    if (el.disabled || el.getAttribute("aria-disabled") === "true") return { disabled: true };
+    if (!sameButton(el, press.words, frames) || !sameForm(el)) return { held: true };
+    if (el.disabled || el.getAttribute("aria-disabled") === "true" || unanswered(el, frames))
+      return { wait: true };
     el.scrollIntoView({ block: "center", inline: "center" });
     const r = el.getBoundingClientRect();
     const x = r.left + r.width / 2;
@@ -484,17 +596,26 @@ export function installSignInWorld() {
     let top = document.elementFromPoint(x, y);
     while (top?.shadowRoot?.elementFromPoint(x, y) && top.shadowRoot.elementFromPoint(x, y) !== top)
       top = top.shadowRoot.elementFromPoint(x, y);
+    if (top && frames.some((f) => present(f) && contains(top, f) && !contains(top, el)))
+      return { held: true };
     return { x, y, hit: !!top && (contains(el, top) || contains(top, el)) };
   }
-  const click = () => {
-    if (!press.el?.isConnected) return false;
-    press.el.click();
-    return true;
+  /** A click by the document itself, for a button something else covers. */
+  const click = (...frames) => {
+    const at = target(...frames);
+    if (at && !at.held && !at.wait) press.el.click();
+    return at;
   };
-  /** Focuses the last filled field for an Enter key; false when the page moved the focus elsewhere. */
-  const focusLast = () => {
+  /**
+   * Focuses the last filled field for an Enter key; false when the page moved the focus elsewhere. `held`: the Enter would
+   * press another button than the card's, or send what `target` would not.
+   */
+  const focusLast = (...frames) => {
     const el = press.last;
     if (!el?.isConnected) return false;
+    const [first] = submittersOf(el.form);
+    const other = first && press.words !== null && !sameButton(first, press.words, frames);
+    if (other || pays(el) || !sameForm(first ?? null) || unanswered(el, frames)) return "held";
     el.focus();
     return el.getRootNode().activeElement === el;
   };
@@ -573,24 +694,64 @@ export function knownFrom(text, secrets) {
     return !/^\d+$/.test(compact) && flat.some((f) => f.includes(compact));
   });
 }
+/** The elements of a node tree (CDP, pierced) that show another document, wherever they are. */
+function framesIn(root) {
+  const found = [];
+  const next = [root];
+  while (next.length > 0) {
+    const n = next.pop();
+    if (
+      n.nodeType === 1 &&
+      (n.frameId || n.contentDocument || /^(iframe|frame|object|embed)$/i.test(n.localName))
+    )
+      found.push(n.backendNodeId);
+    // What is inside another document is no element of this one.
+    next.push(...(n.children ?? []), ...(n.shadowRoots ?? []));
+  }
+  return found;
+}
+
+const MOVED = Symbol("moved");
+
 /**
  * The card's hands on one page. `world()` resolves the isolated world's execution context of the current top-level
- * document; `click(x, y)` and `enter()` are real input events; `loading()` says whether a navigation is on its way.
+ * document; `click(x, y, still)` and `enter()` are real input events (`still` runs once the pointer is there and throws to
+ * stop the press); `loading()` says whether a navigation is on its way.
  */
 export function createSignInDriver({ cdp, world, click, enter, loading }) {
-  /** `objectIds`: the elements the bot pointed at, resolved in the same world. */
+  /** `objects`: elements handed over after `args`, resolved in the same world as `resolve` does it. */
   async function call(fn, args = [], objects = null) {
     const contextId = await world();
     await cdp.send("Runtime.evaluate", { contextId, expression: `(${installSignInWorld})()` });
-    const objectIds = objects ? await objects(contextId) : [];
-    const { result, exceptionDetails } = await cdp.send("Runtime.callFunctionOn", {
-      executionContextId: contextId,
-      functionDeclaration: `function (...args) { return __ocwSignIn.${fn}(...args); }`,
-      arguments: [...args.map((value) => ({ value })), ...objectIds.map((objectId) => ({ objectId }))],
-      returnByValue: true,
+    const objectGroup = `ocw-${Math.random().toString(36).slice(2)}`;
+    const resolve = async (backendNodeId) =>
+      (await cdp.send("DOM.resolveNode", { backendNodeId, executionContextId: contextId, objectGroup }))
+        .object.objectId;
+    try {
+      const objectIds = objects ? await objects(resolve, contextId, objectGroup) : [];
+      const { result, exceptionDetails } = await cdp.send("Runtime.callFunctionOn", {
+        executionContextId: contextId,
+        functionDeclaration: `function (...args) { return __ocwSignIn.${fn}(...args); }`,
+        arguments: [...args.map((value) => ({ value })), ...objectIds.map((objectId) => ({ objectId }))],
+        returnByValue: true,
+      });
+      if (exceptionDetails) throw new Error("the sign-in form failed");
+      return result?.value;
+    } finally {
+      if (objects) await cdp.send("Runtime.releaseObjectGroup", { objectGroup }).catch(() => {});
+    }
+  }
+
+  /** Every element that shows another document. One that went meanwhile is none. */
+  async function frames(resolve, contextId, objectGroup) {
+    const { result } = await cdp.send("Runtime.evaluate", { contextId, expression: "document", objectGroup });
+    const { node } = await cdp.send("DOM.describeNode", {
+      objectId: result.objectId,
+      depth: -1,
+      pierce: true,
     });
-    if (exceptionDetails) throw new Error("the sign-in form failed");
-    return result?.value;
+    const ids = await Promise.all(framesIn(node).map((id) => resolve(id).catch(() => null)));
+    return ids.filter((id) => id !== null);
   }
 
   /** A question that a navigation cut short, asked again of the next document. */
@@ -622,35 +783,57 @@ export function createSignInDriver({ cdp, world, click, enter, loading }) {
     }
   }
 
+  /** "held": what is there is not the card's button any more, or a robot check waits: nothing was pressed. */
   async function press() {
     const doc = await call("doc");
     for (let i = 0; i < 12; i += 1) {
-      if ((await call("doc").catch(() => null)) !== doc) return;
-      const at = await call("target").catch(() => null);
+      if ((await call("doc").catch(() => null)) !== doc) return null;
+      const at = await call("target", [], frames).catch(() => null);
       if (at === null) break;
-      if (!at.disabled) {
-        if (at.hit) await click(at.x, at.y);
-        else await call("click");
-        return;
+      if (at.held) return "held";
+      if (!at.wait) {
+        if (!at.hit) return (await call("click", [], frames))?.held ? "held" : null;
+        // Proved once more under the pointer: a page can answer to it.
+        let now = at;
+        const pressed = await click(at.x, at.y, async () => {
+          now = await call("target", [], frames);
+          if (!now?.hit || Math.abs(now.x - at.x) > 2 || Math.abs(now.y - at.y) > 2) throw MOVED;
+        }).then(
+          () => true,
+          (err) => {
+            if (err !== MOVED) throw err;
+            return false;
+          },
+        );
+        if (pressed) return null;
+        if (now?.held) return "held";
       }
-      // A framework enables the button once it saw the values.
+      // A framework enables the button once it saw the values, and some checks answer themselves.
       await sleep(200);
     }
-    if (await call("focusLast").catch(() => false)) await enter();
+    const ready = await call("focusLast", [], frames).catch(() => false);
+    if (ready === "held") return "held";
+    if (ready) await enter();
+    return null;
   }
 
   async function answer(fn, args) {
     const before = await shape();
-    const done = await call(fn, args);
+    const done = await call(fn, args, frames);
     if (!done?.ok) return { ok: false, code: done?.code ?? "changed" };
     await sleep(200);
-    await press().catch(() => {});
+    if ((await press().catch(() => null)) === "held") return { ok: false, code: "not_sent" };
     await settled(before);
     return { ok: true };
   }
 
   return {
-    describe: (spec, objects) => call("describe", [spec], objects),
+    /** `nodes`: the elements the bot pointed at, by their backend ids. */
+    describe: (spec, nodes) =>
+      call("describe", [spec], async (resolve, ...at) => [
+        ...(await Promise.all(nodes.map(resolve))),
+        ...(await frames(resolve, ...at)),
+      ]),
     fill: ({ plan, origin, values, remember, site }) =>
       answer("fill", [plan, origin, values, remember === true, site ?? null]),
     choose: ({ plan, origin, optionId }) => answer("choose", [plan, origin, optionId]),

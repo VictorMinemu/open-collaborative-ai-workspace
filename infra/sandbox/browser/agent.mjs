@@ -509,7 +509,8 @@ async function contextOpen(input) {
     /** The last page a card asked something on, and what it called its fields; the addresses of every one. */
     door: null,
     asked: new Set(),
-    openedUrl: null,
+    /** ADR-0188: the last addresses the bot opened itself, newest first, without what they carry. */
+    opened: [],
     /** The person typed on the page themselves while the sign-in waited: what is kept from the card may not be it. */
     byHand: false,
     /** The pages in the clear they typed on: only there may a sign-in in the clear be proved. */
@@ -656,7 +657,8 @@ async function contextNavigate(input) {
       // X-OCW-Egress (07.8-12): the same refusal, never a page the bot "reached" (07.8-13).
       if (refusedByProxy(response)) fail("navigation_refused", "the page could not be loaded");
       ctx.signInHost ??= hostOf(ctx.page.url());
-      ctx.openedUrl = url;
+      const { origin, pathname } = new URL(url);
+      ctx.opened = [origin + pathname, ...ctx.opened.filter((o) => o !== origin + pathname)].slice(0, 2);
       const state = await pageState(ctx);
       return { ...state, blockedNavigation: ctx.opBlocked };
     });
@@ -717,14 +719,16 @@ async function redactedSnapshot(ctx) {
 const asksToSignIn = (ctx) => driverOf(ctx).signsIn(outside(ctx, hostOf(ctx.page.url())));
 
 /**
- * `fn` with the page of a sign-in open to the bot's eyes, when the platform says that one is under way: any page once
- * something was typed for it, and before that only the document that asks for a sign-in now.
+ * `fn` with the page of a sign-in open to the bot's eyes, when the platform says that one is under way. Out of the site
+ * that is only the document that asks for a sign-in now, whatever was typed before: the provider's other pages stay
+ * closed, and a step of its that asks nothing (a list of accounts, an approval) is the person's, in the live view.
  */
 async function whileLooking(ctx, input, fn) {
   const looking = input.signIn === true;
   notPaused(ctx, looking);
   const at = ctx.navCount;
-  ctx.looking = looking && (ctx.signingIn || ((await asksToSignIn(ctx)) && at));
+  const away = closedToBot(ctx);
+  ctx.looking = looking && away && (await asksToSignIn(ctx)) && at;
   try {
     return await fn();
   } finally {
@@ -905,7 +909,7 @@ async function callOnElement(ctx, backendNodeId, fn, args = []) {
 
 async function mouseClick(cdp, x, y, still = () => {}) {
   await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, button: "none" });
-  still();
+  await still();
   await cdp.send("Input.dispatchMouseEvent", {
     type: "mousePressed",
     x,
@@ -1651,7 +1655,7 @@ const driverOf = (ctx) =>
     cdp: ctx.cdp,
     world: () => worldContextId(ctx),
     loading: () => ctx.pendingNav.size > 0,
-    click: (x, y) => mouseClick(ctx.cdp, x, y),
+    click: (x, y, still) => mouseClick(ctx.cdp, x, y, still),
     enter: () => ctx.page.keyboard.press("Enter"),
   });
 
@@ -1689,40 +1693,23 @@ function specOf(ctx, input) {
 /** ADR-0188: what the bot pointed at, checked on the page and in its own words. Nothing is written or pressed. */
 async function describeSignIn(ctx, input) {
   const { spec, nodes } = specOf(ctx, input);
-  const group = `ocw-${randomBytes(6).toString("hex")}`;
-  const objects = async (executionContextId) => {
-    const ids = [];
-    for (const backendNodeId of nodes) {
-      const { object } = await ctx.cdp
-        .send("DOM.resolveNode", { backendNodeId, executionContextId, objectGroup: group })
-        .catch(() => fail("element_gone", "the element is gone; take a new snapshot"));
-      ids.push(object.objectId);
-    }
-    return ids;
+  const gone = () => fail("element_gone", "the element is gone; take a new snapshot");
+  const out = await driverOf(ctx).describe(spec, nodes).catch(gone);
+  if (!out.ok) return out.code === "gone" ? gone() : { ok: false, code: out.code };
+  const url = ctx.page.url();
+  ctx.secretFields = new Set(out.fields.filter((f) => f.secret).map((f) => f.id));
+  if (spec.fields.length > 0) ctx.door = { url, marks: out.door };
+  ctx.asked.add(placeOf(url));
+  return {
+    ok: true,
+    origin: clip(out.origin, 320),
+    secure: out.secure,
+    fields: out.fields.map((f) => ({ ...f, label: saidByPage(ctx, f.label, 80) ?? "" })),
+    options: out.options.map((o) => ({ ...o, label: saidByPage(ctx, o.label, 90) ?? "" })),
+    submit: out.submit === null ? null : (saidByPage(ctx, out.submit, 90) ?? ""),
+    remember: saidByPage(ctx, out.remember, 90),
+    oneForm: out.oneForm === true,
   };
-  try {
-    const out = await driverOf(ctx).describe(spec, objects);
-    if (!out.ok) {
-      if (out.code === "gone") fail("element_gone", "the element is gone; take a new snapshot");
-      return { ok: false, code: out.code };
-    }
-    const url = ctx.page.url();
-    ctx.secretFields = new Set(out.fields.filter((f) => f.secret).map((f) => f.id));
-    if (spec.fields.length > 0) ctx.door = { url, marks: out.door };
-    ctx.asked.add(placeOf(url));
-    return {
-      ok: true,
-      origin: clip(out.origin, 320),
-      secure: out.secure,
-      fields: out.fields.map((f) => ({ ...f, label: saidByPage(ctx, f.label, 80) ?? "" })),
-      options: out.options.map((o) => ({ ...o, label: saidByPage(ctx, o.label, 90) ?? "" })),
-      submit: out.submit === null ? null : (saidByPage(ctx, out.submit, 90) ?? ""),
-      remember: saidByPage(ctx, out.remember, 90),
-      oneForm: out.oneForm === true,
-    };
-  } finally {
-    await ctx.cdp.send("Runtime.releaseObjectGroup", { objectGroup: group }).catch(() => {});
-  }
 }
 
 /** The site the answer's form may post to besides the page's own origin; null: that origin only. */
@@ -1803,9 +1790,11 @@ async function prove(ctx, driver, input) {
       site: siteOfInput(input) ?? hostOf(url),
       door: ctx.door,
       asked: ctx.asked,
-      // The site's front door says more than the page they are on, which half a sign-in may show too.
       schemes: facts.secure ? ["https:"] : ["https:", "http:"],
-      addresses: [input.check, ctx.door?.url, `${new URL(url).origin}/`, ctx.openedUrl],
+      // Nothing goes along that an address carries.
+      front: `${new URL(url).origin}/`,
+      here: url,
+      opened: ctx.opened,
       placeOf,
     });
     return { ...facts, state };

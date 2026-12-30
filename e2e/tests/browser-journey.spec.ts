@@ -242,7 +242,7 @@ test("the bot can't read the page → it asks → Open and sign in → Sam types
   // 4. Hand back: the API seals Sam's session; the card reads Signed in.
   await page.getByTestId("live-hand-back").click();
   // The bot looks at what they left and says that they are in; the platform compares it with what a stranger sees.
-  expect(await followSignIn(cell, { next: "in", check: `http://${SITE}/app` })).toBe(`signed_in at ${SITE}`);
+  expect(await followSignIn(cell, { next: "in" })).toBe(`signed_in at ${SITE}`);
   await expect(
     page.locator("[data-sonner-toast]").filter({ hasText: `Signed in to ${SITE}. ${BOT} continues.` }),
   ).toBeVisible({ timeout: 20_000 });

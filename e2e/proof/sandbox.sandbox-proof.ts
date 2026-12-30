@@ -866,7 +866,7 @@ test("6. Sam signs in for Guide by typing in the real page through the live view
     await ask(
       sam,
       journey.dm,
-      `go on ${call("ocw_browser_signin", { reason: "I need the orders dashboard", next: "in", check: `http://${PANEL}/app` })}`,
+      `go on ${call("ocw_browser_signin", { reason: "I need the orders dashboard", next: "in" })}`,
       "ocw_browser_signin",
     );
     await expect

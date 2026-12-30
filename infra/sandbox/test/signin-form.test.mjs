@@ -93,6 +93,20 @@ const shows = async (contextId, text) => {
   }
   assert.fail(`never showed ${text}: ${(await look(contextId)).text}`);
 };
+/** Opens `first`, which a stranger may be sent on from by the page itself, and then the page to sign in on. */
+async function openBefore(first, url) {
+  const contextId = await open(first);
+  for (let i = 0, last = null; i < 20; i += 1) {
+    // No answer while the page moves on.
+    const { ok, result } = await agent.call("contextSnapshot", { contextId });
+    const now = ok ? `${result.host} ${result.title}` : null;
+    if (ok && now === last) break;
+    last = now;
+    await new Promise((r) => setTimeout(r, 400));
+  }
+  await agent.ok("contextNavigate", { contextId, url });
+  return contextId;
+}
 const SHAPE = `https://${SHAPES}`;
 const close = (contextId) => agent.ok("contextClose", { contextId });
 const signedIn = async (contextId, user, on = agent, signIn = false) => {
@@ -167,7 +181,7 @@ describe("sign-in forms", { concurrency: 6 }, () => {
     await fill(c, { password: "nope-nope" });
     await shows(c, "That password is wrong");
     await fill(c, { password: PASSWORD });
-    assert.equal((await prove(c, { check: `https://${APP}/` })).state, "proved");
+    assert.equal((await prove(c)).state, "proved");
     await close(c);
   });
 
@@ -257,7 +271,10 @@ describe("sign-in forms", { concurrency: 6 }, () => {
   });
 
   test("a phone number, the button that sends the code, then the code; the trap field is never written", async () => {
-    const c = await open(`${SHAPE}/phone`);
+    const c = await open(`${SHAPE}/ways`);
+    // What the site shows a stranger first, on a card of this sign-in: being sent there is being asked.
+    await card(c, { options: ["Use phone / email / username"] });
+    await agent.ok("contextNavigate", { contextId: c, url: `${SHAPE}/phone` });
     const number = await card(c, { fields: { username: "Phone number" }, submit: "Send code" });
     assert.deepEqual([number.fields.length, number.submit], [1, "Send code"]);
     await answer(c, number.plan, { username: "600111222" }, SHAPE);
@@ -285,14 +302,20 @@ describe("sign-in forms", { concurrency: 6 }, () => {
 
     const p = await open(`${SHAPE}/plain`);
     const [user, pass] = textboxes(await look(p));
-    const plain = await card(p, { fields: { username: user.ref, password: pass.ref }, submit: "Πέρασε" });
-    assert.equal(plain.submit, "Πέρασε");
-    await answer(p, plain.plan, { username: "half", password: SHAPES_PASSWORD }, SHAPE);
-    const box = textboxes(await shows(p, "Enter the code"));
-    const code = await card(p, { fields: { code: box[0].ref } });
-    await answer(p, code.plan, { code: SHAPES_CODE }, SHAPE);
-    await shows(p, "Hello phone");
+    const plain = await card(p, { fields: { username: user.ref, password: pass.ref } });
+    assert.deepEqual([plain.fields.length, plain.submit, plain.oneForm], [2, null, false]);
+    // Nothing on the page says that this box is a button: the person presses it, in the live view.
+    const go = { options: [{ id: "o1", ref: byName(await look(p), "Πέρασε") }] };
+    assert.deepEqual((await describeOn(p, go)).result, { ok: false, code: "not_field" });
     await close(p);
+
+    const h = await open(`${SHAPE}/password`);
+    await fill(h, { username: "half", password: SHAPES_PASSWORD }, SHAPE);
+    const box = textboxes(await shows(h, "Enter the code"));
+    const code = await card(h, { fields: { code: box[0].ref } });
+    await answer(h, code.plan, { code: SHAPES_CODE }, SHAPE);
+    await shows(h, "Hello phone");
+    await close(h);
   });
 
   test("a puzzle over the page: the bot sees it, and nobody is in", async () => {
@@ -319,6 +342,117 @@ describe("sign-in forms", { concurrency: 6 }, () => {
     await agent.ok("contextSignIn", { contextId: c, action: "look", step: true });
     assert.equal((await prove(c)).state, "unconfirmed");
     await close(c);
+  });
+
+  test("an address where the person does not stay proves nothing, nor the one the site sends them to", async () => {
+    // The bot was told to open that page before, and says afterwards that they are in: everything leads there.
+    for (const [first, user, on] of [
+      [`${SHAPE}/room`, "room", `${SHAPE}/password`],
+      [`${SHAPE}/feed`, "room", `${SHAPE}/password`],
+      [`https://${ID}/locked`, "locked", `https://${ID}/login`],
+      [`https://${APP}/`, "locked", `https://${ID}/login`],
+    ]) {
+      const c = await openBefore(first, on);
+      await fill(
+        c,
+        { username: user, password: on.startsWith(SHAPE) ? SHAPES_PASSWORD : PASSWORD },
+        new URL(on).origin,
+      );
+      assert.equal((await prove(c)).state, "unconfirmed", first);
+      await close(c);
+    }
+    // The page the bot wanted before it was asked to sign in is the best proof there is.
+    const c = await open(`${SHAPE}/settings`);
+    await shows(c, "Use phone");
+    const ways = await card(c, { options: ["Use phone / email / username"] });
+    await choose(c, ways.plan, "o1", SHAPE);
+    await fill(c, { username: "home", password: SHAPES_PASSWORD }, SHAPE);
+    await shows(c, "Hello home");
+    assert.equal((await prove(c)).state, "proved");
+    await close(c);
+  });
+
+  test("the proof repeats no address with what it carries", async () => {
+    const c = await open(`${SHAPE}/once?ticket=1`);
+    await agent.ok("contextNavigate", { contextId: c, url: `${SHAPE}/password?ticket=2` });
+    await fill(c, { username: "ana", password: SHAPES_PASSWORD }, SHAPE);
+    await shows(c, "Hello ana");
+    site.shapes.state.tickets = 0;
+    await prove(c);
+    assert.equal(site.shapes.state.tickets, 0);
+    await close(c);
+  });
+
+  test("only a button, a link or a choice is ever pressed, and never one that is or holds a frame", async () => {
+    const c = await open(`${SHAPE}/robot`);
+    const snap = await look(c);
+    const fields = [{ id: "username", kind: "username", ref: byName(snap, "Email") }];
+    const refs = {
+      "I am human": byName(snap, "I am human"),
+      "Allow access": byName(snap, "Allow access"),
+      "Just a box": byName(snap, "Just a box"),
+      "I'm not a robot": byName(snap, "I'm not a robot"),
+      frame: snap.nodes.find((n) => /iframe/i.test(n.role))?.ref,
+    };
+    assert.ok(refs.frame, snap.text);
+    for (const [name, ref] of Object.entries(refs))
+      for (const input of [
+        { options: [{ id: "o1", ref }] },
+        { fields, submit: ref },
+        { fields, remember: ref },
+      ])
+        assert.deepEqual(
+          (await describeOn(c, input)).result,
+          { ok: false, code: "not_field" },
+          `${name} ${Object.keys(input)}`,
+        );
+    assert.equal(site.shapes.state.pressed, 0);
+    await close(c);
+  });
+
+  test("a button that became another one is not pressed: before, while they write, or under the pointer", async () => {
+    const values = { username: "ana", password: "Never-Pressed-Sentinel" };
+    const at = async (how) => {
+      const c = await open(`${SHAPE}/turns?${how}`);
+      const made = await card(c, { fields: { username: "Email", password: "Password" }, submit: "Log in" });
+      if (how.startsWith("before-"))
+        await agent.ok("contextAct", { contextId: c, action: "press", key: "x" });
+      const out = await answer(c, made.plan, values, SHAPE);
+      await close(c);
+      return out;
+    };
+    for (const how of ["before-words", "before-card", "before-frame"])
+      assert.deepEqual(await at(how), { ok: false, code: "changed" }, how);
+    for (const how of [
+      "words",
+      "card",
+      "frame",
+      "gone",
+      "away",
+      "over",
+      "hover-words",
+      "hover-card",
+      "hover-frame",
+    ])
+      assert.deepEqual(await at(how), { ok: false, code: "not_sent" }, how);
+    assert.ok(!JSON.stringify(site.shapes.state.posts).includes(values.password));
+    assert.equal(site.shapes.state.pressed, 0);
+  });
+
+  test("a form with a robot check nobody answered is filled and not sent; answered, it goes", async () => {
+    const send = async (how, solve) => {
+      const c = await open(`${SHAPE}/checked${how}`);
+      if (solve) await agent.ok("contextAct", { contextId: c, action: "press", key: "k" });
+      const made = await card(c, { fields: { username: "Email", password: "Password" }, submit: "Log in" });
+      const out = await answer(c, made.plan, { username: `r${how}`, password: "Check-Sentinel-1" }, SHAPE);
+      await close(c);
+      return [out.ok ? "sent" : out.code, site.shapes.state.posts.some((p) => p.user === `r${how}`)];
+    };
+    for (const how of ["", "?closed", "?typed"])
+      assert.deepEqual(await send(how, false), ["not_sent", false], how);
+    assert.deepEqual(await send("", true), ["sent", true]);
+    assert.deepEqual(await send("?badge", false), ["sent", true]);
+    assert.equal(site.shapes.state.pressed, 0);
   });
 
   test("a code in the clear is hidden, whatever the bot and the caller say of it", async () => {
@@ -398,6 +532,10 @@ describe("sign-in forms", { concurrency: 6 }, () => {
       [(await card(c, { fields, submit: "Log in" })).oneForm, (await card(c, { fields })).oneForm],
       [true, true],
     );
+    const two = await open(`${SHAPE}/two-ways`);
+    for (const submit of ["Log in", "Close my account", undefined])
+      assert.equal((await card(two, { fields, submit })).oneForm, false, submit);
+    await close(two);
     const other = await card(c, { fields, submit: "Delete the account" });
     assert.deepEqual([other.oneForm, other.submit], [false, "Delete the account"]);
     const boxed = async (remember) => (await card(c, { fields, submit: "Log in", remember })).oneForm;
@@ -466,9 +604,9 @@ describe("sign-in forms", { concurrency: 6 }, () => {
     assert.equal((await prove(c)).state, "unconfirmed");
     await close(c);
     for (const user of ["mailed", "locked", "refused", "stay"]) {
-      const s = await open(`https://${ID}/login`);
+      const s = await openBefore(`https://${APP}/`, `https://${ID}/login`);
       await fill(s, { username: user, password: PASSWORD });
-      const { state } = await prove(s, { check: `https://${APP}/` });
+      const { state } = await prove(s);
       assert.equal(state, "unconfirmed", user);
       await close(s);
     }
@@ -804,9 +942,12 @@ describe("sign-in forms", { concurrency: 6 }, () => {
   });
 
   test("an identity provider on another domain: its state is kept, and only the site may send the page there", async () => {
-    const c = await open(`https://${APP}/sso`);
+    const c = await open(`https://${APP}/buttons`);
+    const link = byName(await look(c), "Continue with Other Provider");
+    await agent.ok("contextAct", { contextId: c, action: "click", ref: link });
+    await shows(c, "Sign in to Acme");
     await fill(c, { username: "ana", password: PASSWORD }, `https://${PROVIDER}`);
-    const proof = await prove(c, { check: `https://${APP}/` });
+    const proof = await prove(c);
     assert.deepEqual([proof.state, proof.origin], ["proved", `https://${APP}`]);
     const lock = { ...SITE, linkedHosts: [PROVIDER] };
     await agent.ok("contextLock", { contextId: c, memberId: randomUUID(), ...lock });
@@ -908,6 +1049,20 @@ describe("sign-in forms", { concurrency: 6 }, () => {
     const renewed = await open(`https://${APP}/sso`, { storageState, memberId: randomUUID(), ...lock });
     await signedIn(renewed, "ana (provider)");
     await close(renewed);
+  });
+
+  test("half way through a sign-in at the provider, its other pages stay closed to the bot", async () => {
+    const lock = { ...SITE, linkedHosts: [PROVIDER], memberId: randomUUID() };
+    const c = await open(`https://${APP}/sso`, lock);
+    // Its form is there to be read, and the person's answer goes in.
+    await fill(c, { username: "inbox", password: PASSWORD }, `https://${PROVIDER}`);
+    let there = await look(c);
+    for (let i = 0; i < 20 && there.host !== PROVIDER_MAIL; i += 1) {
+      await new Promise((r) => setTimeout(r, 200));
+      there = await look(c);
+    }
+    assert.deepEqual([there.host, there.title, there.nodes], [PROVIDER_MAIL, "", []]);
+    await close(c);
   });
 
   test("a page of one site where the person signs in to another by hand: it becomes that site's, and no third one's", async () => {

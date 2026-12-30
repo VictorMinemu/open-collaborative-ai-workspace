@@ -131,6 +131,11 @@ const REPORT = Buffer.from(
 
 async function panel(req, res, url) {
   switch (`${req.method} ${url.pathname}`) {
+    case "GET /":
+      if (signedIn(req))
+        return html(res, page("Panel", "<h1>Panel home</h1><p>Your orders and your files.</p>"));
+      res.writeHead(303, { location: "/login" });
+      return res.end();
     case "GET /app":
       return html(
         res,

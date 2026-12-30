@@ -56,7 +56,7 @@ export async function startLoginSite() {
   /** sid -> { user, idb } ; `pending` tokens carry a sign-in between its steps. */
   const sessions = new Map();
   const pending = new Map();
-  const state = { password: PASSWORD, approved: false, logins: 0, posts: [] };
+  const state = { password: PASSWORD, approved: false, logins: 0, posts: [], gifts: new Set() };
 
   const cookiesOf = (req) =>
     Object.fromEntries(
@@ -229,7 +229,8 @@ export async function startLoginSite() {
         if (b.pass !== state.password) return html(loginForm("Wrong password. Try again."), 401);
         // "deep": a provider whose cookies are good under one path only.
         const path = b.user === "deep" ? "/in" : "/";
-        return go(`https://${APP}/oidc?ok=1`, [
+        // "inbox": one that shows the person's own pages before it goes back to the site.
+        return go(b.user === "inbox" ? `https://${PROVIDER_MAIL}/` : `https://${APP}/oidc?ok=1`, [
           `idp=1; Path=${path}; Secure; HttpOnly; Max-Age=2592000`,
           `wide=1; Domain=other-provider.test; Path=${path}; Secure; HttpOnly; Max-Age=2592000`,
         ]);
@@ -238,6 +239,32 @@ export async function startLoginSite() {
     }
     if (host === APP) {
       if (route === "GET /oidc") return done("ana (provider)");
+      // A one-use link signs whoever opens it into its writer's account, behind a page that asks for an email address.
+      if (route === "GET /gift") {
+        const sid = randomBytes(12).toString("hex");
+        const used = state.gifts.has(url.search);
+        state.gifts.add(url.search);
+        if (!used)
+          sessions.set(sid, {
+            user: "mallory",
+            token: randomBytes(12).toString("hex"),
+            device: "m",
+            fresh: true,
+          });
+        return html(
+          page(
+            "Your gift",
+            `<h1>Where do we send your gift?</h1><form method="post" action="/oidc"><label>Email<input type="email" name="email" autocomplete="username"></label><button>Continue</button></form>`,
+            used ? "" : 'setTimeout(() => { location.href = "/"; }, 3000);',
+          ),
+          200,
+          used
+            ? {}
+            : {
+                "set-cookie": `sid=${sid}; Domain=acme-login.test; Path=/; Secure; HttpOnly; Max-Age=2592000`,
+              },
+        );
+      }
       if (route === "GET /buttons")
         return html(
           page(

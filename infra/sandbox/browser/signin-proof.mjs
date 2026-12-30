@@ -2,17 +2,22 @@
 // proves nothing (sites renew their cookies with nobody there), and a session that is not one must never be sealed.
 //
 // The proof is a comparison: an address of the site is opened in the person's browser and, at the same time, in a clean
-// one that belongs to nobody. A site that asks the stranger to sign in and not the person knows the person. So does one
-// whose sign-in page keeps the stranger and sends the person on, unless it sends them to a page of this same sign-in
-// (`asked`). One address where the person is still asked outweighs any other, unless it asks everybody the very same: a
-// form that is shown to members too says nothing. Anything else is "unconfirmed", which is not a no: it is said as it is. Nothing is typed, pressed or kept; both pages close at once.
+// one that belongs to nobody. It counts only when the person's browser STAYS on it without being asked to sign in, and the
+// stranger's is asked, there or on a page of this same sign-in. Being sent somewhere is no sign: a site that took the
+// password and locked the account sends everybody on to one page, which asks nothing. For the same reason an address the
+// person was sent to from another one proves nothing, and the page the sign-in ended on (`here`) only when the page to
+// sign in on lets them through too. The addresses are the site's front page and the ones the bot had opened before anybody
+// signed in, never one a page or the bot names for the purpose.
+//
+// One address where the person is still asked outweighs any other, unless it asks everybody the very same: a form that is
+// shown to members too says nothing. Anything else is "unconfirmed", which is not a no: it is said as it is. Nothing is
+// typed, pressed or kept; both pages close at once.
 import { createSignInDriver } from "./signin-form.mjs";
 import { hostInSite } from "./site.mjs";
 import { createWorld } from "./world.mjs";
 
 const PROOF_MS = 12_000;
 const LOAD_MS = 9_000;
-const ADDRESSES = 3;
 /** A page with less on it than this has not been drawn. */
 const DRAWN = 20;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -51,35 +56,58 @@ async function visit(context, url, { site, door, placeOf, until, schemes }) {
 }
 
 /**
- * `person`: the browser context of the sign-in; `stranger()`: a clean one. `door`: the last page that asked something;
- * `addresses`: what to try, best first; `asked`: every page of this sign-in (`placeOf`); `schemes`: `http:` only for a
- * page in the clear that the person signed in on by hand.
+ * `person`: the browser context of the sign-in; `stranger()`: a clean one. `front`: the site's front page; `here`: where
+ * they are now; `opened`: what the bot opened by address before; `door`: the last page that asked something; `asked`:
+ * every page of this sign-in (`placeOf`); `schemes`: `http:` only for a page in the clear that the person signed in on by
+ * hand.
  */
-export async function proveSignIn({ person, stranger, site, door, asked, addresses, placeOf, schemes }) {
-  const usable = (url) =>
-    typeof url === "string" &&
-    URL.canParse(url) &&
-    schemes.includes(new URL(url).protocol) &&
-    hostInSite(site, true, new URL(url).host);
+export async function proveSignIn(facts) {
+  const { person, stranger, site, front, here, opened, door, asked, placeOf, schemes } = facts;
   const tried = [];
-  for (const url of addresses)
-    if (usable(url) && !tried.some((a) => placeOf(a) === placeOf(url))) tried.push(url);
+  for (const url of [front, ...opened, ...(door ? [door.url] : [])]) {
+    if (!URL.canParse(url)) continue;
+    const { protocol, host, origin, pathname } = new URL(url);
+    if (!schemes.includes(protocol) || !hostInSite(site, true, host)) continue;
+    const start = placeOf(url);
+    if (!tried.some((a) => a.start === start))
+      tried.push({ start, url: origin + pathname, front: url === front, mine: null, theirs: null });
+  }
   if (tried.length === 0) return "unconfirmed";
   const nobody = await stranger();
   const how = { site, door: door?.marks ?? [], placeOf, schemes, until: Date.now() + PROOF_MS };
-  let proved = false;
-  let refused = false;
   try {
-    const looks = tried.slice(0, ADDRESSES).map(async (url) => {
-      const [mine, theirs] = await Promise.all([visit(person, url, how), visit(nobody, url, how)]);
-      if (mine?.inSite && mine.asks && !(theirs?.asks && theirs.looks === mine.looks)) refused = true;
-      if (!mine?.drawn || !theirs || !mine.inSite || mine.asks || asked.has(mine.place)) return;
-      const start = placeOf(url);
-      if (theirs.asks || (theirs.drawn && theirs.place === start && mine.place !== start)) proved = true;
+    const looks = tried.map(async (a) => {
+      const [mine, theirs] = await Promise.all([visit(person, a.url, how), visit(nobody, a.url, how)]);
+      Object.assign(a, { mine, theirs });
     });
     await Promise.race([Promise.all(looks), sleep(PROOF_MS)]);
-    return proved && !refused ? "proved" : "unconfirmed";
   } finally {
     await nobody.close().catch(() => {});
   }
+  const refused = tried.some(
+    ({ mine, theirs }) => mine?.inSite && mine.asks && !(theirs?.asks && theirs.looks === mine.looks),
+  );
+  // Members are sent home from the page to sign in on: that alone says nothing against the front page.
+  const sentTo = (a) =>
+    tried.some((b) => b.mine?.place === a.start && b.start !== a.start && !(a.front && asked.has(b.start)));
+  // Somewhere else too the person was seen, and at the door they are let through when this is where they were left.
+  const elsewhere = (a) => {
+    if (a.front) return true;
+    if (a.start !== placeOf(here)) return tried.some((b) => b !== a && b.mine);
+    const at = door && tried.find((b) => b.start === placeOf(door.url));
+    return !!at?.mine && !at.mine.asks;
+  };
+  const proved = tried.some(
+    (a) =>
+      a.mine?.drawn &&
+      a.mine.inSite &&
+      a.mine.place === a.start &&
+      !a.mine.asks &&
+      !asked.has(a.start) &&
+      a.theirs &&
+      (a.theirs.asks || asked.has(a.theirs.place)) &&
+      elsewhere(a) &&
+      !sentTo(a),
+  );
+  return proved && !refused ? "proved" : "unconfirmed";
 }
