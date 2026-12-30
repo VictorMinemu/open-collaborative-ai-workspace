@@ -17,6 +17,8 @@ read). No permission changed.
 2. **Index by pages and by the document's own areas**, 16 MiB per document, three documents in memory at once.
 3. **`add`**: new actions join the draft on the card, the change that waits, or the saved connection. One card, one hash
    over the whole version, conflict if it changed.
+4. **The card shows the permissions** a company sign-in asks for, in the document's words, and marks the new ones. Only
+   what the actions that stay need is asked for.
 
 ## Thirty public documents, before and after
 
@@ -40,7 +42,7 @@ Same files and same measure ("take everything", at most 200 actions per connecti
 | Bitbucket | nothing (2.0) | 200/298 | limit |
 | Gitea | nothing (2.0) | 200/614 | limit |
 | Netlify | nothing (2.0) | 180/190 | shapes |
-| Slack | nothing (2.0) | 81/174 | 78 take the key as a header input |
+| Slack | nothing (2.0) | 70/174 | 78 take the key as a header input; at most 32 permissions (81 when the agent says it is a bearer key) |
 | DocuSign | nothing (2.0, 4.8 MB) | 157/414 | too large for one answer |
 | GitLab, 2.0 | nothing | 196/1143 | limit |
 | OpenProject | nothing (3.2) | 200/350 | limit |
@@ -55,7 +57,7 @@ Same files and same measure ("take everything", at most 200 actions per connecti
 | n8n, source | nothing | nothing | the published root has no paths |
 | HubSpot, list of documents | nothing | nothing | not an API document |
 
-Cal.com, Netlify, Slack, DocuSign and GitHub do not say how the key is sent: the agent reads it in the documentation.
+Cal.com, Netlify, DocuSign and GitHub do not say how the key is sent: the agent reads it in the documentation.
 
 ## Memory in Linux
 
