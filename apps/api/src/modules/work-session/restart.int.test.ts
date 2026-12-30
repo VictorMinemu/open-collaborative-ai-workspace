@@ -172,9 +172,10 @@ async function up(c: Computer, id: string) {
   await deviceBarrier(c.device);
   return cmd.payload;
 }
-/** The same for Codex, with the thread it really has: `started`, `idle` and then the answer, as the daemon sends them. */
-function codexUp(c: Computer, id: string, commandId: string, threadId: string) {
-  c.device.event(id, { type: "session.started", runtime: "codex", runtimeSessionId: threadId });
+type Runtime = "codex" | "claude-code";
+/** The same with the conversation it really has: `started`, `idle` and then the answer, as the daemon sends them. */
+function upWith(c: Computer, id: string, commandId: string, threadId: string, runtime: Runtime = "codex") {
+  c.device.event(id, { type: "session.started", runtime, runtimeSessionId: threadId });
   c.device.event(id, { type: "session.state", status: "idle" });
   c.device.ack(commandId);
 }
@@ -1059,31 +1060,63 @@ describe("a CLI that ends by itself", () => {
     });
   });
 
-  it("carries the history when Codex had not saved its thread and answers the resume with a new one", async () => {
-    const c = await computer({ codexLoggedIn: true });
-    const { id, promptId } = await working(c, "Rename the parser", { runtime: "codex" });
-    await restart(c);
+  // Claude Code too, since its first turn may be cut before it saved anything.
+  it.each(["codex", "claude-code"] as const)(
+    "carries the history when %s had not saved its conversation and answers the resume with a new one",
+    async (runtime) => {
+      const c = await computer({ codexLoggedIn: true });
+      const { id, promptId } = await working(c, "Rename the parser", { runtime });
+      await restart(c);
+      const start = await starting(c, id);
+      expect(start.payload.resumeRuntimeSessionId).toBe(`rt-${id}`);
+      // The daemon says which thread it has before it answers the command.
+      upWith(c, id, start.id, `new-${id}`, runtime);
+      await deviceBarrier(c.device);
+      expect(await renewed(id)).toEqual([runtime]);
+      const on = await take(c, id);
+      expect(on.promptId).toBe(promptId);
+      expect(parts(on.text).asked).toContain("The request was:\n\nRename the parser");
+
+      // Cut again: that thread has it all now, so neither the history nor the request is sent twice.
+      await restart(c);
+      const again = await starting(c, id);
+      expect(again.payload.resumeRuntimeSessionId).toBe(`new-${id}`);
+      upWith(c, id, again.id, `new-${id}`, runtime);
+      await deviceBarrier(c.device);
+      const once = await take(c, id);
+      expect(once.promptId).toBe(promptId);
+      expect(once.text).toMatch(GO_ON);
+      expect(once.text).not.toContain("Rename the parser");
+      expect(await renewed(id)).toEqual([runtime]);
+    },
+  );
+
+  // What an older runtime left behind: its CLI ended at every start, since it had no conversation to resume.
+  it("brings back with Try again a session that had stopped for that, and its next message carries the request", async () => {
+    const c = await computer();
+    const { id, promptId } = await working(c, "Rename the parser");
+    for (let cut = 1; cut <= 3; cut += 1) {
+      await finish(c, id, promptId, { isError: true });
+      c.device.event(id, { type: "session.state", status: "failed" });
+      await deviceBarrier(c.device);
+      if (cut === 3) break;
+      await up(c, id);
+      expect((await take(c, id)).promptId).toBe(promptId);
+    }
+    expect((await session(id)).status).toBe("failed");
+    expect((await promptRow(promptId)).status).toBe("failed");
+    expect((await owner.request("POST", `${root}/${id}/continue`)).status).toBe(200);
     const start = await starting(c, id);
     expect(start.payload.resumeRuntimeSessionId).toBe(`rt-${id}`);
-    // The daemon says which thread it has before it answers the command.
-    codexUp(c, id, start.id, `new-${id}`);
+    upWith(c, id, start.id, `new-${id}`, "claude-code");
     await deviceBarrier(c.device);
-    expect(await renewed(id)).toEqual(["codex"]);
+    expect(await renewed(id)).toEqual(["claude-code"]);
+    const next = await ask(id, "Go on");
     const on = await take(c, id);
-    expect(on.promptId).toBe(promptId);
-    expect(parts(on.text).asked).toContain("The request was:\n\nRename the parser");
-
-    // Cut again: that thread has it all now, so neither the history nor the request is sent twice.
-    await restart(c);
-    const again = await starting(c, id);
-    expect(again.payload.resumeRuntimeSessionId).toBe(`new-${id}`);
-    codexUp(c, id, again.id, `new-${id}`);
-    await deviceBarrier(c.device);
-    const once = await take(c, id);
-    expect(once.promptId).toBe(promptId);
-    expect(once.text).toMatch(GO_ON);
-    expect(once.text).not.toContain("Rename the parser");
-    expect(await renewed(id)).toEqual(["codex"]);
+    expect(on.promptId).toBe(next);
+    const { history, asked } = parts(on.text);
+    expect(history.firstRequest.text).toBe("Rename the parser");
+    expect(asked).toBe("Go on");
   });
 
   it("keeps the thread that Codex opens for its first turn, when its tools changed in between", async () => {
@@ -1095,7 +1128,7 @@ describe("a CLI that ends by itself", () => {
     await restart(c);
     const start = await starting(c, id);
     expect(start.payload.resumeRuntimeSessionId).toBe(`first-${id}`);
-    codexUp(c, id, start.id, `first-${id}`);
+    upWith(c, id, start.id, `first-${id}`);
     await deviceBarrier(c.device);
     const on = await take(c, id);
     expect(on.promptId).toBe(promptId);

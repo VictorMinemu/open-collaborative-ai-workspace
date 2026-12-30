@@ -275,3 +275,40 @@ it("a turn cut by a restart of the computer goes on in the same conversation and
   const next = await ok(admin.request("POST", `/api/v1/work-sessions/${id}/prompts`, { body: "And now?" }));
   await status(next.id, "completed");
 }, 120_000);
+
+it("a first turn that was cut before Claude Code saved anything goes on in a new conversation with its request", async () => {
+  const id = await openSession();
+  const body = 'Say the word chestnut. [[call Bash {"command":"echo chestnut > note.txt"}]]';
+  const prompt = await ok(admin.request("POST", `/api/v1/work-sessions/${id}/prompts`, { body }));
+  /** Carried by the message that goes on, never by the first one or by the request for a title. */
+  const again = () => fake.requests().filter((r) => JSON.stringify(r).includes("The request was:")).length;
+  const pending = () =>
+    rows("select id from app.work_approvals where work_session_id = $1 and status = 'pending'", id);
+  await eventually(async () => (await pending()).length === 1, 20_000);
+  const [cut] = await pending();
+  await daemon!.stop();
+  // The cut came first: Claude Code has nothing on disk to resume.
+  rmSync(join(home, "claude", "projects"), { recursive: true });
+  daemon = await bootDaemon();
+  await daemon.start();
+  // The model reads the whole request again, so it asks for its command again. Nobody has to write it twice.
+  await eventually(async () => {
+    const [now] = await pending();
+    return now !== undefined && now.id !== cut?.id;
+  }, 40_000);
+  expect(again()).toBe(1);
+  const [approval] = await pending();
+  await ok(
+    admin.request("POST", `/api/v1/work-sessions/${id}/approvals/${approval!.id}`, { decision: "once" }),
+  );
+  await status(prompt.id, "completed");
+  const conversations = await rows(
+    `select distinct payload->'event'->>'runtimeSessionId' id from app.stream_events
+      where stream_id = $1 and payload->'event'->>'type' = 'session.started'`,
+    `ws:${id}`,
+  );
+  expect(conversations).toHaveLength(2);
+  const next = await ok(admin.request("POST", `/api/v1/work-sessions/${id}/prompts`, { body: "And now?" }));
+  await status(next.id, "completed");
+  expect(await rows("select id from app.work_prompts where work_session_id = $1", id)).toHaveLength(2);
+}, 120_000);
