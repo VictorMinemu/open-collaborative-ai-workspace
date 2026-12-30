@@ -81,10 +81,15 @@ export interface ApprovalKind {
   said?(tx: Tx, row: ApprovalRow): Promise<Said>;
   /**
    * ADR-0189: `said` must stand in the message that gives permission itself, or in what the agent showed just before
-   * it, not in anything else the person wrote that day (a chat they asked about is not one they asked to write to), and
-   * there as a whole name, never part of a longer one ("José" in "María José"). `keeps` is read the same way.
+   * it, not in anything else the person wrote that day (a chat they asked about is not one they asked to write to).
+   * `keeps` is read the same way.
    */
   readonly saidNow?: boolean;
+  /**
+   * ADR-0189: whether these texts (the message that gives permission and what the agent showed just before it) name
+   * the request's target so that nothing in them could make it part of a longer name. False: the card waits.
+   */
+  namedAlone?(tx: Tx, row: ApprovalRow, texts: readonly string[]): Promise<boolean>;
   /**
    * ADR-0184: words of the agent's in the request that it reads again another day. Once outside content reached the chat,
    * the person must have written or seen them, else the card waits. Null: it keeps none.

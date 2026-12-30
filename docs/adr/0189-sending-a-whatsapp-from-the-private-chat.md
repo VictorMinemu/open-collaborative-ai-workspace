@@ -31,15 +31,25 @@ There is also a reading trap. To send to "the product group" the agent read the 
    the member meant, including when it wrote the words ("saying that…"). The server proves, as for every kind: the
    member's own fresh message in their private chat, a live owner turn (never an automation or follow-up run), one use
    per message and action, the org switch `messaging.personal` and the limits. The destination must be the chat's whole
-   name, in the consent message itself or in what the agent showed just before it (`saidNow`), only where no other chat
-   of the link answers to it, and never as part of a longer name there: a capitalised word right before or after it, or
-   one joined to it by a hyphen or an opening bracket, leaves the card ("José" in "María José", "García" in "Ana
-   García", "José" in "José-Luis"; a capital that starts the sentence too). Every text of that evidence is read the same
-   way, with `valuesShown`'s word boundaries. A first name, a part of a group's name or a name said in an earlier
-   message does not count; the card settles it with one tap. The person's own address is not part of "this message". No
-   word list, phrase or per-language rule decides anything. After outside content reached the chat earlier, the text
-   itself must stand in the same evidence (the consent message, or what the agent showed just before it), else the card
-   waits: what the agent read cannot write the message the person's words then send.
+   name, in the consent message itself or in what the agent showed just before it (`saidNow`), and only where no other
+   chat of the link answers to it. A first name, a part of a group's name, a name without a letter or a name said in an
+   earlier message does not count; the card settles it with one tap. The person's own address is not part of "this
+   message".
+
+   Where that name appears, the rule fails closed (`messaging/name-alone.ts`, through the `namedAlone` hook, so other
+   kinds are unchanged): emphasis marks (`* _ ~` and backticks) are dropped first, and every place the name appears, in
+   every text of that evidence, must stand alone, else the card waits. A side stands alone at a known end: the text's
+   edge, a line break, or only `, . ! ? : ;`, closing brackets (and `¿ ¡` before it), but never a full stop after a
+   one-letter word ("J. García" is an initial). Plain spaces and a word stand alone only when the name is written in its
+   own case and starts with a capital, the word beside it starts with a small letter, and no capitalised word stands
+   between it and the next end, after it or before it (the first word of a sentence aside). So "María José", "Ana
+   García", "José-Luis", "O'Neill", "Ana de la Torre", "**Ana** García", "ana garcía" or a script without case beside
+   other words never name "José", "García", "Ana" or "Ana García": only the card does. The price is accepted: a message
+   with another capitalised word in the same sentence ("Mándale un WhatsApp a Bea Ruiz…", "a Bea Ruiz y a Leo…") shows
+   the card, and so does a name the member writes in small letters. No word list, phrase or per-language rule decides
+   anything. After outside content reached the chat earlier, the text itself must stand in the same evidence (the
+   consent message, or what the agent showed just before it), else the card waits: what the agent read cannot write the
+   message the person's words then send.
 3. **Some sends always keep the card (`needsCard`).** Turning sending on; a name the other person chose (`self_named`),
    a group whose name changed (`name_changed`) or a name another chat shares (`same_name`); a name that is part of
    another chat's name ("Ana" and "Ana María"); and the same text to the same chat whose earlier send is still queued,

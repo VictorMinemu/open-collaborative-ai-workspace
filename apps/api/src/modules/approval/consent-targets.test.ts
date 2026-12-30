@@ -6,7 +6,6 @@ import {
   ownWords,
   publicationShown,
   targetsVerified,
-  valuesShown,
   wholeOnCard,
   withoutPaths,
 } from "./consent-targets";
@@ -489,37 +488,5 @@ describe("the text of a publication (ADR-0167)", () => {
     expect(shown("nunca devolvemos dinero", said, [], true)).toBe(true);
     expect(shown("devolvemos dinero", "publícalo", [], false, [said])).toBe(false);
     expect(shown("nunca devolvemos dinero", "publícalo", [], false, [said])).toBe(true);
-  });
-});
-
-describe("valuesShown alone (ADR-0189): a name counts only where it is not part of a longer one", () => {
-  const alone = (name: string, own: string[], seen: string[] = []) =>
-    valuesShown([[name]], { own, seen, people: [] }, true);
-
-  it("takes the whole name written by the person or shown just before, between ordinary words", () => {
-    expect(alone("Bea Ruiz", ["Dile a Bea Ruiz que llego tarde"])).toBe(true);
-    expect(alone("Equipo producto", ["Mándalo al grupo Equipo producto, gracias"])).toBe(true);
-    expect(alone("Bea Ruiz", ["Sí"], ["¿Le digo a Bea Ruiz que llegas tarde?"])).toBe(true);
-    expect(alone("José", ["(José) dice que sí, contéstale"])).toBe(true);
-    expect(alone("Bea Ruiz", ["Dile a Bea"])).toBe(false);
-  });
-
-  it("refuses a name another capitalised word continues, before or after, or that a hyphen joins", () => {
-    expect(alone("José", ["Dile a María José que llego tarde"])).toBe(false);
-    expect(alone("García", ["Dile a Ana García que ya está"])).toBe(false);
-    expect(alone("Ana", ["Dile a Ana García que ya está"])).toBe(false);
-    expect(alone("José", ["Dile a José-Luis que llego tarde"])).toBe(false);
-    expect(alone("José", ["Dile a José (Luis) que llego tarde"])).toBe(false);
-    // A capital that starts the sentence is a capital too: the card settles it.
-    expect(alone("Bea Ruiz", ["Escribe Bea Ruiz que llego tarde"])).toBe(false);
-  });
-
-  it("reads every evidence text the same way: the agent's message can refuse it too", () => {
-    expect(alone("Bea Ruiz", ["Sí"], ["¿Le digo a Bea Ruiz Martín que llegas tarde?"])).toBe(false);
-    expect(alone("Bea Ruiz", ["Dile a Bea Ruiz que sí"], ["¿Y a Bea Ruiz Martín?"])).toBe(false);
-  });
-
-  it("keeps the plain check for other kinds", () => {
-    expect(valuesShown([["José"]], { own: ["Dile a María José que sí"], seen: [], people: [] })).toBe(true);
   });
 });

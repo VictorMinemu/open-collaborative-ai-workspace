@@ -37,6 +37,7 @@ import { type Deps, userRoute } from "./access";
 import { opaque, openRecord } from "./credentials";
 import type { Lease } from "./leases";
 import { type Connections, trustedOrigin } from "./link-lifecycle";
+import { nameAloneIn } from "./name-alone";
 import { PERSONAL_CHAT_LABELS, showableName } from "./personal-read";
 import { applySettings, settingsRevision } from "./personal-scope";
 import { loadPersonalLink, personalAccess } from "./personal-state";
@@ -261,7 +262,8 @@ async function waysOf(tx: Tx, chatId: string): Promise<string[]> {
   const all = await namedChats(tx, chat.linkId);
   const own = all.find((c) => c.id === chatId);
   if (!own) return [];
-  if (phrase(own.label).trim() === "") return [];
+  // A name with no letter (digits, signs) reads like a figure in a sentence: only the card names it.
+  if (!/\p{L}/u.test(own.label)) return [];
   return all.some((c) => c.id !== chatId && answersTo(c.label, own.label)) ? [] : [own.label];
 }
 
@@ -505,6 +507,13 @@ function sendKind(d: Deps): ApprovalKind {
     async said(tx, row) {
       const draft = await load(tx, row);
       return [draft ? await waysOf(tx, draft.chatId) : []];
+    },
+    // …and every place that name appears, there and in the agent's question, stands alone: nothing in the words around
+    // it could carry it on into a longer name ("José" in "María José", "Ana" in "Ana de la Torre"). Else the card.
+    async namedAlone(tx, row, texts) {
+      const draft = await load(tx, row);
+      const label = draft ? await recipientOf(tx, draft.chatId) : null;
+      return label !== null && nameAloneIn(texts, label);
     },
     // After outside content the text itself must be the person's words, or shown to them, before their words send it.
     async keeps(tx, row) {

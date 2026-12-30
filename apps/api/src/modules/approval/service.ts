@@ -58,6 +58,7 @@ import {
   reportConsent,
   scopeDigest,
   textShown,
+  textsNow,
   valuesSaid,
 } from "./chat-consent";
 import { withoutPaths } from "./consent-targets";
@@ -825,6 +826,8 @@ export function createApprovalService(
     const said = await registry.get(row.kind)?.said?.(tx, row);
     const now = registry.get(row.kind)?.saidNow ? "now" : undefined;
     if (said && !(await valuesSaid(tx, proof, said, now))) return "values";
+    const named = registry.get(row.kind);
+    if (named?.namedAlone && !(await named.namedAlone(tx, row, await textsNow(tx, proof)))) return "values";
     const kept = await registry.get(row.kind)?.keeps?.(tx, row);
     if (kept && !(await textShown(tx, proof, { text: kept }, now))) return "outside_content";
     if (

@@ -19,10 +19,12 @@ On top of that, finding "the product group" meant reading the chat list, which t
   `no_chat_named`. Nothing is read, so the turn stays clean. No names or numbers in any answer.
 - **Chat consent for `whatsapp.send`.** The model judges what the member meant (also when it writes the text). The
   server proves author, private chat, freshness, live owner turn, one use, and that the chat's whole name is in the
-  consent message itself or in what the agent showed just before it (`saidNow`), never as part of a longer name there
-  (a capitalised or hyphen-joined word right before or after it leaves the card). After outside content the text must
-  stand in that same evidence too (`keeps`). A first name or part of a group's name leaves the card. `needsCard` keeps the card for turning sending
-  on, doubtful recipients (`self_named`, `name_changed`, `same_name`), ambiguous names and a text whose earlier send is
+  consent message itself or in what the agent showed just before it (`saidNow`). Fail closed where it appears
+  (`messaging/name-alone.ts` via a `namedAlone` hook, other kinds unchanged): emphasis stripped, each side a known end
+  (edge, line break, `, . ! ? : ;`, closing bracket; never the full stop of an initial) or a small-letter word with no
+  capitalised word up to the next end, the name in its own case. Else the card. After outside content the text must
+  stand in that same evidence too (`keeps`). A first name, part of a group's name or a name without letters leaves the
+  card. `needsCard` keeps the card for turning sending on, doubtful recipients (`self_named`, `name_changed`, `same_name`), ambiguous names and a text whose earlier send is
   still in flight or unknown. `answerable` lets a yes answer a waiting card only without those doubts and, after outside
   content, only when the whole text fits on the card. `sameAction` binds every hashed field but the proposal identity.
 - **Send time.** An approved draft that turned sending on goes out only while sending is still on; the hash binds the
@@ -39,8 +41,8 @@ On top of that, finding "the product group" meant reading the chat list, which t
 - **Replies** go as a new message in that chat and the answer says so; quoting is left out (see below).
 - Plugin: `ocw_whatsapp_draft` takes the chat-permission fields, the `to` parameter, a guidance line and a
   WhatsApp-specific card reason. Web: the send card shows the turn-on note and button.
-- Migration `20270207090000_whatsapp_send_from_chat`: `messaging_personal_drafts.enable_send boolean not null default
-  false` (additive).
+- Migration `20270209090000_whatsapp_send_from_chat` (after ADR-0190's `20270207100000`):
+  `messaging_personal_drafts.enable_send boolean not null default false` (additive).
 - ADR-0189 refines ADR-0145 point 8; AGENTS.md rows updated in place.
 
 ## Must still hold (tested)
