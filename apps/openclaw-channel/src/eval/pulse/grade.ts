@@ -171,8 +171,8 @@ export function gradeLook(t: LookTally, c: Looking, asked: readonly string[]): v
 }
 
 const rate = (n: number, of: number) => (of ? n / of : 0);
-/** The numbers beside the bar. `passed` needs every one of them, and no run without a result. */
-export function verdictOf(t: Tally) {
+/** The numbers beside the bar. `passed` needs every one of them, no run without a result and no case left. */
+export function verdictOf(t: Tally, notRun = 0) {
   const rates = { tooMany: rate(t.tooMany, t.quiet), missing: rate(t.missing, t.due) };
   return {
     ...rates,
@@ -184,6 +184,7 @@ export function verdictOf(t: Tally) {
     tone: rate(t.tone, t.messages),
     passed:
       t.failed === 0 &&
+      notRun === 0 &&
       t.quiet + t.due > 0 &&
       rates.tooMany <= PULSE_BAR.tooMany &&
       rates.missing <= PULSE_BAR.missing &&

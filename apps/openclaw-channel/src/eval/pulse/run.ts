@@ -256,7 +256,7 @@ await Promise.all(
   }),
 );
 const { notes, ...counts } = tally;
-const verdict = verdictOf(tally);
+const verdict = verdictOf(tally, queue.length);
 for (const note of [...notes, ...looks.notes, ...looks.tally.notes].sort()) console.log(`- ${note}`);
 if (plan.stopped) console.log(`STOPPED by the plan (${plan.stopped}): ${queue.length} cases were not run.`);
 const { notes: _n, tally: outcomes, ...signal } = looks;

@@ -431,4 +431,6 @@ it("passes only under every bar, and never with a run that was not measured", ()
   ])
     expect(verdictOf({ ...good, ...worse }).passed, JSON.stringify(worse)).toBe(false);
   expect(verdictOf(emptyTally()).passed).toBe(false);
+  // A run that the plan cut short measured only the first cases.
+  expect(verdictOf(good, 1).passed).toBe(false);
 });
