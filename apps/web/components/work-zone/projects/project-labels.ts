@@ -45,3 +45,11 @@ export const sharedByText = (by: { name: string | null }) => `Shared by ${by.nam
 
 /** ADR-0127: "Shared with 2", the people and teams on a folder of the viewer's own device; null when nobody. */
 export const sharedWithText = (n: number | undefined) => (n ? `Shared with ${n}` : null);
+
+/** Why a folder offers no Share: only the owner of its computer shares it (ADR-0127). */
+export const notMineToShareText = (by: { name: string | null }) =>
+  by.name
+    ? `Only ${by.name} can share it: it's on their computer.`
+    : "Only the owner of its computer can share it.";
+export const SHARED_BY_PROJECT = "Its team project decides who can use it. Add people there.";
+export const NOT_SHAREABLE = "Temporary and removed folders can't be shared. Create a project to share.";

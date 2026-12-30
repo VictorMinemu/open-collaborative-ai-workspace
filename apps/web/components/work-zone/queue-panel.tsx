@@ -130,6 +130,31 @@ export function canEditPrompt(p: WorkPrompt, rights?: WorkPromptActions) {
 
 const bandRule =
   "Move prompts within the same priority. Change the priority or unpin to move between groups.";
+const othersRule = "You can only swap places with your own messages. Other people's stay where they are.";
+
+/**
+ * Whether a prompt may take another's place (ADR-0176). Without the right to jump the queue (`priority`), only the
+ * places of prompts the viewer may move too, their own.
+ */
+const takesPlace = (source: WorkPromptActions, destination: WorkPromptActions | undefined) =>
+  source.priority || destination?.reorder === true;
+
+/** The nearest place up (-1) or down (1) this prompt may move to, or undefined. */
+export function queueNeighbor(
+  waiting: readonly WorkPrompt[],
+  id: string,
+  offset: -1 | 1,
+  decisions: Decisions,
+): string | undefined {
+  const from = waiting.findIndex((p) => p.id === id);
+  const source = waiting[from];
+  const rights = decisions?.[id];
+  if (!source || !rights?.reorder) return undefined;
+  for (let i = from + offset; waiting[i] && queueBand(waiting[i]!) === queueBand(source); i += offset)
+    if (takesPlace(rights, decisions?.[waiting[i]!.id])) return waiting[i]!.id;
+  return undefined;
+}
+
 export function queueMove(
   waiting: WorkPrompt[],
   from: QueueTarget,
@@ -140,16 +165,18 @@ export function queueMove(
   const source = waiting.find((p) => p.id === from.id);
   const index = waiting.findIndex((p) => p.id === to);
   const destination = waiting[index];
+  const rights = source && queueRow(source, revision, decisions)?.rights;
   if (
     !source ||
     !destination ||
     source.id === to ||
     revision !== from.expectedQueueRevision ||
     source.version !== from.expectedVersion ||
-    !queueRow(source, revision, decisions)?.rights.reorder
+    !rights?.reorder
   )
     return { reason: "The queue changed. Choose the prompt again." };
-  return queueBand(source) === queueBand(destination) ? { index } : { reason: bandRule };
+  if (queueBand(source) !== queueBand(destination)) return { reason: bandRule };
+  return takesPlace(rights, decisions?.[to]) ? { index } : { reason: othersRule };
 }
 
 interface Confirmation {
@@ -560,10 +587,6 @@ export function QueuePanel({
           {waiting.map((p, index) => {
             const grant = queueRow(p, session.queueRevision, promptActions);
             const { rights, target } = grant ?? {};
-            const neighbor = (offset: number) => {
-              const other = waiting[index + offset];
-              return other && queueBand(other) === queueBand(p) ? other.id : undefined;
-            };
             const label = queueLabel(p, index + 1);
             return (
               <li
@@ -618,7 +641,12 @@ export function QueuePanel({
                           onKeyDown={(e) => {
                             if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
                             e.preventDefault();
-                            const to = neighbor(e.key === "ArrowUp" ? -1 : 1);
+                            const to = queueNeighbor(
+                              waiting,
+                              p.id,
+                              e.key === "ArrowUp" ? -1 : 1,
+                              promptActions,
+                            );
                             if (to) move(target, to);
                             else announce(bandRule);
                           }}
@@ -626,7 +654,7 @@ export function QueuePanel({
                           <GripVertical aria-hidden className="size-4" />
                         </button>
                         {([-1, 1] as const).map((offset) => {
-                          const to = neighbor(offset);
+                          const to = queueNeighbor(waiting, p.id, offset, promptActions);
                           return (
                             <Button
                               key={offset}

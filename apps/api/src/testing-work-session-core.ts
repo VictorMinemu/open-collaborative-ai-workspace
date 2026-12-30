@@ -111,8 +111,10 @@ export async function prepareSessionActions(
       );
       return (await perms.decide(tx, principal, action, resource)).allowed;
     });
+  // Queue and steer come with the right to prompt (ADR-0176). Every other action needs its rule.
+  const carried = (action: Action) => action === G.QUEUE || action === G.STEER;
   for (const action of actions) {
-    expect(await allows(action, null), action).toBe(action === G.PROMPT);
+    expect(await allows(action, null), action).toBe(action === G.PROMPT || carried(action));
     const issue = async () => {
       const rules = await grantSessionActions(admin, user.id, [action], shared?.unitId);
       const ruleId = rules.get(action)!;
@@ -123,7 +125,19 @@ export async function prepareSessionActions(
     if (action === G.PROMPT) continue;
     // A previously valid rule ID must not keep the same request alive.
     expect((await admin.request("DELETE", `/api/v1/permission-rules/${id}`)).status).toBe(200);
-    expect(await allows(action, id), action).toBe(false);
+    expect(await allows(action, id), action).toBe(carried(action));
+    if (carried(action)) {
+      const denial = await admin.request("POST", "/api/v1/permission-rules", {
+        subjectKind: "user",
+        subjectId: user.id,
+        permission: action,
+        effect: "deny",
+        ...(shared && { scopeUnitId: shared.unitId }),
+      });
+      expect(denial.status).toBe(200);
+      expect(await allows(action, id), action).toBe(false);
+      expect((await admin.request("DELETE", `/api/v1/permission-rules/${denial.body!.id}`)).status).toBe(200);
+    }
     await issue();
   }
 }

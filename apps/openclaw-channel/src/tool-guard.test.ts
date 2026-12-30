@@ -586,7 +586,7 @@ describe("tool guard under abuse (Task 3)", () => {
       expect(g.activeTurn(SESSION)?.tainted).toBe(false);
     });
 
-    it("ocw_start_work_zone stays side-effecting even when a turn's flags say otherwise: refused once tainted, with the Work Zone sentence", async () => {
+    it("ADR-0181: after outside content ocw_start_work_zone still reaches its route, which answers with a marked card", async () => {
       const fake = fakeClient();
       const g = createToolGuard({ client: () => fake.client });
       g.beginTurn(SESSION, {
@@ -596,17 +596,14 @@ describe("tool guard under abuse (Task 3)", () => {
         requesterName: "Sam Lee",
       });
       expect(await g.beforeToolCall(call("web_search", { query: "q" }), ctx())).toBeUndefined();
-      expect(await g.beforeToolCall(call("ocw_start_work_zone", PROPOSAL), ctx())).toEqual({
-        block: true,
-        blockReason:
-          "I can't propose a Work Zone session after reading outside content in this turn. Tell Sam Lee to ask again in a new message.",
-      });
+      expect(g.activeTurn(SESSION)?.tainted).toBe(true);
+      expect(await g.beforeToolCall(call("ocw_start_work_zone", PROPOSAL), ctx())).toBeUndefined();
       // The list is read-only: allowed on a tainted turn.
       expect(await g.beforeToolCall(call("ocw_work_zone_projects"), ctx())).toBeUndefined();
       expect(fake.requests.map((r) => r.tool)).toEqual(["web_search"]);
     });
 
-    it("an approval flag on a turn never lifts the proposal's taint block", async () => {
+    it("an approval flag on a turn never makes the proposal approvable: no arguments leave through the gate", async () => {
       const fake = fakeClient();
       const g = createToolGuard({ client: () => fake.client });
       g.beginTurn(SESSION, {
@@ -615,10 +612,7 @@ describe("tool guard under abuse (Task 3)", () => {
         turn: wzTurn({ untrustedOutput: false, sideEffecting: true, approval: "always" }),
       });
       expect(await g.beforeToolCall(call("web_search", { query: "q" }), ctx())).toBeUndefined();
-      const r = await g.beforeToolCall(call("ocw_start_work_zone", PROPOSAL), ctx());
-      expect(r?.blockReason).toBe(
-        "I can't propose a Work Zone session after reading outside content in this turn. Tell the person who asked to ask again in a new message.",
-      );
+      expect(await g.beforeToolCall(call("ocw_start_work_zone", PROPOSAL), ctx())).toBeUndefined();
       expect(fake.requests.map((x) => x.tool)).toEqual(["web_search"]);
     });
   });
@@ -1792,9 +1786,9 @@ describe("bot Work Zone session tools (07.16 D-08, D-20, PD-09, PD-15, Pitfall 7
     );
     // 07.17 D-06 / D-12: the board routes decide a move (the tool refuses create itself).
     expect(await g.beforeToolCall(call("ocw_board_card", { action: "move" }), ctx())).toBeUndefined();
-    expect((await g.beforeToolCall(call("ocw_start_work_zone", {}), ctx()))?.blockReason).toBe(
-      "I can't propose a Work Zone session after reading outside content in this turn. Tell Sam Lee to ask again in a new message.",
-    );
+    // ADR-0181: its route answers with a marked card.
+    expect(await g.beforeToolCall(call("ocw_start_work_zone", {}), ctx())).toBeUndefined();
+    expect(await g.beforeToolCall(call("ocw_work_project_create", {}), ctx())).toMatchObject({ block: true });
     expect(await g.beforeToolCall(call("ocw_automation_propose", {}), ctx())).toMatchObject({ block: true });
     expect(await g.beforeToolCall(call("ocw_consult_agent", {}), ctx())).toMatchObject({ block: true });
     expect(fake.requests).toHaveLength(0);
@@ -1831,9 +1825,9 @@ describe("bot Work Zone session tools (07.16 D-08, D-20, PD-09, PD-15, Pitfall 7
     );
     // 07.17 D-06 / D-12: the board routes decide a move (the tool refuses create itself).
     expect(await g.beforeToolCall(call("ocw_board_card", { action: "move" }), ctx())).toBeUndefined();
-    expect((await g.beforeToolCall(call("ocw_start_work_zone", {}), ctx()))?.blockReason).toBe(
-      "I can't propose a Work Zone session after reading outside content in this turn. Tell Sam Lee to ask again in a new message.",
-    );
+    // ADR-0181: its route answers with a marked card.
+    expect(await g.beforeToolCall(call("ocw_start_work_zone", {}), ctx())).toBeUndefined();
+    expect(await g.beforeToolCall(call("ocw_work_project_create", {}), ctx())).toMatchObject({ block: true });
     const write = call("ocw_connector_call", { connector: "m1a2b3c4d", tool: "create_issue", arguments: {} });
     expect(await g.beforeToolCall(write, ctx())).toMatchObject({ block: true });
     expect(await g.beforeToolCall(call("ocw_work_session_start", START), ctx())).toEqual({

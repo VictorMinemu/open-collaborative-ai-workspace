@@ -112,6 +112,19 @@ test("a session changes agent, and starts a child session on the other one", asy
     await shot(page, `child-session-${tag}`);
     await parent.click();
     await expect(page).toHaveURL(new RegExp(id));
+
+    // ---- settling the parent leaves its child in the list, once, as a row of its own
+    if (!mobile) {
+      const childRow = page.locator('[data-testid="session-row"]').filter({ hasText: "Review the parser" });
+      const settled = await api.post(`/api/v1/work-sessions/${id}/settle`, { data: {} });
+      expect(settled.ok(), await settled.text()).toBe(true);
+      await expect(
+        page.locator('[data-testid="session-row"]').filter({ hasText: `Release ${tag}` }),
+      ).toHaveCount(0, { timeout: 15_000 });
+      await expect(childRow).toHaveCount(1);
+      await expect(childRow).not.toHaveAttribute("data-nested", "true");
+      await shot(page, `child-parent-settled-${tag}`);
+    }
   } finally {
     await device?.stop();
     await api.dispose();

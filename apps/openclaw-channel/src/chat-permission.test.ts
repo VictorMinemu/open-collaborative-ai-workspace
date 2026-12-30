@@ -2,7 +2,13 @@ import { randomUUID } from "node:crypto";
 import type { OpenClawAgentTool, OpenClawPluginToolContext } from "openclaw/plugin-sdk/channel-core";
 import { describe, expect, it } from "vitest";
 import { createAgentChannelClient } from "./api-client.js";
-import { CARD_REASONS, NEXT_STEPS, OWNER_WAIT_TEXT, SHOW_ORDER_TEXT } from "./chat-permission.js";
+import {
+  CARD_REASONS,
+  NEXT_STEPS,
+  OWNER_WAIT_TEXT,
+  SHOW_ORDER_TEXT,
+  START_READ_TEXT,
+} from "./chat-permission.js";
 import { CHAT_CONSENT_HEADER } from "./consent-header.js";
 import { openClawAgentIdFor } from "./mention-mapper.js";
 import { CHAT_PERMISSION_TOOLS, permissionGuidance } from "./permission-guidance.js";
@@ -147,6 +153,29 @@ describe("the claim", () => {
     const order = { action: "prompt", workSessionId: rename.workSessionId, text: "Fix it" };
     expect(await run(CONTROL, { ...order, allowed_by_message: "current" })).toContain(SHOW_ORDER_TEXT);
     expect(await run(CONTROL, { ...order, allowed_by_message: "current" })).not.toContain(SHOW_ORDER_TEXT);
+  });
+
+  it("a session asked for in the turn that read outside content is only ever started on its card (ADR-0181)", async () => {
+    const START = "ocw_start_work_zone";
+    const answer = { body: { approvalId: randomUUID(), created: true, state: "pending" } };
+    const { run } = setup(
+      [
+        { ...answer, consent: "card;outside_content" },
+        { body: { projects: [] } }, // the names it reads for its sentence
+        { ...answer, consent: "card;start_project" },
+      ],
+      { tools: [START] },
+    );
+    const call = {
+      projectId: randomUUID(),
+      deviceId: randomUUID(),
+      prompt: "Fix it",
+      allowed_by_message: "current",
+    };
+    const read = await run(START, call);
+    expect(read).toContain(START_READ_TEXT);
+    expect(read).not.toContain(SHOW_ORDER_TEXT);
+    expect(await run(START, call)).toContain(CARD_REASONS.start_project);
   });
 
   it("says who a start waits for, or that another card waits, instead of asking the person to accept", async () => {

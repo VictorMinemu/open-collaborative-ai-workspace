@@ -56,7 +56,7 @@ export function ShareFolderDialog({ projectId, onClose }: { projectId: string | 
               <DialogDescription>
                 {index.isFetching || devices.isFetching
                   ? "Loading the folder…"
-                  : "This folder isn't available to share right now."}
+                  : "You can't share this folder anymore. It was removed, or its team project now decides who can use it."}
               </DialogDescription>
             </DialogHeader>
             <DialogFooter>

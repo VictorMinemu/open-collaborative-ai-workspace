@@ -56,7 +56,6 @@ export {
 } from "./keepalive";
 export {
   earliestPoolReset,
-  everyAccountLimitedSentence,
   type LimitInput,
   type LimitResult,
   markLimited,

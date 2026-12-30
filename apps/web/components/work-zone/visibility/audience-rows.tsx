@@ -4,7 +4,7 @@ import type { SessionVisibilityKind } from "@ocw/contracts";
 import { FolderKanban, Info, Lock, type LucideIcon, UserRound, Users } from "lucide-react";
 import Link from "next/link";
 import { type ReactNode, useId, useRef } from "react";
-import { buttonVariants } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { type ChoiceLine, PANEL_TITLE } from "@/lib/session-visibility";
 import { cn } from "@/lib/utils";
@@ -46,6 +46,7 @@ export function AudienceRows({
   onChoose,
   pickers,
   addTeamsLink,
+  shareProject,
 }: {
   choice: SessionVisibilityKind;
   lines: ChoiceLines;
@@ -58,6 +59,8 @@ export function AudienceRows({
   pickers: Partial<Record<"teams" | "people", ReactNode>>;
   /** Editors of a team project without teams get a way to add some (the label is the panel's copy). */
   addTeamsLink: { href: string; label: string } | null;
+  /** The owner of a personal project shares it from here (ADR-0127). */
+  shareProject?: { label: string; onClick: () => void } | undefined;
 }) {
   const name = useId();
   const arrow = useRef(false);
@@ -139,6 +142,19 @@ export function AudienceRows({
                 >
                   {addTeamsLink.label}
                 </Link>
+              </div>
+            ) : null}
+            {kind === "teams" && disabled && shareProject ? (
+              <div className="min-w-0 pr-4 pb-1 pl-13">
+                <Button
+                  type="button"
+                  variant="link"
+                  size="sm"
+                  onClick={shareProject.onClick}
+                  className="h-8 max-w-full text-xs max-md:h-11"
+                >
+                  <span className="truncate">{shareProject.label}</span>
+                </Button>
               </div>
             ) : null}
             {checked && picker ? picker : null}

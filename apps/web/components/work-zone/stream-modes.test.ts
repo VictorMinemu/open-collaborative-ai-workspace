@@ -179,13 +179,29 @@ describe("one authorized transcript", () => {
     const verbose = projectTurn(past, "verbose");
     expect(verbose[0]?.fold).toBe(false);
     expect(verbose[0]?.entries.map((entry) => entry.key)).toEqual(["e2", "e3"]);
-    expect(projectTurn(active, "verbose")[0]?.entries.map((entry) => entry.key)).toEqual(["e8", "e9"]);
+    expect(projectTurn(active, "verbose")[0]?.entries.map((entry) => entry.key)).toEqual(["e9"]);
     expect(past.turn.finalMessage?.text).toBe("Done");
     expect(active.live?.tool?.name).toBe("Tool");
     for (const mode of streamModes) {
       expect(JSON.stringify(views.map((view) => projectTurn(view, mode)))).not.toContain("private-");
     }
     expect(views).toEqual(before);
+  });
+  it("Verbose merges consecutive thoughts and opens them; Summary leaves thoughts out", () => {
+    const state = replay([
+      sequence[0]!,
+      { type: "assistant.thinking", promptId: "past", text: "One" },
+      { type: "assistant.thinking", promptId: "past", text: "" },
+      { type: "assistant.thinking", promptId: "past", text: "Two" },
+      ...sequence.slice(2, 6),
+    ]);
+    const view = buildTurnView(groupTurns(buildItems(state), prompts)[0]!, prompts);
+    expect(projectTurn(view, "verbose")[0]?.entries[0]).toMatchObject({
+      kind: "thought",
+      text: "One\n\nTwo",
+      open: true,
+    });
+    expect(projectTurn(view, "summary")[0]?.entries).toEqual([]);
   });
   it("keeps an empty stream empty and removes late deltas behind a final answer", () => {
     expect(buildItems({ ...replay([]), prompts: [] })).toEqual([]);
