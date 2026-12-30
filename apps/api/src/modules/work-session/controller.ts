@@ -228,12 +228,12 @@ export async function submitWorkPrompt(
     await svc.emitSession(tx, s.id);
     return (await svc.prompts(tx, s.id)).find((row) => row.id === p.id)!;
   }
+  // ADR-0178: a person's message also continues a turn that waits; it does not sit out the time to the next attempt.
+  // The answer of a child session (ADR-0158) is not a person's message.
+  const hurried = waiting && !opts.authorAgentId && !opts.sourceSessionId && (await continueNow(tx, s));
   if (s.status === "failed" || s.status === "completed") await svc.restart(tx, s, "reopen");
   else {
-    // ADR-0178: a person's message also continues a turn that waits; it does not sit out the time to the next attempt.
-    // The answer of a child session (ADR-0158) is not a person's message.
-    if (waiting && !opts.authorAgentId && !opts.sourceSessionId && (await continueNow(tx, s)))
-      await svc.startHeld(tx, s);
+    if (hurried) await svc.startHeld(tx, s);
     await svc.tryDispatch(tx, s, waiting ? undefined : p.id, opts.hostFileProof);
   }
   await svc.emitSession(tx, s.id);

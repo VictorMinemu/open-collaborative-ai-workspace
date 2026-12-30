@@ -5,8 +5,8 @@ import {
   PROJECT_FOLDER_UNAVAILABLE_MESSAGE,
   type WorkSession,
 } from "@ocw/contracts";
-import { devices, type Tx, tenantOf, workPrompts } from "@ocw/db";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { deviceCommands, devices, type Tx, tenantOf, workPrompts } from "@ocw/db";
+import { and, eq, gte, isNull, sql } from "drizzle-orm";
 import { requeueCut } from "./continuity";
 import { matchesIssuedAttempt } from "./execution-grant";
 import { launchTurnAllowed } from "./launch-context";
@@ -105,6 +105,7 @@ export async function cutTurn(
   stopped: boolean,
 ): Promise<string | null> {
   if (stopped || s.folderPreparationId || p.steeredInto || !ACTIVE_STATES.includes(s.status)) return "";
+  if (await policyStopped(tx, s, p)) return "";
   // The device never said that it began, so nobody knows whether it ran. A continuation can be sent again: it checks.
   if (p.status === "dispatched" && !p.pause?.continues) return CUT_TEXT.unsure;
   if (p.executionGrant?.ownerId !== s.createdBy || !matchesIssuedAttempt(s, p, p.executionGrant))
@@ -122,6 +123,37 @@ export async function cutTurn(
   return null;
 }
 
+/** What a turn keeps when the device reports its end as an error: it ran, so the end of its process may have cut it. */
+export const ranUntilEnd = (p: Prompt): NonNullable<Prompt["pause"]> => ({
+  reason: null,
+  until: null,
+  retryAt: null,
+  count: 0,
+  continues: false,
+  ...p.pause,
+  ran: true,
+});
+
+/** The platform itself asked the device to stop turn `p` (a mode or a right was withdrawn). */
+async function policyStopped(tx: Tx, s: SessionRow, p: Prompt) {
+  if (!p.dispatchedAt) return false;
+  const [stop] = await tx
+    .select({ id: deviceCommands.id })
+    .from(deviceCommands)
+    .where(
+      and(
+        eq(deviceCommands.organizationId, s.organizationId),
+        eq(deviceCommands.deviceId, s.deviceId),
+        eq(deviceCommands.workSessionId, s.id),
+        eq(deviceCommands.kind, "interrupt"),
+        sql`${deviceCommands.payload} ? 'policyStop'`,
+        gte(deviceCommands.createdAt, p.dispatchedAt),
+      ),
+    )
+    .limit(1);
+  return !!stop;
+}
+
 /** The turn that ended with an error just before the LOCKED session's process did: that end is what cut it. */
 export async function turnOfDeadProcess(tx: Tx, s: SessionRow): Promise<Prompt | undefined> {
   const [last] = await tx
@@ -137,7 +169,8 @@ export async function turnOfDeadProcess(tx: Tx, s: SessionRow): Promise<Prompt |
     )
     .orderBy(sql`${workPrompts.completedAt} desc`)
     .limit(1);
-  if (last?.status !== "failed" || last.pause?.reason || !last.executionGrant) return;
+  // A refusal of the platform is `failed` too, and never ran.
+  if (last?.status !== "failed" || !last.pause?.ran || last.pause.reason) return;
   return Date.now() - Date.parse(last.completedAt!) < 10_000 ? last : undefined;
 }
 
@@ -167,6 +200,10 @@ export async function nextReturn(tx: Tx, deviceId: string, tried: readonly strin
   const skip = JSON.stringify(tried);
   const mine = sql`s.organization_id=${organizationId}::uuid and s.device_id=${deviceId}::uuid`;
   const due = sql`s.start_wait->>'at' is not null and (s.start_wait->>'code' is null or (s.start_wait->>'at')::timestamptz<=now())`;
+  // Its start is with the device, which may still answer.
+  const answering = sql`exists (select 1 from app.device_commands c where c.organization_id=s.organization_id
+    and c.device_id=s.device_id and c.work_session_id=s.id and c.kind='session.start' and c.status in ('pending','sent')
+    and c.created_at>now()-make_interval(mins=>${START_ANSWER_MINUTES}))`;
   const person = sql`(p.author_agent_id is null and p.source_session_id is null)`;
 
   const { rows: starts } = await tx.execute<{ id: string }>(sql`
@@ -179,11 +216,7 @@ export async function nextReturn(tx: Tx, deviceId: string, tried: readonly strin
      where ${mine} and s.status='provisioning' and s.checkout_conflict is null and ${due}
        and not ${skip}::jsonb ? ('start:'||s.id::text)
        and ${limit} > (
-         select count(*) from app.work_sessions s where ${mine} and s.status='provisioning'
-            and exists (select 1 from app.device_commands c where c.organization_id=s.organization_id
-              and c.device_id=s.device_id and c.work_session_id=s.id and c.kind='session.start'
-              and c.status in ('pending','sent')
-              and c.created_at>now()-make_interval(mins=>${START_ANSWER_MINUTES})))
+         select count(*) from app.work_sessions s where ${mine} and s.status='provisioning' and ${answering})
      order by case when w.person then 0 when w.lost then 1 when w.queued>0 then 2 else 3 end,
               (s.start_wait->>'at')::timestamptz, s.id
      limit 1`);
@@ -197,8 +230,8 @@ export async function nextReturn(tx: Tx, deviceId: string, tried: readonly strin
                             and p.status in ('dispatched','running') and p.steered_into is null) as free,
              (select count(*) from app.work_prompts p join app.work_sessions s on s.id=p.work_session_id
                where ${mine} and s.status='provisioning' and p.organization_id=s.organization_id and p.status='queued'
-                 and (p.pause->>'lost')::boolean and ${person}
-                 and (s.start_wait is null or s.start_wait->>'code' is null)) as coming)
+                 and (p.pause->>'lost')::boolean and ${person} and s.checkout_conflict is null
+                 and (${due} or ${answering})) as coming)
     select s.id from app.work_prompts p join app.work_sessions s on s.id=p.work_session_id, place
      where ${mine} and s.status='idle' and p.organization_id=s.organization_id and p.status='queued'
        and p.pause is not null and (p.pause->>'lost')::boolean

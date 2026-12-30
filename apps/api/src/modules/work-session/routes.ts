@@ -148,7 +148,7 @@ import { lockPromptOperation } from "./prompt-identity";
 import { changePrompt, promptChoices, queueDenied, queuedPromptById, refreshRequired } from "./queue-order";
 import { registerRenameRoutes } from "./rename";
 import { cancelSwitch, requestSwitch, switchChoices } from "./runtime-switch";
-import { assertConvertible } from "./scratch";
+import { assertConvertible, pendingConversion } from "./scratch";
 import { type SessionRow, type WorkSessionService, wsTopic } from "./service";
 import { changeSettings } from "./settings-change";
 import { settingsDenied } from "./settings-denied";
@@ -1637,6 +1637,10 @@ export function registerWorkSessionRoutes(
     async (req) => {
       const waiting = await core.db.withTenant(tenant(req), async (tx) => {
         const s = await lockedFor(req, tx, req.params.id, "work_session.prompt");
+        // What a message asks of its author: it may start a process on the computer, and never in a folder on the move.
+        if ((await sessionAdmission(tx, perms, s, authOf(req).userId)) !== "allowed")
+          throw conflict("The host must authorize this session.", "host_admission_required");
+        if (await pendingConversion(tx, s.id)) throw conflict("The folder is being moved.", "session_busy");
         const waits = await continueNow(tx, s);
         if (s.status === "failed") {
           await svc.assertMayStart(tx, s);

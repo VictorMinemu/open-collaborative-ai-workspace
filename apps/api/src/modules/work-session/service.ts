@@ -229,6 +229,7 @@ import {
   awaitsReturn,
   cutTurn,
   nextReturn,
+  ranUntilEnd,
   resumingOf,
   retryingStart,
   startFailureText,
@@ -2157,6 +2158,7 @@ export class WorkSessionService implements DeviceSessionHandler {
   private async runReturns(organizationId: string, deviceId: string) {
     const tried: string[] = [];
     for (;;) {
+      const before = tried.length;
       try {
         const more = await this.deps.db.withTenant({ organizationId, userId: null }, async (tx) => {
           const next = await nextReturn(tx, deviceId, tried);
@@ -2170,25 +2172,26 @@ export class WorkSessionService implements DeviceSessionHandler {
         });
         if (!more) return;
       } catch (err) {
-        // Before anything was chosen, the queue's own retry applies. One session never holds up the others.
-        if (!tried.length) throw err;
+        // One session never holds up the others. When nothing could be chosen, the queue's own retry applies.
+        if (tried.length === before) throw err;
         this.deps.log.warn(
           { deviceId, item: tried.at(-1), code: (err as { code?: unknown } | null)?.code ?? null },
           "a session could not come back",
         );
-        if (tried.length > 1000) return;
       }
     }
   }
 
   /** ADR-0200: the LOCKED session has no process and waits for a start; `note` = what its person must know. */
   private async holdStart(tx: Tx, s: SessionRow, note: string | null) {
+    // A second loss before the start has nothing new to say, and the first sentence still holds.
+    const lastError = note ?? (s.startWait?.at ? s.lastError : null);
     // A start that failed for a moment keeps the time of its next try through a new link.
     if (!retryingStart(s)) {
       s.startWait = { count: s.startWait?.count ?? 0, at: new Date().toISOString(), code: null };
       await tx.update(workSessions).set({ startWait: s.startWait }).where(eq(workSessions.id, s.id));
     }
-    await this.setStatus(tx, s, "provisioning", { lastError: note });
+    await this.setStatus(tx, s, "provisioning", { lastError });
     this.offerReturns(tx, s);
   }
 
@@ -7288,7 +7291,12 @@ export class WorkSessionService implements DeviceSessionHandler {
         }
         const [p] = await tx
           .update(workPrompts)
-          .set({ status, completedAt: sql`now()`, steeredInto: STEERED_INTO_AT_END })
+          .set({
+            status,
+            completedAt: sql`now()`,
+            steeredInto: STEERED_INTO_AT_END,
+            ...(status === "failed" && ending?.status === "running" ? { pause: ranUntilEnd(ending) } : {}),
+          })
           .where(own)
           .returning();
         if (p) {
@@ -7311,7 +7319,11 @@ export class WorkSessionService implements DeviceSessionHandler {
         await this.afterPromptEnded(
           tx,
           s,
-          ev.paused ? null : p?.status === "failed" && wall ? GAVE_UP_TEXT[wall] : undefined,
+          ev.paused
+            ? null
+            : p?.status === "failed" && wall && wall !== "restart"
+              ? GAVE_UP_TEXT[wall]
+              : undefined,
         );
         if (s.folderPreparationId) return;
         // Refresh the Changes panel after every turn.
@@ -7499,7 +7511,7 @@ export class WorkSessionService implements DeviceSessionHandler {
    * session comes back.
    */
   private async returnFromDeadProcess(tx: Tx, s: SessionRow): Promise<boolean> {
-    if (s.folderPreparationId || s.checkoutConflict) return false;
+    if (s.folderPreparationId || s.checkoutConflict || (await pendingRetirement(tx, s))) return false;
     const dead = await turnOfDeadProcess(tx, s);
     if (!dead) return false;
     const [other] = await tx
@@ -7525,8 +7537,11 @@ export class WorkSessionService implements DeviceSessionHandler {
       });
     await publishQueue(tx, this, s, unstarted);
     await this.failInFlight(tx, s, "The session's process ended");
-    // A retained tail belongs to a process of before the link: the inventory that follows starts the session.
-    if (s.status !== "host_offline") await this.holdStart(tx, s, null);
+    // As on a new inventory: what was allowed "for this session" ended with the process that asked.
+    const { pending } = await this.reconcileApprovals(tx, s, true);
+    if (pending) await confirmRetirement(tx, this.deps, s, pending, "ended");
+    // Also from `host_offline`: a report that was kept through a lost link is the last one, and no inventory follows it.
+    await this.holdStart(tx, s, null);
     return true;
   }
 

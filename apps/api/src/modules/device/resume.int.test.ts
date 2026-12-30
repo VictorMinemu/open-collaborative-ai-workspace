@@ -496,6 +496,51 @@ describe("replay boundaries", () => {
     }
   });
 
+  it("takes back the turn of a CLI that ended while the link was down (ADR-0200)", async () => {
+    const { device, sessionId, token } = await liveSession("Ended offline", true);
+    const peer = await open(token);
+    try {
+      const queued = await owner.request("POST", `/api/v1/work-sessions/${sessionId}/prompts`, {
+        body: "Long turn",
+      });
+      expect(queued.status).toBe(200);
+      const command = await device.command("prompt", sessionId);
+      const promptId = command.payload.promptId;
+      device.ack(command.id);
+      device.event(sessionId, { type: "prompt.started", promptId });
+      await barrier(device);
+      await device.close();
+      const last = device.seq;
+      peer.send({ ...hello([], true), eventReceipts: 1, replayBoundary: 1 });
+      expect(await peer.next(() => true)).toMatchObject({ type: "welcome", replayBoundary: 1 });
+      peer.send({
+        type: "resume",
+        sessions: [],
+        retained: [sessionId],
+        retainedThrough: [{ sessionId, localSeq: last + 2 }],
+      });
+      expect(await peer.next(() => true)).toMatchObject({ type: "resume.ack" });
+      const usage = { inputTokens: 0, outputTokens: 0 };
+      peer.event(sessionId, { type: "prompt.completed", promptId, usage, isError: true }, last + 1);
+      await receipt(peer, sessionId, last + 1);
+      peer.event(sessionId, { type: "session.state", status: "failed" }, last + 2);
+      await receipt(peer, sessionId, last + 2);
+      const start = await peer.command("session.start", sessionId);
+      expect(start.payload.resumeRuntimeSessionId).toBe(`rt-${sessionId}`);
+      await barrier(peer);
+      expect(peer.pending("session.start")).toHaveLength(0);
+      expect(await status(sessionId)).toBe("provisioning");
+      const { rows } = await holder.query(
+        "select status, jsonb_array_length(pause->'cuts') as cuts from app.work_prompts where id=$1",
+        [promptId],
+      );
+      expect(rows).toEqual([{ status: "queued", cuts: 1 }]);
+    } finally {
+      await peer.close();
+      await device.close();
+    }
+  });
+
   it("only accepts bounded, unambiguous downstream event receipts", () => {
     const cursor = { sessionId: randomUUID(), localSeq: 1 };
     const reply = { type: "event.ack", ...cursor };

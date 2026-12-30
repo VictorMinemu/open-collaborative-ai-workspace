@@ -3466,7 +3466,8 @@ export const workPrompts = appSchema.table(
      * again from `retryAt` on. `continues` = its text already reached the runtime, so only the continuation is sent.
      *
      * ADR-0200, `restart`: the process that ran it is gone. `lost` = that is what cut it last, `cuts` = when, `fresh` =
-     * the new process does not know the conversation, `free` = a person said to go on now, whatever else runs there.
+     * the new process does not know the conversation, `free` = a person said to go on now, whatever else runs there,
+     * `ran` = the device reported its end as an error, so the end of its process may be what cut it.
      */
     pause: jsonb("pause").$type<{
       reason: "usage" | "account" | "access" | "restart" | null;
@@ -3478,6 +3479,7 @@ export const workPrompts = appSchema.table(
       cuts?: string[];
       fresh?: boolean;
       free?: boolean;
+      ran?: boolean;
     }>(),
   },
   (t) => [

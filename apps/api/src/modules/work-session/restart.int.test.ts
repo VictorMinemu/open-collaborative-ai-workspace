@@ -15,7 +15,18 @@ import { startTestStack, type TestClient, type TestStack } from "../../testing";
 import { eventually, FakeDevice } from "../../testing-device";
 import { moveToNewOrganization, setupAdmin } from "../../testing-dictation";
 import { deviceBarrier, grantSessionActions } from "../../testing-work-session-core";
-import { connectWithProject, errorCode, invite, pairDevice, startSession } from "../../testing-workzone";
+import {
+  connectWithProject,
+  createTeamProject,
+  errorCode,
+  grantWorkHost,
+  invite,
+  linkRepo,
+  pairDevice,
+  settled,
+  shareDevice,
+  startSession,
+} from "../../testing-workzone";
 import { WorkSessionService } from "./service";
 
 /**
@@ -451,6 +462,89 @@ describe("a turn that must not go on", () => {
   });
 });
 
+describe("a colleague's session on this computer", () => {
+  /** The computer's project belongs to a team, and its owner said yes to the colleague's sessions there. */
+  async function team() {
+    const c = await computer();
+    const mate = await invite(stack, admin, `mate-${n}@restart.example.test`, "Mate", "developer");
+    const { unitId } = await createTeamProject(stack, admin, {
+      name: `Restart team ${n}`,
+      members: [{ userId: ownerId }, { userId: mate.userId }],
+    });
+    await linkRepo(stack, {
+      organizationId: org,
+      unitId,
+      projectId: c.projectId,
+      deviceId: c.deviceId,
+      linkedBy: ownerId,
+    });
+    await settled(stack, org);
+    await shareDevice(owner, c.deviceId, mate.userId, "acceptEdits");
+    const consent = (maxMode: "default" | "acceptEdits") =>
+      grantWorkHost(stack, owner, {
+        deviceId: c.deviceId,
+        projectId: c.projectId,
+        runtime: "claude-code",
+        maxMode,
+      });
+    return { c, mate, consent };
+  }
+
+  it.each(["the owner's yes", "part of the owner's yes", "the account"])(
+    "starts nothing when they lost %s while the computer was off",
+    async (lost) => {
+      const { c, mate, consent } = await team();
+      const { id: grantId, revision } = await consent("acceptEdits");
+      const id = await startSession(
+        mate.client,
+        c.device,
+        c.projectId,
+        { worktree: true, permissionMode: "acceptEdits", visibility: { kind: "project" } },
+        { checkout: true },
+      );
+      const sent = await mate.client.request("POST", `${root}/${id}/prompts`, {
+        operationId: randomUUID(),
+        body: "Rename the parser",
+      });
+      expect(sent.status, JSON.stringify(sent.body)).toBe(200);
+      const { promptId } = await take(c, id);
+      await c.device.close();
+      if (lost === "the account")
+        expect((await admin.request("POST", `/api/v1/members/${mate.userId}/deactivate`)).status).toBe(200);
+      else if (lost === "the owner's yes") {
+        const grants = `/api/v1/devices/${c.deviceId}/work-host-grants`;
+        const { keyGeneration } = (await owner.request("GET", grants)).body!;
+        const gone = await owner.request("DELETE", `${grants}/${grantId}`, {
+          keyGeneration,
+          expectedRevision: revision,
+        });
+        expect(gone.status, JSON.stringify(gone.body)).toBeLessThan(300);
+      } else await consent("default");
+
+      await restart(c);
+      await quiet(c, "session.start");
+      expect(c.device.pending("prompt")).toEqual([]);
+      expect((await promptRow(promptId)).status).not.toBe("completed");
+      expect(["running", "idle"]).not.toContain((await sessionRow(id)).status);
+    },
+  );
+
+  it("asks for the owner's yes from whoever presses Continue now, as a message does", async () => {
+    const { c, mate } = await team();
+    const { id, promptId } = await working(c, "Rename the parser", { visibility: { kind: "project" } });
+    await restart(c);
+    c.device.ack((await starting(c, id)).id, false, "checkout_unavailable");
+    await deviceBarrier(c.device);
+    const refused = await mate.client.request("POST", `${root}/${id}/continue`);
+    expect([refused.status, errorCode(refused)]).toEqual([409, "host_admission_required"]);
+    await quiet(c, "session.start");
+    expect((await promptRow(promptId)).pause.free ?? false).toBe(false);
+    expect((await owner.request("POST", `${root}/${id}/continue`)).status).toBe(200);
+    await up(c, id);
+    expect((await take(c, id)).promptId).toBe(promptId);
+  });
+});
+
 describe("sessions come back a few at a time", () => {
   /** Runs a computer's whole return, and answers how many turns were at work at once and in which order they went. */
   async function comeBack(c: Computer, sessions: { id: string; promptId: string }[]) {
@@ -567,6 +661,53 @@ describe("sessions come back a few at a time", () => {
     expect((await take(c, id)).promptId).toBe(promptId);
     await finish(c, id, promptId);
   });
+
+  it("goes on with the others when one cannot come back, and tries that one again later", async () => {
+    const c = await computer();
+    const sessions: { id: string; promptId: string }[] = [];
+    for (let i = 0; i < 3; i += 1) sessions.push(await working(c, `Task ${i}`));
+    const broken = sessions[0]!;
+    const start = WorkSessionService.prototype.startHeld;
+    const spy = vi.spyOn(WorkSessionService.prototype, "startHeld").mockImplementation(function (
+      this: WorkSessionService,
+      tx,
+      s,
+    ) {
+      if (s.id === broken.id) throw new Error("cannot start");
+      return start.call(this, tx, s);
+    });
+    try {
+      await restart(c);
+      for (const s of sessions.slice(1)) {
+        await up(c, s.id);
+        expect((await take(c, s.id)).promptId).toBe(s.promptId);
+      }
+      await quiet(c, "session.start");
+      const calls = spy.mock.calls.length;
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      expect(spy.mock.calls.length, "it never spins on the one that fails").toBe(calls);
+      expect((await promptRow(broken.promptId)).status).toBe("queued");
+    } finally {
+      spy.mockRestore();
+    }
+    await sweep();
+    await up(c, broken.id);
+    expect((await take(c, broken.id)).promptId).toBe(broken.promptId);
+  });
+
+  it("lets a message to a session whose start had failed pass the limit too", async () => {
+    const c = await computer();
+    const { id, promptId } = await working(c);
+    await restart(c);
+    c.device.ack((await starting(c, id)).id, false, CHECKOUT_GONE);
+    await deviceBarrier(c.device);
+    expect((await session(id)).status).toBe("failed");
+    for (let i = 0; i < 3; i += 1) await working(c, `Other ${i}`);
+    const mine = await ask(id, "The folder is back");
+    await up(c, id);
+    expect((await take(c, id)).promptId).toBe(promptId);
+    expect((await prompt(id, mine)).status).toBe("queued");
+  });
 });
 
 describe("a start that fails for a moment", () => {
@@ -679,6 +820,61 @@ describe("a CLI that ends by itself", () => {
     expect(on).toMatchObject({ promptId, text: expect.stringMatching(GO_ON) });
     await finish(c, id, promptId);
     expect((await take(c, id)).promptId).toBe(next);
+  });
+
+  it("asks again for what had been allowed for the session: that ended with the process", async () => {
+    const c = await computer();
+    const { id, promptId } = await working(c);
+    const requested = async () => {
+      const approvalId = randomUUID();
+      c.device.emitApproval(id, { approvalId, tool: "Edit", paths: [] });
+      await deviceBarrier(c.device);
+      return approvalId;
+    };
+    const statusOf = async (approvalId: string) =>
+      (await detail(id)).approvals.find((a) => a.id === approvalId)?.status;
+    const allowed = async (approvalId: string) => {
+      const answer = await c.device.command("approval.resolve", id);
+      c.device.ack(answer.id);
+      c.device.event(id, { type: "approval.resolved", approvalId, decision: "once" });
+      await deviceBarrier(c.device);
+    };
+    const first = await requested();
+    const yes = await owner.request("POST", `${root}/${id}/approvals/${first}`, { decision: "session" });
+    expect(yes.status, JSON.stringify(yes.body)).toBe(200);
+    await allowed(first);
+    const repeated = await requested();
+    await allowed(repeated);
+    expect(await statusOf(repeated)).toBe("approved");
+
+    await finish(c, id, promptId, { isError: true });
+    c.device.event(id, { type: "session.state", status: "failed" });
+    await deviceBarrier(c.device);
+    await up(c, id);
+    expect((await take(c, id)).promptId).toBe(promptId);
+    expect(await statusOf(await requested())).toBe("pending");
+    expect(c.device.pending("approval.resolve")).toEqual([]);
+  });
+
+  it("stays ended when the platform itself had stopped the turn", async () => {
+    const c = await computer();
+    const { id, promptId } = await working(c);
+    const { core, deviceHub } = stack.built;
+    await core.db.withTenant({ organizationId: org, userId: null }, (tx) =>
+      deviceHub.enqueue(tx, {
+        deviceId: c.deviceId,
+        workSessionId: id,
+        kind: "interrupt",
+        payload: { policyStop: true },
+      }),
+    );
+    c.device.ack((await c.device.command("interrupt", id)).id);
+    await finish(c, id, promptId, { isError: true });
+    c.device.event(id, { type: "session.state", status: "failed" });
+    await deviceBarrier(c.device);
+    expect((await prompt(id, promptId)).status).toBe("failed");
+    await quiet(c, "session.start");
+    expect((await session(id)).status).toBe("failed");
   });
 
   it("stays failed when nothing was running", async () => {

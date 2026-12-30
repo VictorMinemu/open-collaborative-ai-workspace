@@ -34,10 +34,12 @@ nobody authorized, and a retirement (an expired approval, a new credential).
 
 **An approval or a question that was open expires with the process.** The turn goes on, and the text says that it got no
 answer and must be asked again if it is still needed. An answer to the old card is refused, so nothing runs without a new
-decision.
+decision. What had been allowed "for this session" ends with the process too, also when only the process ended.
 
 **It does not go on** after a Stop; with a change of agent waiting; when the session has another owner now; in a folder
-session (ADR-0072); or when it was launched from outside content, whose one run is spent (ADR-0181). The turn then fails with a sentence that says why, and the rest of the queue continues as before.
+session (ADR-0072); or when it was launched from outside content, whose one run is spent (ADR-0181); or when the platform itself had stopped it. The turn then fails with a sentence that
+says why, and the rest of the queue continues as before. A session that gets another owner while its cut turn already
+waits keeps that turn like any queued message: it is decided for the person who wrote it.
 
 **A turn the device may not have received is not sent again.** One that never left the server returns to the queue, as
 today. One that left without a sign of having started is left to the person.
