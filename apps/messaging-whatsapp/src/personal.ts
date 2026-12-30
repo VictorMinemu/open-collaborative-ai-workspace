@@ -31,7 +31,10 @@ const FRAME = 100,
   ANCHORS = 10_000,
   // ADR-0190: the history of chats not allowed yet waits in memory for the member's choice, never past the session.
   HELD = 20_000,
-  HELD_CHARS = 8 * 1024 * 1024;
+  HELD_CHARS = 8 * 1024 * 1024,
+  // Deletes and edits of chats not allowed yet whose message is not held (yet): a later history page must not bring
+  // the old text back.
+  LATE = 2_000;
 export type Anchor = { remoteJid: string; id: string; fromMe: boolean; at: number };
 type Source = PersonalText["source"];
 type Item = PersonalText;
@@ -121,8 +124,10 @@ export class PersonalFilter {
   #moved = new Set<string>();
   #fresh = new Map<string, PersonalChat>();
   /** History of chats outside the scope, in memory only, until the member allows them or the session ends. */
-  #held: Item[] = [];
+  #held: { m: Item; keys: string[] }[] = [];
   #heldChars = 0;
+  /** Out-of-scope deletes (null) and edits seen for messages not held, by message key, oldest first. */
+  #late = new Map<string, Item | null>();
   constructor(scope: PersonalScope) {
     this.#scope = PersonalScope.parse(scope);
     this.#chats = new Set(this.#scope.chats);
@@ -170,13 +175,13 @@ export class PersonalFilter {
    */
   release(): Item[] {
     const out: Item[] = [];
-    const kept: Item[] = [];
+    const kept: { m: Item; keys: string[] }[] = [];
     let chars = 0;
-    for (const m of this.#held) {
-      if (this.accept(m)) out.push(m);
-      else if (m.at >= this.#scope.since) {
-        kept.push(m);
-        chars += m.text.length;
+    for (const h of this.#held) {
+      if (this.accept(h.m)) out.push(h.m);
+      else if (h.m.at >= this.#scope.since) {
+        kept.push(h);
+        chars += h.m.text.length;
       }
     }
     this.#held = kept;
@@ -189,11 +194,55 @@ export class PersonalFilter {
       return n <= PER_CHAT;
     });
   }
-  #hold(m: Item) {
-    if (this.#held.length >= HELD || this.#heldChars + m.text.length > HELD_CHARS) return false;
-    this.#held.push(m);
-    this.#heldChars += m.text.length;
-    return true;
+  /**
+   * Every key one message is known by: its chat under both ids, its id, whether it is the member's own and, in a
+   * group, its author under both ids. A delete or edit matches a held message when any key is shared.
+   */
+  #keys(m: Item, chatAlias: string | undefined) {
+    const chats = chatAlias && chatAlias !== m.chat ? [m.chat, chatAlias] : [m.chat];
+    const authors = m.participant
+      ? [m.participant, ...(m.participantAlias ? [m.participantAlias] : [])]
+      : [""];
+    return chats.flatMap((c) => authors.map((a) => `${c}\n${m.id}\n${m.fromMe}\n${a}`));
+  }
+  #chatAlias(row: unknown, aliases: ReadonlyMap<string, string>) {
+    const remote = personalJid(fields(fields(row).key).remoteJid);
+    if (!remote || remote.endsWith("@g.us")) return;
+    return contactJid(fields(fields(row).key).remoteJidAlt ?? aliases.get(remote));
+  }
+  /** Holds one history message unless it was deleted meanwhile; a later edit replaces its text. */
+  #hold(m: Item, keys: string[]): "held" | "gone" | "full" {
+    let item = m;
+    for (const k of keys) {
+      if (!this.#late.has(k)) continue;
+      const late = this.#late.get(k);
+      if (!late) return "gone";
+      item = { ...m, kind: late.kind, text: late.text };
+    }
+    if (this.#held.length >= HELD || this.#heldChars + item.text.length > HELD_CHARS) return "full";
+    this.#held.push({ m: item, keys });
+    this.#heldChars += item.text.length;
+    return "held";
+  }
+  /** A delete or edit in a chat not allowed yet: applied to the held message, and kept for one that comes later. */
+  #change(e: Item, keys: string[]) {
+    const match = new Set(keys);
+    const next: { m: Item; keys: string[] }[] = [];
+    for (const h of this.#held) {
+      if (!h.keys.some((k) => match.has(k))) next.push(h);
+      else if (e.op === "edit") {
+        this.#heldChars += e.text.length - h.m.text.length;
+        next.push({ m: { ...h.m, kind: e.kind, text: e.text }, keys: h.keys });
+      } else this.#heldChars -= h.m.text.length;
+    }
+    this.#held = next;
+    for (const k of keys) {
+      // A delete wins over any edit, whatever comes later.
+      const gone = e.op === "revoke" || this.#late.get(k) === null;
+      this.#late.delete(k);
+      while (this.#late.size >= LATE) this.#late.delete(this.#late.keys().next().value as string);
+      this.#late.set(k, gone ? null : e);
+    }
   }
   /**
    * One decoded message as a personal item, before the scope check. Edits and deletes take `fromMe` and the author
@@ -294,6 +343,8 @@ export class PersonalFilter {
       if (!item) continue;
       if (item.fromMe) note("own");
       const why = this.#why(item);
+      if (why === "out_of_scope" && item.op !== "add")
+        this.#change(item, this.#keys(item, this.#chatAlias(row, aliases)));
       if (why) note(why);
       else {
         note("kept");
@@ -369,8 +420,11 @@ export class PersonalFilter {
       const why = this.#why(item);
       if (!why) items.push(item);
       // ADR-0190: a chat the member has not chosen yet keeps its history here, in memory, for when they choose it.
-      else if (why === "out_of_scope" && item.at >= this.#scope.since && this.#hold(item)) note("held");
-      else note(why);
+      else if (why === "out_of_scope" && item.at >= this.#scope.since) {
+        const held = this.#hold(item, this.#keys(item, this.#chatAlias(row, aliases)));
+        if (held === "held") note("held");
+        else if (held === "full") note(why);
+      } else note(why);
     }
     items.sort((a, b) => b.at - a.at);
     const per = new Map<string, number>();

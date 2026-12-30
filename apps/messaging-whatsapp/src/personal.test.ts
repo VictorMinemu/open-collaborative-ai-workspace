@@ -254,6 +254,98 @@ describe("personal filter", () => {
     expect(f.release()).toEqual([]);
   });
 
+  it("never releases a held message the sender deleted, and releases a held one as it was last edited (ADR-0190)", () => {
+    const lid = "90002@lid",
+      member = "34600000004@s.whatsapp.net",
+      author = "90003@lid",
+      authorPhone = "34600000005@s.whatsapp.net";
+    const aliases = new Map([
+      [lid, member],
+      [member, lid],
+      [author, authorPhone],
+      [authorPhone, author],
+    ]);
+    const f = new PersonalFilter(scope("chosen"));
+    const at = Date.now() - DAY;
+    f.history(
+      {
+        ...historySet([], 0),
+        messages: [
+          personalRow(lid, { id: "3EB0GONE", text: "Borrado", at }),
+          personalRow(G, { id: "3EB0EDIT", text: "Antes", at, participant: author }),
+          personalRow(G, { id: "3EB0KEEP", text: "Otro autor", at, participant: "90004@lid" }),
+        ],
+      },
+      aliases,
+    );
+    // The delete arrives under the chat's phone id, the edit under the author's phone id; an edit by someone else
+    // with the same message id changes nothing.
+    f.observe(
+      live(
+        personalRow(member, { message: { protocolMessage: { type: 0, key: { id: "3EB0GONE" } } } }),
+        personalRow(G, {
+          participant: authorPhone,
+          message: {
+            protocolMessage: {
+              type: 14,
+              key: { id: "3EB0EDIT" },
+              editedMessage: { conversation: "Después" },
+            },
+          },
+        }),
+        personalRow(G, {
+          participant: authorPhone,
+          message: { protocolMessage: { type: 0, key: { id: "3EB0KEEP" } } },
+        }),
+      ),
+      true,
+      aliases,
+    );
+    f.setScope(scope("all"));
+    expect(
+      f
+        .release()
+        .map((m) => [m.id, m.text])
+        .sort(),
+    ).toEqual([
+      ["3EB0EDIT", "Después"],
+      ["3EB0KEEP", "Otro autor"],
+    ]);
+    expect(JSON.stringify(f.release())).not.toContain("Borrado");
+  });
+
+  it("does not hold history of a message deleted or edited before its history arrived (ADR-0190)", () => {
+    const f = new PersonalFilter(scope("chosen"));
+    const at = Date.now() - DAY;
+    f.observe(
+      live(
+        personalRow(A, { message: { protocolMessage: { type: 0, key: { id: "3EB0LATE" } } } }),
+        personalRow(B, {
+          message: {
+            protocolMessage: { type: 14, key: { id: "3EB0LEDIT" }, editedMessage: { conversation: "Nuevo" } },
+          },
+        }),
+      ),
+      true,
+      none,
+    );
+    const words: PersonalTrace[] = [];
+    f.history(
+      {
+        ...historySet([], 0),
+        messages: [
+          personalRow(A, { id: "3EB0LATE", text: "Borrado", at }),
+          personalRow(B, { id: "3EB0LEDIT", text: "Viejo", at }),
+        ],
+      },
+      none,
+      (w) => void words.push(w),
+    );
+    expect(words).toEqual(["held"]);
+    f.setScope(scope("all"));
+    expect(f.release().map((m) => [m.chat, m.text])).toEqual([[B, "Nuevo"]]);
+  });
+
   it("reports each chat's newest message once it moves, without any text (ADR-0190)", () => {
     const f = new PersonalFilter(scope("none"));
     f.history(historySet([A, G], 6, { days: 2 }), none);
