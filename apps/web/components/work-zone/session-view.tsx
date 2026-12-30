@@ -4,6 +4,7 @@ import { Menu } from "@base-ui/react/menu";
 import {
   CODEX_SANDBOX_UNAVAILABLE_MESSAGE,
   type Permission,
+  sessionErrorSentence,
   WORK_PROMPT_MAX_ATTACHMENTS,
   type WorkApproval,
   type WorkSession,
@@ -1189,7 +1190,7 @@ export function SessionContext({
 }
 
 export function sessionErrorText(message: string, queued: number): string {
-  if (message !== CODEX_SANDBOX_UNAVAILABLE_MESSAGE) return message;
+  if (message !== CODEX_SANDBOX_UNAVAILABLE_MESSAGE) return sessionErrorSentence(message);
   return `${message}${queued ? " Work is still queued." : ""} Ask the device owner to run ocw-runtime doctor.`;
 }
 
