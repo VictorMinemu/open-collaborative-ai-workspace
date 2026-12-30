@@ -17,7 +17,14 @@ const about = [{ key: "approval:1" }];
 
 describe("ocw_pulse_report", () => {
   it("a wake with nothing to say is a whole report", () => {
-    expect(PulseReport.parse({})).toEqual({ message: null, draft: null, about: [], matters: [] });
+    expect(PulseReport.parse({})).toEqual({
+      message: null,
+      draft: null,
+      gaps: [],
+      about: [],
+      matters: [],
+      unwanted: false,
+    });
   });
 
   it("a message says what it is about, and a draft never travels alone", () => {
@@ -27,6 +34,13 @@ describe("ocw_pulse_report", () => {
     expect(PulseReport.safeParse({ message: "I wrote it for you.", draft: "Hello Ana", about }).success).toBe(
       true,
     );
+  });
+
+  it("says what a draft still needs from the person, and only of a draft", () => {
+    const spoken = { message: "I wrote it for you.", about };
+    const gaps = ["[which day]"];
+    expect(PulseReport.parse({ ...spoken, draft: "See you on [which day]", gaps }).gaps).toEqual(gaps);
+    expect(PulseReport.safeParse({ ...spoken, gaps }).success).toBe(false);
   });
 
   it("names nobody and no place to write to", () => {

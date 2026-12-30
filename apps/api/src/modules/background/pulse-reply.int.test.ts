@@ -39,13 +39,13 @@ const draft = (to: string, body = TEXT) => `Para: ${to}\nAsunto: Entrega\n\n${bo
 const mail = (to: string, body = TEXT) => ({ to, subject: "Entrega", body });
 
 /** A message of Pulse, built as the platform builds it. */
-const pulse = async (words: string, text: string | null = null): Promise<string> => {
+const pulse = async (words: string, text: string | null = null, gaps: string[] = []): Promise<string> => {
   const posted = await f.stack.built.core.db.withTenant({ organizationId: f.orgA, userId: null }, (tx) =>
     f.stack.built.core.chatAgent.postAgentMessageIn(tx, {
       agentId: botId,
       conversationId: dm,
       threadRootId: null,
-      body: pulseMessage({ message: words, draft: text }, [{ title: "Entrega", href: "/chat/1" }]),
+      body: pulseMessage({ message: words, draft: text, gaps }, [{ title: "Entrega", href: "/chat/1" }]),
       idempotencyKey: randomUUID(),
     }),
   );
@@ -146,6 +146,19 @@ it("an address with an underscore counts inside the draft, so the agent writes i
 it("a draft shown in part is not the whole mail", async () => {
   await pulse(ASKS, draft(ANA, "Hola Ana: …"));
   expect(await sends(await says("sí"), mail(ANA))).toBe("card;outside_content");
+});
+
+it("a yes never sends a draft with a gap, as it stands or filled in: it is shown whole first", async () => {
+  const gap = "[día]";
+  const body = (day: string) => `Hola Ana:\n\nTe confirmo la entrega del ${day}.\n\nUn saludo`;
+  await pulse("¿Qué día le digo a Ana?", draft(ANA, body(gap)), [gap]);
+  const yes = await says("sí, el jueves");
+  for (const day of [gap, "jueves"]) {
+    expect(await sends(yes, mail(ANA, body(day)))).toMatch(/^card;/u);
+    await clearRequests(f);
+  }
+  await pulse("Queda así. ¿Se lo mando?", draft(ANA, body("jueves")));
+  expect(await sends(await says("sí"), mail(ANA, body("jueves")))).toBe("applied;");
 });
 
 it("a yes with a change covers only what the person wrote themselves", async () => {

@@ -5,12 +5,12 @@ import type { PulseCheckRequest, PulseVerdict } from "../ai-chat";
 import type { BackgroundDeps } from "./access";
 import type { BackgroundActor } from "./occurrences";
 import {
-  firstWords,
   openMatters,
   pulseHistory,
   pulseLedger,
   readPulseThings,
   saidLately,
+  withFirstWords,
 } from "./pulse-facts";
 import { localDay, nextOpening, nextPlanned } from "./pulse-plan";
 import {
@@ -112,7 +112,6 @@ async function decide(
   const told = await pulseLedger(deps.core, { ...actor, pulseId: id }).told(tx, late);
   const fresh = late.filter((t) => !told.has(t.key));
   if (!fresh.length) return null;
-  const words = await firstWords(tx, fresh);
   // Asked once: what the answer leaves out is told to the next planned wake, never asked again.
   await tx
     .update(P)
@@ -126,11 +125,7 @@ async function decide(
       ask: "first_read",
       localTime: localClock(plan, now),
       nextPlanned: localClock(plan, person.wakeAt ? new Date(person.wakeAt) : nextPlanned(plan, now)),
-      items: fresh.map(({ href: _, ...item }) => ({
-        ...item,
-        new: true,
-        words: words.get(item.key) ?? null,
-      })),
+      items: (await withFirstWords(tx, fresh)).map(({ href: _, ...item }) => ({ ...item, new: true })),
     },
   };
 }
@@ -171,7 +166,7 @@ async function secondLook(
       localTime: localClock(PulsePlan.parse(person.plan), now),
       message: wake.pending.message,
       draft: wake.pending.draft,
-      about: check.about,
+      about: await withFirstWords(tx, check.about),
       said,
       matters: matters.map(({ tainted: _, ...m }) => m),
       earlier,

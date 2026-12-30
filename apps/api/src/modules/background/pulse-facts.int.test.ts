@@ -42,7 +42,7 @@ const dmTo = async (text: string) => {
   return dm.id as string;
 };
 
-it("reads what waits for the person from every source, without anybody's prose", async () => {
+it("reads what waits for the person from every source, and of anybody's prose only how a request begins", async () => {
   const p = humanPulse(f);
   const { s } = p;
   const automation = await p.stopped("Invoices");
@@ -113,7 +113,11 @@ it("reads what waits for the person from every source, without anybody's prose",
     },
   ]);
   expect(by("requests")).toMatchObject([
-    { key: `requests:${request?.id}`, text: "Alex Kim waits for you about a request" },
+    {
+      key: `requests:${request?.id}`,
+      text: "Alex Kim waits for you about a request",
+      words: "SECRET SUBJECT",
+    },
   ]);
   expect(by("work_zone")).toHaveLength(1 + others.length);
   expect(by("work_zone")).toEqual(
@@ -130,7 +134,10 @@ it("reads what waits for the person from every source, without anybody's prose",
     ]),
   );
   expect(by("approvals")).toMatchObject([{ text: "Nova asked you a question and waits for your answer" }]);
-  expect(JSON.stringify(things)).not.toContain("SECRET");
+  // Only how a request begins, apart from the platform's own words, and it marks the wake.
+  expect(JSON.stringify(things.filter((t) => t.source !== "requests"))).not.toContain("SECRET");
+  expect(things.map((t) => t.text).join()).not.toContain("SECRET");
+  expect((await facts()).tainted).toBe(true);
 
   // Alex, and somebody in another company, see none of it.
   const mine = new Set(things.map((t) => t.key));

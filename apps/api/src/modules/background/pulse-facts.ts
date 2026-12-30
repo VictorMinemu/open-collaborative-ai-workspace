@@ -1,6 +1,5 @@
 import {
   PULSE_REPORT_LIMITS as LIMITS,
-  PULSE_JUDGE_LIMITS,
   type PulseFactItem,
   PulseFacts,
   type PulseFate,
@@ -34,7 +33,8 @@ import { nextActor } from "./work-status";
 
 /**
  * ADR-0198: what a wake is told. Tandem's own data, each source through the module that owns it, as the person and as of
- * now. Names, states and dates: other people's prose stays where it is. A source that fails is named, never "nothing".
+ * now. Names, states and dates: other people's prose stays where it is, but for how a request begins, which marks the
+ * wake. A source that fails is named, never "nothing".
  */
 
 const DAY_MS = 24 * 60 * 60_000;
@@ -56,10 +56,15 @@ type Reader = (
 
 const iso = (at: string | Date) => new Date(at).toISOString();
 const line = (text: string) => text.replace(/\s+/gu, " ").trim().slice(0, 400);
+/** How something that somebody else wrote begins. */
+const begins = (body: string): { words?: string } => {
+  const words = snippetOf(withoutChatSecrets(body)).slice(0, LIMITS.wordsMax).trim();
+  return words ? { words } : {};
+};
 const thing = (
   source: PulseSource,
   id: string,
-  t: { text: string; state: string; at: string | Date; href: string | null },
+  t: { text: string; words?: string; state: string; at: string | Date; href: string | null },
 ): PulseThing => ({
   key: `${source}:${id}`,
   source,
@@ -184,6 +189,8 @@ function readers(deps: BackgroundDeps): Record<PulseSource, Reader> {
         const due = row.dueAt ? `, due ${iso(row.dueAt).slice(0, 10)}` : "";
         return thing("requests", row.id, {
           text: `${people.get(other)?.displayName ?? "A colleague"} waits for you about a request${due}`,
+          // No tool of a wake reads it, and without it nobody can tell what they wait for.
+          ...begins(row.subject),
           state: `${row.state} ${row.version}`,
           at: row.updatedAt,
           href: null,
@@ -243,20 +250,20 @@ export async function readPulseThings(
   return { things: things.slice(0, ITEMS), unread };
 }
 
-/** How each new message to them begins, only for the first read. The ids come from `readPulseThings`, so they may read them. */
-export async function firstWords(tx: Tx, things: readonly PulseThing[]): Promise<Map<string, string>> {
+/** The same things with how each message begins, only for the two small questions. The ids come from `readPulseThings`, so
+ * the person may read them. */
+export async function withFirstWords<T extends Pick<PulseThing, "key" | "source" | "words">>(
+  tx: Tx,
+  things: readonly T[],
+): Promise<T[]> {
   const ids = things.filter((t) => t.source === "messages").map((t) => t.key.slice("messages:".length));
-  if (!ids.length) return new Map();
+  if (!ids.length) return [...things];
   const rows = await tx
     .select({ id: messages.id, body: messages.body })
     .from(messages)
     .where(and(inArray(messages.id, ids), isNull(messages.deletedAt)));
-  return new Map(
-    rows.map((r): [string, string] => [
-      `messages:${r.id}`,
-      snippetOf(withoutChatSecrets(r.body)).slice(0, PULSE_JUDGE_LIMITS.wordsMax),
-    ]),
-  );
+  const words = new Map(rows.map((r) => [`messages:${r.id}`, begins(r.body)]));
+  return things.map((t) => ({ ...t, ...words.get(t.key) }));
 }
 
 /** Which keys were told, and in which state. Both are keyed hashes: the ledger says nothing to who reads it. */
@@ -489,6 +496,9 @@ export async function pulseFacts(
   while (bytes(facts) > LIMITS.factsBytes && facts.messages.length) facts.messages.pop();
   return {
     facts: PulseFacts.parse(facts),
-    tainted: history.tainted || [...matters, ...closed].some((m) => m.tainted),
+    tainted:
+      history.tainted ||
+      facts.items.some((i) => i.words !== undefined) ||
+      [...matters, ...closed].some((m) => m.tainted),
   };
 }

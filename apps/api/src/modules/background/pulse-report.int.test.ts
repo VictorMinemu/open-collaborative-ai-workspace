@@ -192,6 +192,20 @@ describe("a message", () => {
     expect((await p.said()).join()).not.toContain(secret);
   });
 
+  it("about a request or a message is judged knowing how that begins", async () => {
+    const p = await aboutStop();
+    const [request] = await p.rows(
+      `insert into app.coordination_cases(organization_id,request_id,sender_id,recipient_id,subject,kind,state)
+       values ($1,uuidv7(),$2,$3,'How many boxes for January?','request','requested') returning id`,
+      [p.s.orgA, p.s.alexId, p.s.samId],
+    );
+    await p.report(p.ev, about(`requests:${request?.id}`));
+    await p.look();
+    expect(p.judge.asked).toMatchObject([
+      { input: { ask: "second_look", about: [{ words: "How many boxes for January?" }] } },
+    ]);
+  });
+
   it("is told again the day it promised to come back, once per answer of the person", async () => {
     const p = await aboutStop();
     const later = { what: "Decide about Invoices", lookAgainAt: "2027-01-05T09:00:00Z" };

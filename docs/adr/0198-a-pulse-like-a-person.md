@@ -45,6 +45,9 @@ characters, marked as somebody else's, only of what the person may already read,
 wakes, with tools that read and one way to speak, `ocw_pulse_report`. Everything else it writes is dropped. A report
 with no message is a success. The turn cannot send, open a link, save memory, propose or change anything.
 
+**What a request is about.** No tool of a wake reads the requests colleagues send, so the wake and both small questions get
+their first words, under the same limits. They are somebody else's, so they mark the wake.
+
 **Two looks before it interrupts.** A separate call, without tools and without the agent's reasons, answers whether a
 sensible colleague would send this now. It sees what the person said lately and what the agent has in mind, because a
 message can only be judged beside them. A no keeps it for the next wake. Then the server checks again the switch, the
@@ -61,7 +64,9 @@ never skipped because of what somebody once wrote.
 **One chat, and answers work.** All of it happens in one private chat. The person's reply is an ordinary turn. An action
 follows ADR-0150, unchanged: the exact thing was shown and the person said yes, else a card. An answer inside a mail
 thread carries an id nobody can read, so it asks for one tap. A yes covers only what the person could read, so a draft
-carries its recipient, its subject and the account it leaves from. Less of Pulse applies at once, always, because it can only
+carries its recipient, its subject and the account it leaves from. What only the person can decide stays in it as a gap that
+the agent names in its report. The platform shows such a draft as unfinished, so no yes covers it: the agent fills it with
+them and shows it whole. Less of Pulse applies at once, always, because it can only
 reduce. More of Pulse is a card, or the person's own words while the chat holds nothing from outside. Text from outside is
 never a yes.
 

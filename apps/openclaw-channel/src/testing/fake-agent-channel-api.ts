@@ -347,6 +347,7 @@ const PULSE_REPORT_KEYS: readonly string[] = [
   "agentId",
   "message",
   "draft",
+  "gaps",
   "about",
   "matters",
   "unwanted",

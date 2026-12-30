@@ -117,7 +117,7 @@ describe("the tool", () => {
     ).not.toMatchObject({ block: true });
     expect(await call(SPOKEN)).toEqual({ text: PULSE_REPORT_TOOL_SENTENCES.taken, details: { ok: true } });
     expect(api.pulseReports).toEqual([
-      { eventId: EVENT, agentId: BOT, ...SPOKEN, draft: null, matters: [], unwanted: false },
+      { eventId: EVENT, agentId: BOT, ...SPOKEN, draft: null, gaps: [], matters: [], unwanted: false },
     ]);
     expect(guard.activeTurn(SESSION)?.task?.reported).toBe(true);
     expect(logs.join("\n")).not.toContain("Acme");
@@ -138,6 +138,7 @@ describe("the tool", () => {
         agentId: BOT,
         message: null,
         draft: null,
+        gaps: [],
         about: [],
         matters: [{ id: MATTER, lookAgainAt: null }],
         unwanted: false,
@@ -327,6 +328,8 @@ describe("parity with packages/contracts (ADR-0198)", () => {
       ids,
       { ...ids, ...SPOKEN },
       { ...ids, ...SPOKEN, draft: "Hi Ana," },
+      { ...ids, ...SPOKEN, draft: "Hi Ana, [day]", gaps: ["[day]"] },
+      { ...ids, ...SPOKEN, gaps: ["[day]"] },
       { ...ids, message: "No key" },
       { ...ids, draft: "Alone" },
       { ...ids, matters: [{ what: "Call Ana", lookAgainAt: "2027-01-05T09:00:00+01:00" }] },

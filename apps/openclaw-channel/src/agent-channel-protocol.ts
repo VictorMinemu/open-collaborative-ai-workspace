@@ -1787,6 +1787,7 @@ export const TurnPulse = z.object({
         key: z.string(),
         source: z.string(),
         text: z.string(),
+        words: z.string().optional(),
         state: z.string(),
         at: z.string(),
         new: z.boolean(),
@@ -2951,6 +2952,11 @@ export const PULSE_REPORT_LIMITS = {
   aboutMax: 10,
   keyMax: 200,
   stateMax: 80,
+  /** Pieces of a draft that only the person can give. */
+  gapsMax: 10,
+  gapMax: 200,
+  /** How much of what somebody else wrote stands beside a fact. */
+  wordsMax: 240,
   /** Matters one report may add or change. */
   mattersMax: 10,
   whatMax: 200,
@@ -2979,6 +2985,7 @@ export const AgentChannelPulseReport = z
     agentId: Id,
     message: z.string().trim().min(1).max(PULSE_REPORT_LIMITS.messageMax).nullable().default(null),
     draft: z.string().trim().min(1).max(PULSE_REPORT_LIMITS.draftMax).nullable().default(null),
+    gaps: z.array(pulseLine(PULSE_REPORT_LIMITS.gapMax)).max(PULSE_REPORT_LIMITS.gapsMax).default([]),
     about: z
       .array(
         z.strictObject({
@@ -3006,6 +3013,7 @@ export const AgentChannelPulseReport = z
   })
   .refine((r) => r.message !== null || r.draft === null)
   .refine((r) => r.message === null || r.about.length > 0)
+  .refine((r) => r.draft !== null || !r.gaps.length)
   .refine((r) => !r.unwanted || r.message === null);
 export type AgentChannelPulseReport = z.infer<typeof AgentChannelPulseReport>;
 

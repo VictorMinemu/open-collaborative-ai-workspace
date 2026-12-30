@@ -530,6 +530,7 @@ const wordsOf = (r: PulseReport): string =>
   [
     r.message ?? "",
     r.draft ?? "",
+    ...r.gaps,
     ...r.about.flatMap((a) => [a.key, a.state ?? ""]),
     ...r.matters.flatMap((m) => [m.what ?? "", m.why ?? ""]),
   ].join("\n");
@@ -564,10 +565,10 @@ export function pulsePort(
         if (report.unwanted && w.cause === "introduction") await leaveAlone(tx, deps, person, now);
         return null;
       }
-      const { message, draft, about } = report;
+      const { message, draft, gaps, about } = report;
       await tx
         .update(W)
-        .set({ state: "reported", tainted: w.tainted, pending: { message, draft, about } })
+        .set({ state: "reported", tainted: w.tainted, pending: { message, draft, gaps, about } })
         .where(eq(W.id, w.id));
       // The message leaves by a job: a crash here costs a few minutes, never the message or a second one.
       await core.jobs.sendInTx(tx, "pulse.look", {

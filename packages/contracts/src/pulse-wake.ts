@@ -12,6 +12,11 @@ export const PULSE_REPORT_LIMITS = {
   aboutMax: 10,
   keyMax: 200,
   stateMax: 80,
+  /** Pieces of a draft that only the person can give. */
+  gapsMax: 10,
+  gapMax: 200,
+  /** How much of what somebody else wrote stands beside a fact. */
+  wordsMax: 240,
   /** Matters one report may add or change. */
   mattersMax: 10,
   whatMax: 200,
@@ -56,15 +61,25 @@ export type PulseMatterChange = z.infer<typeof PulseMatterChange>;
 const report = {
   message: z.string().trim().min(1).max(PULSE_REPORT_LIMITS.messageMax).nullable().default(null),
   draft: z.string().trim().min(1).max(PULSE_REPORT_LIMITS.draftMax).nullable().default(null),
+  /** What the draft still needs from the person. With one, no yes sends it: it is shown again whole first. */
+  gaps: z.array(line(PULSE_REPORT_LIMITS.gapMax)).max(PULSE_REPORT_LIMITS.gapsMax).default([]),
   about: z.array(PulseAbout).max(PULSE_REPORT_LIMITS.aboutMax).default([]),
   matters: z.array(PulseMatterChange).max(PULSE_REPORT_LIMITS.mattersMax).default([]),
   /** Only in the introduction: the profile this person confirmed says that they never want to be written to first. */
   unwanted: z.boolean().default(false),
 };
-type ReportValue = { message: string | null; draft: string | null; about: PulseAbout[]; unwanted: boolean };
+type ReportValue = {
+  message: string | null;
+  draft: string | null;
+  gaps: string[];
+  about: PulseAbout[];
+  unwanted: boolean;
+};
 const spoken = (r: ReportValue) => r.message !== null || r.draft === null;
 const located = (r: ReportValue) => r.message === null || r.about.length > 0;
 const NEEDS_MESSAGE = { path: ["draft"], message: "A draft needs a message." };
+const drafted = (r: ReportValue) => r.draft !== null || !r.gaps.length;
+const NEEDS_DRAFT = { path: ["gaps"], message: "Only a draft has gaps." };
 const quiet = (r: ReportValue) => !r.unwanted || r.message === null;
 const NEEDS_SILENCE = { path: ["message"], message: "Who does not want to be written to gets no message." };
 /** Without it the API could not tell that this was already said. */
@@ -74,6 +89,7 @@ export const PulseReport = z
   .strictObject(report)
   .refine(spoken, NEEDS_MESSAGE)
   .refine(located, NEEDS_ABOUT)
+  .refine(drafted, NEEDS_DRAFT)
   .refine(quiet, NEEDS_SILENCE);
 export type PulseReport = z.infer<typeof PulseReport>;
 
@@ -82,11 +98,12 @@ export const AgentChannelPulseReport = z
   .strictObject({ eventId: Id, agentId: Id, ...report })
   .refine(spoken, NEEDS_MESSAGE)
   .refine(located, NEEDS_ABOUT)
+  .refine(drafted, NEEDS_DRAFT)
   .refine(quiet, NEEDS_SILENCE);
 export type AgentChannelPulseReport = z.infer<typeof AgentChannelPulseReport>;
 
 /** What a report leaves waiting for the second look. The draft stays whole: a yes covers exactly it. */
-export type PulsePending = Pick<PulseReport, "message" | "draft" | "about">;
+export type PulsePending = Pick<PulseReport, "message" | "draft" | "gaps" | "about">;
 
 export const PulseReportRefusal = z.enum(["not_in_turn", "already_reported", "ended", "secret"]);
 export type PulseReportRefusal = z.infer<typeof PulseReportRefusal>;
@@ -131,6 +148,8 @@ export const PulseFactItem = z.strictObject({
   key: z.string().min(1).max(PULSE_REPORT_LIMITS.keyMax),
   source: PulseSource,
   text: z.string().min(1).max(400),
+  /** How a message or a request begins, as somebody else wrote it. Only where the reader needs it. */
+  words: z.string().min(1).max(PULSE_REPORT_LIMITS.wordsMax).optional(),
   state: z.string().max(PULSE_REPORT_LIMITS.stateMax),
   at: IsoDateTime,
   /** Nobody told them in Pulse yet. */
@@ -202,8 +221,6 @@ export const PULSE_JUDGE_LIMITS = {
   timeoutMs: 15_000,
   outputTokens: 1_024,
   outputBytes: 1_024,
-  /** How much of a new message the first read sees. */
-  wordsMax: 240,
   /** The person's own last words that the second look sees. */
   saidMax: 12,
   /** First reads of one person in one of their days. */
@@ -221,10 +238,7 @@ export const PulseJudgeInput = z.discriminatedUnion("ask", [
     ask: z.literal("first_read"),
     localTime: z.string().max(60),
     nextPlanned: z.string().max(60),
-    /** `words`: how a message to them begins, as somebody else wrote it. Read to ask and never kept. */
-    items: z
-      .array(PulseFactItem.extend({ words: z.string().max(PULSE_JUDGE_LIMITS.wordsMax).nullable() }))
-      .max(60),
+    items: PulseFacts.shape.items,
   }),
   z.strictObject({
     ask: z.literal("second_look"),

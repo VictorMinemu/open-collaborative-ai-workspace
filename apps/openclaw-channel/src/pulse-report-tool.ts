@@ -66,9 +66,10 @@ export function pulseReportOf(
   t: { eventId: string; agentId: string },
   params: unknown,
 ): AgentChannelPulseReport | null {
-  const { about, matters, ...rest } = filled(params);
+  const { about, matters, gaps, ...rest } = filled(params);
   const body = AgentChannelPulseReport.safeParse({
     ...rest,
+    gaps: Array.isArray(gaps) ? gaps.filter((g) => g !== "" && g !== null) : (gaps ?? []),
     about: Array.isArray(about) ? about.map((a) => filled(a)) : (about ?? []),
     matters: Array.isArray(matters) ? matters.map((m) => filled(m, ["lookAgainAt"])) : (matters ?? []),
     eventId: t.eventId,
@@ -95,6 +96,13 @@ export const PULSE_REPORT_PARAMETERS = {
       LIMITS.draftMax,
       "A text ready to send for them, whole: who it goes to with the exact address, the subject and the account it leaves from on its first lines, then the words as they would go out. Only with a message.",
     ),
+    gaps: {
+      type: "array",
+      maxItems: LIMITS.gapsMax,
+      description:
+        "Each piece of the draft that this person still has to say or decide, as it stands there. With one, their yes does not send it.",
+      items: text(LIMITS.gapMax, "The gap, with its square brackets."),
+    },
     about: {
       type: "array",
       maxItems: LIMITS.aboutMax,
