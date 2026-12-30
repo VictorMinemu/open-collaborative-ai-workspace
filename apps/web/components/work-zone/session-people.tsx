@@ -117,88 +117,24 @@ export function useSessionPeople(
   );
 }
 
-export function SessionPeopleButton({
-  people,
-  wide,
-  open,
-  onOpen,
-}: {
-  people: SessionRoster;
-  wide: boolean;
-  open: boolean;
-  onOpen: (trigger: HTMLElement) => void;
-}) {
-  const { viewers, absent } = people;
-  const max = useMediaQuery("(min-width: 640px)", true) ? 4 : 2;
-  const extra = viewers.length - max;
-  const summary =
-    people.availability === "ready"
-      ? `People, ${viewers.length} watching${extra > 0 ? `, ${extra} more` : ""}`
-      : "People";
-  return (
-    <div className="flex items-center gap-1" data-testid="session-viewers">
-      <PresenceStack people={viewers} max={4} label={`${viewers.length} watching now`} className="-mx-1" />
-      {absent.length > 0 ? (
-        <div role="group" className="ml-1 hidden -space-x-1.5 md:flex" aria-label="Participants not here">
-          {absent.slice(0, 3).map((p) => (
-            <Tooltip key={p.userId} content={`${p.name} · not here`}>
-              <span data-testid="session-participant-absent" data-user-id={p.userId}>
-                <UserAvatar
-                  name={p.name}
-                  src={p.avatarUrl}
-                  seed={p.userId}
-                  className="size-6 ring-2 ring-background grayscale"
-                />
-              </span>
-            </Tooltip>
-          ))}
-        </div>
-      ) : null}
-      <Tooltip content={summary}>
-        <Button
-          type="button"
-          size="sm"
-          variant={open ? "secondary" : "ghost"}
-          aria-label={summary}
-          data-testid="session-people-button"
-          aria-expanded={open}
-          aria-haspopup={wide ? undefined : "dialog"}
-          onClick={(event) => onOpen(event.currentTarget)}
-          className="shrink-0 px-2 max-md:size-11"
-        >
-          <Users aria-hidden />
-          <span className="hidden xl:inline">People</span>
-        </Button>
-      </Tooltip>
-    </div>
-  );
-}
-
-export function SessionFollowAction({
-  follow,
-  compact = false,
-}: {
-  follow: SessionFollow;
-  compact?: boolean;
-}) {
+export function SessionFollowAction({ follow, className }: { follow: SessionFollow; className?: string }) {
   if (follow.following === undefined) return null;
   const label = follow.following ? "Unfollow" : "Follow";
-  const action = (
+  return (
     <Button
       type="button"
-      size={compact ? "icon-sm" : "sm"}
-      variant={compact ? "ghost" : "outline"}
+      size="sm"
+      variant={className ? "ghost" : "outline"}
       aria-label={label}
       disabled={follow.busy}
       aria-busy={follow.busy}
       onClick={follow.toggle}
-      className="shrink-0 max-md:min-h-11 max-md:min-w-11"
+      className={cn("shrink-0 max-md:min-h-11 max-md:min-w-11", className)}
     >
       {follow.following ? <BellOff aria-hidden /> : <Bell aria-hidden />}
-      {compact ? null : label}
+      {label}
     </Button>
   );
-  return compact ? <Tooltip content={label}>{action}</Tooltip> : action;
 }
 
 export function FollowConflict() {

@@ -1,6 +1,5 @@
 "use client";
 
-import { Menu } from "@base-ui/react/menu";
 import {
   CODEX_SANDBOX_UNAVAILABLE_MESSAGE,
   type Permission,
@@ -14,21 +13,7 @@ import {
   type WorkspaceMcpStatus,
 } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
-import {
-  Activity,
-  ArrowDown,
-  ArrowLeft,
-  FileDiff,
-  GitBranch,
-  Globe,
-  Info,
-  KeyRound,
-  ListOrdered,
-  Lock,
-  MoreHorizontal,
-  SearchX,
-  SquareArrowOutUpRight,
-} from "lucide-react";
+import { ArrowLeft, GitBranch, Info, KeyRound, Lock, SearchX, SquareArrowOutUpRight } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -38,15 +23,13 @@ import { EmptyState } from "@/components/common/empty-state";
 import { ServerUnreachable } from "@/components/common/server-unreachable";
 import { PageHeader } from "@/components/shell/page-header";
 import { Button, buttonVariants } from "@/components/ui/button";
-import { DropdownMenuContent } from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Tooltip } from "@/components/ui/tooltip";
 import { useIsDesktop, useMediaQuery } from "@/hooks/use-media-query";
 import { useToastClearance } from "@/hooks/use-toast-clearance";
 import { isApiError } from "@/lib/api";
 import { useAttachmentsConfig } from "@/lib/attachment-queries";
 import { permalinkPath } from "@/lib/permalink";
-import { useMe } from "@/lib/queries";
+import { signedInMe, useMe } from "@/lib/queries";
 import { type LiveSession, useLiveSession } from "@/lib/use-live-session";
 import { useOfferContext } from "@/lib/use-open-context";
 import { useWorkSessionActivity, useWorkSessionFollow, workCanViewChanges } from "@/lib/use-work-live";
@@ -54,6 +37,8 @@ import { cn } from "@/lib/utils";
 import { connectReturnOf } from "@/lib/work-zone-routes";
 import {
   activeTurn,
+  authorizedCheckout,
+  checkoutViewer,
   resetDiffViews,
   useDevices,
   useDiff,
@@ -72,47 +57,34 @@ import { CheckoutActions } from "./checkout-choice";
 import { SessionFamily } from "./child-sessions";
 import { Composer, type ComposerApi } from "./composer";
 import { ConnectorCallBanner, ConnectorPlaces } from "./connector-rows";
-import { EventStream } from "./event-stream";
-import { FullAccessBadge } from "./full-access-badge";
+import { EventStream, HistoryBar } from "./event-stream";
 import { sessionAttachRefusal } from "./image-gate";
-import {
-  hostAvailable,
-  isParked,
-  OfflineStatus,
-  OnlineDot,
-  permissionModeMeta,
-  RUNTIMES,
-  StatusChip,
-} from "./meta";
+import { hostAvailable, OnlineDot, permissionModeMeta, RUNTIMES } from "./meta";
 import { PhoneSessionHeader } from "./phone-session-header";
 import { normalQueuePosition, queuedPrompts, queueTarget } from "./prompt-state";
 import { createQueueState, QueueContext, queueSteer } from "./queue-panel";
 import { steerQueued } from "./queued-bubbles";
 import { ScratchChip, ScratchExpiryStrip } from "./scratch";
 import { ScratchControls } from "./scratch-controls";
-import { menuEntries, sessionMenu } from "./session-actions/model";
-import { SessionMenuItems, useSessionActions } from "./session-actions/session-actions-menu";
+import { sessionMenu } from "./session-actions/model";
+import { useSessionActions } from "./session-actions/session-actions-menu";
+import { AttentionStatus, type SessionAttention, sessionAttention } from "./session-attention";
 import { SessionFooter } from "./session-footer";
 import { SessionMemoryStrip } from "./session-memory-strip";
+import type { SessionHeaderProps } from "./session-menu";
 import { assignMenuState } from "./session-owner/assign-dialog";
-import { OwnerChip, OwnerLine } from "./session-owner/owner-chip";
+import { OwnerLine } from "./session-owner/owner-chip";
 import { renameAllowed } from "./session-owner/rename-dialog";
 import { type PanelTab, SessionPanels, useSessionPanel } from "./session-panels";
-import {
-  FollowConflict,
-  SessionFollowAction,
-  SessionPeopleButton,
-  type SessionRoster,
-  useSessionPeople,
-} from "./session-people";
+import { useSessionPeople } from "./session-people";
 import { projectInitials } from "./session-sidebar";
-import { SessionUsageIndicator } from "./session-usage";
 import { SessionWaiting } from "./session-waiting";
 import { firstSteerable } from "./steer";
 import { type ReadingSpot, readingAnchor, type StreamMode } from "./stream-modes";
 import { connectorCalls, oldestWaiting } from "./timeline-model";
 import { anchorDelta, anchorTarget, type PromptSpot, promptSpotState } from "./timeline-rows";
 import { VisibilityChip } from "./visibility/visibility-chip";
+import { WideSessionHeader } from "./wide-session-header";
 
 export { PanelTabs, panelTabsOf, restoreSessionPanel } from "./session-panels";
 
@@ -160,7 +132,7 @@ export function sessionBackLink(origin: WorkSessionOrigin): { label: string; hre
   };
 }
 
-/** D-13: the way back to the conversation the bot's card came from; above the breadcrumb, 44 px on mobile. */
+/** D-13: the way back to the conversation the bot's card came from, in words: the phone's sheet (44 px). */
 export function SessionBackLink({ origin }: { origin: WorkSessionOrigin }) {
   const back = sessionBackLink(origin);
   return (
@@ -182,19 +154,18 @@ export function SessionBackLink({ origin }: { origin: WorkSessionOrigin }) {
 const ACCOUNT_LABEL_MAX = 32;
 
 /**
- * 07.18-12 (D-11): which account a session runs on, as every viewer sees it (label only): "Account: <label>" for a pool
- * account (cut to 32 characters), "This device's login" for the device's own sign-in, and null for an older API that
- * does not send the field (nothing is shown).
+ * 07.18-12 (D-11): which account a session runs on, as every viewer sees it (label only): a pool account's label (cut
+ * to 32 characters), "This device's login" for the device's own sign-in, and null for an older API that does not send
+ * the field (nothing is shown).
  */
 export function sessionAccountLabel(session: Pick<WorkSession, "poolAccount">): string | null {
   const a = session.poolAccount;
   if (a === undefined) return null;
   if (a === null) return "This device's login";
-  const label = a.label.length > ACCOUNT_LABEL_MAX ? `${a.label.slice(0, ACCOUNT_LABEL_MAX - 1)}…` : a.label;
-  return `Account: ${label}`;
+  return a.label.length > ACCOUNT_LABEL_MAX ? `${a.label.slice(0, ACCOUNT_LABEL_MAX - 1)}…` : a.label;
 }
 
-/** The chip's tooltip: the whole label and the device it runs on. */
+/** The account's title: the whole label and the device it runs on. */
 export function sessionAccountTooltip(
   session: Pick<WorkSession, "poolAccount" | "deviceName" | "runtime">,
 ): string | null {
@@ -204,37 +175,23 @@ export function sessionAccountTooltip(
   return `Pool account ${a.label} · on ${session.deviceName}`;
 }
 
-/** The quiet account chip of the session header (D-11); renders nothing without the field. */
-export function SessionAccountChip({
+/** The account of the session's details (D-11); renders nothing without the field. */
+export function SessionAccount({
   session,
-  compact = false,
-  className,
 }: {
   session: Pick<WorkSession, "poolAccount" | "deviceName" | "runtime">;
-  /** Icon only below 1280 px (the wide header row is already full there); the tooltip keeps the label. */
-  compact?: boolean;
-  className?: string;
 }) {
   const label = sessionAccountLabel(session);
-  const tooltip = sessionAccountTooltip(session);
-  if (label === null || tooltip === null) return null;
+  const title = sessionAccountTooltip(session);
+  if (label === null || title === null) return null;
   return (
-    <Tooltip content={tooltip}>
-      <span
-        data-testid="session-account"
-        className={cn(
-          "inline-flex h-6 min-w-0 max-w-[16rem] items-center gap-1 rounded-full bg-muted px-2 text-[12px] text-muted-foreground",
-          compact && "max-xl:w-6 max-xl:shrink-0 max-xl:justify-center max-xl:px-0",
-          className,
-        )}
-      >
-        <KeyRound aria-hidden className="size-3 shrink-0" />
-        <span aria-hidden className={cn("truncate", compact && "max-xl:hidden")}>
-          {label}
-        </span>
-        <span className="sr-only">{tooltip}</span>
+    <span data-testid="session-account" title={title} className="flex min-w-0 items-center gap-1.5">
+      <KeyRound aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+      <span aria-hidden className="truncate">
+        {label}
       </span>
-    </Tooltip>
+      <span className="sr-only">{title}</span>
+    </span>
   );
 }
 
@@ -602,7 +559,8 @@ function LoadedSession({
   const canDecide = online && viewerCan.includes("work_session.approve");
   // 07.13-21 (D-21, D-26): a member-only browser request is for the in-flight turn's human author; a bot's turn has
   // nobody. A hint for the web's actions only: the API decides who may answer.
-  const viewerId = useMe({ enabled: false }).data?.user.id ?? null;
+  const me = useMe({ enabled: false });
+  const viewerId = me.data?.user.id ?? null;
   const rightsReady =
     current?.id === session.id &&
     !!viewerId &&
@@ -627,6 +585,10 @@ function LoadedSession({
     privateFolder:
       session.id === session.projectId || !!(snapshot || session.folderStatus || session.scratch),
   });
+  // The same decision that draws the choice above the composer: only its reader is told that it waits for them.
+  const choice = showCheckout
+    ? authorizedCheckout(query.data, session.id, checkoutViewer(signedInMe(me)))
+    : null;
   const inFlight = state.prompts
     .filter((p) => p.status === "running" || p.status === "dispatched")
     .sort((a, b) => (b.dispatchedAt ?? "").localeCompare(a.dispatchedAt ?? ""))[0];
@@ -776,6 +738,12 @@ function LoadedSession({
     return () => observer.disconnect();
   }, []);
 
+  const toLatest = () => {
+    const el = scroller.current;
+    pinned.current = true;
+    el?.scrollTo({ top: el.scrollHeight });
+  };
+
   const content = (
     <ScratchControls
       key={session.id}
@@ -799,12 +767,13 @@ function LoadedSession({
           mode={mode}
           onModeChange={changeMode}
           panel={openTab}
-          wide={wide}
           onPanel={(t, trigger) => (openTab === t ? closePanel() : openPanel(t, trigger))}
           queued={queued}
           changesCount={changesCount}
           showChanges={showChanges}
           canArchive={viewerCan.includes("work_session.archive")}
+          attention={sessionAttention(session, { asked: !!asked, folderInUse: !!choice })}
+          onLatest={phone && away ? toLatest : undefined}
           checkingRights={!rightsReady}
           canChangeVisibility={
             current?.createdBy === session.createdBy &&
@@ -856,11 +825,16 @@ function LoadedSession({
             onFiles={(files) => composer.current?.addFiles(files)}
             className="relative min-w-0"
           >
+            <HistoryBar history={history} />
             <div
               ref={scroller}
               data-testid="session-scroller"
-              // A phone keeps the stream's own buttons in the session's sheet, so the conversation itself takes the keys.
-              {...(phone ? { role: "region", "aria-label": "Conversation", tabIndex: 0 } : {})}
+              // Nothing floats over the conversation (its views and Activity are behind the header's ⋯), so it takes the
+              // keys itself.
+              role="region"
+              aria-label="Conversation"
+              // biome-ignore lint/a11y/noNoninteractiveTabindex: keyboard users must be able to scroll the transcript.
+              tabIndex={0}
               onScroll={(e) => {
                 const el = e.currentTarget;
                 if (el.scrollTop !== returnScrollTop.current) returnScrollTop.current = null;
@@ -874,26 +848,7 @@ function LoadedSession({
               <ConnectorPlaces value={places}>
                 <EventStream
                   history={history}
-                  toolbar={!phone}
-                  activityButton={
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      type="button"
-                      data-testid="open-activity"
-                      aria-expanded={openTab === "activity"}
-                      aria-haspopup={wide ? undefined : "dialog"}
-                      className="min-h-[44px] min-w-[44px] px-2 lg:min-h-8"
-                      onClick={(event) =>
-                        openTab === "activity" ? closePanel() : openPanel("activity", event.currentTarget)
-                      }
-                    >
-                      <Activity aria-hidden />
-                      <span className="max-[380px]:sr-only">Activity</span>
-                    </Button>
-                  }
                   mode={mode}
-                  onModeChange={changeMode}
                   state={queueState}
                   session={session}
                   canPrompt={canSteer}
@@ -910,25 +865,6 @@ function LoadedSession({
               </ConnectorPlaces>
             </div>
             <SessionMemoryStrip session={session} />
-            {phone && away ? (
-              <div className="relative">
-                <Button
-                  type="button"
-                  size="icon"
-                  variant="outline"
-                  aria-label="Go to the latest message"
-                  data-testid="jump-latest"
-                  onClick={() => {
-                    const el = scroller.current;
-                    pinned.current = true;
-                    el?.scrollTo({ top: el.scrollHeight });
-                  }}
-                  className="absolute right-3 bottom-2 z-10 size-11 rounded-full bg-background shadow-md dark:bg-background"
-                >
-                  <ArrowDown />
-                </Button>
-              </div>
-            ) : null}
             <div
               ref={dock}
               className={cn(
@@ -1120,9 +1056,14 @@ const modeLabel = (mode: string) => permissionModeMeta(mode)?.label ?? mode;
 export function SessionContext({
   session,
   canViewChanges,
+  children,
+  after,
 }: {
   session: SessionMetadata;
   canViewChanges: boolean;
+  /** Rows before these ones (the project) and after them (the owner, the account). */
+  children?: ReactNode;
+  after?: ReactNode;
 }) {
   const { effective, requested, pending } = session.settings;
   const model =
@@ -1148,43 +1089,68 @@ export function SessionContext({
       data-testid="session-context"
       role="group"
       aria-label="Execution context"
-      className="flex min-w-0 shrink-0 items-center gap-2 whitespace-nowrap text-[12px] text-muted-foreground"
+      className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-4 gap-y-1.5"
     >
-      <span data-testid="session-host" className="inline-flex items-center gap-1.5 pl-1">
-        <OnlineDot online={online} className="size-1.5" />
-        <span className="max-w-[11rem] truncate" title={session.deviceName}>
-          {session.deviceName}
+      {children}
+      <DetailRow label="Runs on">
+        <span data-testid="session-host" className="flex min-w-0 items-center gap-2 pl-1">
+          <OnlineDot online={online} className="size-1.5" />
+          <span className="truncate" title={session.deviceName}>
+            {session.deviceName}
+          </span>
         </span>
-      </span>
-      <span aria-hidden>·</span>
-      <span data-testid="session-runtime">{RUNTIMES[session.runtime].label}</span>
-      {model ? (
-        <span data-testid="session-model" title={model} className="max-w-[14rem] truncate">
-          {model}
+      </DetailRow>
+      <DetailRow label="Agent">
+        <span className="flex min-w-0 gap-1.5">
+          <span data-testid="session-runtime" className="shrink-0">
+            {RUNTIMES[session.runtime].label}
+          </span>
+          {model ? (
+            <span data-testid="session-model" title={model} className="truncate text-muted-foreground">
+              {model}
+            </span>
+          ) : null}
         </span>
-      ) : null}
-      <span data-testid="session-mode">{modeLabel(mode)}</span>
-      {pending ? (
-        <span
-          data-testid="session-pending"
-          className="max-w-[16rem] truncate font-medium text-foreground"
-          title={next || "Applies next turn"}
-        >
-          Pending{next ? ` · ${next}` : ""}
+      </DetailRow>
+      <DetailRow label="Mode">
+        <span className="flex min-w-0 flex-wrap gap-x-1.5">
+          <span data-testid="session-mode">{modeLabel(mode)}</span>
+          {pending ? (
+            <span
+              data-testid="session-pending"
+              className="min-w-0 truncate font-medium"
+              title={next || "Applies next turn"}
+            >
+              Pending{next ? ` · ${next}` : ""}
+            </span>
+          ) : null}
         </span>
-      ) : null}
+      </DetailRow>
       {branch ? (
-        <span
-          data-testid="session-branch"
-          title={branch}
-          className="inline-flex min-w-0 max-w-[12rem] items-center gap-1 font-mono"
-        >
-          <GitBranch aria-hidden className="size-3.5 shrink-0" />
-          <span className="truncate">{branch}</span>
-        </span>
+        <DetailRow label="Branch">
+          <span
+            data-testid="session-branch"
+            title={branch}
+            className="flex min-w-0 items-center gap-1.5 font-mono text-[12px]"
+          >
+            <GitBranch aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+            <span className="truncate">{branch}</span>
+          </span>
+        </DetailRow>
       ) : null}
-      {session.settledAt ? <span className="font-medium">Settled</span> : null}
+      {session.settledAt ? <DetailRow label="State">Settled</DetailRow> : null}
+      {after}
     </div>
+  );
+}
+
+/** One fact of the session's details: what it is, then its value (truncated, never wrapped onto its neighbour). */
+function DetailRow({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <>
+      <span className="text-muted-foreground">{label}</span>
+      <div className="min-w-0">{children}</div>
+    </>
   );
 }
 
@@ -1202,11 +1168,12 @@ function SessionHeader({
   mode,
   onModeChange,
   panel,
-  wide,
   onPanel,
   queued,
   changesCount,
   showChanges,
+  attention,
+  onLatest,
   canArchive,
   canChangeVisibility,
   checkingRights,
@@ -1214,22 +1181,12 @@ function SessionHeader({
   origin,
   assign,
   viewerCan,
-}: {
+}: Omit<SessionHeaderProps, "title" | "details" | "menu" | "onAction"> & {
   viewerCan: readonly Permission[];
-  usage: WorkSessionDetail["sessionUsage"];
-  follow: ReturnType<typeof useWorkSessionFollow>;
-  session: WorkSession;
-  people: SessionRoster;
-  hasTimeline: boolean;
-  mode: StreamMode;
-  onModeChange: (mode: StreamMode) => void;
-  /** The open side panel on wide screens. */
-  panel: PanelTab | null;
-  wide: boolean;
-  onPanel: (t: PanelTab, trigger?: HTMLElement) => void;
-  queued: number;
-  changesCount: number;
-  showChanges: boolean;
+  /** What the line says about the session's state, if anything needs saying. */
+  attention: SessionAttention | null;
+  /** A phone reader is far from the end: the line offers the way back to it. */
+  onLatest: (() => void) | undefined;
   canArchive: boolean;
   /** The API's `work_session.visibility` on this session (the chip says "Change" rather than "See"). */
   canChangeVisibility: boolean;
@@ -1264,7 +1221,6 @@ function SessionHeader({
   const me = people.me ?? undefined;
   const project = sessionProject(session);
   const md = useIsDesktop();
-  const browserOn = session.browser?.status === "available";
   // The menu (D-05): Rename, Assign to me (or why not, as the API decided it for this viewer, 07.13.1.1 PD-14),
   // Settle / Move back to active and Archive, each only when allowed.
   const menu = sessionMenu({
@@ -1274,40 +1230,12 @@ function SessionHeader({
     canArchive,
     assign: assignMenuState({ assign, session }, me),
   });
-  // Nothing to offer (an archived session, a reader): the button stays in place but opens no empty menu.
   menu.ask = !!useAskMyAgent();
-  const menuEmpty = menuEntries(menu).length === 0;
   useEffect(() => {
     document.title = `${shownTitle} · Work Zone`;
   }, [shownTitle]);
 
-  // Queue / Changes: toggles of the side panel on wide screens (`tab-*`), sheet openers below (`open-*`).
-  const panelButton = (t: PanelTab, label: string, icon: ReactNode, count: number) => (
-    <Tooltip key={t} content={label}>
-      <Button
-        size="sm"
-        variant="ghost"
-        aria-label={label}
-        aria-pressed={wide ? panel === t : undefined}
-        data-testid={wide ? `tab-${t}` : `open-${t}`}
-        aria-expanded={panel === t}
-        aria-haspopup={wide ? undefined : "dialog"}
-        onClick={(event) => onPanel(t, event.currentTarget)}
-        className={cn(
-          "gap-1 px-2 text-muted-foreground max-md:h-[44px] max-md:min-w-[44px] max-md:has-[>svg]:px-[4px] max-md:[&_svg]:size-[16px]",
-          wide && panel === t && "bg-accent text-foreground",
-        )}
-      >
-        {icon}
-        {t === "queue" || count > 0 ? (
-          <span className="text-[12px] tabular-nums" data-testid={t === "queue" ? "queue-count" : undefined}>
-            {count}
-          </span>
-        ) : null}
-      </Button>
-    </Tooltip>
-  );
-
+  /** The project's name and link, or the temporary folder's chip: in the wide line, and first of a phone's details. */
   const place = session.scratch ? (
     <ScratchChip session={session} />
   ) : (
@@ -1318,182 +1246,111 @@ function SessionHeader({
           href={project.href}
           data-testid="session-project-link"
           title={project.name}
-          className="min-w-0 truncate rounded-sm outline-none hover:text-foreground hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/40 max-md:min-w-11 max-md:leading-11"
+          className="min-w-0 truncate rounded-sm outline-none hover:text-foreground hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/40 @max-xl:sr-only max-md:min-w-11 max-md:leading-11"
         >
           {project.name}
         </Link>
       ) : (
-        <span className="truncate" data-testid="session-project" title={project.name}>
+        <span className="truncate @max-xl:sr-only" data-testid="session-project" title={project.name}>
           {project.name}
         </span>
       )}
     </>
   );
-  const notices = (
-    <>
-      {panel !== "people" && people.availability === "ready" && follow.conflict ? <FollowConflict /> : null}
-      <OfflineStatus status={session.status} offlineSince={session.offlineSince} />
-      <SessionWaiting session={session} viewerCan={viewerCan} />
-      {session.lastError && (session.status === "failed" || session.status === "idle") ? (
-        <p
-          role="alert"
-          className={cn(
-            "mt-1 text-destructive text-xs",
-            session.lastError !== CODEX_SANDBOX_UNAVAILABLE_MESSAGE && "line-clamp-2",
-          )}
-        >
-          {sessionErrorText(session.lastError, queued)}
-        </p>
-      ) : null}
-    </>
-  );
-
-  if (!md)
-    return (
-      <>
-        <PhoneSessionHeader
-          session={session}
-          title={shownTitle}
-          projectName={session.scratch ? "Temporary folder" : project.name}
-          details={
-            <>
-              {origin ? <SessionBackLink origin={origin} /> : null}
-              <div className="flex min-w-0 items-center gap-1.5">{place}</div>
-              <SessionContext session={session} canViewChanges={showChanges} />
-              <OwnerLine {...owner} />
-              <SessionAccountChip session={session} className="w-fit max-w-full" />
-            </>
-          }
-          people={people}
-          follow={follow}
-          usage={usage}
-          panel={panel}
-          onPanel={onPanel}
-          queued={queued}
-          changesCount={changesCount}
-          showChanges={showChanges}
-          hasTimeline={hasTimeline}
-          mode={mode}
-          onModeChange={onModeChange}
-          menu={menu}
-          onAction={actions.onSelect}
-          viewerId={me}
-          canChangeVisibility={canChangeVisibility}
-          checkingRights={checkingRights}
-          visibilityOpen={visibilityOpen}
-          onVisibilityOpenChange={setVisibilityOpen}
-        />
-        <div className="shrink-0 px-4 pb-1 empty:hidden">{notices}</div>
-        {actions.dialogs}
-      </>
-    );
-
-  const title = (
-    <h1
-      className="truncate font-medium text-[14.5px] leading-snug tracking-tight"
-      tabIndex={-1}
-      data-testid="session-title"
-      title={shownTitle}
+  const account = sessionAccountLabel(session);
+  const details = (
+    <SessionContext
+      session={session}
+      canViewChanges={showChanges}
+      after={
+        <>
+          <DetailRow label="Owner">
+            <OwnerLine {...owner} />
+          </DetailRow>
+          {account ? (
+            <DetailRow label="Account">
+              <SessionAccount session={session} />
+            </DetailRow>
+          ) : null}
+        </>
+      }
     >
-      {shownTitle}
-    </h1>
+      {md ? (
+        <DetailRow label="Project">
+          <span className="block truncate">{session.scratch ? "Temporary folder" : project.name}</span>
+        </DetailRow>
+      ) : (
+        <div className="col-span-2 min-w-0">
+          {origin ? <SessionBackLink origin={origin} /> : null}
+          <div className="flex min-w-0 items-center gap-1.5">{place}</div>
+        </div>
+      )}
+    </SessionContext>
   );
+  const shared: SessionHeaderProps = {
+    session,
+    title: shownTitle,
+    details,
+    people,
+    follow,
+    usage,
+    panel,
+    onPanel,
+    queued,
+    changesCount,
+    showChanges,
+    hasTimeline,
+    mode,
+    onModeChange,
+    menu,
+    onAction: actions.onSelect,
+  };
+  const audience = {
+    session,
+    viewerId: me,
+    canChange: canChangeVisibility,
+    checking: checkingRights,
+    open: visibilityOpen,
+    onOpenChange: setVisibilityOpen,
+  };
+  const status = <AttentionStatus attention={attention} session={session} plain={!md} />;
 
   return (
-    <header className="min-w-0 shrink-0 px-[12px] pt-1 pb-2 sm:px-5 md:pt-3" data-testid="session-header">
-      {origin ? <SessionBackLink origin={origin} /> : null}
-      <div className="flex min-h-[44px] items-center gap-2 md:min-h-9">
-        {/* ref-4 breadcrumb: project / session title; below 768 the title has its own line under it. */}
-        <nav aria-label="Breadcrumb" className="flex min-w-0 flex-1 items-center md:gap-2.5">
-          <span
+    <>
+      {md ? (
+        <WideSessionHeader
+          {...shared}
+          back={origin ? sessionBackLink(origin) : null}
+          place={place}
+          status={status}
+          share={session.scratch ? null : <VisibilityChip {...audience} />}
+        />
+      ) : (
+        <PhoneSessionHeader
+          {...shared}
+          place={session.scratch ? "Temporary folder" : project.name}
+          status={attention ? status : null}
+          audience={audience}
+          onLatest={onLatest}
+        />
+      )}
+      {/* Words that must be read, only while they are true: why it failed, or what a paused turn waits for. */}
+      <div className="shrink-0 px-4 pb-1.5 empty:hidden md:px-5">
+        <SessionWaiting session={session} viewerCan={viewerCan} />
+        {session.lastError && (session.status === "failed" || session.status === "idle") ? (
+          <p
+            role="alert"
             className={cn(
-              "flex min-w-0 items-center gap-1.5 text-[12px] text-muted-foreground md:text-[14px]",
-              session.scratch ? "shrink-0 max-w-full md:max-w-[80%]" : "md:max-w-[45%]",
+              "mt-1 text-destructive text-xs",
+              session.lastError !== CODEX_SANDBOX_UNAVAILABLE_MESSAGE && "line-clamp-2",
             )}
           >
-            {place}
-          </span>
-          <span aria-hidden className="text-muted-foreground/50">
-            /
-          </span>
-          {title}
-        </nav>
-        <div className="flex min-w-0 items-center gap-[6px] md:shrink-0">
-          {session.fullAccess ? <FullAccessBadge /> : null}
-          {session.scratch ? null : (
-            <VisibilityChip
-              session={session}
-              viewerId={me}
-              canChange={canChangeVisibility}
-              checking={checkingRights}
-              open={visibilityOpen}
-              onOpenChange={setVisibilityOpen}
-            />
-          )}
-          {isParked(session) ? null : (
-            <StatusChip status={session.status} className="hidden md:inline-flex" />
-          )}
-          <div className="flex items-center">
-            {panelButton("queue", "Queue", <ListOrdered />, queued)}
-            {showChanges ? panelButton("changes", "Changes", <FileDiff />, changesCount) : null}
-            {browserOn ? panelButton("browser", "Browser", <Globe />, 0) : null}
-          </div>
-          <Menu.Root disabled={menuEmpty}>
-            <Menu.Trigger
-              render={
-                <Button
-                  size="icon-sm"
-                  variant="ghost"
-                  aria-label="Session actions"
-                  className="max-md:size-[44px]"
-                />
-              }
-            >
-              <MoreHorizontal />
-            </Menu.Trigger>
-            <DropdownMenuContent align="end">
-              <SessionMenuItems menu={menu} onSelect={actions.onSelect} />
-            </DropdownMenuContent>
-          </Menu.Root>
-          {actions.dialogs}
-        </div>
+            {sessionErrorText(session.lastError, queued)}
+          </p>
+        ) : null}
       </div>
-      <div className="flex min-h-[44px] min-w-0 flex-wrap items-center gap-x-2 md:min-h-9 md:flex-nowrap">
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <div
-            className="scrollbar-thin flex min-w-0 items-center gap-3 overflow-x-auto overscroll-x-contain py-0.5 focus-visible:ring-2 focus-visible:ring-inset"
-            role="region"
-            aria-label="Session details"
-            // biome-ignore lint/a11y/noNoninteractiveTabindex: keyboard users must be able to scroll the details at high zoom.
-            tabIndex={0}
-          >
-            <SessionContext session={session} canViewChanges={showChanges} />
-            <OwnerChip {...owner} />
-            <SessionAccountChip session={session} compact className="shrink-0" />
-          </div>
-        </div>
-        <div className="order-last min-w-0 w-full md:order-none md:w-auto md:max-w-[48%]">
-          <SessionUsageIndicator
-            session={session}
-            usage={usage}
-            open={panel === "context"}
-            onOpen={(trigger) => onPanel("context", trigger)}
-          />
-        </div>
-        <div className="ml-auto flex shrink-0 items-center gap-1.5">
-          <SessionPeopleButton
-            people={people}
-            wide={wide}
-            open={panel === "people"}
-            onOpen={(trigger) => onPanel("people", trigger)}
-          />
-          {panel !== "people" && people.availability === "ready" ? (
-            <SessionFollowAction follow={follow} compact />
-          ) : null}
-        </div>
-      </div>
-      {notices}
-    </header>
+      {actions.dialogs}
+    </>
   );
 }
 
