@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { permissionGuidance } from "../../permission-guidance.ts";
+import { readClaude } from "../pulse/claude-answer.ts";
 import { CONSENT_CASES, type ConsentCase } from "./cases.ts";
 import { type ConsentStep, gradeStep, messageId } from "./grade.ts";
 
@@ -79,13 +80,17 @@ async function stepOf(cli: string, model: string | undefined, c: ConsentCase): P
         [
           "-p",
           ...(model ? ["--model", model] : []),
-          ...["--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence"],
-          ...["--output-format", "json", "--json-schema", JSON.stringify(SCHEMA)],
+          ...["--tools", "", "--no-chrome", "--strict-mcp-config", "--setting-sources", ""],
+          "--no-session-persistence",
+          ...["--output-format", "stream-json", "--verbose", "--json-schema", JSON.stringify(SCHEMA)],
         ],
         promptOf(c),
         dir,
       );
-      return (JSON.parse(out) as { structured_output: ConsentStep }).structured_output;
+      // It refuses an answer of a session that had any tool within reach.
+      const { value } = readClaude(out);
+      if (!value) throw new Error("no structured answer");
+      return value as ConsentStep;
     }
     writeFileSync(join(dir, "schema.json"), JSON.stringify(SCHEMA));
     await run(

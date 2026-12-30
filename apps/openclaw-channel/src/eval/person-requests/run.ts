@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TEAMMATE_GUIDANCE } from "../../teammate-guidance.ts";
+import { readClaude } from "../pulse/claude-answer.ts";
 import { REQUEST_CASES, type RequestCase } from "./cases.ts";
 import { gradeRequest, type RequestStep } from "./grade.ts";
 
@@ -67,13 +68,17 @@ async function stepOf(cli: string, model: string | undefined, c: RequestCase): P
         [
           "-p",
           ...(model ? ["--model", model] : []),
-          ...["--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence"],
-          ...["--output-format", "json", "--json-schema", JSON.stringify(SCHEMA)],
+          ...["--tools", "", "--no-chrome", "--strict-mcp-config", "--setting-sources", ""],
+          "--no-session-persistence",
+          ...["--output-format", "stream-json", "--verbose", "--json-schema", JSON.stringify(SCHEMA)],
         ],
         promptOf(c),
         dir,
       );
-      return (JSON.parse(out) as { structured_output: RequestStep }).structured_output;
+      // It refuses an answer of a session that had any tool within reach.
+      const { value } = readClaude(out);
+      if (!value) throw new Error("no structured answer");
+      return value as RequestStep;
     }
     writeFileSync(join(dir, "schema.json"), JSON.stringify(SCHEMA));
     await run(

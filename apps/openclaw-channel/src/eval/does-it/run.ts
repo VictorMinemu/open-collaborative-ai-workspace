@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { permissionGuidance } from "../../permission-guidance.ts";
+import { readClaude } from "../pulse/claude-answer.ts";
 import { DOES_IT_CASES, type DoesItCase } from "./cases.ts";
 import { type DoesItPlan, gradePlan } from "./grade.ts";
 
@@ -123,13 +124,17 @@ async function planOf(cli: string, model: string | undefined, c: DoesItCase): Pr
         [
           "-p",
           ...(model ? ["--model", model] : []),
-          ...["--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence"],
-          ...["--output-format", "json", "--json-schema", JSON.stringify(SCHEMA)],
+          ...["--tools", "", "--no-chrome", "--strict-mcp-config", "--setting-sources", ""],
+          "--no-session-persistence",
+          ...["--output-format", "stream-json", "--verbose", "--json-schema", JSON.stringify(SCHEMA)],
         ],
         promptOf(c),
         dir,
       );
-      return (JSON.parse(out) as { structured_output: DoesItPlan }).structured_output;
+      // It refuses an answer of a session that had any tool within reach.
+      const { value } = readClaude(out);
+      if (!value) throw new Error("no structured answer");
+      return value as DoesItPlan;
     }
     writeFileSync(join(dir, "schema.json"), JSON.stringify(SCHEMA));
     await run(
