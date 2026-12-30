@@ -234,7 +234,7 @@ export const ConnectApiPreview = z.strictObject({
         path: sentPath,
         headers: sentHeaders,
         /** What a call may add to the address: a name, with its values when they are few ("status: open | closed"). */
-        inputs: z.array(draftText(160)).min(1).max(API_CONNECTOR_LIMITS.properties).optional(),
+        inputs: z.array(draftText(260)).min(1).max(API_CONNECTOR_LIMITS.properties).optional(),
       }),
     )
     .min(1)
@@ -251,8 +251,8 @@ export const ConnectApiPreview = z.strictObject({
       added: changedTitles,
       removed: changedTitles,
       changed: changedTitles,
-      /** The address the saved keys went to until now, when this moves them. */
-      addressBefore: draftText(2400).optional(),
+      /** The addresses the saved keys went to until now, when this moves them. */
+      addressesBefore: z.array(draftText(2400)).min(1).max(20).optional(),
       /** The header or parameter that carries the key changes. */
       keyMoves: z.literal(true).optional(),
     })

@@ -173,9 +173,9 @@ export function ApiConnectorPreview({
           {connectText(language, `api_${code}`)}
         </p>
       ))}
-      {changes?.addressBefore ? (
+      {changes?.addressesBefore ? (
         <p data-testid="api-address-before" className="font-medium">
-          {copyNodes(language, "api_address_before", { host: changes.addressBefore })}
+          {copyNodes(language, "api_address_before", { host: changes.addressesBefore.join(", ") })}
         </p>
       ) : null}
       {changes?.keyMoves ? <p className="font-medium">{connectText(language, "api_key_moves")}</p> : null}

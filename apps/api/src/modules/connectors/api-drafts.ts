@@ -4,10 +4,12 @@ import {
   ApiConnectorDefinition,
   ApiScanFinding,
   ApiScanWarningCode,
+  type ApiSchemaField,
   type ApiTool,
+  apiInputValues,
+  apiPathPlaceholders,
   ConnectApiPreview,
   canonicalJson,
-  fixedInputOf,
   hasInvisible,
   isApiWrite,
   revealInvisible,
@@ -20,7 +22,7 @@ import {
   type Tx,
   tenantOf,
 } from "@ocw/db";
-import { and, count, desc, eq, gt, lte, sql } from "drizzle-orm";
+import { and, count, desc, eq, gt, inArray, lte, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { sha256Hex } from "../../lib/crypto";
 import { conflict, HttpError } from "../../lib/errors";
@@ -66,7 +68,28 @@ const signInUrls = ({ auth }: ApiConnectorDefinition): URL[] =>
     : [];
 
 /** A model's words as the card shows them: a character that hides or reorders text is spelled out. */
-const shown = (text: string) => revealInvisible(text).slice(0, 120).toWellFormed();
+const shown = (text: string) =>
+  revealInvisible(text.replace(/\p{Cc}/gu, " "))
+    .slice(0, 120)
+    .toWellFormed();
+
+/** What a call may put in the address, with what limits it: "status: open | closed", "op: purge", "page". */
+function inputLine(name: string, field: ApiSchemaField | undefined): string {
+  const one = field && "items" in field ? field.items : field;
+  const values = apiInputValues(field);
+  if (one && "pattern" in one && one.pattern) values.push(`/${one.pattern}/`);
+  if (one && "minimum" in one && one.minimum !== undefined && one.minimum === one.maximum)
+    values.push(String(one.minimum));
+  let line = values.length > 0 ? `${name}: ${shown(values[0] ?? "")}` : name;
+  for (const [at, value] of values.entries()) {
+    if (at === 0) continue;
+    const next = `${line} | ${shown(value)}`;
+    // Never cut in silence: what does not fit is counted.
+    if (next.length > 170) return `${line} | +${values.length - at}`;
+    line = next;
+  }
+  return line;
+}
 
 export function apiPreviewOf(
   definition: ApiConnectorDefinition,
@@ -93,17 +116,14 @@ export function apiPreviewOf(
   // What buildApiRequest sends, with placeholders for the values of a call. Never shortened: one that is too long to
   // be shown is refused, since it is too long to be called.
   const prefix = base.pathname.replace(/\/$/u, "");
+  const query = new URLSearchParams(
+    definition.fixedQuery.map((q): [string, string] => [q.name, q.value]),
+  ).toString();
   const sentBy = (tool: ApiTool) => {
     const headers = [...definition.fixedHeaders, ...(tool.headers ?? [])].map((h) => `${h.name}: ${h.value}`);
-    const fixed = new URLSearchParams(definition.fixedQuery.map((q): [string, string] => [q.name, q.value]));
-    const inputs: string[] = [];
-    for (const name of tool.query) {
-      const only = fixedInputOf(tool, name);
-      const field = tool.inputSchema.properties[name];
-      if (only !== null) fixed.append(name, only);
-      else inputs.push(shown(field && "enum" in field ? `${name}: ${field.enum?.join(" | ") ?? ""}` : name));
-    }
-    const query = fixed.toString();
+    const inputs = [...apiPathPlaceholders(tool.pathTemplate), ...tool.query].map((name) =>
+      inputLine(name, tool.inputSchema.properties[name]),
+    );
     const path = prefix + tool.pathTemplate + (query && `?${query}`);
     if (base.origin.length + path.length > API_CONNECTOR_LIMITS.urlChars) refusedDefinition("too_large");
     return {
@@ -230,16 +250,30 @@ export async function apiEditPreviewOf(
     .where(and(eq(apiConnectorVersions.id, baseVersionId), eq(apiConnectorVersions.serverId, serverId)));
   if (!base) throw conflict("The connection changed.", "edit_conflict");
   const before = ApiConnectorDefinition.parse(base.definition);
-  const { host, pathname } = new URL(before.baseUrl);
+  const { own, managed } = await apiEditAccounts(tx, serverId, core);
+  // Keys that are already saved follow the connection, each from the version its account is on: the card says when that
+  // takes one somewhere else.
+  const ids = [...own, ...managed.map((a) => a.accountId)];
+  const pinned = ids.length
+    ? await tx
+        .selectDistinct({ id: apiConnectorVersions.id, definition: apiConnectorVersions.definition })
+        .from(connectorAccounts)
+        .innerJoin(apiConnectorVersions, eq(apiConnectorVersions.id, connectorAccounts.apiVersionId))
+        .where(and(eq(connectorAccounts.serverId, serverId), inArray(connectorAccounts.id, ids)))
+    : [];
+  const old = [before, ...pinned.map((v) => ApiConnectorDefinition.parse(v.definition))];
+  const addressOf = ({ baseUrl }: ApiConnectorDefinition) => {
+    const { hostname, pathname } = new URL(baseUrl);
+    return hostname + pathname.replace(/\/$/u, "");
+  };
+  const now = addressOf(draft.payload);
+  const addressesBefore = [...new Set(old.map(addressOf))].filter((address) => address !== now);
+  const keyMoves = old.some((d) => canonicalJson(d.auth) !== canonicalJson(draft.payload.auth));
   const changes = {
     ...apiToolChanges(before, draft.payload),
-    // Keys that are already saved follow the connection: the card says when that takes them somewhere else.
-    ...(before.baseUrl.replace(/\/$/u, "") !== draft.payload.baseUrl.replace(/\/$/u, "")
-      ? { addressBefore: host + pathname.replace(/\/$/u, "") }
-      : {}),
-    ...(canonicalJson(before.auth) !== canonicalJson(draft.payload.auth) ? { keyMoves: true as const } : {}),
+    ...(addressesBefore.length > 0 ? { addressesBefore: addressesBefore.slice(0, 20) } : {}),
+    ...(keyMoves ? { keyMoves: true as const } : {}),
   };
-  const { own, managed } = await apiEditAccounts(tx, serverId, core);
   return ConnectApiPreview.parse({ ...draft.preview, changes, accounts: { own: own.length, managed } });
 }
 

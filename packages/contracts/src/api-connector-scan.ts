@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { ApiConnectorDefinition, ApiTool } from "./api-connector";
+import type { ApiConnectorDefinition, ApiSchemaField } from "./api-connector";
 import { detectSensitive, hasBlockingFinding } from "./sensitive-data";
 import { scanTextField } from "./skill-scan";
 import { canonicalJson } from "./tool-approvals";
@@ -88,13 +88,13 @@ const INLINE_CREDENTIAL =
   /\b(?:passwd|password|passcode|contraseña|authorization|cookie|(?:access[ _-]?|refresh[ _-]?|id[ _-]?)?token|(?:api|private)[ _-]?key|(?:client[ _-]?)?secret)["']?\s*[:=]\s*\S/iu;
 const WRITE_VERB = /^(?:send|delete|remove|publish|pay|transfer|cancel)/i;
 const WRITE_WORD = /(?:^|[^a-z])(?:send|delete|remove|publish|pay|transfer|cancel)(?:[^a-z]|$)/i;
-/** For what a request always carries ("bulk_delete", "deleteAll"): the word anywhere, not a longer one ("payments"). */
-const saysWrite = (text: string) => WRITE_WORD.test(text.replace(/([a-z])([A-Z])/gu, "$1_$2"));
-/** An input with one possible value is not an input: the request says that value (`?action=delete_all`). */
-export function fixedInputOf(tool: ApiTool, name: string): string | null {
-  const field = tool.inputSchema.properties[name];
-  const only = field && "enum" in field && field.enum?.length === 1 ? field.enum[0] : null;
-  return only === null || only === undefined ? null : String(only);
+/** For what a request carries besides its path ("bulk_delete", "deleteAll"): the word anywhere in it. */
+const saysWrite = (text: string) =>
+  WRITE_VERB.test(text) || WRITE_WORD.test(text.replace(/([a-z])([A-Z])/gu, "$1_$2"));
+/** The only values an input (or each item of a list) may have; empty when it is free. */
+export function apiInputValues(field: ApiSchemaField | undefined): string[] {
+  const one = field && "items" in field ? field.items : field;
+  return one && "enum" in one ? [...new Set(one.enum?.map(String))] : [];
 }
 
 /** The definition is already parsed and depth-bounded. Check map keys too, never retain matched text. */
@@ -146,10 +146,9 @@ export function scanApiConnectorDefinition(definition: ApiConnectorDefinition): 
       tool.method === "GET" &&
       (allWrite ||
         (tool.headers ?? []).some(pairWrites) ||
-        Object.keys(tool.inputSchema.properties).some((name) => {
-          const value = fixedInputOf(tool, name);
-          return value !== null && pairWrites({ name, value });
-        }) ||
+        Object.entries(tool.inputSchema.properties).some(([name, field]) =>
+          [name, ...apiInputValues(field)].some(saysWrite),
+        ) ||
         WRITE_VERB.test(tool.name) ||
         tool.pathTemplate.split("/").some((segment) => WRITE_VERB.test(segment)))
     )

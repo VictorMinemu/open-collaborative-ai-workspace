@@ -194,7 +194,7 @@ it.each(["baseUrl", "fixedQuery", "fixedHeaders", "auth"] as const)(
       removed: ["echo_auth"],
       changed: ["list_items", "get_item", "create_item"],
       // Saved keys follow the connection: the card says when they go somewhere else, or in another way.
-      ...(field === "baseUrl" ? { addressBefore: "fake-rest/rest" } : {}),
+      ...(field === "baseUrl" ? { addressesBefore: ["fake-rest/rest"] } : {}),
       ...(field === "auth" ? { keyMoves: true } : {}),
     });
     expect(preview.actions[1]?.path).toBe(
@@ -205,6 +205,17 @@ it.each(["baseUrl", "fixedQuery", "fixedHeaders", "auth"] as const)(
     expect(preview.actions[1]?.headers).toEqual(field === "fixedHeaders" ? ["X-Region: north"] : undefined);
   },
 );
+it("says where a saved key goes now, from the version its own account is on", async () => {
+  const { server, publish } = await seed();
+  const moved = { ...d, baseUrl: `${d.baseUrl}/moved` };
+  // Published without moving anybody's account: theirs is still on the first address.
+  await publish(moved);
+  const { preview } = await stageApiDraft(s.stack.built.core, ctx(f.anaId), {
+    ...input(server.id),
+    definition: { ...moved, fixedQuery: [{ name: "region", value: "north" }] },
+  });
+  expect(preview.changes?.addressesBefore).toEqual(["fake-rest/rest"]);
+});
 it("shows named changes, private account count and only manageable shared accounts", async () => {
   const { server, version } = await seed();
   const group = await shared(server.id, { kind: "units", unitIds: [team] });

@@ -79,7 +79,7 @@ describe("declarative actions preview", () => {
   it("says when an update sends the saved keys somewhere else, or in another way", () => {
     const changes = { added: [], removed: [], changed: ["List orders"] };
     const moved = words(
-      render({ changes: { ...changes, addressBefore: "items.example.org/a", keyMoves: true } }),
+      render({ changes: { ...changes, addressesBefore: ["items.example.org/a"], keyMoves: true } }),
     );
     expect(moved).toContain("Until now: items.example.org/a.");
     expect(moved).toContain("How the saved keys are sent changes too.");

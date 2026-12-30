@@ -40,8 +40,8 @@ or the sign-in without that (`confirm_first`). The confirmation belongs to the c
 confirmed again. This holds for every connection built this way, marked or not, because a model that read a page proposed
 the address the key goes to. The catalog, the public list, the provider and a bot's fixed account keep the old rule.
 
-**The card shows what is really sent.** Every action's path carries the base path, the fixed query, the fixed headers and
-any input that has one possible value. An update says when the saved keys will go to another address or in another way.
+**The card shows what is really sent.** Every action's path carries the base path, the fixed query and the fixed headers,
+and beside it every input of the address with the values it is limited to. An update says when the saved keys will go to another address or in another way.
 What is too long to be shown is refused, never shortened. Characters that hide or reorder text are spelled out. The
 connection takes the name on the card, the person's own word, never the title of a document: colleagues find it by that
 name.

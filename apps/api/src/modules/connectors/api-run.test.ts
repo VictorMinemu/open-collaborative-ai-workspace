@@ -70,28 +70,49 @@ describe("the read a key is tried with (ADR-0194)", () => {
       ["action", "delete_all"],
       ["delete_all", "1"],
       ["action", "bulk_delete"],
+      ["action", "DELETEALL"],
     ] as const) {
       const d = (patch: object) => apiKeyCheck(definition({ ...patch, keyCheck: "list_orders" }));
       expect(d({ fixedQuery: [{ name, value }] })).toBeNull();
       expect(d({ fixedHeaders: [{ name, value }] })).toBeNull();
       expect(d({ tools: [{ ...read("list_orders", "/orders"), headers: [{ name, value }] }] })).toBeNull();
-      expect(d({ fixedQuery: [{ name: "view", value: "payments" }] })).not.toBeNull();
+      expect(d({ fixedQuery: [{ name: "view", value: "invoices" }] })).not.toBeNull();
     }
   });
-  it("tells an input with one possible value for what it is: a fixed part of the address", () => {
-    const tool = read("list_orders", "/orders", ["action", "status", "page"]);
-    const only = { type: "string", enum: ["delete_all"] };
+  it("lists every input of the address with what limits it, and never as something sent", () => {
+    const tool = read("list_orders", "/orders/{op}", ["op", "action", "tags", "status", "page", "n"]);
+    tool.query = ["action", "tags", "status", "page", "n"];
     Object.assign(tool.inputSchema.properties, {
-      action: only,
-      status: { type: "string", enum: ["a", "b"] },
+      op: { type: "string", pattern: "^purge$" },
+      action: { type: "string", enum: ["delete_all", "delete_all"] },
+      tags: { type: "array", items: { type: "string", enum: ["a", "b"] } },
+      status: { type: "string", enum: Array.from({ length: 40 }, (_, i) => `state ${i}`) },
+      n: { type: "integer", minimum: 7, maximum: 7 },
     });
     const d = definition({ tools: [tool] });
-    const card = apiPreviewOf(d, { service: "Shop", outsideContent: true, warnings: [] });
-    expect(card.actions[0]).toMatchObject({
-      path: "/v1/orders?action=delete_all",
-      inputs: ["status: a | b", "page"],
-    });
+    const card = apiPreviewOf(d, { service: "Shop", outsideContent: true, warnings: [] }).actions[0];
+    expect(card?.path).toBe("/v1/orders/{op}");
+    expect(card?.inputs).toEqual([
+      "op: /^purge$/",
+      "action: delete_all",
+      "tags: a | b",
+      expect.stringMatching(/^status: state 0 \| state 1 .* \| \+\d+$/u),
+      "page",
+      "n: 7",
+    ]);
     expect(scanApiConnectorDefinition(d)).toMatchObject([{ code: "get_looks_like_write", tool: 0 }]);
+  });
+  it("shows the key check without the inputs it is called without", () => {
+    const tool = read("list_orders", "/orders", ["dry_run"]);
+    tool.inputSchema.required = [];
+    Object.assign(tool.inputSchema.properties, { dry_run: { type: "string", enum: ["true"] } });
+    const card = apiPreviewOf(definition({ tools: [tool], keyCheck: "list_orders" }), {
+      service: "Shop",
+      outsideContent: true,
+      warnings: [],
+    });
+    expect(card.keyCheck).toEqual({ title: "list_orders", path: "/v1/orders" });
+    expect(card.actions[0]?.inputs).toEqual(["dry_run: true"]);
   });
   it("says which header or parameter carries the key", () => {
     const keyIn = (auth: object) =>
