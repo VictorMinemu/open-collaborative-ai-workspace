@@ -5567,6 +5567,13 @@ export const AgentChannelConnectorCallResponse = z.object({
   content: z.string(),
   truncated: z.boolean().default(false),
   isError: z.boolean().default(false),
+  /** ADR-0183: the size of the whole text, and where it is in the bot's sandbox. */
+  totalBytes: z.number().int().positive().optional().catch(undefined),
+  savedAs: z
+    .string()
+    .regex(/^[\w-]{1,60}\/[\w-][\w.-]{0,199}$/u)
+    .optional()
+    .catch(undefined),
   /** The account that answered, when the person has several or its address is known. */
   account: AgentChannelAccount.optional().catch(undefined),
 });
