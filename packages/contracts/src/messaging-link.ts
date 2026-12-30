@@ -49,6 +49,26 @@ const PersonalBody = z
   .string()
   .max(4096)
   .refine((s) => !s.includes("\0") && s.isWellFormed());
+/** What one personal message is. The last three carry no text (at most a caption). */
+export const PersonalMessageKind = z.enum(["text", "photo", "video", "file", "audio", "sticker", "other"]);
+export type PersonalMessageKind = z.infer<typeof PersonalMessageKind>;
+/** ADR-0190: the kinds an API from before ADR-0190 accepts; a newer worker keeps to them when the start says so. */
+export const PERSONAL_KINDS_V1: readonly PersonalMessageKind[] = ["text", "photo", "video", "file"];
+/**
+ * ADR-0190: the newest message of a chat, without its text. The phone sends older messages of a chat only when asked
+ * from one of its messages, so the API keeps this (sealed) for chats the member allows later.
+ */
+export const PersonalAnchor = z.strictObject({
+  chat: PersonalJid,
+  id: z
+    .string()
+    .min(1)
+    .max(128)
+    .regex(/^[\x21-\x7e]+$/),
+  fromMe: z.boolean(),
+  at: z.int().min(1).max(8640000000000000),
+});
+export type PersonalAnchor = z.infer<typeof PersonalAnchor>;
 /** One personal message. `edit` replaces the stored text, `revoke` deletes it (a sender's delete for everyone). */
 export const PersonalText = z
   .strictObject({
@@ -66,7 +86,8 @@ export const PersonalText = z
       .max(80)
       .refine((s) => !s.includes("\0") && s.isWellFormed())
       .optional(),
-    kind: z.enum(["text", "photo", "video", "file"]),
+    /** ADR-0190: a voice note, sticker or other item without text is kept by its kind, so nobody reads "no messages". */
+    kind: PersonalMessageKind,
     text: PersonalBody,
     at: z.int().min(1).max(8640000000000000),
     source: z.enum(["live", "offline", "history"]),
@@ -156,8 +177,44 @@ export const PersonalTrace = z.enum([
   "groups",
   "contacts_failed",
   "groups_failed",
+  // ADR-0190: why a decrypted message was not kept, and which messages could not be decrypted, by kind only.
+  "out_of_scope",
+  "before_window",
+  "own",
+  "no_text",
+  "kept",
+  "undecrypted_phone",
+  "undecrypted_group",
+  "undecrypted_direct",
+  "undecrypted_session",
+  "anchors",
+  "held",
+  "released",
 ]);
 export type PersonalTrace = z.infer<typeof PersonalTrace>;
+/** ADR-0190: the trace words of ADR-0180, all an API from before ADR-0190 accepts. */
+export const PERSONAL_TRACE_V1: readonly PersonalTrace[] = [
+  "notice_bootstrap",
+  "notice_recent",
+  "notice_full",
+  "notice_on_demand",
+  "notice_other",
+  "refused_type",
+  "refused_size",
+  "refused_path",
+  "history_set",
+  "failed_http",
+  "failed_network",
+  "failed_refused",
+  "failed_content",
+  "no_notice",
+  "messages",
+  "undecrypted",
+  "contacts",
+  "groups",
+  "contacts_failed",
+  "groups_failed",
+];
 export const MessagingCloseReason = z.enum([
   "logout",
   "replaced",
@@ -182,6 +239,11 @@ export const MessagingFrameSchema = z.discriminatedUnion("kind", [
       scope: PersonalScope.optional(),
       /** ADR-0180: this link knows no contact or group name yet, so the worker asks WhatsApp for them. */
       names: z.literal(true).optional(),
+      /**
+       * ADR-0190: this API takes `anchors` frames, the kinds audio, sticker and other, and the ADR-0190 trace words.
+       * An older API never sends it, so a newer worker started by it during a deploy keeps to what that API reads.
+       */
+      frames: z.literal(2).optional(),
       phone: z
         .string()
         .regex(/^\d{7,15}$/)
@@ -189,7 +251,8 @@ export const MessagingFrameSchema = z.discriminatedUnion("kind", [
     })
     .refine(
       (f) =>
-        (f.phone === undefined && f.scope === undefined && f.names === undefined) || f.mode === "personal",
+        (f.phone === undefined && f.scope === undefined && f.names === undefined && f.frames === undefined) ||
+        f.mode === "personal",
     ),
   z.strictObject({ kind: z.literal("scope"), scope: PersonalScope }),
   z.strictObject({
@@ -217,6 +280,10 @@ export const MessagingFrameSchema = z.discriminatedUnion("kind", [
     kind: z.literal("personal"),
     items: z.array(PersonalText).min(1).max(100),
     more: z.literal(true).optional(),
+  }),
+  z.strictObject({
+    kind: z.literal("anchors"),
+    items: z.array(PersonalAnchor).min(1).max(100),
   }),
   z.strictObject({
     kind: z.literal("history_done"),

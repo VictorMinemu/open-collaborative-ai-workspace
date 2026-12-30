@@ -3,6 +3,7 @@ import {
   type AgentMentionEvent,
   BUILTIN_TOOLS,
   WHATSAPP_LIMITS,
+  WHATSAPP_VIEW_HEADER,
   WhatsAppDraftResponse,
   WhatsAppReadResponse,
 } from "@ocw/contracts";
@@ -15,7 +16,7 @@ import { ok, type Res } from "../../testing-sandbox";
 // audited with ids and counts only. Nothing of the owner's reaches another member's turn or another organization.
 let s: BotChatStack;
 let link: string;
-type ChatName = "Equipo" | "Ana" | "Private" | "Big";
+type ChatName = "Equipo" | "Ana" | "Private" | "Big" | "Voice";
 const chats = {} as Record<ChatName, string>;
 const handles: string[] = [];
 const hex = () => {
@@ -184,6 +185,72 @@ describe("reads in the owner's own turn", () => {
     });
     expect(await audits(event)).toHaveLength(WHATSAPP_LIMITS.readsPerTurn);
     await s.done(event);
+  });
+
+  it("reads voice notes, stickers and other items by kind with where the link stands; an older plugin gets files (ADR-0190)", async () => {
+    const voice = await seedChat("Voice", true);
+    const at = Date.now() - 30_000;
+    for (const [i, kind] of (["audio", "sticker", "other"] as const).entries())
+      await s.su.query(
+        `insert into app.messaging_personal_messages(organization_id,link_id,chat_id,owner_user_id,provider_key,from_me,
+           kind,body,sent_at,source,expires_at)
+         values ($1,$2,$3,$4,$5,false,$6,null,$7,'live',$8)`,
+        [
+          s.orgA,
+          link,
+          voice,
+          s.samId,
+          hex(),
+          kind,
+          new Date(at - i).toISOString(),
+          new Date(at + 86_400_000).toISOString(),
+        ],
+      );
+    const { event } = await s.open("Did Ana send me anything on WhatsApp?");
+    const ask = { eventId: event.eventId, agentId: event.agent.id, action: "read", chatRef: voice };
+    const current = WhatsAppReadResponse.parse(
+      await ok(s.cell("/whatsapp/read", ask, undefined, { [WHATSAPP_VIEW_HEADER]: "2" })),
+    );
+    if (!current.ok) throw new Error("refused");
+    expect(current.messages.map((m) => [m.kind, m.text])).toEqual([
+      ["audio", ""],
+      ["sticker", ""],
+      ["other", ""],
+    ]);
+    expect(current.status).toEqual({
+      historyDays: 14,
+      history: "idle",
+      oldestAt: expect.any(String),
+      contactNames: false,
+    });
+    // The oldest message the agent may read, never one of a chat it may not read.
+    const { rows } = await s.su.query(
+      `select min(m.sent_at) as at from app.messaging_personal_messages m join app.messaging_personal_chats c on c.id = m.chat_id
+        where m.link_id = $1 and c.allowed and m.revoked_at is null and m.expires_at > now()`,
+      [link],
+    );
+    expect(current.status?.oldestAt).toBe(new Date(rows[0].at).toISOString());
+    await s.su.query("update app.messaging_personal_chats set name_source = 'contact' where id = $1", [
+      voice,
+    ]);
+    const named = WhatsAppReadResponse.parse(
+      await ok(s.cell("/whatsapp/read", ask, undefined, { [WHATSAPP_VIEW_HEADER]: "2" })),
+    );
+    expect(named.ok && named.status?.contactNames).toBe(true);
+    // A plugin from before ADR-0190 sends no header: the four kinds it knows and no status, so it still parses.
+    const older = await ok(readOf(event, { action: "read", chatRef: voice }));
+    expect(older).not.toHaveProperty("status");
+    expect(
+      (older as { messages: { kind: string; text: string }[] }).messages.map((m) => [m.kind, m.text]),
+    ).toEqual([
+      ["file", ""],
+      ["file", ""],
+      ["file", ""],
+    ]);
+    await s.done(event);
+    // The later cases count messages and chats: this one leaves none behind.
+    await s.su.query("delete from app.messaging_personal_messages where chat_id = $1", [voice]);
+    await s.su.query("delete from app.messaging_personal_chats where id = $1", [voice]);
   });
 
   it("cuts a long answer to whole messages under 32 KiB, and refuses a chat that is not allowed", async () => {

@@ -34,6 +34,23 @@ export async function benOf({ s, f }: OutlookFixture): Promise<Assistant> {
   return { who: f.ben, userId: f.benId, agentId: made.agent.id, dm: made.dmId };
 }
 
+/** The company's admin and their own assistant: the one who connects accounts for a team or for everybody. */
+export async function adminOf({ s, f }: OutlookFixture): Promise<Assistant> {
+  const made = await ok(s.victor.request("POST", "/api/v1/agents/personal", { name: "Atlas" }));
+  await s.su.query("update app.agents set status='ready' where id=$1", [made.agent.id]);
+  return { who: f.s.victor, userId: s.victorId, agentId: made.agent.id, dm: made.dmId };
+}
+
+/** A unit of the company with these people in it. */
+export async function teamOf({ s }: OutlookFixture, name: string, userIds: readonly string[]) {
+  const team = await ok(
+    s.victor.request("POST", "/api/v1/units", { kind: "department", name, parentId: null }),
+  );
+  for (const userId of userIds)
+    await ok(s.victor.request("POST", `/api/v1/units/${team.id}/members`, { userId, role: "member" }));
+  return team.id as string;
+}
+
 /** Asks in the chat, signs in on the provider's page as `mailbox`; answers the card as its person sees it. */
 export async function connectOutlook(
   { s, f }: OutlookFixture,

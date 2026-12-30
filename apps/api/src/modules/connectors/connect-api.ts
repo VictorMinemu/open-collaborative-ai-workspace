@@ -62,9 +62,12 @@ import {
   ruleRowsOf,
 } from "./catalog-rules";
 import {
+  accountCapReached,
   accountVersionOf,
   BotAccountChangedError,
+  memberAccounts,
   perMemberServer,
+  roomForOwnAccount,
   storeBotConnection,
   storeConnection,
 } from "./credentials";
@@ -309,6 +312,9 @@ export async function startConnectSignIn(
   });
   if (!server || isApiConnector(server.transport) !== Boolean(p.discovered?.apiVersionId))
     return { kind: "unavailable" };
+  const mine = await core.db.withTenant(tenant(req), (tx) => memberAccounts(tx, userId, server.id));
+  if (!p.apiReconnect && !roomForOwnAccount(mine, { label: p.label, hosted: false }))
+    throw accountCapReached();
   const started = await startOAuthFlow(core, req, {
     server,
     principal: "member",

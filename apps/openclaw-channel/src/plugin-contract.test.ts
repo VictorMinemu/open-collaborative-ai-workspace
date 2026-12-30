@@ -10,6 +10,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { z } from "zod";
 import { createFakeMcp } from "../../../infra/fake-model/fake-mcp.mjs";
 import {
   A2A_LIMITS,
@@ -8356,6 +8357,71 @@ describe("07.41 connect mirror (07.41-07 ↔ connect.ts, connect-copy.ts, bot-ca
   });
 });
 
+describe("ADR-0191 account lists (connector-accounts.ts, agent-channel.ts)", () => {
+  const contracts = (file: string) =>
+    new URL(`../../../packages/contracts/src/${file}`, import.meta.url).href;
+  type Schema = { safeParse: (v: unknown) => { success: boolean; data?: unknown } };
+  const load = async () => ({
+    accounts: (await import(contracts("connector-accounts.ts"))) as Record<string, unknown>,
+    channel: (await import(contracts("agent-channel.ts"))) as Record<string, Schema>,
+    connect: (await import(contracts("connect.ts"))) as Record<string, Schema>,
+    mirror: (await import("./agent-channel-protocol.js")) as unknown as Record<string, Schema>,
+  });
+  const account = (n: number) => ({ name: `account ${n}`, whose: "teams", teams: ["Sales"], default: false });
+  const entry = {
+    connector: "m1a2b3c4d",
+    name: "Outlook",
+    status: "connected",
+    tools: [],
+    accounts: [0, 1, 2, 3, 4].map(account),
+    moreAccounts: Array.from({ length: 45 }, (_, n) => account(n + 5)),
+    accountsNotShown: 3,
+  };
+
+  it("bounds and shapes match, and what the API sends is read whole", async () => {
+    const { accounts, channel, connect, mirror } = await load();
+    expect(mirror.ACCOUNT_LIST_LIMITS).toEqual(accounts.ACCOUNT_LIST_LIMITS);
+    const list = { connectors: [entry], keys: [] };
+    expect(channel.AgentChannelConnectorListResponse?.safeParse(list).success).toBe(true);
+    const read = mirror.AgentChannelConnectorListResponse?.safeParse(list);
+    expect((read?.data as { connectors: unknown[] } | undefined)?.connectors[0]).toMatchObject(entry);
+    const already = {
+      ok: true,
+      outcome: "already_connected",
+      service: "Outlook",
+      accounts: [{ name: "info@", whose: "company", needsReconnect: true, canUse: false }],
+      accountsNotShown: 1,
+    };
+    for (const side of [connect, mirror])
+      expect(side.AgentChannelConnectResponse?.safeParse(already)).toMatchObject({
+        success: true,
+        data: already,
+      });
+  });
+
+  it("a plugin from before reads the first five: no more ever go in the list it bounds", async () => {
+    const { channel } = await load();
+    const six = { ...entry, accounts: [...entry.accounts, account(99)] };
+    expect(
+      channel.AgentChannelConnectorListResponse?.safeParse({ connectors: [six], keys: [] }).success,
+    ).toBe(false);
+    // The entry as that plugin read it: the new fields are dropped, the rest of the list stands.
+    const before = z.object({
+      accounts: z
+        .array(
+          z.object({
+            name: z.string().min(1).max(60),
+            address: z.string().min(1).max(200).optional().catch(undefined),
+            default: z.boolean(),
+          }),
+        )
+        .max(5)
+        .optional(),
+    });
+    expect(before.parse(entry).accounts).toHaveLength(5);
+  });
+});
+
 describe("07.45 skill find mirror (07.45-06 ↔ skills.ts, bot-capabilities.ts; D-23, D-24, D-27, D-32, D-35, D-36)", () => {
   const contracts = (file: string) =>
     new URL(`../../../packages/contracts/src/${file}`, import.meta.url).href;
@@ -8646,6 +8712,25 @@ describe("Phase 34 personal WhatsApp mirror (34-03 ↔ agent-channel.ts, bot-cap
     for (const v of [
       answer,
       { ...answer, messages: [{ ...message, sender: null, fromMe: true, kind: "photo", text: "" }] },
+      ...["audio", "sticker", "other", "voice"].map((kind) => ({
+        ...answer,
+        messages: [{ ...message, kind, text: "" }],
+      })),
+      {
+        ...answer,
+        status: {
+          historyDays: 14,
+          history: "pending",
+          oldestAt: "2026-12-28T10:00:00.000Z",
+          contactNames: true,
+        },
+      },
+      { ...answer, status: { historyDays: 14, history: "done", oldestAt: null, contactNames: false } },
+      { ...answer, status: { historyDays: 31, history: "done", oldestAt: null, contactNames: false } },
+      {
+        ...answer,
+        status: { historyDays: 14, history: "done", oldestAt: null, contactNames: false, why: "x" },
+      },
       { ...answer, action: "chats", messages: [], chats: [chat], nextCursor: 50 },
       ...NAMES.map((name) => ({ ...answer, action: "chats", messages: [], chats: [{ ...chat, name }] })),
       ...NAMES.map((sender) => ({ ...answer, messages: [{ ...message, sender }] })),

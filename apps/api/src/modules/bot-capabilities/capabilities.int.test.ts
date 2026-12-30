@@ -710,7 +710,8 @@ describe("per-turn policy (D-07, SC4)", () => {
       web_calls: 0,
       tainted: false,
     });
-    expect(row.tool_flags).toEqual(ev.turn.toolFlags);
+    // With what the delivery brought, which only the ledger keeps (ADR-0191).
+    expect(row.tool_flags).toEqual({ ...ev.turn.toolFlags, "turn:delivery": { broughtOutside: false } });
   });
 
   it("currentTurnTools returns the same set as the event for an unchanged state", async () => {

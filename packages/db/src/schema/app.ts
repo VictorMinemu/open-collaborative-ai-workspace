@@ -14016,6 +14016,11 @@ export const messagingPersonalChats = appSchema.table(
     allowed: boolean("allowed").notNull().default(false),
     allowedAt: ts("allowed_at"),
     lastAt: ts("last_at"),
+    /**
+     * ADR-0190: the chat's newest message key (id, own or not, time), sealed (`kind: anchor`), never its text. The phone
+     * sends older messages of a chat only when asked from one of its messages, so a chat allowed later can get them.
+     */
+    anchorId: uuid("anchor_id"),
     createdAt: createdAt(),
   },
   (t) => [
@@ -14024,6 +14029,11 @@ export const messagingPersonalChats = appSchema.table(
     foreignKey({
       name: "messaging_personal_chats_address_fk",
       columns: [t.organizationId, t.addressId],
+      foreignColumns: [secrets.organizationId, secrets.id],
+    }),
+    foreignKey({
+      name: "messaging_personal_chats_anchor_fk",
+      columns: [t.organizationId, t.anchorId],
       foreignColumns: [secrets.organizationId, secrets.id],
     }),
     unique("messaging_personal_chat_handle").on(t.organizationId, t.linkId, t.handle),
@@ -14062,7 +14072,7 @@ export const messagingPersonalMessages = appSchema.table(
     senderName: text("sender_name"),
     /** HMAC of a group sender's id (never the id or a number): edits and deletes must come from the same author. */
     senderHandle: text("sender_handle"),
-    kind: text("kind", { enum: ["text", "photo", "video", "file"] }).notNull(),
+    kind: text("kind", { enum: ["text", "photo", "video", "file", "audio", "sticker", "other"] }).notNull(),
     body: text("body"),
     sentAt: ts("sent_at").notNull(),
     source: text("source", { enum: ["live", "offline", "history"] }).notNull(),
@@ -14096,7 +14106,7 @@ export const messagingPersonalMessages = appSchema.table(
     index("messaging_personal_messages_expiry_idx").on(t.expiresAt).where(sql`body is not null`),
     check(
       "messaging_personal_message_check",
-      sql`${t.providerKey} ~ '^[0-9a-f]{64}$' and ${t.kind} in ('text','photo','video','file')
+      sql`${t.providerKey} ~ '^[0-9a-f]{64}$' and ${t.kind} in ('text','photo','video','file','audio','sticker','other')
         and ${t.source} in ('live','offline','history')
         and (${t.body} is null or char_length(${t.body}) <= 4096)
         and (${t.senderName} is null or char_length(${t.senderName}) between 1 and 80)

@@ -453,6 +453,51 @@ describe("ocw_connect and ocw_connections: thin, closed callers of /connect and 
     );
   });
 
+  it("already_connected names the accounts that serve; a list says what it leaves out and what cannot be used", () => {
+    const connected = renderConnectAnswer(
+      {
+        ok: true,
+        outcome: "already_connected",
+        service: "Outlook",
+        accounts: [
+          { name: "work", address: "ana@shop.test", whose: "own" },
+          { name: "info@shop.test", whose: "teams", teams: ["Sales"], needsReconnect: true },
+          { name: "billing@shop.test", whose: "company", canUse: false },
+        ],
+        accountsNotShown: 1,
+      },
+      "en",
+      "outlook",
+    );
+    expect(text(connected).split("\n").slice(1)).toEqual([
+      "- work <ana@shop.test> · the person's own",
+      "- info@shop.test · of the team Sales · must sign in again",
+      "- billing@shop.test · the company's · the person manages it but can't use it",
+      "1 more is not shown: any of them works by its exact name, so ask the person for it.",
+    ]);
+    const listed = renderConnectionsAnswer(
+      {
+        ok: true,
+        outcome: "listed",
+        service: "Outlook",
+        accounts: [{ label: "info@", audience: { kind: "teams", names: ["Sales"], more: 0 }, canUse: false }],
+        accountsNotShown: 3,
+      },
+      "en",
+      "outlook",
+    );
+    expect(text(listed).split("\n").slice(1)).toEqual([
+      "- info@ · Sales · the person manages it but can't use it",
+      "3 more are not shown. Call ocw_connections again with account to check one by its name.",
+    ]);
+    const others = renderConnectionsAnswer(
+      { ok: true, outcome: "listed", service: "Outlook", accounts: [], onlyShared: true },
+      "en",
+      "outlook",
+    );
+    expect(text(others).split("\n").slice(1)).toEqual([CONNECT_TOOL_SENTENCES.only_shared.en]);
+  });
+
   it("a hostile answer's extra fields (a URL, a description, a token) never reach the model", async () => {
     const hostileConnect = {
       ok: true,

@@ -65,7 +65,7 @@ export async function cellAccountPool(
   opts: {
     /** Whether the cell has the organization's Anthropic API key (a usable `anthropic` provider). */
     anthropicKey: boolean;
-    /** A-05 (07.18-07: holds); tests pass false to prove the fallback. */
+    /** A-05 (07.18-07: holds). False while the key has an address of its own (ADR-0195): bots then use the key. */
     claudeTokens?: boolean;
   },
 ): Promise<CellPoolView> {

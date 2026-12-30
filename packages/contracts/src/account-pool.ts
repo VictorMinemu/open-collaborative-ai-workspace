@@ -317,6 +317,8 @@ export const AccountPoolView = z.object({
   chatgpt: ProviderPool,
   /** ADR-0156: something here (or an API key) can name the members' chats. Absent from an older server. */
   namesChats: z.boolean().optional(),
+  /** ADR-0195: bots use the organization's Anthropic key, at its own address, and no Claude account of the pool. */
+  claudeBotsUseKey: z.boolean().optional(),
 });
 export type AccountPoolView = z.infer<typeof AccountPoolView>;
 

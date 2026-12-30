@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { CheckedReference, RoutineTemplate } from "./background";
 import { PrivateTurns } from "./background-tasks";
+import { ACCOUNT_LIST_LIMITS, AgentChannelUsableAccount } from "./connector-accounts";
 import { CoordinationBrief } from "./coordination";
 
 export { AgentBackgroundEvent, AgentHelperEvent } from "./background-tasks";
@@ -452,6 +453,39 @@ export const WhatsAppChatView = z.strictObject({
 export type WhatsAppChatView = z.infer<typeof WhatsAppChatView>;
 
 /** One message as the model reads it. `sender` is null for the owner's own messages and unnamed senders. */
+/**
+ * ADR-0190: one value per message kind. Voice notes, stickers and other items without text (contacts, places, polls,
+ * events) are kept by their kind with empty text, so an agent never reads "no messages" when there are some.
+ */
+export const WHATSAPP_MESSAGE_KINDS = [
+  "text",
+  "photo",
+  "video",
+  "file",
+  "audio",
+  "sticker",
+  "other",
+] as const;
+/** ADR-0190: the kinds a channel plugin from before ADR-0190 accepts; the API maps the others to `file` for it. */
+export const WHATSAPP_MESSAGE_KINDS_V1 = ["text", "photo", "video", "file"] as const;
+/**
+ * ADR-0190: sent by a plugin that reads the newer answer (every kind and `status`). An API from before ADR-0190
+ * ignores the header; a plugin from before it never sends it and gets the older answer.
+ */
+export const WHATSAPP_VIEW_HEADER = "x-ocw-whatsapp-view";
+/**
+ * ADR-0190: where the link stands, written by the API from its own rows (never message content), so the agent says
+ * what exists, what is missing and since when it can read, and never promises that linking again brings anything.
+ * `oldestAt` is the oldest message stored in a chat the agent may read; `history` is the older-history request's state;
+ * `contactNames` says whether any chat carries a name from the member's contacts.
+ */
+export const WhatsAppReadStatus = z.strictObject({
+  historyDays: z.int().min(1).max(30),
+  history: z.enum(["idle", "pending", "done", "unavailable"]),
+  oldestAt: IsoDateTime.nullable(),
+  contactNames: z.boolean(),
+});
+export type WhatsAppReadStatus = z.infer<typeof WhatsAppReadStatus>;
 export const WhatsAppMessageView = z.strictObject({
   messageRef: WhatsAppMessageRef,
   chatRef: WhatsAppChatRef,
@@ -459,7 +493,7 @@ export const WhatsAppMessageView = z.strictObject({
   sender: WhatsAppSenderName.nullable(),
   fromMe: z.boolean(),
   at: IsoDateTime,
-  kind: z.enum(["text", "photo", "video", "file"]),
+  kind: z.enum(WHATSAPP_MESSAGE_KINDS),
   text: z.string().max(WHATSAPP_TEXT_MAX),
   edited: z.boolean(),
 });
@@ -521,6 +555,8 @@ export const WhatsAppReadResponse = z.discriminatedUnion("ok", [
     nextCursor: z.int().nonnegative().nullable(),
     bytes: z.int().min(0).max(WHATSAPP_LIMITS.answerBytes),
     untrusted: z.literal(true),
+    /** ADR-0190: only for a plugin that sent `WHATSAPP_VIEW_HEADER`. */
+    status: WhatsAppReadStatus.optional(),
   }),
   whatsAppRefused,
 ]);
@@ -2098,27 +2134,12 @@ export const AgentChannelConnectorTool = z.object({
 });
 export type AgentChannelConnectorTool = z.infer<typeof AgentChannelConnectorTool>;
 
-/**
- * ADR-0166: one account as the agent tells it apart. `name` is what `account` takes. `address` is what the provider
- * calls the person's own account (a mailbox), only when it says more than the name.
- */
-export const AgentChannelAccount = z.object({
-  name: z.string().min(1).max(60),
-  address: z.string().min(1).max(200).optional(),
-});
-export type AgentChannelAccount = z.infer<typeof AgentChannelAccount>;
+const ListedConnectorAccount = AgentChannelUsableAccount.extend({ default: z.boolean() });
 
 export const AgentChannelConnectorEntry = z.object({
-  accounts: z
-    .array(
-      AgentChannelAccount.extend({
-        default: z.boolean(),
-        /** This account must sign in again before it can answer; the others keep working. */
-        needsReconnect: z.literal(true).optional(),
-      }),
-    )
-    .max(5)
-    .optional(),
+  accounts: z.array(ListedConnectorAccount).max(ACCOUNT_LIST_LIMITS.accounts).optional(),
+  moreAccounts: z.array(ListedConnectorAccount).max(ACCOUNT_LIST_LIMITS.more).optional(),
+  accountsNotShown: z.number().int().positive().optional(),
   /** The safe name `ocw_connector_call` takes. */
   connector: ConnectorSafeName,
   name: z.string(),
@@ -2188,7 +2209,7 @@ export const AgentChannelConnectorCallResponse = z.object({
   /** ADR-0183: where the whole text is in the bot's own sandbox. */
   savedAs: SandboxFilePath.optional(),
   /** ADR-0166: the account that answered, when the person has several or its address is known. */
-  account: AgentChannelAccount.optional(),
+  account: AgentChannelUsableAccount.optional(),
 });
 export type AgentChannelConnectorCallResponse = z.infer<typeof AgentChannelConnectorCallResponse>;
 

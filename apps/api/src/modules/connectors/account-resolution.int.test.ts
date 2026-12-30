@@ -876,18 +876,18 @@ describe("every account kind answers through one resolver (07.40-14, D-03, D-04)
     await audited(s.samId, { accountId: helpId, audience: "units", credential: "organization" });
   });
 
-  it("ocw_connector_list names the usable accounts (own first, then shared by rank, at most 5), never another person's", async () => {
+  it("ocw_connector_list names the usable accounts (own first, then shared by rank, whose each is), never another person's", async () => {
     const dm = await listT(await turnOf(s.sam, samDm));
     expect(dm.status).toBe("connected");
     expect(dm.accounts).toEqual([
-      { name: samOwn.label, default: true },
-      { name: "soporte@", default: false },
-      { name: "info@", default: false },
+      { name: samOwn.label, whose: "own", default: true },
+      { name: "soporte@", whose: "teams", teams: ["Soporte"], default: false },
+      { name: "info@", whose: "company", default: false },
     ]);
     const channel = await listT(await turnOf(s.sam, desk, true));
     expect(channel.accounts).toEqual([
-      { name: "soporte@", default: false },
-      { name: "info@", default: false },
+      { name: "soporte@", whose: "teams", default: false },
+      { name: "info@", whose: "company", default: false },
     ]);
     const extra: string[] = [];
     for (const label of ["x1@", "x2@", "x3@", "x4@"])
@@ -901,6 +901,8 @@ describe("every account kind answers through one resolver (07.40-14, D-03, D-04)
         "x1@",
         "x2@",
       ]);
+      // ADR-0191: five where every plugin reads them, the rest beside them.
+      expect(capped.moreAccounts.map((a: Json) => a.name)).toEqual(["x3@", "x4@"]);
       expect(JSON.stringify(capped)).not.toMatch(/"(Info|Help)"/u);
     } finally {
       await drop(extra);

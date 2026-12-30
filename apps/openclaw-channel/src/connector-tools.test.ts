@@ -4,7 +4,7 @@ import {
   type AgentChannelConnectorCall,
   type AgentChannelConnectorCallResponse,
   type AgentChannelConnectorList,
-  type AgentChannelConnectorListResponse,
+  AgentChannelConnectorListResponse,
   type AgentChannelHttpRequest,
   type TurnContext,
 } from "./agent-channel-protocol.js";
@@ -692,9 +692,7 @@ describe("refusals are fixed sentences (CONN-04, D-03, T-07.4-09-04)", () => {
       }),
     );
     const r = await tool("ocw_connector_call").execute("tc-1", CALL);
-    expect(text(r)).toBe(
-      `${REFUSAL_SENTENCE.account_choice_required} Available accounts include info@, soporte@.`,
-    );
+    expect(text(r)).toBe(`${REFUSAL_SENTENCE.account_choice_required} Available accounts: info@, soporte@.`);
   });
 
   it("several accounts for a change (ADR-0166): the model names one from what it knows and asks only in doubt", async () => {
@@ -762,6 +760,54 @@ describe("refusals are fixed sentences (CONN-04, D-03, T-07.4-09-04)", () => {
     });
     expect(listed).toContain(
       "Accounts personal <ana@outlook.test> (must sign in again; the others still work), studio@shop.test (default). Name one with account when you send or change something.",
+    );
+  });
+
+  it("the list says whose each account is and how many it leaves out (ADR-0191)", () => {
+    const parsed = AgentChannelConnectorListResponse.parse({
+      connectors: [
+        {
+          connector: "m1a2b3c4d",
+          name: "Outlook",
+          status: "connected",
+          accounts: [
+            { name: "personal", whose: "own", default: true },
+            { name: "info@shop.test", whose: "teams", teams: ["Sales", "Support"], default: false },
+            { name: "team@shop.test", whose: "teams", default: false },
+            { name: "hello@shop.test", whose: "company", default: false },
+            { name: "vip@shop.test", whose: "people", default: false },
+          ],
+          moreAccounts: [{ name: "a newer one", whose: "a newer kind", default: false }],
+          accountsNotShown: 2,
+          tools: [],
+        },
+      ],
+      keys: [],
+    });
+    expect(renderConnectorList(parsed)).toContain(
+      "Accounts personal (the person's own) (default), info@shop.test (of the teams Sales, Support), " +
+        "team@shop.test (of one of the person's teams), hello@shop.test (the company's), " +
+        "vip@shop.test (shared with the person by name), a newer one. " +
+        "Name one with account when you send or change something. " +
+        "2 more are not shown: any of them works by its exact name, so ask the person for it.",
+    );
+  });
+
+  it("a shared account that answered says whose it is", async () => {
+    const { begin, tool } = setup(async () => ({
+      content: "done",
+      truncated: false,
+      isError: false,
+      account: { name: "info@shop.test", whose: "teams", teams: ["Sales"] },
+    }));
+    begin(
+      turn({
+        tools: ["ocw_connector_call", "m1a2b3c4d__whoami"],
+        toolFlags: { m1a2b3c4d__whoami: READ },
+      }),
+    );
+    expect(text(await tool("ocw_connector_call").execute("tc-1", CALL))).toContain(
+      "[Account used: info@shop.test, of the team Sales.",
     );
   });
 

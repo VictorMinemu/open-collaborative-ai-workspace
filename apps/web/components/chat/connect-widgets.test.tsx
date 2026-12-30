@@ -356,6 +356,11 @@ describe("connect choice: single (W1)", () => {
 
   it("the questions read their copy rows, in Spanish too", () => {
     expect(text(render(single({ question: "which_mailbox" })))).toContain("Which mailbox?");
+    // ADR-0191: a card that does not hold every account says so.
+    expect(text(render(single({ question: "which_mailbox", total: 60 })))).toMatch(
+      /Showing \d of 60\. For another one, write its name in the chat\./u,
+    );
+    expect(text(render(single({ question: "which_service", total: 60 })))).not.toContain("Showing");
     h.controls.clear();
     expect(text(render(single({ question: "over_reach" })))).toContain(
       "Only an admin can connect it for everyone. Just for you, or shall I ask an admin?",

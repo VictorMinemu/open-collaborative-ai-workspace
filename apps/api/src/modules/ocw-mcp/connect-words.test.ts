@@ -98,6 +98,30 @@ describe("a sentence", () => {
     }
   });
 
+  it("names the accounts behind already_connected, whose they are and which the person cannot use", () => {
+    const words = outcomeWords("en", "already_connected", "Outlook", [
+      { name: "work", whose: "own" },
+      { name: "info@shop.test", whose: "teams" },
+      { name: "hello@shop.test", whose: "company", needsReconnect: true },
+      { name: "billing@shop.test", whose: "people", canUse: false },
+    ]);
+    expect(words.split("\n").slice(1)).toEqual([
+      "- work · their own",
+      "- info@shop.test · some teams",
+      "- hello@shop.test · the whole company · needs signing in again",
+      "- billing@shop.test · some people · the person can't use it",
+    ]);
+    expect(accepted(words)).toBe(true);
+  });
+
+  it("counts the accounts the pipeline had no room for", () => {
+    expect(
+      listWords("en", "Outlook", [{ ...account("info@"), canUse: false }], 3)
+        .split("\n")
+        .slice(1),
+    ).toEqual(["- info@ · the whole company · the person can't use it", "And 3 more."]);
+  });
+
   it("says why without the name when the name reads like a path or a key", () => {
     for (const service of ["/Users/ana/notes", `sk-proj-${"a1B2c3D4e5F6".repeat(4)}`]) {
       for (const language of ["en", "es"] as const) {

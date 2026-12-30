@@ -329,7 +329,7 @@ export function registerToolCallRoutes(
               humanUserId: turn.userId,
               conversationKind: turn.conversationKind,
               conversationId: turn.conversationId,
-              companyServices: companyServicesFor(turn.originKind),
+              companyServices: companyServicesFor(turn),
             },
             core.env,
             turn.conversationKind === "ai_chat" ? await audienceOf(tx, turn.conversationId) : null,

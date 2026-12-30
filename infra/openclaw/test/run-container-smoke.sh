@@ -73,6 +73,10 @@
 # Scenario chat_title (ADR-0156): an `agent.chat_title.v1` is one plain completion of OpenClaw's own `runtime.llm` on the
 # bot's model: the plugin may name the bot (`llm.allowAgentIdOverride`), the request offers no tools and opens no session,
 # and the answer reaches `POST /chat-titles/:requestId/result` with the counts, never as a message.
+# Scenario replace (ADR-0192): the cell container is replaced on the same state volume, as an upgrade does. A turn that
+# ends within the cell's limit finishes and posts once; one that does not is cut and answered by the next cell; both
+# stops are clean (never exit 137) and the new cell starts at its first try. After a SIGKILL the next cell waits for
+# OpenClaw's lease on the state (shortened here) instead of restarting. Messages written meanwhile are answered.
 # Scenario breaker (stability 2026-10-06): SIGKILLed boots trip OpenClaw's restart-loop breaker, which refuses the ocw
 # channel's automatic start; the plugin reports the pause to the API and starts the channel itself after its back-off.
 # Scenario automation (07.6-24 / AUTO-01, AUTO-02, C-01, D-02, D-03): an `agent.automation_run.v1` (a scheduled run)
@@ -144,7 +148,7 @@
 #                            dm-isolation, memory, memory-files, card, board, connectors, mcp, approval, work_zone,
 #                            marketplace, breaker, bot_sandbox, bot_browser, bot_attachments, automation,
 #                            automation-tools, consult, bot_work_sessions, automation-fan-out, bot_tasks,
-#                            bot_lifecycle, heal and sandbox (runs when it is listed, with SMOKE_BUILD=1, or when ocw-mcp-sandbox:local
+#                            bot_lifecycle, heal, replace and sandbox (runs when it is listed, with SMOKE_BUILD=1, or when ocw-mcp-sandbox:local
 #                            exists; otherwise it prints "SKIP sandbox (image not built)")
 #   FAKE_MODEL_DEBUG=1       the fake model logs a preview of each tool-offering request (off by default)
 #   SMOKE_PREFIX=<name>      prefix of the smoke's container, network and volume names (default ocw-smoke)
@@ -383,6 +387,7 @@ if [[ "${SMOKE_BUILD:-0}" != "1" ]]; then
     -v "$PLUGIN:/opt/ocw/openclaw-channel:ro"
     -v "$ROOT/infra/openclaw/entrypoint.mjs:/opt/ocw/entrypoint.mjs:ro"
     -v "$ROOT/infra/openclaw/render-config.mjs:/opt/ocw/render-config.mjs:ro"
+    -v "$ROOT/infra/openclaw/owner-lease.mjs:/opt/ocw/owner-lease.mjs:ro"
     -v "$SECRETS/bundled:/opt/ocw/plugins:ro"
   )
 fi
@@ -391,27 +396,31 @@ fi
 # OCW_CLAWHUB_URL (the fake ClawHub on the fake model).
 # 07.13.1.1.1 (D-03): OCW_CELL_RESTARTABLE=1 with --restart unless-stopped, as compose's `openclaw` service; only the
 # heal scenario ever triggers it (docker kill/restart/stop of the other scenarios are manual and stay manual).
-docker create --name "${P}-openclaw" "${OOM[@]}" ${CELL_LIMIT[@]+"${CELL_LIMIT[@]}"} --network "$NET" \
-  --restart unless-stopped \
-  -v "$VOL:/home/node/.openclaw" \
-  -v "$SECRETS/cell_token:/run/secrets/ocw_cell_token:ro" \
-  ${OVERLAY[@]+"${OVERLAY[@]}"} \
-  -e OCW_API_URL=http://api:4000 \
-  -e OCW_CELL_TOKEN_FILE=/run/secrets/ocw_cell_token \
-  -e OCW_SEARXNG_URL=http://fake-model:18999 \
-  -e OCW_BUNDLED_PLUGINS=searxng \
-  -e OCW_CLAWHUB_URL=http://fake-model:18999 \
-  -e OCW_BREAKER_BACKOFF_MS=5000 \
-  -e OCW_CELL_RESTARTABLE=1 \
-  -e NODE_OPTIONS="${CELL_NODE_OPTIONS:---max-old-space-size-percentage=25}" \
-  "$CELL_IMAGE" >/dev/null
-if [[ "${SMOKE_BUILD:-0}" != "1" ]]; then
-  # OpenClaw refuses an install-policy script that is not root- (or gateway-) owned: a bind mount would carry the
-  # runner's uid, so the working-tree gate is copied in (docker cp writes root-owned files).
-  docker cp "$ROOT/infra/openclaw/install-policy.mjs" "${P}-openclaw:/opt/ocw/install-policy.mjs"
-fi
-# The cell also joins the sandbox network (compose: openclaw is on default + mcp-sandbox).
-[[ "$SANDBOX" == "1" ]] && docker network connect "$SBX_NET" "${P}-openclaw"
+create_cell() {
+  docker create --name "${P}-openclaw" "${OOM[@]}" ${CELL_LIMIT[@]+"${CELL_LIMIT[@]}"} --network "$NET" \
+    --restart unless-stopped \
+    -v "$VOL:/home/node/.openclaw" \
+    -v "$SECRETS/cell_token:/run/secrets/ocw_cell_token:ro" \
+    ${OVERLAY[@]+"${OVERLAY[@]}"} \
+    -e OCW_API_URL=http://api:4000 \
+    -e OCW_CELL_TOKEN_FILE=/run/secrets/ocw_cell_token \
+    -e OCW_SEARXNG_URL=http://fake-model:18999 \
+    -e OCW_BUNDLED_PLUGINS=searxng \
+    -e OCW_CLAWHUB_URL=http://fake-model:18999 \
+    -e OCW_BREAKER_BACKOFF_MS=5000 \
+    -e OCW_CELL_RESTARTABLE=1 \
+    ${CELL_DRAIN:+-e "OCW_CELL_DRAIN_SECONDS=$CELL_DRAIN"} \
+    -e NODE_OPTIONS="${CELL_NODE_OPTIONS:---max-old-space-size-percentage=25}" \
+    "$CELL_IMAGE" >/dev/null
+  if [[ "${SMOKE_BUILD:-0}" != "1" ]]; then
+    # OpenClaw refuses an install-policy script that is not root- (or gateway-) owned: a bind mount would carry the
+    # runner's uid, so the working-tree gate is copied in (docker cp writes root-owned files).
+    docker cp "$ROOT/infra/openclaw/install-policy.mjs" "${P}-openclaw:/opt/ocw/install-policy.mjs"
+  fi
+  # The cell also joins the sandbox network (compose: openclaw is on default + mcp-sandbox).
+  if [[ "$SANDBOX" == "1" ]]; then docker network connect "$SBX_NET" "${P}-openclaw"; fi
+}
+create_cell
 docker start "${P}-openclaw" >/dev/null
 
 echo "== waiting for the plugin to connect"
@@ -4089,6 +4098,98 @@ const ok = p && p.reason === "restart_loop_breaker" && /^\d+ unclean restarts wi
   typeof p.resumeAt === "string";
 if (!ok) { console.log("FAIL: the API was not told why the channel was paused"); process.exit(1); }
 '
+fi
+
+if want replace; then
+echo "== [replace] an upgrade replaces the cell while a turn runs (ADR-0192)"
+# What `docker compose up` does with a new image: stop within the grace, remove, create, start. A new container has a new
+# host name, so OpenClaw cannot tell that the previous owner of its state is dead and waits for its 5 minute lease.
+REPLACE_GRACE="${REPLACE_GRACE:-$(awk '/^  openclaw:/{on=1} on&&/stop_grace_period:/{sub(/s$/,"",$2);print $2;exit}' "$ROOT/compose.yaml")}"
+cell_log() { docker logs "${P}-openclaw" 2>&1; }
+publish_turn() { # <n> <text>: a mention of its own event and message
+  N="$1" TEXT="$2" node -e '
+const m = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+m.eventId = "0199a6f0-0000-7000-8000-00000000e9" + process.env.N;
+m.message.id = "0199a6f0-0000-7000-8000-00000000d9" + process.env.N;
+m.message.text = "@archie " + process.env.TEXT;
+console.log(JSON.stringify(m));' "$ROOT/infra/openclaw/test/mention.json" |
+    api_exec "
+const body = await new Response(process.stdin).text();
+await fetch('http://127.0.0.1:4000/__test/mention', { method: 'POST', headers: { 'content-type': 'application/json' }, body });"
+}
+answers() { # <n>: how many replies the message has
+  api_exec "const s = await (await fetch('http://127.0.0.1:4000/__test/state')).json(); console.log(s.messages.filter((m) => m.inReplyToMessageId === '0199a6f0-0000-7000-8000-00000000d9$1').length)"
+}
+# Test only: moves the end of the lease a killed cell left (5 minutes) to $1 seconds from now.
+end_lease() {
+  docker run --rm --user node --network none -v "$VOL:/s" --entrypoint node "$CELL_IMAGE" -e "
+const { DatabaseSync } = require('node:sqlite');
+const db = new DatabaseSync('/s/state/openclaw.sqlite');
+db.prepare(\"UPDATE state_leases SET expires_at = ? WHERE scope = 'gateway-owner'\").run(Date.now() + $1 * 1000);" 2>/dev/null
+}
+# Stops the cell as compose does and puts a new container on its state.
+replace_cell() {
+  T0=$SECONDS
+  docker stop -t "$REPLACE_GRACE" "${P}-openclaw" >/dev/null
+  EXIT_CODE="$(docker inspect -f '{{.State.ExitCode}}' "${P}-openclaw")"
+  echo "   stopped after $((SECONDS - T0)) s, exit $EXIT_CODE"
+  cell_log | grep -E "received SIGTERM|\] stopping:|drain settled|lease" | cut -c1-200 | sed 's/^/     /'
+  docker rm "${P}-openclaw" >/dev/null
+  create_cell
+  docker start "${P}-openclaw" >/dev/null
+}
+wait_answer() { # <n>
+  for _ in $(seq 1 "${REPLACE_WAIT:-150}"); do [[ "$(answers "$1")" -ge 1 ]] && break; sleep 1; done
+}
+clean_start() { # the new container came up on its first try, never on the previous owner's lease
+  local n restarts
+  n="$(cell_log | grep -c "owner lease is still active" || true)"
+  restarts="$(docker inspect -f '{{.RestartCount}}' "${P}-openclaw")"
+  [[ "$n" == "0" && "$restarts" == "0" ]] || { echo "FAIL: the new cell failed $n times on the lease ($restarts restarts)"; exit 1; }
+}
+
+publish_turn 01 "[[hold:25]] take your time"
+sleep 6
+( sleep 3; publish_turn 02 "written during the upgrade" ) &
+replace_cell
+wait
+[[ "$EXIT_CODE" != "137" ]] || { echo "FAIL: the cell was killed with its lease held"; exit 1; }
+[[ "$(answers 01)" == "1" ]] || { echo "FAIL: the running turn did not finish before the stop"; exit 1; }
+wait_answer 02
+[[ "$(answers 01)" == "1" && "$(answers 02)" == "1" ]] || { echo "FAIL: answers $(answers 01) and $(answers 02), one each expected"; exit 1; }
+clean_start
+echo "   the running turn finished, the message written meanwhile was answered by the new cell after $((SECONDS - T0)) s"
+
+echo "== [replace] a turn longer than the cell's limit is cut and answered by the next cell"
+docker rm -f "${P}-openclaw" >/dev/null 2>&1
+end_lease 0
+CELL_DRAIN=5
+create_cell
+docker start "${P}-openclaw" >/dev/null
+publish_turn 03 "warm up"; wait_answer 03
+publish_turn 04 "[[hold:30]] a long one"
+sleep 6
+replace_cell
+[[ "$EXIT_CODE" != "137" ]] || { echo "FAIL: the cell was killed with its lease held"; exit 1; }
+[[ "$(answers 04)" == "0" ]] || { echo "FAIL: a cut turn posted something"; exit 1; }
+wait_answer 04
+[[ "$(answers 04)" == "1" ]] || { echo "FAIL: the cut turn was not answered by the next cell"; exit 1; }
+clean_start
+echo "   cut turn answered by the new cell after $((SECONDS - T0)) s"
+
+echo "== [replace] a killed cell keeps its lease; the next one waits for it instead of restarting"
+docker kill -s KILL "${P}-openclaw" >/dev/null
+docker rm "${P}-openclaw" >/dev/null
+end_lease 20
+create_cell
+docker start "${P}-openclaw" >/dev/null
+publish_turn 05 "after the crash"; wait_answer 05
+WAITED="$(cell_log | grep "\[ocw-cell\] the previous" || true)" # captured: `grep -q` on a pipe fails under pipefail
+sed 's/^/     /' <<<"$WAITED"
+[[ "$WAITED" == *"the previous gateway's lease is over"* ]] || { echo "FAIL: the new cell did not wait for the lease"; exit 1; }
+[[ "$(answers 05)" == "1" ]] || { echo "FAIL: no answer after the lease"; exit 1; }
+clean_start
+CELL_DRAIN=""
 fi
 
 echo "== hardening checks"

@@ -19,7 +19,7 @@ import {
   saveConnectSecret,
 } from "../connectors";
 import type { PermissionService } from "../organization";
-import { completeConnectRequest, failConnectRequest } from "./connect-complete";
+import { completeConnectRequest, failConnectRequest, failureOf } from "./connect-complete";
 import { loadDecidableRequest } from "./connect-origin";
 import {
   type AnyConnectRequestRow,
@@ -305,7 +305,7 @@ export function registerConnectSecretRoute(
         }
       } catch (err) {
         // A code only: the card can be tried again; the error itself goes on (never carrying the key).
-        await failRequest(core, req, row.id, "service_down").catch(() => {});
+        await failRequest(core, req, row.id, failureOf(err)).catch(() => {});
         throw err;
       }
       if (saved.kind === "saved") return { ok: true };

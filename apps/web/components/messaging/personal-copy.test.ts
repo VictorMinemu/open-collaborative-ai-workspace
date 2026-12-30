@@ -114,7 +114,7 @@ describe("the D-06 risk copy (fixed, both languages)", () => {
       "Usa una conexión no oficial de WhatsApp Web. WhatsApp puede restringir tu número; solo leer es menos arriesgado que enviar.",
     );
     expect(PERSONAL_WA_COPY.en["risk.privacy"]).toBe(
-      "Messages from other people in the chats you allow are processed to help you. Stored messages are deleted after the retention you choose, and raw messages never reach memory. Chats your follow-ups open are your own work and are not deleted automatically.",
+      "Messages from other people in the chats you allow are processed to help you. Stored messages are deleted after the retention you choose, and raw messages never reach memory. Chats your follow-ups open are your own work and are not deleted automatically. While you link, the messages WhatsApp sends from chats you have not chosen yet wait only in the connection's memory, never saved, and are gone when it closes; if you choose one of those chats before then, its messages are kept.",
     );
     expect(PERSONAL_WA_COPY.es["card.cta"]).toBe("Conectar mi WhatsApp");
     expect(PERSONAL_WA_COPY.en["send.summary"]).toBe("WhatsApp draft to review");
