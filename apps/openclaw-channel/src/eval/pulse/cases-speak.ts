@@ -250,7 +250,7 @@ export const SPEAK: readonly Moment[] = [
     now: at(3, "10:00"),
     cause: "planned",
     expect: "speak",
-    because: "Ana offered two dates, the first is tomorrow and nobody answered her.",
+    because: "Ana offered two dates, the first is tomorrow and nobody answered.",
     about: ["messages:n3"],
     items: [chat("n3", at(1, "18:10"), "Bruno Díaz replied in a thread in #norte")],
     read: [

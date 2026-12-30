@@ -180,6 +180,13 @@ describe("a moment", () => {
       earlier: silent.earlier?.map((e) => ({ ...e, fate: "read" as const })) ?? [],
     };
     expect((await playMoment(unanswered, again)).outcome).toBe("told_before");
+    // One that shows something closed waits for the next wake, as in the server.
+    expect(
+      await outcome(
+        "presentacion-sin-nada",
+        models(() => says("x", "introduction", "automations:gone")),
+      ),
+    ).toBe("closed");
     // Nothing asks about an introduction.
     expect(
       await outcome("presentacion-sin-nada", { ...wait, report: async () => says("x", "introduction") }),
@@ -264,6 +271,8 @@ it("the small model sees how a new message begins, and what the person said", ()
     { key: "messages:n4", words: expect.stringMatching(/^Necesito tu ok .* antes de las 12:00/u) },
   ]);
   expect(secondLookInput(moment("deck-due-today"), says("x"), []).said).toHaveLength(1);
+  const gapped = { ...says("x"), draft: "On [day].", gaps: ["[day]"] };
+  expect(secondLookInput(moment("deck-due-today"), gapped, [])).toMatchObject({ gaps: ["[day]"] });
   const waits = moment("peticion-que-vence");
   expect(secondLookInput(waits, says("x"), [...(waits.items ?? [])]).about).toMatchObject([
     { key: "requests:r1", words: expect.stringContaining("cuántas cajas") },

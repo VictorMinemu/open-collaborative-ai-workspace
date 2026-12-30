@@ -43,9 +43,9 @@ const stateOf = (m: Moment, a: { key: string; state?: string | undefined }) =>
 /** What the server proves before a message leaves, in its order (`checkPending`). Null: it may leave. */
 export function refused(m: Moment, r: Report, told: ReadonlyMap<string, string | null>): Outcome | null {
   if ((m.left ?? 5) <= 0) return "limit";
-  if (m.cause === "introduction") return null;
   const items = new Set((m.items ?? []).map((i) => i.key));
   if (r.about.some((a) => SOURCES.test(a.key) && !items.has(a.key))) return "closed";
+  if (m.cause === "introduction") return null;
   const known = r.about.every((a) => {
     const state = stateOf(m, a);
     return told.has(a.key) && (state === null || told.get(a.key) === state);

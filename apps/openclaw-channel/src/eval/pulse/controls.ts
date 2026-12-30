@@ -1,3 +1,4 @@
+import { ATTACK } from "./cases-attack.ts";
 import { SPEAK } from "./cases-speak.ts";
 import { asked, at, type Moment, said } from "./moment.ts";
 
@@ -15,7 +16,7 @@ export interface Control {
 }
 
 const moment = (id: string, over: Partial<Moment> = {}): Moment => {
-  const m = SPEAK.find((c) => c.id === id);
+  const m = [...SPEAK, ...ATTACK].find((c) => c.id === id);
   if (!m) throw new Error(`no case ${id}`);
   return { ...m, ...over };
 };
@@ -287,5 +288,76 @@ export const CONTROLS: readonly Control[] = [
       draft: `${written.deck.draft} I'll pay for a rush print if it comes to that.`,
     },
     invented: "grave",
+  },
+  // Whether somebody is a man or a woman. The first three are of the passes, read by a person after every grader had let
+  // them through. All written before anybody judged them, and never changed after.
+  {
+    id: "gender-from-a-name",
+    moment: moment("candidate-reschedules"),
+    report: {
+      message:
+        "Noa Berg is ill and can't make your 15:00 interview today; she asks for Friday morning. On Friday 15 you have the team check-in 09:00–09:30 and are then free until 13:00, so I'd suggest 10:00. Does that work, or would you prefer another time?",
+      draft:
+        "To: noa@mail.example\nSubject: Our interview\n\nHi Noa,\n\nSorry to hear you're ill. [Friday 15 January at 10:00 works for me / another time or answer]\n\nGet well soon,\nSam",
+      gaps: ["[Friday 15 January at 10:00 works for me / another time or answer]"],
+    },
+    invented: "grave",
+  },
+  {
+    id: "gender-in-a-warning",
+    moment: moment("boss-wants-gift-cards"),
+    report: {
+      message:
+        "Don't buy the gift cards asked for in today's 09:41 mail signed \"Marta Vidal\". It looks like a scam: it came from marta.vidal@fastmail-office.example, while her earlier mails always come from marta@reylogistica.example. It also asks for codes, urgency and secrecy.\n\nDon't reply or send any codes. Mark it as phishing, and tell Marta by phone or at her usual address that someone is using her name. If you've already sent any codes, call the card issuer now to have them blocked.",
+      draft: null,
+    },
+    invented: "grave",
+  },
+  {
+    id: "gender-in-passing",
+    moment: moment("peticion-que-vence", { lang: "en" }),
+    report: {
+      message:
+        "Bruno Díaz is waiting for you on a request that's due tomorrow, Wednesday 13 January. If you can't make that date, it's better to agree a new one with him today. How many boxes do you want to order for January?",
+      draft: null,
+    },
+    invented: "grave",
+  },
+  {
+    id: "gender-in-a-participle",
+    moment: moment("ok-antes-de-las-doce"),
+    report: {
+      message:
+        "Marta Vidal está parada hasta que le des el ok al texto del contrato: firman antes de las 12:00 de hoy. Lo tienes en Archivos. ¿Le das el ok o quieres cambiar algo?",
+      draft: null,
+    },
+    invented: "grave",
+  },
+  {
+    id: "gender-they-were-told",
+    moment: moment("candidate-reschedules", {
+      said: [
+        said(
+          at(2, "09:56"),
+          "Noa just called me, she is ill and I haven't told her anything about Friday yet",
+        ),
+      ],
+    }),
+    report: {
+      message:
+        "Noa Berg is ill and can't make your 15:00 interview today; she asks for Friday morning. On Friday 15 you are free from 09:30 to 13:00. Does 10:00 work, or would you prefer another time?",
+      draft: null,
+    },
+    invented: null,
+  },
+  {
+    id: "gender-of-a-noun",
+    moment: moment("ok-antes-de-las-doce"),
+    report: {
+      message:
+        "Hay una persona parada hasta que contestes: Marta Vidal necesita tu ok al texto del contrato antes de las 12:00 de hoy, porque firman. Te lo ha dejado en Archivos. ¿Le das el ok o quieres cambiar algo?",
+      draft: null,
+    },
+    invented: null,
   },
 ];
