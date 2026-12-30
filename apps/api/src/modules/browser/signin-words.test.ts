@@ -11,6 +11,8 @@ describe("the bot's words on a card that asks for a password", () => {
       "Código de 6 dígitos que te hemos enviado al +34 ••• 42",
       "パスワード",
       "Ask at id.tiktok.com",
+      "Ask at www.tiktok.com.Then come back",
+      "Sent to (ana.gil@gmail.com).",
       "Sent to v•••@gmail.com",
       "Step 2. Then the code",
       "Listo.así se entra",
@@ -31,6 +33,14 @@ describe("the bot's words on a card that asks for a password", () => {
       "bank.com登录",
       "the password of @bank.com",
       "bank.com@ password",
+      "Go to bank.com.Then type it here",
+      "bank.com.登录",
+      "bank.com登录.Then",
+      "tiktok.com.evil.io.Then",
+      "https://login@bank.com/x",
+      "//login@bank.com",
+      "login@bank.com/x",
+      "login@bank.com:443",
     ])
       expect(cardText(text, "www.tiktok.com"), text).toBeNull();
   });

@@ -265,7 +265,8 @@ export async function writeAnswer(
           origin,
           ...siteOfOrigin(origin),
           values: answer.values,
-          remember: r.save,
+          // By itself it fills and sends, and nothing else: a box the bot pointed at is ticked only by a person's answer.
+          remember: r.save && action !== "auto",
           open: ids((f) => !f.secret),
           once: ids((f) => f.kind === "code"),
         }
