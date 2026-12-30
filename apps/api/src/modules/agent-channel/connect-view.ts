@@ -90,6 +90,7 @@ import {
   connectKeyOf,
   createConnectRequest,
   createSessionConnectRequest,
+  isOwnApiRequest,
   isSessionRequest,
   optionView,
   serverWideningOf,
@@ -922,6 +923,7 @@ function askerViewOfRow(
       return {
         ...base,
         ...(api ? { api } : {}),
+        ...(isOwnApiRequest(row) ? { confirm: true } : {}),
         widget: "sign_in",
         ...(workOnly ? { workAccountsOnly: workOnly } : {}),
         ...(source ? { source } : {}),
@@ -945,6 +947,7 @@ function askerViewOfRow(
       return {
         ...base,
         ...(api ? { api } : {}),
+        ...(isOwnApiRequest(row) ? { confirm: true } : {}),
         ...(source ? { source } : {}),
         widget: "secret",
         label: row.label,

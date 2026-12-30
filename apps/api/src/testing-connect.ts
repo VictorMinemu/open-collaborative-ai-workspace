@@ -204,7 +204,11 @@ export async function startConnectFixture(
           | undefined;
         expect(view, "the asker's sign-in view").toMatchObject({ viewerIsAsker: true, widget: "sign_in" });
         const started = await ok(
-          who.request("POST", `/api/v1/connect/${view?.requestId}/sign-in`, { actionHash: view?.actionHash }),
+          who.request("POST", `/api/v1/connect/${view?.requestId}/sign-in`, {
+            actionHash: view?.actionHash,
+            // The company's own connection: the person ticks its address first (ADR-0194).
+            ...(view?.confirm ? { confirmed: true } : {}),
+          }),
         );
         expect(Object.keys(started)).toEqual(["authorizeUrl"]);
         return started.authorizeUrl as string;

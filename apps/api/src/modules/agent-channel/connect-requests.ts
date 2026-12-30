@@ -16,7 +16,7 @@ import { and, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { canonicalHash } from "../../lib/canonical-json";
 import { randomToken } from "../../lib/crypto";
-import { conflict } from "../../lib/errors";
+import { badRequest, conflict } from "../../lib/errors";
 import type { ConnectWayIn } from "./connect-pipeline";
 
 /**
@@ -240,6 +240,16 @@ export const ConnectStoredCandidate = z.object({
   unreviewed: ConnectUnreviewed.optional(),
 });
 export type ConnectStoredCandidate = z.infer<typeof ConnectStoredCandidate>;
+
+/**
+ * ADR-0194: a request whose connection is the company's own, built by the agent from the service's documentation. Its
+ * address came from a model, so the person confirms it, and who it is for, on the card (`confirmed`); that is also what
+ * lets one asked after outside content be for others (R-05).
+ */
+export const isOwnApiRequest = (row: Pick<AnyConnectRequestRow, "candidate">): boolean =>
+  typeof row.candidate?.apiDraftId === "string" || typeof row.candidate?.publishedFromDraft === "string";
+/** The refusal of a tap on such a card without that confirmation; the card stays as it is. */
+export const confirmFirst = () => badRequest("Confirm the address and who it is for first.", "confirm_first");
 
 /** What a transition may change (never the asker, the agent, the turn, the conversation or the intent). */
 export type ConnectRequestChange = Partial<

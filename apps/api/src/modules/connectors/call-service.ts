@@ -23,7 +23,7 @@ import {
 } from "./account-choice";
 import { accountCandidates } from "./account-store";
 import { AdvancedRefusal, handleProviderError } from "./advanced/credentials";
-import { type PreparedApiConnectorCall, runApiConnectorCall } from "./api-run";
+import { keyStanding, type PreparedApiConnectorCall, runApiConnectorCall } from "./api-run";
 import {
   type AccessToken,
   type AccountKey,
@@ -184,6 +184,15 @@ const TOO_LARGE_ANSWER: ConnectorCallAnswer = {
   isError: true,
 };
 
+/** The service refused the key for this action and accepted it for another one (ADR-0194). */
+const ONE_ACTION_REFUSED: ConnectorCallAnswer = {
+  content:
+    "The service refused this action for this key (401) but accepts the key for others. The account stays connected: " +
+    "don't ask the person to connect again. Tell them this action needs another kind of key or permission.",
+  truncated: false,
+  isError: true,
+};
+
 export type ConnectorCallOutcome = {
   apiAudit?: {
     transport: "http-api";
@@ -191,6 +200,8 @@ export type ConnectorCallOutcome = {
     method: string;
     httpStatus: number | null;
     bytes: number;
+    /** Reads made only to see whether the key still works after a 401; their answers are dropped. */
+    keyReads?: number;
     apiVersionId: string;
   };
   durationMs: number;
@@ -486,6 +497,17 @@ export function createConnectorCallService(
         }
         // A 401 on a token that still looked valid: exactly one forced refresh and one retry (D-01).
         if (api && api.auth.kind !== "oauth_company_app") {
+          // ADR-0194: a service may refuse one action with a 401 (an admin's action, another kind of key). Only a key
+          // it refuses for everything asked is a lost connection; when nothing can be asked, this 401 is the word.
+          const { standing, reads } = await keyStanding(core, {
+            probes: api.probes,
+            credential: token.secretParts[0] ?? "",
+            additionalSecrets: token.secretParts,
+            signal,
+          });
+          if (apiAudit) apiAudit.keyReads = reads;
+          if (standing === "accepted" || standing === "known") return answered(ONE_ACTION_REFUSED);
+          if (standing === "down") throw new McpUpstreamError("upstream_error");
           await deps.markNeedsReconnect(core, { ...key, code: "upstream_unauthorized" });
           return refused("needs_reconnect");
         }

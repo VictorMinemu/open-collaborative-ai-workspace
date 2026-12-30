@@ -14,10 +14,12 @@ import {
   type ConnectorAccountAudience,
   type ConnectRefusal,
   type ConnectUnreviewed,
+  ConnectWay,
   type ConnectWidget,
   ConnectWorkspace,
   composioToolkitFor,
   connectModelSentence,
+  connectOwnApiSentence,
   connectText,
   directoryByAlias,
   isApiConnector,
@@ -204,6 +206,8 @@ export type ConnectStep =
       kind: "outcome";
       outcome: ConnectOutcome;
       apiRequestId?: string | undefined;
+      /** ADR-0194: public-list servers of a similar name that were not offered (`has_api` only). */
+      unreviewed?: number | undefined;
       station: ConnectStation;
       serverId: string | null;
       service: string;
@@ -567,6 +571,25 @@ async function registryStation(
 }
 
 /**
+ * ADR-0194: whether this request may end in the company's own connection: a bot's turn that has `ocw_api_draft`, never
+ * for a bot's fixed account, by somebody who may add services (the rule `advancedStep` applies to `has_api`).
+ */
+async function ownApiPossible(core: Core, perms: PermissionService, draft: ConnectDraft): Promise<boolean> {
+  if (draft.origin.kind !== "bot_turn" || draft.audience.kind === "bot") return false;
+  if (!draft.origin.turn.tools.includes(BUILTIN_TOOLS.apiDraft)) return false;
+  const userId = askerOf(draft.origin);
+  return core.db.withTenant({ organizationId: draft.organizationId, userId }, (tx) =>
+    mayAddServices(tx, perms, userId),
+  );
+}
+
+/** Members add services while the organization lets them; whoever manages services always may (R-02). */
+async function mayAddServices(tx: Tx, perms: PermissionService, userId: string): Promise<boolean> {
+  if (await memberRegistryInstallsOn(tx)) return true;
+  return (await perms.decide(tx, { kind: "user", userId }, "mcp.manage", orgResource())).allowed;
+}
+
+/**
  * Station 3 for every source (D-02, D-04): the asker's catalog (usable, enabled, proxied servers by name; every server's
  * address key, to never duplicate one), the reviewed directory with its aliases and the public-list mirror, ranked by
  * `findStation`. A catalog pick runs the catalog checks; a directory pick becomes an install plan; public-list rows,
@@ -612,6 +635,7 @@ async function locate(core: Core, perms: PermissionService, draft: ConnectDraft)
       serverId: server.id,
       name: server.name,
       urlKey: server.url ? normalizeConnectorUrl(server.url) : null,
+      ownApi: isApiConnector(server.transport),
       // `askerCatalog` already applied the one effective usability (`catalogUsable`, 07.41-15 review H).
       usable,
       memberInstalled,
@@ -624,13 +648,20 @@ async function locate(core: Core, perms: PermissionService, draft: ConnectDraft)
     words: draft.understood.service,
     catalog,
     mirror: mirror.state === "ok" ? mirror.hits : [],
+    ownApi: await ownApiPossible(core, perms, draft),
+    way: draft.understood.way,
+    tainted: draft.tainted,
   };
   // The provider is asked only when nothing the company holds or reviewed already answers.
   let found = findStation(search);
   if (!("pick" in found) && !("stop" in found && found.stop === "not_available_here"))
     found = findStation({ ...search, toolkits: await hostedToolkits(core, perms, draft) });
 
-  if ("stop" in found) return { step: outcome(draft, found.stop, CONNECT_STATION.find) };
+  if ("stop" in found) {
+    const step = outcome(draft, found.stop, CONNECT_STATION.find);
+    if (step.kind === "outcome" && found.unreviewed) step.unreviewed = found.unreviewed;
+    return { step };
+  }
   if ("choose" in found) {
     // Public-list candidates only: after outside content, none is offered (no card).
     if (draft.tainted && !allowedAfterOutsideContent("registry"))
@@ -1070,7 +1101,9 @@ function choiceStep(
     selectedIds: [],
     total: options.length,
   };
-  const key = canonicalHash({ q: spec.question, v: spec.options.map((o) => o.value), c: spec.candidate });
+  // The person's own way in ("the public list") outlives a question asked on the way there.
+  const candidate = d.understood.way ? { ...spec.candidate, way: d.understood.way } : spec.candidate;
+  const key = canonicalHash({ q: spec.question, v: spec.options.map((o) => o.value), c: candidate });
   return cardStep(core, perms, d, {
     widget: "choice",
     station: spec.station,
@@ -1079,7 +1112,7 @@ function choiceStep(
     service: d.understood.service,
     options,
     change: change as unknown as Record<string, unknown>,
-    candidate: spec.candidate,
+    candidate,
     ...(spec.audience !== undefined ? { audience: spec.audience } : {}),
     // One choice card per (turn, question, options, audience, way in): a retry answers the card already posted.
     idempotencyKey: `${originKeyOf(d.origin)}:choice:${key.slice(0, 32)}:${cardBindingOf(d.audience, d.wayIn)}`,
@@ -1097,6 +1130,10 @@ async function advancedStep(
   if (!serverId && (prior.kind !== "outcome" || !["advanced_not_yet", "has_api"].includes(prior.outcome)))
     return prior;
   if (d.audience.kind === "bot") return outcome(d, "not_available_here", CONNECT_STATION.wayIn);
+  const own = !serverId && prior.kind === "outcome" && prior.outcome === "has_api";
+  // R-05, ADR-0194: after outside content only the company's own connection goes on for others. The mark stays, and
+  // the person confirms the address and who it is for on its card.
+  if (d.tainted && d.audience.kind !== "owner" && !own) return outsideContent(CONNECT_STATION.rights);
   const ctx = { organizationId: d.organizationId, userId: askerOf(d.origin) };
   const said = d.understood.service;
   const entryId = directoryByAlias(said)?.id ?? "";
@@ -1108,24 +1145,24 @@ async function advancedStep(
     composioToolkitFor(entryId, said)
       ? undefined
       : (matchToolkits(await hostedToolkits(core, perms, d), said).exact ?? undefined));
-  const next = await core.db.withTenant(ctx, (tx) =>
-    advancedWayIn(core, tx, {
-      ...ctx,
-      entryId,
-      said,
-      ...(serverId ? { serverId } : {}),
-      ...(toolkit ? { toolkit } : {}),
-    }),
-  );
+  const direct = own && (d.understood.way === "own_api" || (d.tainted && d.audience.kind !== "owner"));
+  const next = direct
+    ? ({ kind: "unavailable" } as const)
+    : await core.db.withTenant(ctx, (tx) =>
+        advancedWayIn(core, tx, {
+          ...ctx,
+          entryId,
+          said,
+          ...(serverId ? { serverId } : {}),
+          ...(toolkit ? { toolkit } : {}),
+        }),
+      );
   if (next.kind === "unavailable") {
     if (prior.kind !== "outcome" || prior.outcome !== "has_api") return prior;
     if (d.origin.kind !== "bot_turn") return outcome(d, "not_found", CONNECT_STATION.find);
     const { turn } = d.origin;
     return core.db.withTenant(ctx, async (tx): Promise<ConnectStep> => {
-      if (
-        !(await memberRegistryInstallsOn(tx)) &&
-        !(await perms.decide(tx, { kind: "user", userId: ctx.userId }, "mcp.manage", orgResource())).allowed
-      )
+      if (!(await mayAddServices(tx, perms, ctx.userId)))
         return outcome(d, "registry_off_ask_admin", CONNECT_STATION.rights);
       // The original turn may have ended while the person chose the audience.
       // Resume it as a card action, preserving the original restrictions.
@@ -1143,7 +1180,6 @@ async function advancedStep(
           tainted: request.tainted,
           turnEventId: request.turnEventId,
         });
-        if (marks.tainted && d.audience.kind !== "owner") return outsideContent(CONNECT_STATION.rights);
         const row = await transitionConnectRequest(tx, {
           requestId: request.id,
           expectedUpdatedAt: request.updatedAt,
@@ -1164,7 +1200,11 @@ async function advancedStep(
             outcome: "approved",
             actorUserId: ctx.userId,
             turnUserId: ctx.userId,
-            apiDraft: { requestId: row.id, language: row.language },
+            apiDraft: {
+              requestId: row.id,
+              language: row.language,
+              ...(prior.unreviewed ? { unreviewed: prior.unreviewed } : {}),
+            },
             ...marks,
           },
           tenantOf(tx).afterCommit,
@@ -1174,7 +1214,6 @@ async function advancedStep(
       const live = await liveTurn(tx, core, turn, "update");
       if (!live || live.agentId !== turn.agentId || live.userId !== ctx.userId || live.privateKind)
         return { kind: "refused", code: "not_in_turn", station: CONNECT_STATION.rights };
-      if (live.tainted && d.audience.kind !== "owner") return outsideContent(CONNECT_STATION.rights);
       const row = await createConnectRequest(tx, {
         id: randomUUID(),
         agentId: turn.agentId,
@@ -1240,6 +1279,8 @@ async function runStations(
   if (from <= CONNECT_STATION.find || !d.server) {
     const found = d.pick ? await locatePick(core, perms, d, d.pick) : await locate(core, perms, d);
     if ("step" in found) return advancedStep(core, perms, d, found.step);
+    // R-05: for anyone but the asker, nothing that was found is previewed, installed or offered after outside content.
+    if (d.tainted && d.audience.kind !== "owner") return outsideContent(CONNECT_STATION.find);
     if ("hosted" in found)
       return advancedStep(
         core,
@@ -1642,6 +1683,7 @@ export async function advanceConnect(
     language: request.language,
     // The workspace the person named, kept on the request by a service or template choice (D-04).
     ...(workspaceOf(request.candidate) ? { workspace: workspaceOf(request.candidate) as string } : {}),
+    ...wayOf(request.candidate),
   });
   if (resumed.refuse) return { kind: "refused", code: resumed.refuse, station: CONNECT_STATION.rights };
   if (resumed.again) {
@@ -1660,8 +1702,13 @@ export async function advanceConnect(
   }
   if (!loaded.rights.allowed)
     return { kind: "refused", code: "not_allowed", station: CONNECT_STATION.rights };
-  // R-05: a request from a tainted turn is only ever for its asker.
-  if (request.tainted && loaded.rights.audience.kind !== "owner")
+  // R-05: a request from a tainted turn is for its asker, or ends in the company's own connection (ADR-0194,
+  // `runStations`); never for a bot's fixed account, nor from a Work Zone prompt.
+  if (
+    request.tainted &&
+    loaded.rights.audience.kind !== "owner" &&
+    (loaded.rights.audience.kind === "bot" || origin.kind !== "bot_turn")
+  )
     return { kind: "refused", code: "outside_content", station: CONNECT_STATION.rights };
   return runStations(
     core,
@@ -1688,6 +1735,12 @@ export async function advanceConnect(
 function keptKeyShapedWorkspace(candidate: unknown): boolean {
   const kept = (candidate as { workspace?: unknown } | null)?.workspace;
   return typeof kept === "string" && isSecretShaped(kept);
+}
+
+/** The way in a choice card kept for its resume (ADR-0194), if any. */
+function wayOf(candidate: unknown): { way?: ConnectWay } {
+  const parsed = ConnectWay.safeParse((candidate as { way?: unknown } | null)?.way);
+  return parsed.success ? { way: parsed.data } : {};
 }
 
 /** The workspace a choice card kept for its resume, re-checked as the call's own field (one safe label), if any. */
@@ -1937,7 +1990,7 @@ export async function connectForBot(
 // ---------------------------------------------------------------- the entry point
 
 /** The words of one call. */
-export type ConnectInput = Pick<AgentChannelConnect, "service" | "account" | "for" | "workspace">;
+export type ConnectInput = Pick<AgentChannelConnect, "service" | "account" | "for" | "workspace" | "way">;
 
 /** A cell's call, before its turn is found. Only a bot says the language: a Work Zone card uses its author's last one. */
 export interface BotTurnCall {
@@ -1963,6 +2016,7 @@ export type ConnectAnswer = { language: ConnectLanguage } & (
       kind: "outcome";
       outcome: ConnectOutcome;
       apiRequestId?: string | undefined;
+      unreviewed?: number | undefined;
       service: string;
       label: string | null;
     }
@@ -2125,21 +2179,24 @@ async function beginForBot(
     await lockAskerCalls(tx, "connect", turn.userId);
     if (await overConnectLimit(tx, origin, "connect")) return refuse(tx, turn, "limit_reached");
 
-    // R-05: the turn's taint as it stands, under its row lock. After outside content a connect is only ever for
-    // the asker's own account; asking for anyone else is refused (it widens access).
+    // R-05: the turn's taint as it stands, under its row lock.
     const [fresh] = await tx
       .select({ tainted: agentTurns.tainted })
       .from(agentTurns)
       .where(eq(agentTurns.eventId, turn.eventId))
       .for("update");
     const tainted = fresh?.tainted === true;
-    if (tainted && widensAccess(understood.audience)) return refuse(tx, turn, "outside_content");
+    // ADR-0194: people normally ask after the agent read the service's documentation. Whom it is for is resolved and
+    // decided as always, and only the company's own connection may go on with it (`runStations`): its card states the
+    // address and the audience, and the person confirms both. A bot's fixed account never.
+    const widens = widensAccess(understood.audience);
+    if (tainted && widens && understood.audience.kind === "bot") return refuse(tx, turn, "outside_content");
 
     const rights = await rightsStation(tx, perms, {
       asker: turn.userId,
       words: input.for,
       understood,
-      tainted,
+      tainted: tainted && !widens,
     });
     if ("refuse" in rights) return refuse(tx, turn, rights.refuse, rights.sentence);
     const own = await ownWhatsAppSentence(
@@ -2319,7 +2376,15 @@ export async function startConnect(
   const label = step.label?.slice(0, CONNECT_LIMITS.labelMax) ?? null;
   return step.kind === "card"
     ? { kind: "card", requestId: step.requestId, service, label, widget: step.widget, language }
-    : { kind: "outcome", outcome: step.outcome, apiRequestId: step.apiRequestId, service, label, language };
+    : {
+        kind: "outcome",
+        outcome: step.outcome,
+        apiRequestId: step.apiRequestId,
+        unreviewed: step.unreviewed,
+        service,
+        label,
+        language,
+      };
 }
 
 export function registerConnectRoutes(scope: App, core: Core, deps: { perms: PermissionService }): void {
@@ -2356,7 +2421,7 @@ export function registerConnectRoutes(scope: App, core: Core, deps: { perms: Per
           ok: true,
           outcome: "has_api",
           requestId: answer.apiRequestId,
-          sentence: connectModelSentence(answer.language, "has_api"),
+          sentence: connectOwnApiSentence(answer.language, answer.unreviewed),
         };
       }
       const { service } = answer;

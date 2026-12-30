@@ -31,15 +31,19 @@ const rejectedKey = randomUUID();
 const read = async (id: string) =>
   (await s.su.query("select * from app.connect_requests where id=$1", [id])).rows[0];
 const save = (requestId: string, actionHash: string, value = key, who = f.ana) =>
-  who.request("POST", "/api/v1/connect/" + requestId + "/secret", { actionHash, value });
+  who.request("POST", "/api/v1/connect/" + requestId + "/secret", { actionHash, value, confirmed: true });
 async function stage(service: string, existing?: string, check = true) {
   const ev = await f.turnOf(f.ana, f.novaDm, f.novaId);
   const requestId = existing ?? (await ok(f.connect(ev, { service }))).requestId;
   const ctx = { organizationId: s.orgA, userId: f.anaId },
     core = s.stack.built.core;
+  const base = fakeItemsDefinition(check ? s.fakeRestBase : s.fakeRestBase + "/other");
   const definition = {
-    ...fakeItemsDefinition(check ? s.fakeRestBase : s.fakeRestBase + "/other"),
-    ...(check ? { keyCheck: "list_items" } : {}),
+    ...base,
+    // Without a read that needs no input there is nothing to try the key with.
+    ...(check
+      ? { keyCheck: "list_items" }
+      : { tools: base.tools.filter((t) => t.inputSchema.required.length > 0) }),
     name: service,
   };
   const draft = await stageApiDraft(core, ctx, {
@@ -103,6 +107,19 @@ it("refuses an expired card and a service no longer permitted before trying a ke
   } finally {
     Object.assign(env, { OCW_EGRESS_TEST_HOSTS: hosts });
   }
+  expect(s.fakeRest.stats().requests).toHaveLength(start);
+});
+it("sends nothing to an address a model proposed until the person confirms it", async () => {
+  const row = await stage("Confirmed Items");
+  const card = async () => (await ok(f.ana.request("GET", "/api/v1/cards/" + row.card_message_id))).connect;
+  expect(await card()).toMatchObject({ confirm: true, audience: { kind: "me" }, api: { host: "fake-rest" } });
+  const start = s.fakeRest.stats().requests.length;
+  const res = await f.ana.request("POST", "/api/v1/connect/" + row.id + "/secret", {
+    actionHash: row.action_hash,
+    value: key,
+  });
+  expect(res).toMatchObject({ status: 400, body: { error: { code: "confirm_first" } } });
+  expect(await read(row.id)).toMatchObject({ state: "idle", server_id: null, account_id: null });
   expect(s.fakeRest.stats().requests).toHaveLength(start);
 });
 it("stores an unchecked key without making a service request", async () => {
@@ -209,6 +226,7 @@ async function sharedCard(
   service: string,
   audience: { kind: "people" | "teams"; names: string[] },
   inChannel = false,
+  tainted = false,
 ) {
   const personal = inChannel
     ? null
@@ -222,6 +240,7 @@ async function sharedCard(
     agentId,
     inChannel ? { mention: true, text: "@soporte conecta " + service } : {},
   );
+  if (tainted) await s.su.query("update app.agent_turns set tainted=true where event_id=$1", [ev.eventId]);
   const reply = await ok(f.connect(ev, { service, for: audience }));
   expect(reply.outcome).toBe("has_api");
   const requestId = reply.requestId;
@@ -299,8 +318,35 @@ it("rechecks team leadership when saving and seals a shared account only for the
     ).rows[0],
   ).toEqual({ custody: "org", audience_kind: "units", api_version_id: expect.any(String) });
 });
+it("finishes for a team after the turn read the documentation, on the card alone and with the mark kept", async () => {
+  s.fakeRest.configure({ key, auth: { kind: "api_key_header" } });
+  const row = await sharedCard(
+    s.victor,
+    s.victorId,
+    "Desk Orders",
+    { kind: "teams", names: ["Service Desk"] },
+    false,
+    true,
+  );
+  expect(row).toMatchObject({ tainted: true, audience: { kind: "units" } });
+  expect((await ok(f.readCard(s.victor, row.card_message_id))).connect).toMatchObject({
+    confirm: true,
+    audience: { kind: "teams", names: ["Service Desk"] },
+  });
+  // The key is tried with a read even when the draft named none.
+  const wrong = await save(row.id, row.action_hash, rejectedKey, s.victor);
+  expect(wrong.body).toMatchObject({ error: { code: "key_rejected" } });
+  await ok(save(row.id, row.action_hash, key, s.victor));
+  const done = await read(row.id);
+  expect(done).toMatchObject({ state: "done", outcome: "connected", tainted: true });
+  const account = await s.su.query(
+    "select custody,audience_kind,status from app.connector_accounts where id=$1",
+    [done.account_id],
+  );
+  expect(account.rows[0]).toEqual({ custody: "org", audience_kind: "units", status: "connected" });
+});
 it("undo removes a fixed API account from the bot without going through MCP setup", async () => {
-  const { server } = await seedApiConnector(s, {
+  const { server, key: accepted } = await seedApiConnector(s, {
     owner: s.victorId,
     definition: { ...fakeItemsDefinition(s.fakeRestBase + "/bot"), name: "Robot Orders" },
   });
@@ -311,7 +357,7 @@ it("undo removes a fixed API account from the bot without going through MCP setu
   expect(res).toMatchObject({ outcome: "card_posted", card: "secret" });
   const row = (await f.requests()).find((r) => r.turn_event_id === ev.eventId);
   if (!row) throw Error("missing bot card");
-  await ok(save(row.id, row.action_hash, key, s.victor));
+  await ok(save(row.id, row.action_hash, accepted, s.victor));
   const receipt = (await ok(f.readCard(s.victor, row.card_message_id))).connect;
   const accounts = async () =>
     (

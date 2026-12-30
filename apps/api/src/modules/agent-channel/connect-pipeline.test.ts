@@ -578,6 +578,70 @@ describe("findStation: catalog, then aliases, then the reviewed directory, then 
   });
 });
 
+describe("findStation: official first, then the company's own connection, unreviewed last (ADR-0194)", () => {
+  const strangers = [
+    hit("io.github.someone/helpwoot-mcp", { title: "Helpwoot", host: "helpwoot.someone.example" }),
+    hit("com.tooling/helpwoot", { title: "Helpwoot tools", host: "mcp.tooling.example" }),
+  ];
+  const vendor = hit("com.helpwoot/mcp", { title: "Helpwoot", host: "mcp.helpwoot.example" });
+  const find = (over: Partial<Parameters<typeof findStation>[0]> = {}) =>
+    findStation({ words: "Helpwoot", catalog: [], mirror: strangers, ownApi: true, ...over });
+
+  it("builds the company's own instead of offering strangers' servers, and says how many there are", () => {
+    expect(find()).toEqual({ stop: "has_api", unreviewed: 2 });
+    expect(find({ mirror: [] })).toEqual({ stop: "has_api" });
+  });
+
+  it("offers the service's own server first, and never after outside content", () => {
+    const out = find({ mirror: [...strangers, vendor] });
+    expect("choose" in out && out.choose.map((c) => ("host" in c ? c.host : null))).toEqual([
+      "mcp.helpwoot.example",
+      "helpwoot.someone.example",
+      "mcp.tooling.example",
+    ]);
+    expect(find({ mirror: [...strangers, vendor], tainted: true })).toEqual({
+      stop: "has_api",
+      unreviewed: 3,
+    });
+  });
+
+  it.each([
+    ["com.helpwoot", true],
+    ["uk.co.helpwoot", true],
+    ["io.github.helpwoot", false],
+    ["com.github.helpwoot", false],
+    ["com.evil.helpwoot", false],
+    ["com.helpwoot-app", false],
+    ["helpwoot", false],
+  ])("the namespace %s proves the service's own domain: %s", (publisher, own) => {
+    const out = find({ mirror: [hit(`${publisher}/helpwoot`, { host: "x.example" })] });
+    expect("choose" in out).toBe(own);
+  });
+
+  it("follows the person: the unreviewed ones, or the company's own at once", () => {
+    const shown = find({ way: "public_list" });
+    expect("choose" in shown && shown.choose).toHaveLength(2);
+    expect(find({ way: "own_api", mirror: [vendor] })).toEqual({ stop: "has_api" });
+    expect(find({ way: "own_api", catalog: [server("Helpwoot")] })).toEqual({ stop: "has_api" });
+    // One made that way already is the answer, never a second one.
+    const made = server("Helpwoot", { ownApi: true });
+    expect(find({ way: "own_api", catalog: [made] })).toEqual({
+      pick: { source: "catalog", serverId: made.serverId },
+    });
+  });
+
+  it("never goes around an admin's restriction", () => {
+    const held = server("Helpwoot", { usable: false });
+    for (const way of [null, "own_api", "public_list"] as const)
+      expect(find({ way, catalog: [held] })).toEqual({ stop: "not_available_here" });
+  });
+
+  it("keeps offering the list where the company's own can't be built", () => {
+    const out = find({ ownApi: false, way: "own_api" });
+    expect("choose" in out && out.choose).toHaveLength(2);
+  });
+});
+
 describe("registryBindingMatches: a tap installs only what the card showed (07.41-15 review)", () => {
   const shown = {
     host: "mcp.tasks.example",

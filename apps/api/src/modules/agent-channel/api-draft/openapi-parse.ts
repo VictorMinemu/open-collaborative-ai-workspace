@@ -1,12 +1,18 @@
 import {
   AgentChannelApiDraftResponse,
   API_CONNECTOR_FORMAT,
+  API_CONNECTOR_LIMITS,
   API_DRAFT_LIMITS,
   API_DRAFT_REFUSAL_SENTENCES,
+  ApiAuth,
   ApiConnectorDefinition,
   type ApiDraftRefusal,
   type ApiDraftSource,
+  ApiDropped,
+  type ApiDropReason,
   ApiOperation,
+  ApiTool,
+  jsonBytes,
 } from "@ocw/contracts";
 import { z } from "zod";
 import { createBoundedReader } from "../../../lib/bounded-child";
@@ -16,20 +22,17 @@ export const OPENAPI_PARSE_CAPS = {
   heapMb: 256,
   rssMb: 512,
   addressSpaceMb: 4096,
-  answerBytes: 262144,
+  answerBytes: 2097152,
   concurrency: 1,
   queue: 4,
 };
 const reader = createBoundedReader({ ...OPENAPI_PARSE_CAPS, library: "yaml", guard: null });
 const limits = API_DRAFT_LIMITS;
-const dropped = z.strictObject({
-  key: ApiOperation.shape.key,
-  reason: z.enum(["external_ref", "ref_cycle", "schema_unsupported"]),
-});
+const dropped = z.array(ApiDropped).max(limits.include);
 const answer = z.discriminatedUnion("status", [
   z.strictObject({
     status: z.literal("refused"),
-    code: z.enum(["spec_invalid", "unsupported_spec", "unsupported_auth", "spec_too_large"]),
+    code: z.enum(["spec_invalid", "unsupported_spec", "address_unknown", "spec_too_large"]),
   }),
   z.strictObject({
     status: z.literal("index"),
@@ -41,7 +44,11 @@ const answer = z.discriminatedUnion("status", [
     status: z.literal("candidate"),
     baseUrl: z.string(),
     name: z.string(),
-    auth: z.record(z.string(), z.unknown()),
+    auths: z
+      .array(
+        z.strictObject({ auth: z.record(z.string(), z.unknown()), covered: z.array(z.int().nonnegative()) }),
+      )
+      .max(100),
     selected: z
       .array(
         z.strictObject({
@@ -51,8 +58,10 @@ const answer = z.discriminatedUnion("status", [
       )
       .min(1)
       .max(limits.include),
-    dropped: z.array(dropped).max(limits.include),
+    dropped,
+    total: z.int().min(1).max(2000),
   }),
+  z.strictObject({ status: z.literal("nothing"), dropped }),
 ]);
 type Refusal = Extract<AgentChannelApiDraftResponse, { status: "refused" }>;
 export const draftRefusal = (code: ApiDraftRefusal): Refusal => ({
@@ -60,10 +69,10 @@ export const draftRefusal = (code: ApiDraftRefusal): Refusal => ({
   code,
   sentence: API_DRAFT_REFUSAL_SENTENCES[code],
 });
-async function read(
-  bytes: Uint8Array,
-  selection: { specUrl: string; filter?: string | undefined; include?: string[] },
-) {
+type Selection = Omit<Extract<ApiDraftSource, { mode: "include" }>, "mode" | "kind" | "url"> & {
+  specUrl: string;
+};
+async function read(bytes: Uint8Array, selection: Record<string, unknown> & { specUrl: string }) {
   if (bytes.byteLength > limits.specBytes) return draftRefusal("spec_too_large");
   const result = await reader({
     script: new URL("./openapi-worker.mjs", import.meta.url),
@@ -76,6 +85,7 @@ async function read(
         indexRows: limits.indexRows,
         indexBytes: limits.indexBytes,
         answerBytes: OPENAPI_PARSE_CAPS.answerBytes,
+        maxTools: limits.include,
       }),
     ],
   });
@@ -92,33 +102,99 @@ export async function openApiIndex(
     ? result
     : draftRefusal("spec_invalid");
 }
-type Selection = Omit<Extract<ApiDraftSource, { mode: "include" }>, "mode" | "kind" | "url"> & {
-  specUrl: string;
-};
+const issuesOf = (error: z.ZodError, at = "") =>
+  error.issues
+    .slice(0, 32)
+    .map((e) => ({ path: [at, ...e.path].filter(String).join(".").slice(0, 512), code: e.message }));
+
+/** The checks the service makes itself: without them an action still works, so they never cost the action. */
+function relaxed(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(relaxed);
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(
+    Object.entries(value).flatMap(([key, item]) =>
+      (key === "pattern" && typeof item === "string") || (key === "description" && typeof item === "string")
+        ? key === "pattern"
+          ? []
+          : [[key, item.slice(0, 160)]]
+        : [[key, relaxed(item)]],
+    ),
+  );
+}
+
+/**
+ * The connection a document gives (ADR-0194). Each operation stands or falls alone: what this workspace cannot run is
+ * left out and named, so the agent and the person know the connection is not the whole service.
+ */
 export async function openApiCandidate(bytes: Uint8Array, options: Selection) {
-  const { include, specUrl, names, descriptions, keyCheck, title } = options;
-  const result = await read(bytes, { specUrl, include });
+  const { include, exclude, specUrl, names, descriptions, keyCheck, title, baseUrl, headers } = options;
+  const given = options.auth === undefined ? null : ApiAuth.safeParse(options.auth);
+  if (given && !given.success)
+    return { ...draftRefusal("api_definition_invalid"), issues: issuesOf(given.error, "auth") };
+  const result = await read(bytes, {
+    specUrl,
+    include,
+    exclude,
+    baseUrl,
+    headers: Object.fromEntries(Object.entries(headers ?? {}).map(([k, v]) => [k.toLowerCase(), v])),
+    authHeader: given?.data.kind === "api_key_header" ? given.data.header.toLowerCase() : undefined,
+  });
   if (result.status === "refused") return result;
+  if (result.status === "nothing")
+    return { ...draftRefusal("spec_invalid"), dropped: result.dropped.slice(0, limits.droppedListed) };
   if (result.status !== "candidate") return draftRefusal("spec_invalid");
-  const tools = result.selected.map(({ key, tool }) => ({
-    ...tool,
-    name: names?.[key] ?? tool.name,
-    ...(descriptions?.[key] !== undefined ? { description: descriptions[key] } : {}),
-  }));
+
+  const left: ApiDropped[] = [...result.dropped];
+  const drop = (key: string, reason: ApiDropReason) => left.push({ key, reason });
+  let selected = result.selected;
+  let auth = given?.data ?? null;
+  if (!auth) {
+    // The first sign-in of the document the contract accepts: a document often names several.
+    const usable = result.auths
+      .map((c) => ({ covered: new Set(c.covered), auth: ApiAuth.safeParse(c.auth).data }))
+      .find((c) => c.auth);
+    if (!usable?.auth) return draftRefusal("unsupported_auth");
+    auth = usable.auth;
+    for (const [at, row] of selected.entries()) if (!usable.covered.has(at)) drop(row.key, "other_sign_in");
+    selected = selected.filter((_, at) => usable.covered.has(at));
+  }
+  let tools: ApiTool[] = [];
+  const keys: string[] = [];
+  for (const { key, tool } of selected) {
+    const draft = {
+      ...tool,
+      name: names?.[key] ?? tool.name,
+      ...(descriptions?.[key] !== undefined ? { description: descriptions[key] } : {}),
+    };
+    const checked = [draft, relaxed(draft)].map((v) => ApiTool.safeParse(v)).find((c) => c.success);
+    if (checked?.data) {
+      tools.push(checked.data);
+      keys.push(key);
+    } else {
+      const error = ApiTool.safeParse(draft).error;
+      // The agent's own wording is its to correct; the document's shape is not.
+      if (error && (names?.[key] ?? descriptions?.[key]) !== undefined && ApiTool.safeParse(tool).success)
+        return { ...draftRefusal("api_definition_invalid"), issues: issuesOf(error, key) };
+      drop(key, error?.issues.some((e) => e.message === "too_large") ? "too_large" : "schema_unsupported");
+    }
+  }
+  if (!tools.length) return { ...draftRefusal("spec_invalid"), dropped: left.slice(0, limits.droppedListed) };
+  // The whole must fit the stored version (jsonb adds spaces): first shorter wording, then fewer actions, each named.
+  const room = API_CONNECTOR_LIMITS.definitionBytes * 0.85;
+  if (jsonBytes(tools) > room) tools = tools.map((tool) => ApiTool.safeParse(relaxed(tool)).data ?? tool);
+  while (tools.length > 1 && jsonBytes(tools) > room) {
+    tools.pop();
+    drop(keys.pop() ?? "", "too_large");
+  }
+  const check = keyCheck === undefined ? undefined : tools[keys.indexOf(keyCheck)]?.name;
   const parsed = ApiConnectorDefinition.safeParse({
     format: API_CONNECTOR_FORMAT,
     name: title ?? result.name,
     baseUrl: result.baseUrl,
-    auth: result.auth,
+    auth,
     tools,
-    ...(keyCheck
-      ? { keyCheck: tools[result.selected.findIndex((r) => r.key === keyCheck)]?.name ?? "" }
-      : {}),
+    ...(keyCheck !== undefined ? { keyCheck: check ?? "" } : {}),
   });
-  if (!parsed.success)
-    return {
-      ...draftRefusal("api_definition_invalid"),
-      issues: parsed.error.issues.map((e) => ({ path: e.path.join(".").slice(0, 512), code: e.message })),
-    };
-  return { status: "candidate" as const, definition: parsed.data, dropped: result.dropped };
+  if (!parsed.success) return { ...draftRefusal("api_definition_invalid"), issues: issuesOf(parsed.error) };
+  return { status: "candidate" as const, definition: parsed.data, dropped: left, total: result.total };
 }

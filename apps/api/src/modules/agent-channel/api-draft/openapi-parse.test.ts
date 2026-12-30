@@ -49,7 +49,8 @@ it("converts selected operations, resolves local refs and merges allOf", async (
       { name: "create_item", body: ["name", "note"], readOnly: false, inputSchema: { required: ["name"] } },
     ],
   });
-  expect(r.dropped).toEqual([{ key: header, reason: "schema_unsupported" }]);
+  expect(r.dropped).toEqual([{ key: header, reason: "header_parameter" }]);
+  expect(r.total).toBe(6);
 });
 it("allows naming selected tools, reporting bad overrides through the contract", async () => {
   expect(
@@ -103,7 +104,7 @@ it("limits inputs and queued work, and has no network dependencies", async () =>
   );
 });
 it.each(["path", "operation"])(
-  "honours %s server overrides and refuses a selection across bases",
+  "honours %s server overrides and leaves out, by name, an action at another address",
   async (level) => {
     const doc = JSON.parse(sample.toString());
     const row = doc.paths["/v1/items"];
@@ -113,9 +114,10 @@ it.each(["path", "operation"])(
       status: "candidate",
       definition: { baseUrl: "https://fake.example/custom" },
     });
-    expect(await openApiCandidate(bytes, { specUrl, include: [create, get] })).toMatchObject({
-      status: "refused",
-      code: "spec_invalid",
+    expect(await openApiCandidate(bytes, { specUrl, include: [get, create] })).toMatchObject({
+      status: "candidate",
+      definition: { baseUrl: "https://fake.example/rest", tools: [{ name: "get_item" }] },
+      dropped: [{ key: create, reason: "other_address" }],
     });
   },
 );
@@ -137,3 +139,128 @@ it.each([{ style: "form", explode: false }, { style: "spaceDelimited" }, { style
     ).toMatchObject({ status: "refused", code: "spec_invalid" });
   },
 );
+
+/** ADR-0194: the shapes real documents have. One bad action is left out and named; it never takes the rest with it. */
+const paths = (extra: object = {}) => ({
+  openapi: "3.1.0",
+  info: { title: "Helpdesk" },
+  servers: [{ url: "https://help.example/" }],
+  components: {
+    securitySchemes: {
+      personal: { type: "apiKey", in: "header", name: "api_access_token" },
+      personalBearer: { type: "http", scheme: "bearer" },
+      platform: { type: "apiKey", in: "header", name: "api_access_token" },
+    },
+  },
+  paths: {
+    "/api/accounts/{account_id}/tickets": {
+      parameters: [{ name: "account_id", in: "path", required: true, schema: { type: "number" } }],
+      get: { operationId: "list-tickets", security: [{ personal: [] }, { personalBearer: [] }] },
+      post: {
+        operationId: "create-ticket",
+        security: [{ personal: [] }, { personalBearer: [] }],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["id", "title"],
+                properties: {
+                  id: { type: "integer", readOnly: true },
+                  title: { type: "string" },
+                  priority: { type: ["string", "null"], enum: ["low", "high", null] },
+                  extra: { type: "object", description: "Anything else" },
+                  photo: { type: "string", format: "binary" },
+                  owner: { oneOf: [{ type: "integer" }, { type: "null" }] },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+    "/public/survey": { get: { operationId: "survey", security: [] } },
+    "/platform/users": { get: { operationId: "platform-users", security: [{ platform: [] }] } },
+    "/api/avatar": {
+      post: {
+        operationId: "avatar",
+        security: [{ personal: [] }],
+        requestBody: { required: true, content: { "multipart/form-data": { schema: { type: "object" } } } },
+      },
+    },
+    ...extra,
+  },
+});
+const bytesOf = (doc: object) => Buffer.from(JSON.stringify(doc));
+const all = { specUrl: "https://docs.example/openapi.json", include: "all" as const };
+
+it("reads a whole service whose key header has an underscore, and names what it leaves out", async () => {
+  const r = await openApiCandidate(bytesOf(paths()), all);
+  if (r.status !== "candidate") throw Error(JSON.stringify(r));
+  expect(r.definition).toMatchObject({
+    baseUrl: "https://help.example",
+    auth: { kind: "api_key_header", header: "api_access_token" },
+  });
+  expect(r.definition.tools.map((t) => t.name)).toEqual(["list_tickets", "create_ticket", "survey"]);
+  expect(r.definition.tools[1]?.inputSchema).toMatchObject({
+    required: ["account_id", "title"],
+    properties: {
+      account_id: { type: "number" },
+      priority: { type: ["string", "null"], enum: ["low", "high"] },
+      extra: { type: "object", additionalProperties: true },
+      owner: { type: ["integer", "null"] },
+    },
+  });
+  expect(Object.keys(r.definition.tools[1]?.inputSchema.properties ?? {})).not.toContain("photo");
+  expect(r.total).toBe(5);
+  expect(r.dropped).toEqual([
+    { key: "POST /api/avatar", reason: "file_upload" },
+    { key: "GET /platform/users", reason: "other_sign_in" },
+  ]);
+});
+it("excludes what the agent names", async () => {
+  const r = await openApiCandidate(bytesOf(paths()), { ...all, exclude: ["GET /public/survey"] });
+  if (r.status !== "candidate") throw Error(JSON.stringify(r));
+  expect(r.definition.tools.map((t) => t.name)).toEqual(["list_tickets", "create_ticket"]);
+});
+it("takes a constant header from the document or from the agent, never as a value chosen per call", async () => {
+  const version = (schema: object) => ({
+    security: [{ personal: [] }],
+    parameters: [
+      { name: "api-version", in: "header", required: true, schema },
+      { name: "Authorization", in: "header", required: true, schema: { type: "string" } },
+    ],
+  });
+  const doc = bytesOf(
+    paths({
+      "/v2/a": { get: { operationId: "a", ...version({ type: "string", default: "2024-08-13" }) } },
+      "/v2/b": { get: { operationId: "b", ...version({ type: "string" }) } },
+    }),
+  );
+  const include = ["GET /v2/a", "GET /v2/b"];
+  const r = await openApiCandidate(doc, { specUrl, include });
+  expect(r).toMatchObject({
+    definition: { tools: [{ name: "a", headers: [{ name: "api-version", value: "2024-08-13" }] }] },
+    dropped: [{ key: "GET /v2/b", reason: "header_parameter" }],
+  });
+  const given = await openApiCandidate(doc, { specUrl, include, headers: { "API-Version": "2025-01-01" } });
+  expect(given).toMatchObject({
+    definition: { tools: [{ name: "a" }, { name: "b", headers: [{ value: "2025-01-01" }] }] },
+    dropped: [],
+  });
+});
+it("asks for the address or the sign-in the document does not say, and takes them from the agent", async () => {
+  const { servers: _servers, components: _components, ...bare } = paths();
+  const doc = bytesOf(bare);
+  expect(await openApiCandidate(doc, all)).toMatchObject({ status: "refused", code: "address_unknown" });
+  const baseUrl = "https://help.company.example";
+  expect(await openApiCandidate(doc, { ...all, baseUrl })).toMatchObject({ code: "unsupported_auth" });
+  expect(await openApiCandidate(doc, { ...all, baseUrl, auth: { kind: "bearer" } })).toMatchObject({
+    status: "candidate",
+    definition: { baseUrl, auth: { kind: "bearer" } },
+  });
+  expect(await openApiCandidate(doc, { ...all, baseUrl, auth: { kind: "cookie" } })).toMatchObject({
+    code: "api_definition_invalid",
+  });
+});

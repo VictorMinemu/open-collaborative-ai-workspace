@@ -57,11 +57,13 @@ export function apiPreviewOf(
     service,
     outsideContent,
     sourceHost,
+    total,
     warnings,
   }: {
     service: string;
     outsideContent: boolean;
     sourceHost?: string | null | undefined;
+    total?: number | undefined;
     warnings: readonly ApiScanWarningCode[];
   },
 ): ConnectApiPreview {
@@ -83,6 +85,8 @@ export function apiPreviewOf(
     })),
     outsideContent,
     ...(sourceHost ? { sourceHost } : {}),
+    // Said on the card only when something is missing: "150 of 166".
+    ...(total !== undefined && total > definition.tools.length ? { total } : {}),
     warnings: [...new Set(warnings)],
   });
   if (!preview.success) refusedDefinition("schema_unsupported");
@@ -97,6 +101,7 @@ function previewOfRow(row: Draft) {
     service: payload.name,
     outsideContent: row.outsideContent,
     sourceHost: row.source.host,
+    total: row.source.total,
     warnings,
   });
   return { ...row, payload, scan, preview };
@@ -251,7 +256,7 @@ export async function stageApiDraft(
     };
     if (same) return { status: "same_draft" as const, draftId: same.id, preview: await preview(same) };
     if (previous.length >= API_DRAFT_LIMITS.stagedPerTurn)
-      throw new HttpError(422, "api_draft_turn_limit", "Only one draft is allowed per turn.");
+      throw new HttpError(422, "api_draft_turn_limit", "No more drafts are allowed in this turn.");
     const [day] = await tx
       .select({ total: count() })
       .from(drafts)
@@ -270,7 +275,11 @@ export async function stageApiDraft(
           input.connectRequestId ?? (serverId ? await input.createRequest?.(tx) : null) ?? null,
         serverId,
         baseVersionId,
-        source: { kind: input.source.kind, host: input.source.host },
+        source: {
+          kind: input.source.kind,
+          host: input.source.host,
+          ...(input.source.total !== undefined ? { total: input.source.total } : {}),
+        },
         outsideContent: input.outsideContent,
         scan,
         payload: definition,

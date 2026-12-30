@@ -277,6 +277,8 @@ const START_CHECK = "20270130090000_start_check";
 const COMPUTER_CARD = "20270204090000_computer_card";
 /** ADR-0187: what each provider listed at its last check (a new table). */
 const PROVIDER_MODELS = "20270205090000_provider_model_lists";
+/** ADR-0194: two size checks grow (every stored definition already fits). */
+const API_CONNECTION_SIZE = "20270208090000_api_connection_size";
 const POST_MIGRATE = join(
   dirname(fileURLToPath(import.meta.url)),
   "../../../packages/db/sql/post-migrate.sql",
@@ -443,6 +445,7 @@ const HEAD_ONLY = [
   START_CHECK,
   COMPUTER_CARD,
   PROVIDER_MODELS,
+  API_CONNECTION_SIZE,
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -2737,6 +2740,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         START_CHECK,
         COMPUTER_CARD,
         PROVIDER_MODELS,
+        API_CONNECTION_SIZE,
       ]);
       const client = new pg.Client({ connectionString: urls.migrator });
       await client.connect();

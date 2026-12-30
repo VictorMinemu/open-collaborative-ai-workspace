@@ -59,7 +59,6 @@ it("indexes and stages a reviewed selection once per turn, never sending a crede
   const first = await post(target, source);
   expect(first).toMatchObject({ status: "card_posted", tools: 3 });
   expect(await post(target, source)).toEqual({ status: "same_draft", draftId: first.draftId });
-  expect(await post(target, inline())).toMatchObject({ code: "api_draft_turn_limit" });
   const row = await requestFor(first.draftId);
   expect(row).toMatchObject({ widget: "secret", source: { host: "fake-rest" }, outside_content: true });
   expect((await ok(f.ana.request("GET", "/api/v1/cards/" + row.card_message_id))).connect.api).toMatchObject({
@@ -77,6 +76,23 @@ it("offers the tool with connect and bounds calls per turn", async () => {
     [target.eventId],
   );
   expect(calls.rows.filter((c) => c.decision === "allowed")).toHaveLength(4);
+});
+it("lets the agent correct its draft in the same turn, three drafts at most", async () => {
+  const target = await begin();
+  const named = (name: string) => ({ ...inline(), definition: { ...inline().definition, name } });
+  const ids: string[] = [];
+  for (const name of ["First", "Second", "Third"]) {
+    const draft = await post(target, named(name));
+    expect(draft).toMatchObject({ status: "card_posted" });
+    ids.push(draft.draftId);
+  }
+  expect(new Set(ids).size).toBe(3);
+  expect(await post(target, named("Fourth"))).toMatchObject({ code: "api_draft_turn_limit" });
+  // The one card shows the last of them.
+  const row = await requestFor(ids[2] as string);
+  expect(row.candidate.apiDraftId).toBe(ids[2]);
+  const card = (await ok(f.ana.request("GET", "/api/v1/cards/" + row.card_message_id))).connect;
+  expect(card).toMatchObject({ widget: "secret", confirm: true });
 });
 it("does not mark an inline draft as external until the turn has read outside content", async () => {
   const target = await begin();
