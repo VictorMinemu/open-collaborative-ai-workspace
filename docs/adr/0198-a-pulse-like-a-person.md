@@ -69,7 +69,9 @@ carries its recipient, its subject and the account it leaves from. What only the
 the agent names in its report, and that includes their yes or no to what somebody asks. The platform shows such a draft as
 unfinished, so no yes covers it: the agent fills it with them and shows it whole. The server keeps the gaps of what it
 posted, so this holds also where ADR-0150 compares no text: after such a draft, what goes out from this chat to other
-people was written by the person or shown to them whole, else a card. Less of Pulse applies at once, always, because it can only
+people was written by the person or shown to them whole, else a card. This lasts the 30 days the report is kept, also once
+the finished draft went out: telling it from any other text would take a comparison that could be fooled, and the cost is
+one card more when the agent did not show the text first. Less of Pulse applies at once, always, because it can only
 reduce. More of Pulse is a card, or the person's own words while the chat holds nothing from outside. Text from outside is
 never a yes.
 
