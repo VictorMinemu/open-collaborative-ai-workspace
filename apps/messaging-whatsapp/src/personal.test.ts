@@ -384,12 +384,14 @@ describe("personal filter", () => {
   });
 
   it("keeps to what an API from before ADR-0190 reads, and sends a current API everything (ADR-0190)", () => {
+    // One moment for every item: read twice, the clock can move between the two.
+    const at = Date.now();
     const item = (kind: "text" | "audio" | "sticker" | "other") => ({
       op: "add" as const,
       chat: A,
       id: `3EB0${kind.toUpperCase()}`,
       fromMe: false,
-      at: Date.now(),
+      at,
       source: "live" as const,
       kind,
       text: kind === "text" ? "Hola" : "",
