@@ -820,6 +820,8 @@ export function createApprovalService(
     // A kind that names the values it sets has nothing else of the agent's in it (an operation's name is no address).
     const said = await registry.get(row.kind)?.said?.(tx, row);
     if (said && !(await valuesSaid(tx, proof, said))) return "values";
+    const kept = await registry.get(row.kind)?.keeps?.(tx, row);
+    if (kept && !(await textShown(tx, proof, { text: kept }))) return "outside_content";
     if (
       (!said || exact) &&
       !(await destinationsAllowed(tx, proof, stored ? withoutPaths(text) : text, "addresses"))

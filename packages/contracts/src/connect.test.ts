@@ -530,6 +530,17 @@ describe("decision route bodies", () => {
   });
 });
 
+describe("where a service comes from (ADR-0182)", () => {
+  it("is on the sign-in and key cards only, as one of four words", () => {
+    for (const source of ["official", "composio", "company", "public_list"]) {
+      expect(ConnectCardView.safeParse({ ...examples.sign_in, source }).success, source).toBe(true);
+      expect(ConnectCardView.safeParse({ ...examples.secret, source }).success, source).toBe(true);
+    }
+    expect(ConnectCardView.safeParse({ ...examples.sign_in, source: "vendor" }).success).toBe(false);
+    expect(ConnectCardView.safeParse({ ...examples.confirm, source: "official" }).success).toBe(false);
+  });
+});
+
 describe("an unreviewed public-list service's sign-in and key cards (07.41-15 review)", () => {
   const unreviewed = { host: "acme.tpl.test", publisher: "io.github.fake" };
 

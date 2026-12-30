@@ -167,6 +167,13 @@ describe("looking through the folders", () => {
     expect(text(out)).toContain("Open the folder you want to use.");
   });
 
+  it("speaks Spanish on the agent's card", () => {
+    const out = text(level({ language: "es" }));
+    expect(out).toContain("Abre la carpeta que quieras usar.");
+    expect(out).toContain("Usar esta carpeta");
+    expect(out).not.toContain("Use this folder");
+  });
+
   it("an open folder can be used, unless it is already a project", () => {
     const open = level({ current: { id: id("f1"), name: "garden", project: false } });
     expect(use(open)).not.toContain('disabled=""');

@@ -86,6 +86,7 @@ import {
 } from "./chat";
 import { ConversationExport } from "./chat-export";
 import { Id, Ok } from "./common";
+import { ComputerCardAction, ComputerCardAnswer } from "./computers";
 import {
   ConnectorProposalAdminView,
   ConnectorProposalList,
@@ -817,6 +818,8 @@ const operations = new Map<string, Operation>([
   ["GET cards/:id", member(AgentCard)],
   ["POST cards/:id/decision", member(AgentCard, AgentCardDecisionRequest)],
   ["POST cards/:id/answer", member(QuestionAnswerResponse, QuestionAnswerRequest)],
+  // ADR-0185: the owner connects a computer or chooses a folder from their agent's card.
+  ["POST cards/:id/computer", member(ComputerCardAnswer, ComputerCardAction)],
   ["GET notifications", member(NotificationList, undefined, NotificationListQuery.strict())],
   ["POST notifications/read", member(Ok, MarkNotificationsReadRequest.strict())],
   ["GET me/notices", member(NoticeList, undefined, z.strictObject({ tab: NoticeTab, cursor }))],

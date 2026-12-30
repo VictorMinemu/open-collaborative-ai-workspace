@@ -223,7 +223,7 @@ function ImageGrid({
   const shown = images.slice(0, MAX_TILES);
   const extra = images.length - shown.length;
   return (
-    <div className="grid w-full max-w-[26rem] grid-cols-2 gap-1">
+    <div className="grid w-[26rem] max-w-full grid-cols-2 gap-1">
       {shown.map((image, i) => {
         // Three images: the first one spans the row, so the grid stays a rectangle.
         const wide = shown.length === 3 && i === 0;

@@ -202,6 +202,8 @@ describe("07.26 bootstrap seams (07.26-07)", () => {
     // Every registered projection is included exactly once, including those supplied by downstream modules.
     expect([...stack.built.core.chatAgent.cardViews().keys()].sort()).toEqual([
       "automation",
+      // ADR-0185: the card that connects a computer or chooses a folder on it.
+      "computer",
       // 07.41-05: the connect card (sign-in, choice, secret, confirm, receipt) projects per viewer.
       "connect",
       "connector_offer",

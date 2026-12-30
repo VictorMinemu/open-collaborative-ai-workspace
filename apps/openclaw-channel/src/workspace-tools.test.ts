@@ -472,7 +472,9 @@ it("never touches settings after outside content, outside the owner's chat or wi
   const { begin, calls, tool } = setup();
   const change = { action: "change", changes: [setTimeZone] };
   begin([configure], true);
-  expect((await tool(configure)?.execute("1", change))?.details).toMatchObject({ code: "tainted" });
+  const closed = await tool(configure)?.execute("1", change);
+  expect(closed?.details).toMatchObject({ code: "tainted" });
+  expect(JSON.stringify(closed?.content)).toContain("their next message");
   begin([configure], false, false);
   expect(tool(configure)).toBeNull();
   begin([configure]);

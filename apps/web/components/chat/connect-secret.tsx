@@ -22,6 +22,7 @@ import {
   footerOf,
   HINT,
   localErrorOf,
+  SourceLine,
   UnreviewedLine,
 } from "./connect-parts";
 
@@ -78,6 +79,7 @@ export function ConnectSecret({
                   : copyNodes(language, "secret_lead", { service: view.service })}
           </p>
           {view.api ? <ApiConnectorPreview api={view.api} language={language} /> : null}
+          {view.source ? <SourceLine language={language} source={view.source} /> : null}
           {view.unreviewed ? <UnreviewedLine language={language} unreviewed={view.unreviewed} /> : null}
           <p id={audienceId} data-testid="connect-audience" className={HINT}>
             {audienceLine(language, view.audience)}

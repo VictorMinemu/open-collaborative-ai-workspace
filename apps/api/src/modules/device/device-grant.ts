@@ -325,6 +325,20 @@ export class DeviceGrants {
     return stored;
   }
 
+  /** ADR-0185: the review of the desktop app's own new computer, or null for any other request. */
+  async reviewOwn(req: FastifyRequest, canonical: string, fingerprint: string) {
+    const stored = await this.byUser(req, canonical, true);
+    const request = stored?.record.request;
+    if (
+      !stored ||
+      request?.client_id !== "ocw-desktop" ||
+      request.intent !== "new" ||
+      deviceKeyFingerprint(request.public_key) !== fingerprint
+    )
+      return null;
+    return (await this.view(req, canonical, stored)).review ?? null;
+  }
+
   /** Derive every field from trusted state. Reconstruct this exact review again inside approval. */
   private async inspect(tx: Tx, req: FastifyRequest, record: RecordV1): Promise<DeviceGrantReview> {
     const { organizationId, userId: ownerUserId } = authOf(req);

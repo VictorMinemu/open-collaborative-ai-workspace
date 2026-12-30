@@ -579,6 +579,8 @@ it("asks the owner about a company connector's edit after outside content, and r
   const server = await registerOrgConnector(f.s, { name: "Company Drive", personalAllowed: true });
   expect((await connectOrgOAuth(f.s, f.s.victor, server.id)).status).toBe(302);
   await f.s.su.query("update app.mcp_server_tools set destructive=false where server_id=$1", [server.id]);
+  // ADR-0182: only tools its owner turned on themselves keep the direct path; a default always asks.
+  await ok(f.ana.request("PATCH", `/api/v1/agents/${f.novaId}/capabilities`, { tools: [] }));
   await ok(
     f.ana.request("PATCH", `/api/v1/agents/${f.novaId}/capabilities`, {
       tools: ["whoami", "create_record"].map((tool) => ({

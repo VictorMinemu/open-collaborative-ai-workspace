@@ -63,7 +63,7 @@ export function backgroundScenarios() {
           if (!(await jobs.isVisible())) await list.getByTestId("agent-more-tools").press("Enter");
           await jobs.click();
           const pulse = page.getByRole("region", { name: "Pulse", exact: true });
-          const setup = pulse.getByRole("button", { name: "Set up pulse" });
+          const setup = pulse.getByRole("button", { name: "Change settings" });
           await setup.click();
           await expect(dialog).toHaveAccessibleName("Set up pulse");
           const limit = dialog.getByLabel(/Daily pulse limit/);

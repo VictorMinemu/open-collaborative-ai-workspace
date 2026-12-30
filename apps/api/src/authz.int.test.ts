@@ -252,7 +252,7 @@ describe("route authorization coverage (strict in tests)", () => {
     for (const suffix of ["", "/token", "/complete", "/recover/challenge", "/recover"]) {
       expect(modes.get(`POST /api/v1/devices/pairings${suffix}`)).toBe<AuthzMode>("public");
     }
-    for (const path of ["lookup", "approve", "deny"]) {
+    for (const path of ["lookup", "approve", "own", "deny"]) {
       expect(modes.get(`POST /api/v1/devices/pairings/${path}`)).toBe<AuthzMode>("user");
     }
   });

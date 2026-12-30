@@ -1,0 +1,6 @@
+-- ADR-0185: the platform-owned `computer` card, where a personal agent's owner connects a computer or chooses a folder on
+-- it, and the partial index a computer that connects uses to find its owner's waiting cards. Additive.
+-- Rollback (as ocw_migrator): DROP INDEX app.message_cards_computer_open_idx; delete the `computer` cards (and their
+-- messages) and restore the previous message_cards_kind_check; and delete this migration's row.
+CREATE INDEX "message_cards_computer_open_idx" ON "app"."message_cards" ("organization_id") WHERE "kind" = 'computer' and "status" in ('pending','running');--> statement-breakpoint
+ALTER TABLE "app"."message_cards" DROP CONSTRAINT "message_cards_kind_check", ADD CONSTRAINT "message_cards_kind_check" CHECK ("kind" in ('work_zone','approval','report','artifact','automation','deployment','pr','generic','browser','task','hr','question','profile','connector_offer','connector_setup','skill_draft','work_project','work_project_update','mini_app_draft','mini_app','connect','skill_suggestion','whatsapp','person_request','person_trust','computer'));

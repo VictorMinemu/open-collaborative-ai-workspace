@@ -172,6 +172,14 @@ describe("execute: the request", () => {
     expect(outcome.answer.isError).toBe(true);
     expect(Buffer.byteLength(outcome.answer.content)).toBe(CONNECTOR_TOOL_LIMITS.contentBytes);
   });
+
+  it("an answer too large to read says so, and that the call may have been done (ADR-0183)", async () => {
+    const { outcome } = await run({ steps: [new McpUpstreamError("upstream_error", undefined, true)] });
+    if (outcome.kind !== "answer") throw new Error("expected an answer");
+    expect(outcome.answer).toMatchObject({ isError: true, truncated: false });
+    expect(outcome.answer.content).toContain("4 MB");
+    expect(outcome.answer.content).toContain("may have been done");
+  });
 });
 
 describe("execute: a refused token", () => {

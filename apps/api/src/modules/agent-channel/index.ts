@@ -97,6 +97,8 @@ import { recordChainReply, registerChainCellRoutes } from "./chains";
 import { registerChatTitleRoute } from "./chat-title";
 import { registerChatOpenRoute } from "./chats-open";
 import { registerCompactRoutes, registerConversationCompactRoutes } from "./compact";
+import { registerComputerCard, registerComputerCardRoutes } from "./computer-card";
+import { registerComputerRoutes } from "./computers";
 import { registerConnectRoutes } from "./connect";
 import { registerConnectCards } from "./connect-complete";
 import { registerConnectUserRoutes } from "./connect-routes";
@@ -308,7 +310,10 @@ export function createAgentChannelModule(
      * A bot's own Work Zone sessions (07.16-15, PD-03): the work-session module, whose `bots` start sessions in the bot's
      * sponsor's name; absent = the `/work-sessions/*` routes are not served.
      */
-    workSession?: Pick<WorkSessionModule, "bots" | "botRead" | "botFiles"> | null;
+    workSession?:
+      | (Pick<WorkSessionModule, "bots" | "botRead" | "botFiles"> &
+          Partial<Pick<WorkSessionModule, "computers">>)
+      | null;
     /**
      * Attachment object storage (07.17.1.1 review IN-04): the artifact module's one instance, the same the bytes go
      * through; absent or null = the file moves answer `storage_unavailable`.
@@ -434,6 +439,8 @@ export function createAgentChannelModule(
   registerSkillSuggestionCardView(core);
   // Phase 34 (D-03, D-05): the owner-only whatsapp card view.
   registerWhatsAppCardView(core);
+  // ADR-0185: the owner's computer card: its view, a computer that connects and a folder that was added.
+  registerComputerCard(core, opts.workSession?.computers ?? null);
   // 07.17.1.1.2-11 (PD-13): a background sandbox command a task waits on wakes it when sandboxd says it ended (inside
   // the event's organization transaction, after the consumer's cursor check; the browser module's pattern).
   opts.events?.onEvent("process", (tx, event) => onProcessEvent(tx, core, event));
@@ -631,7 +638,8 @@ export function createAgentChannelModule(
                     };
                   });
                   // MCP servers (D-13): header values are revealed only here, for this authenticated cell.
-                  const mcpServers = await cellMcpServers(core, tx);
+                  const offered = new Set([...capabilities.values()].flatMap((c) => c.tools));
+                  const mcpServers = await cellMcpServers(core, tx, offered);
                   // Marketplace plugins (D-14): the approved tuples the cell's executor may act on.
                   const plugins = await cellApprovedPlugins(tx);
                   await core.audit.record(tx, {
@@ -932,7 +940,7 @@ export function createAgentChannelModule(
           // The keychain proxy (07.4-11, D-04): a request with a key by handle, injected towards allowed hosts only.
           registerHttpRequestRoutes(scope, core, perms, opts.toolApproval);
           // The connector proxy (07.4-12, D-02): a per-member connector's tool with the account of the person who asked.
-          registerConnectorRoutes(scope, core, perms, opts.toolApproval);
+          registerConnectorRoutes(scope, core, perms, opts.toolApproval, opts.sandbox?.client ?? null);
           // The cell's memory tool (D-10): owner bound to the delivered turn, DM only, refused once tainted; since
           // 07.2-11 a bullet of the human's private MEMORY.md.
           registerMemoryRoutes(scope, core, perms, opts.memory);
@@ -1028,6 +1036,8 @@ export function createAgentChannelModule(
           // Phase 34 (D-03): the owner's personal agent reads and drafts in their WhatsApp (`ocw_whatsapp_read`,
           // `ocw_whatsapp_draft`), decided per call as the turn's human, tainting, ids-and-counts audit.
           registerPersonalWhatsAppRoutes(scope, { core, perms });
+          // ADR-0185: the card where the owner connects a computer or chooses a folder on it (`ocw_computer`).
+          registerComputerRoutes(scope, { core, perms });
           registerTurnSteerRoutes(scope, core);
           registerChainCellRoutes(scope, { core, perms, modelLabel: opts.modelLabel, memory: opts.memory });
           // Watched-record writes (07.6-14, D-04, D-07): compare-and-set on the watched record of the turn's card thread,
@@ -1100,6 +1110,7 @@ export function createAgentChannelModule(
       // 07.45 (D-25, D-26): the asker's decision on a `skill_suggestion` card item (07.45-16).
       registerSkillSuggestionCardRoutes(app, core, { perms });
       registerWhatsAppCardRoutes(app, core);
+      registerComputerCardRoutes(app, core, opts.workSession?.computers ?? null);
       // 07.41 (D-02 station 7, R-03): the asker's taps on their own `connect` card (07.41-05).
       registerConnectUserRoutes(app, core, { perms });
       // 07.27 (D-60, D-21, D-31): a person's `/compact` (07.27-18) and the skills a conversation's `/` menu offers

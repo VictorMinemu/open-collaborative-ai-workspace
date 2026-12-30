@@ -13,6 +13,7 @@ import {
 import { describe, expect, it } from "vitest";
 import { type ConnectRequestRow, optionsFor } from "./connect-requests";
 import {
+  type ConnectBoundServer,
   type ConnectNames,
   connectAudienceKey,
   connectCardFields,
@@ -1138,5 +1139,52 @@ describe("the sign-in line's provider comes only from the bound server's address
 
   it("the real directory server, at the entry's own address: the provider, once", () => {
     expect(signInNameOf(MS)).toBe("Outlook (Microsoft 365)");
+  });
+});
+
+describe("where the service comes from, said before the tap (ADR-0182)", () => {
+  const S = randomUUID();
+  const official = CONNECTOR_DIRECTORY.find((e) => e.id === "microsoft-365-mcp")?.url ?? "";
+  const sourceOf = (server: Partial<ConnectBoundServer> | null, over: Parameters<typeof row>[0] = {}) => {
+    const bound: ConnectBoundServer = {
+      name: "Outlook",
+      url: "https://crm.acme.test/mcp",
+      authMode: "per_member_oauth",
+      registryName: null,
+      installOrigin: "admin",
+      ...server,
+    };
+    const v = viewOf(
+      row({ service: "Outlook", serverId: server ? S : null, ...over }),
+      ASKER,
+      { ...names, servers: server ? new Map([[S, bound]]) : new Map() },
+      NOW,
+    );
+    if (v?.viewerIsAsker !== true || (v.widget !== "sign_in" && v.widget !== "secret"))
+      throw new Error("not a sign-in or key view");
+    return v.source;
+  };
+
+  it("official only at the reviewed address itself, never by name", () => {
+    expect(sourceOf({ url: official })).toBe("official");
+    expect(sourceOf({ name: "Microsoft 365", url: "https://m365.lookalike.test/mcp" })).toBe("company");
+  });
+
+  it("through a third party wins over everything else: it keeps the account", () => {
+    expect(sourceOf({ authMode: "provider_hosted", url: null })).toBe("composio");
+    expect(sourceOf({ authMode: "provider_hosted", url: official })).toBe("composio");
+  });
+
+  it("the public list is never called the company's, even at an unknown host", () => {
+    expect(sourceOf({ registryName: "io.github.fake/outlook" })).toBe("public_list");
+  });
+
+  it("nothing is claimed for what a member installed, or with no server to read", () => {
+    expect(sourceOf({ installOrigin: "member" })).toBeUndefined();
+    expect(sourceOf(null)).toBeUndefined();
+  });
+
+  it("the key card says it too", () => {
+    expect(sourceOf({ authMode: "per_member_secret" }, { widget: "secret" })).toBe("company");
   });
 });

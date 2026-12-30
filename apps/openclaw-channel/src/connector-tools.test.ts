@@ -189,6 +189,27 @@ describe("ocw_connector_call (07.4 D-07, C-01): a thin, credential-free caller o
     expect(logs.join("\n")).not.toMatch(/secret-arg|sub_smoke/);
   });
 
+  it("a cut answer says first how much is missing and how to get it, never as if it were whole (ADR-0183)", async () => {
+    const cut = { content: "id;total\n1;20", truncated: true, isError: false, totalBytes: 830_000 };
+    const run = async (r: AgentChannelConnectorCallResponse) => {
+      const { begin, tool } = setup(async () => r);
+      begin();
+      return text(await tool("ocw_connector_call").execute("tc-1", CALL)).split("\n");
+    };
+    const asked = await run(cut);
+    expect(asked[0]).toContain("the first 1 KB of 811 KB");
+    expect(asked[0]).toMatch(/asking for less/u);
+    expect(asked[0]).toMatch(/Repeat only a call that reads/u);
+    expect(asked.slice(1)).toEqual(["id;total", "1;20"]);
+
+    const saved = await run({ ...cut, savedAs: "connector-results/crm-1.json" });
+    expect(saved[0]).toContain("whole answer is in your sandbox at connector-results/crm-1.json");
+    expect(saved[0]).toContain("ocw_sandbox_exec");
+    // An API that does not say the size, and one that names a path outside the workspace.
+    expect((await run({ ...cut, totalBytes: undefined }))[0]).not.toMatch(/KB of \d/u);
+    expect((await run({ ...cut, savedAs: "../x\n[evil]" }))[0]).not.toContain("evil");
+  });
+
   it("without an active turn refuses locally and posts nothing", async () => {
     const { calls, tool } = setup();
     const r = await tool("ocw_connector_call").execute("tc-1", CALL);
@@ -610,6 +631,14 @@ describe("refusals are fixed sentences (CONN-04, D-03, T-07.4-09-04)", () => {
     const r = await tool("ocw_connector_call").execute("tc-1", CALL);
     expect(text(r)).toBe(REFUSAL_SENTENCE[code]);
     expect(JSON.stringify(r)).not.toContain(CANARY);
+  });
+
+  it("a failure asks for another way and never for a blind repeat of a change (ADR-0183)", () => {
+    for (const code of ["upstream_error", "timeout"] as const) {
+      expect(REFUSAL_SENTENCE[code]).not.toContain("Try again later");
+      expect(REFUSAL_SENTENCE[code]).toMatch(/another way/u);
+      expect(REFUSAL_SENTENCE[code]).toMatch(/may have been done/u);
+    }
   });
 
   it("account_choice_required with a posted card (07.41-22 follow-up): the model waits, never asks again with ocw_ask", async () => {

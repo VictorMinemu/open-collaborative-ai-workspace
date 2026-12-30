@@ -168,6 +168,8 @@ export const WORK_ZONE_CONTROL_TOOL = "ocw_work_zone_control";
 export const APPROVAL_ANSWER_TOOL = "ocw_approval_answer";
 /** ADR-0151: messages between people through their agents. Same value as contracts `BUILTIN_TOOLS.teammate`. */
 export const TEAMMATE_TOOL = "ocw_teammate";
+/** ADR-0185: the person's own computers and folders. Same value as contracts `BUILTIN_TOOLS.computer`. */
+export const COMPUTER_TOOL = "ocw_computer";
 /** ADR-0161: the person's, HR's and the company's settings, read and proposed. */
 export const SETTINGS_TOOL = "ocw_settings";
 /** ADR-0173: the owner's mini apps and their rows. Same values as contracts `BUILTIN_TOOLS.apps|appData`. */
@@ -270,6 +272,7 @@ export function withTurnScopedTools(tools: readonly string[] | undefined): strin
     ...REMINDER_TOOL_NAMES,
     ...PERSONAL_WORK_TOOL_NAMES,
     TEAMMATE_TOOL,
+    COMPUTER_TOOL,
     ...TASK_TOOL_NAMES,
     "ocw_local_folder",
     ...BACKGROUND_TOOLS,

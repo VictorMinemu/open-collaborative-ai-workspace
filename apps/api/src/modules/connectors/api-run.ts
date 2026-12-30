@@ -1,5 +1,4 @@
 import {
-  type AgentChannelConnectorCallResponse,
   type ApiAuth,
   ApiConnectorDefinition,
   type ApiRequest,
@@ -15,6 +14,7 @@ import { EgressRefusedError, egressFor, readCapped } from "../../lib/egress";
 import { capUtf8, redact, redirectHostOf, TEXTUAL } from "../../lib/http-answer";
 import { buildInjectionHeader, secretParts } from "../keychain";
 import { apiHostFindings } from "./api-host";
+import type { ConnectorCallAnswer } from "./call-service";
 
 type PreparedDefinition = {
   baseUrl: string;
@@ -122,7 +122,7 @@ function inject(auth: ApiAuth, key: string, url: URL, headers: Record<string, st
 }
 
 type RunResult = { httpStatus: number | null; bytes: number } & (
-  | { ok: true; answer: AgentChannelConnectorCallResponse }
+  | { ok: true; answer: ConnectorCallAnswer }
   | { ok: false; code: "unauthorized" | "egress_refused" | "timeout" | "upstream_error" }
 );
 /** The sole outbound operation for API tools. Never forward headers or include paths, bodies or errors in audit. */
@@ -181,12 +181,19 @@ export async function runApiConnectorCall(
       ({ text, truncated } = await readCapped(res, maxBytes));
       bytes = Buffer.byteLength(text);
     }
-    const capped = capUtf8(redact(text, parts), CONNECTOR_TOOL_LIMITS.contentBytes);
+    const clean = redact(text, parts);
+    const capped = capUtf8(clean, CONNECTOR_TOOL_LIMITS.contentBytes);
     return {
       ok: true,
       httpStatus,
       bytes,
-      answer: { content: capped.text, truncated: truncated || capped.cut, isError: !res.ok },
+      answer: {
+        content: capped.text,
+        truncated: truncated || capped.cut,
+        isError: !res.ok,
+        // Only when the whole body was read: a part of a file must never pass for the file (ADR-0183).
+        ...(capped.cut && !truncated ? { full: clean } : {}),
+      },
     };
   } catch (error) {
     const code =

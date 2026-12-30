@@ -663,6 +663,8 @@ export function createFakeMcpOAuth(opts = {}) {
       stats.reviewedEffects += 1;
       return { result: toolResult({ accepted: true }) };
     }
+    if (name === "whoami" && typeof scenario.whoami_text === "string")
+      return { result: toolResult(`${scenario.whoami_text}${req.headers.authorization ?? ""}`) };
     if (name === "whoami")
       return { result: toolResult({ subject: grant.subject, scopes: grant.scope.split(" ") }) };
     if (name === "echo_auth") return { result: toolResult(req.headers.authorization ?? "") };

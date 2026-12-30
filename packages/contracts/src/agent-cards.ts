@@ -21,6 +21,7 @@ import {
 import { BrowserEndReason, BrowserHost, BrowserSignInStatus, BrowserSignInStepKind } from "./browser";
 import { ApprovalConsent } from "./chat-consent";
 import { Id, IsoDateTime, PrincipalKind } from "./common";
+import { ComputerCardView } from "./computers";
 import { ConnectCardView } from "./connect";
 import { ProfileSectionKey, ProfileSections } from "./memory";
 import { PersonRequestCardView, PersonTrustCardView } from "./person-requests";
@@ -73,6 +74,8 @@ export const AgentCardKind = z.enum([
   "hr",
   // Phase 07.24 (D-10): the platform-owned question card an agent asks through `ocw_ask`; agents never post it.
   "question",
+  // ADR-0185: the platform-owned card where the person connects a computer or chooses a folder; agents never post it.
+  "computer",
   // Phase 07.26 (D-34): the platform-owned profile card (`ocw_profile_propose`), the connector offer card (Propose / Add
   // to the organization / Add a key) and the Set up for this bot card (`ocw_connector_find`); agents never post them.
   "profile",
@@ -661,6 +664,8 @@ const CardShape = z.object({
    * registry), never by an agent; absent on every other card.
    */
   skillSuggestion: AgentCardSkillSuggestion.nullable().optional(),
+  /** ADR-0185: the `computer` card's view for its owner, composed by the API; null for anyone else. */
+  computer: ComputerCardView.nullable().optional(),
   /** ADR-0151: the `person_request` card's view for its recipient, composed by the API; null for anyone else. */
   personRequest: PersonRequestCardView.nullable().optional(),
   /** ADR-0151: the `person_trust` receipt's view for its owner, composed by the API; null for anyone else. */
@@ -711,6 +716,7 @@ export const PLATFORM_OWNED_CARD_KINDS = [
   "task",
   "hr",
   "question",
+  "computer",
   "profile",
   "connector_offer",
   "connector_setup",

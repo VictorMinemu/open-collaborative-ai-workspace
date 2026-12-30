@@ -23,8 +23,9 @@ import type { ConnectionProviderError } from "./providers/types";
  *   is the only private / plain-http target admitted; the transport is capped at 4 MiB and the call at its timeout.
  * - The member's credential travels in one header and the client is closed on every path.
  * - Results are untrusted text for a model: text parts concatenated (structured content JSON-stringified when there
- *   is no text), images / audio / resources replaced by a note, control characters stripped, every known credential
- *   string (and its base64 forms) redacted, then capped at 32 KB.
+ *   is no text), text files read, images / audio / links / binary files replaced by a note, control characters
+ *   stripped, every known credential string (and its base64 forms) redacted, then capped at 32 KB. What was cut stays
+ *   in `full` for the caller (ADR-0183), which never puts it in a log, an audit or a wire answer.
  * - Errors are `McpUpstreamError(code)`: the message is the code only and the SDK error is dropped (its text can
  *   carry response bodies); the server's `WWW-Authenticate` challenge is kept, cleaned and redacted.
  */
@@ -66,11 +67,14 @@ export class McpUpstreamError extends Error {
   readonly code: McpUpstreamCode;
   /** The server's challenge on 401 / 403 (cleaned, capped, credentials redacted), for re-discovery and step-up. */
   readonly wwwAuthenticate?: string;
+  /** The answer was over the transport's cap, so nothing of it was read. The call itself reached the server. */
+  readonly tooLarge: boolean;
 
-  constructor(code: McpUpstreamCode, wwwAuthenticate?: string) {
+  constructor(code: McpUpstreamCode, wwwAuthenticate?: string, tooLarge = false) {
     super(`mcp upstream: ${code}`);
     this.name = "McpUpstreamError";
     this.code = code;
+    this.tooLarge = tooLarge;
     if (wwwAuthenticate) this.wwwAuthenticate = wwwAuthenticate;
   }
 }
@@ -144,36 +148,57 @@ function capUtf8(text: string, maxBytes: number): { text: string; truncated: boo
   return { text: bytes.subarray(0, end).toString("utf8"), truncated: true };
 }
 
+/** A file the model cannot read here: its type when that is a plain media type, never its address. */
+function fileNote(mimeType: unknown): string {
+  const known = typeof mimeType === "string" && /^[\w.+-]{1,60}\/[\w.+-]{1,100}$/u.test(mimeType);
+  return known ? `[file not included: ${mimeType}]` : "[file not included]";
+}
+
+/** The text of a text part or of a text file inside the answer (a CSV export), else null. */
+function textOf(part: unknown): string | null {
+  const p = (part && typeof part === "object" ? part : {}) as {
+    type?: unknown;
+    text?: unknown;
+    resource?: unknown;
+  };
+  const from =
+    p.type === "text" ? p : p.type === "resource" ? (p.resource as { text?: unknown } | null) : null;
+  return typeof from?.text === "string" ? from.text : null;
+}
+
 function partText(part: unknown): string {
   if (!part || typeof part !== "object") return "";
-  const p = part as { type?: unknown; text?: unknown };
+  const text = textOf(part);
+  if (text !== null) return text;
+  const p = part as { type?: unknown; mimeType?: unknown; resource?: { mimeType?: unknown } | null };
   switch (p.type) {
     case "text":
-      return typeof p.text === "string" ? p.text : "";
+      return "";
     case "image":
       return "[image omitted]";
     case "audio":
       return "[audio omitted]";
     case "resource":
+      return fileNote(p.resource?.mimeType);
     case "resource_link":
-      return "[resource omitted]";
+      return fileNote(p.mimeType);
     default:
       return "[content omitted]";
   }
 }
 
+/** `full`: the whole text of a cut result, as clean and redacted as `content`. */
+export type ShapedToolResult = { content: string; truncated: boolean; isError: boolean; full?: string };
+
 /** A tool result as bounded, control-character-free, credential-free text. */
-export function shapeToolResult(
-  result: unknown,
-  redact: readonly string[],
-): { content: string; truncated: boolean; isError: boolean } {
+export function shapeToolResult(result: unknown, redact: readonly string[]): ShapedToolResult {
   const r = (result && typeof result === "object" ? result : {}) as {
     content?: unknown;
     structuredContent?: unknown;
     isError?: unknown;
   };
   const parts = Array.isArray(r.content) ? r.content : [];
-  const hasText = parts.some((p) => (p as { type?: unknown } | null)?.type === "text");
+  const hasText = parts.some((p) => (p as { type?: unknown } | null)?.type === "text" || textOf(p) !== null);
   const pieces = parts.map(partText);
   if (!hasText && r.structuredContent !== undefined && r.structuredContent !== null) {
     let json = "";
@@ -186,7 +211,12 @@ export function shapeToolResult(
   }
   const clean = redactSecrets(stripControl(pieces.join("\n")), redact);
   const capped = capUtf8(clean, CONTENT_MAX_BYTES);
-  return { content: capped.text, truncated: capped.truncated, isError: r.isError === true };
+  return {
+    content: capped.text,
+    truncated: capped.truncated,
+    isError: r.isError === true,
+    ...(capped.truncated ? { full: clean } : {}),
+  };
 }
 
 /** A tool's input schema, or null when it is not an object or is over 16 KB serialized. */
@@ -352,7 +382,11 @@ function toUpstreamError(
   const refusal = findRefusal(err) ?? ctx.observed.refusal;
   if (refusal) {
     if (refusal.code === "timeout") return new McpUpstreamError("timeout");
-    return new McpUpstreamError(POLICY_REFUSALS.has(refusal.code) ? "egress_refused" : "upstream_error");
+    return new McpUpstreamError(
+      POLICY_REFUSALS.has(refusal.code) ? "egress_refused" : "upstream_error",
+      undefined,
+      refusal.code === "too_large",
+    );
   }
   if (ctx.aborted || (err instanceof McpError && err.code === ErrorCode.RequestTimeout)) {
     return new McpUpstreamError("timeout");
@@ -445,7 +479,7 @@ export async function callTool(
   auth: McpAuth,
   call: { name: string; arguments: Record<string, unknown> },
   opts: { timeoutMs?: number; redact: readonly string[]; signal?: AbortSignal },
-): Promise<{ content: string; truncated: boolean; isError: boolean }> {
+): Promise<ShapedToolResult> {
   return withClient(
     egress,
     target,

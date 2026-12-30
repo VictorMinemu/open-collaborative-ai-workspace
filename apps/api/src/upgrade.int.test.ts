@@ -269,6 +269,8 @@ const SIDEBAR_ORDERS = "20270125090000_sidebar_orders";
 const SHARED_APPS = "20270126090000_mini_apps_sharing";
 const WORK_ZONE_CONTINUE = "20270127090000_work_zone_continue";
 const START_CHECK = "20270130090000_start_check";
+/** ADR-0185: the `computer` card kind and its partial index. */
+const COMPUTER_CARD = "20270204090000_computer_card";
 const POST_MIGRATE = join(
   dirname(fileURLToPath(import.meta.url)),
   "../../../packages/db/sql/post-migrate.sql",
@@ -431,6 +433,7 @@ const HEAD_ONLY = [
   SHARED_APPS,
   WORK_ZONE_CONTINUE,
   START_CHECK,
+  COMPUTER_CARD,
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -2719,6 +2722,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         SHARED_APPS,
         WORK_ZONE_CONTINUE,
         START_CHECK,
+        COMPUTER_CARD,
       ]);
       const client = new pg.Client({ connectionString: urls.migrator });
       await client.connect();

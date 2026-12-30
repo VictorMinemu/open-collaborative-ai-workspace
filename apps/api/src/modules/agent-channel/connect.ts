@@ -33,6 +33,7 @@ import { and, eq, isNotNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { App, Core } from "../../core";
 import { canonicalHash } from "../../lib/canonical-json";
+import { companyServiceState } from "../bot-capabilities";
 import {
   addressFor,
   advancedWayIn,
@@ -167,7 +168,8 @@ import { publicListGate } from "./public-list";
  *
  * 07.41-18, station 2 for every audience (R-03, R-05): the person's words resolve to stable ids in the asker's tenant
  * (`resolveAudienceWords`) and 07.40's `decideAccountAudience` decides them, as the asker, in tx1 (`audienceStation`).
- * A member is never asked; an admin or a lead who did not say gets "Who is it for?"; asking for more than one may give
+ * Who does not say means just them (ADR-0182); an admin or a lead who said "for others" without saying whom gets "Who is
+ * it for?"; asking for more than one may give
  * is the "Just for me" / "Ask an admin" choice; an ambiguous name asks which; an unknown one is refused with its
  * sentence. These station 2 cards are posted before any find, with no audience on the request (plan 20 decides it).
  * A decided shared audience runs the stations like the asker's own, then the server's own audience must cover it, or
@@ -207,7 +209,7 @@ export type ConnectStep =
       service: string;
       label: string | null;
     }
-  | { kind: "refused"; code: ConnectRefusal; station: ConnectStation };
+  | { kind: "refused"; code: ConnectRefusal; station: ConnectStation; sentence?: string };
 
 /** A catalog server as stations 3 and 4 read it. */
 type CatalogServer = typeof mcpServers.$inferSelect;
@@ -270,6 +272,72 @@ const outcome = (
  * inventory adapter answer is usable already.
  */
 async function catalogStation(
+  tx: Tx,
+  perms: PermissionService,
+  draft: ConnectDraft,
+  server: CatalogServer,
+): Promise<{ server: CatalogServer } | { choice: ChoiceSpec } | { step: ConnectStep }> {
+  const found = await accountStation(tx, draft, server);
+  // Nothing to use yet, or not a chat with somebody's own assistant: the answer stands.
+  if ("step" in found && !(found.step.kind === "outcome" && found.step.outcome === "already_connected"))
+    return found;
+  return (await useStation(tx, perms, draft, server)) ?? found;
+}
+
+/**
+ * ADR-0182: the service is there for this person and only a yes is missing, so the chat asks for it instead of sending
+ * anybody to Settings. Null when this assistant may use it already, or when there is nothing to turn on.
+ */
+async function useStation(
+  tx: Tx,
+  perms: PermissionService,
+  draft: ConnectDraft,
+  server: CatalogServer,
+): Promise<{ choice: ChoiceSpec } | { step: ConnectStep } | null> {
+  if (draft.origin.kind !== "bot_turn" || draft.audience.kind === "bot") return null;
+  const asker = askerOf(draft.origin);
+  const state = await companyServiceState(tx, {
+    agentId: draft.origin.turn.agentId,
+    userId: asker,
+    serverId: server.id,
+  });
+  const { language } = draft.understood;
+  const ask = (allow: boolean): { choice: ChoiceSpec } => ({
+    choice: {
+      question: allow ? "allow_service" : "use_service",
+      station: CONNECT_STATION.rights,
+      options: [
+        {
+          label: connectText(language, allow ? "allow_service_option" : "use_service_option"),
+          detail: null,
+          value: { kind: "use_service", serverId: server.id, allow },
+        },
+      ],
+      candidate: null,
+    },
+  });
+  if (state === "off") return ask(false);
+  // What a person installed for themselves, or took from the public list, keeps its own rules (R-02).
+  if (state !== "not_allowed" || server.installOrigin === "member" || server.registryName !== null)
+    return null;
+  const admin = await perms.decide(tx, { kind: "user", userId: asker }, "mcp.manage", orgResource());
+  if (!admin.allowed)
+    return {
+      step: {
+        kind: "refused",
+        code: "not_allowed",
+        station: CONNECT_STATION.rights,
+        sentence: connectText(language, "model_service_kept_out", {
+          service: server.name.slice(0, CONNECT_LIMITS.serviceMax),
+        }),
+      },
+    };
+  // It opens the service to other people's assistants: never asked for after outside content (R-05).
+  return draft.tainted ? { step: outsideContent(CONNECT_STATION.rights) } : ask(true);
+}
+
+/** The accounts side of `catalogStation`: what is connected already, or the server to go on with. */
+async function accountStation(
   tx: Tx,
   draft: ConnectDraft,
   server: CatalogServer,
@@ -610,7 +678,12 @@ function serviceChoice(
                 shown: { host: c.host, version: c.version, updatedAtRegistry: c.updatedAtRegistry },
               } as const,
             }
-          : { label: c.label, detail: null, value: { kind: "service", pick: c.pick } as const },
+          : {
+              label: c.label,
+              // ADR-0182: the person chooses knowing another company will keep that account.
+              detail: connectText(language, "source_option_composio"),
+              value: { kind: "service", pick: c.pick } as const,
+            },
       )
       // Never cut: an option that can't be shown whole is not offered.
       .filter((o) => o.detail === null || o.detail.length <= CONNECT_LIMITS.optionDetailMax),
@@ -633,7 +706,7 @@ async function locatePick(
     return core.db.withTenant(ctx, async (tx) => {
       const [server] = await tx.select().from(mcpServers).where(eq(mcpServers.id, pick.serverId));
       if (!server) return { step: outcome(draft, "not_found", CONNECT_STATION.find) };
-      return catalogStation(tx, draft, server);
+      return catalogStation(tx, perms, draft, server);
     });
   }
   if (pick.source === "provider") {
@@ -690,6 +763,7 @@ async function installGate(
 
   type Gate =
     | { kind: "step"; step: ConnectStep }
+    | { kind: "choice"; choice: ChoiceSpec }
     | { kind: "existing"; server: CatalogServer }
     | { kind: "held" | "open" | "switch_off" };
   const gate = await core.db.withTenant(ctx, async (tx): Promise<Gate> => {
@@ -699,9 +773,10 @@ async function installGate(
     // the asker gets their own server (`installForAsker` reads the same rules again in its transaction).
     const at = addressFor(catalog, urlKey);
     if (at.kind === "existing") {
-      const checked = await catalogStation(tx, draft, at.server);
-      return "step" in checked
-        ? { kind: "step", step: checked.step }
+      const checked = await catalogStation(tx, perms, draft, at.server);
+      if ("step" in checked) return { kind: "step", step: checked.step };
+      return "choice" in checked
+        ? { kind: "choice", choice: checked.choice }
         : { kind: "existing", server: checked.server };
     }
     if (at.kind === "held") return { kind: "held" };
@@ -713,6 +788,7 @@ async function installGate(
     return { kind: admin.allowed ? "open" : "switch_off" };
   });
   if (gate.kind === "step") return { step: gate.step };
+  if (gate.kind === "choice") return { choice: gate.choice };
   if (gate.kind === "existing") return { server: gate.server };
   if (gate.kind === "held") return { step: outcome(draft, "not_available_here", CONNECT_STATION.find) };
   if (gate.kind === "switch_off") {
@@ -1131,8 +1207,9 @@ async function advancedStep(
   if (next.kind === "refused") return outcome(d, "not_available_here", CONNECT_STATION.wayIn);
   const { server } = next;
   if (!serverId) {
-    const current = await core.db.withTenant(ctx, (tx) => catalogStation(tx, d, server));
+    const current = await core.db.withTenant(ctx, (tx) => catalogStation(tx, perms, d, server));
     if ("step" in current) return current.step;
+    if ("choice" in current) return choiceStep(core, perms, d, current.choice);
   }
   return runStations(
     core,
@@ -1475,6 +1552,11 @@ async function resumedOf(
       )
         return null;
       return { audience: value.audience };
+    case "use_service":
+      // The choose route turned it on first; what is left (the person's own sign-in) runs for exactly this service.
+      return choice.question === "allow_service" || choice.question === "use_service"
+        ? { pick: { source: "catalog", serverId: value.serverId } }
+        : null;
     case "name": {
       if (
         choice.multi ||
@@ -1663,7 +1745,7 @@ async function audienceFactsOf(
   perms: PermissionService,
   p: {
     asker: string;
-    words: AgentChannelConnect["for"];
+    words: ConnectAudienceWords | undefined;
     said: ConnectAudienceDraft | null;
     tainted: boolean;
   },
@@ -1804,7 +1886,9 @@ export async function connectForBot(
     organizationId: string;
     origin: ConnectOrigin;
     tainted: boolean;
-    body: Pick<AgentChannelConnect, "service" | "account" | "language" | "for">;
+    body: Pick<AgentChannelConnect, "service" | "account" | "language"> & {
+      for?: ConnectAudienceWords | undefined;
+    };
   },
 ): Promise<{ step: ConnectStep } | { refuse: ConnectRefusal; unknownName?: string }> {
   const understood = understand(p.body);
@@ -1920,11 +2004,13 @@ async function rightsStation(
   p: { asker: string; words: ConnectInput["for"]; understood: ConnectUnderstood; tainted: boolean },
 ): Promise<{ refuse: ConnectRefusal; sentence?: string } | { station2: Begun["station2"] }> {
   const { understood } = p;
+  // ADR-0182: who did not say means themselves; only "for others", without saying whom, is asked on the card.
+  const ask = p.words?.kind === "ask";
   const station2 = audienceStation(
     await audienceFactsOf(tx, perms, {
       asker: p.asker,
-      words: p.words,
-      said: p.words === undefined ? null : understood.audience,
+      words: p.words?.kind === "ask" ? undefined : p.words,
+      said: ask ? null : understood.audience,
       tainted: p.tainted,
     }),
   );
@@ -2228,7 +2314,7 @@ export async function startConnect(
     step,
     step.kind === "card" ? "card_posted" : step.kind === "outcome" ? step.outcome : step.code,
   );
-  if (step.kind === "refused") return refusedAnswer(understood, step.code);
+  if (step.kind === "refused") return refusedAnswer(understood, step.code, step.sentence);
   const { service } = step;
   const label = step.label?.slice(0, CONNECT_LIMITS.labelMax) ?? null;
   return step.kind === "card"

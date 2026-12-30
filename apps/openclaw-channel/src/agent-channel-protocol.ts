@@ -67,6 +67,7 @@
  * API can add fields without breaking deployed cells; required fields are enforced.
  */
 import { z } from "zod";
+import { CardActionComputer, COMPUTERS_PER_TURN, TurnComputer } from "./computer-protocol.js";
 import { TurnPersonRequest } from "./teammate-protocol.js";
 
 export {
@@ -1857,6 +1858,8 @@ export const TurnContext = z.object({
   importReview: TurnImportReview.optional().catch(undefined),
   /** ADR-0151: the colleague's request this turn works on; its text is data. A malformed one refuses the event. */
   personRequest: TurnPersonRequest.optional(),
+  /** ADR-0185: the person's own computers, with `ocw_computer`. A malformed list reads as absent, never as none. */
+  computers: z.array(TurnComputer).max(COMPUTERS_PER_TURN).optional().catch(undefined),
 });
 export type TurnContext = z.infer<typeof TurnContext> & { localFolder?: { approved?: true } | undefined };
 
@@ -2376,6 +2379,8 @@ export const AgentCardActionEvent = AgentMentionEvent.omit({ type: true }).exten
       .object({ service: z.string().min(1).max(80), label: z.string().min(1).max(60).nullable() })
       .optional()
       .catch(undefined),
+    /** ADR-0185: the person connected a computer or added a folder. A malformed value reads as absent. */
+    computer: CardActionComputer.optional().catch(undefined),
   }),
 });
 export type AgentCardActionEvent = z.infer<typeof AgentCardActionEvent>;
@@ -3579,7 +3584,7 @@ export const SKILL_FIND_TOOL_DESCRIPTION =
 /**
  * Phase 07.41 (D-01, D-05, R-05; ADR-0115 §2), plan 07: mirror of what `ocw_connect` and `ocw_connections` exchange with
  * `POST /connect` and `POST /connections`. From the contracts' `connect.ts`: `CONNECT_LIMITS`, `ConnectLanguage`,
- * `ConnectService`, `ConnectAccountLabel`, `ConnectWorkspace`, `ConnectAudienceWords`, `AgentChannelConnect`,
+ * `ConnectService`, `ConnectAccountLabel`, `ConnectWorkspace`, `ConnectAudienceWords`, `ConnectWhoFor`, `AgentChannelConnect`,
  * `ConnectionsAction`, `AgentChannelConnections`, `ConnectOutcome`, `ConnectRefusal`, `ConnectWidget`,
  * `ConnectAudienceLineKind`, `ConnectListedAccount`, `AgentChannelConnectResponse`, `AgentChannelConnectionsResponse`;
  * from `connect-copy.ts`: the `model_*` sentences (`CONNECT_MODEL_SENTENCES`); from `bot-capabilities.ts`:
@@ -3658,13 +3663,20 @@ export const ConnectAudienceWords = z.discriminatedUnion("kind", [
 ]);
 export type ConnectAudienceWords = z.infer<typeof ConnectAudienceWords>;
 
+/** Contracts `ConnectWhoFor` (ADR-0182): `ask` = for others, and the person did not say whom. */
+export const ConnectWhoFor = z.discriminatedUnion("kind", [
+  ...ConnectAudienceWords.options,
+  z.strictObject({ kind: z.literal("ask") }),
+]);
+export type ConnectWhoFor = z.infer<typeof ConnectWhoFor>;
+
 /** `POST /connect` (`ocw_connect`): strict, the turn's event and bot and the model's closed words. */
 export const AgentChannelConnect = z.strictObject({
   eventId: Id,
   agentId: Id,
   service: ConnectService,
   account: ConnectAccountLabel.optional(),
-  for: ConnectAudienceWords.optional(),
+  for: ConnectWhoFor.optional(),
   language: ConnectLanguage.optional(),
   workspace: ConnectWorkspace.optional(),
 });
@@ -3855,7 +3867,7 @@ export const CONNECTIONS_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEf
 
 /** Plugin-local: what the model is told about `ocw_connect` (D-01, D-05; no URL, key or technical step). */
 export const CONNECT_TOOL_DESCRIPTION =
-  "Use this whenever the person wants to connect or sign in to a service (an app they use, such as Notion or Outlook). It posts a card the person taps to sign in or paste their key; never ask for links, keys or passwords in the chat. Give the service's name as they said it, and an account name (like info@) only when they named one. Pass `for` only when the person said who it is for (themselves, the whole company, teams or people by name, or one bot by its name, for that bot's own account). Pass `language` as the language of this conversation (es or en). Use ocw_connector_find only to look up what exists, and ocw_connections to say who can use a service or to give, remove or disconnect access.";
+  "Use this whenever the person wants to connect or sign in to a service (an app they use, such as Notion or Outlook). It posts a card the person taps to sign in or paste their key; never ask for links, keys or passwords in the chat. Give the service's name as they said it, and an account name (like info@) only when they named one. Leave `for` out when the person did not say who it is for: it is then only for them, and the card says so, so never ask them. Pass it when they said who (the whole company, teams or people by name, or one bot by its name, for that bot's own account), and kind ask only when they said it is for other people without saying which. Pass `language` as the language of this conversation (es or en). Use ocw_connector_find only to look up what exists, and ocw_connections to say who can use a service or to give, remove or disconnect access.";
 /** Plugin-local: what the model is told about `ocw_connections` (D-01, D-05, R-05). */
 export const CONNECTIONS_TOOL_DESCRIPTION =
   "Use this to say who can use a connected service (action list), or to give, remove or disconnect access (grant, revoke, disconnect). A change posts a card the person confirms; nothing changes until they do. Give the service's name, the account name when there is more than one, and `for` only when the person said who (teams, people or one bot by name). Pass `language` as the language of this conversation (es or en). Use ocw_connect to connect a new account; never ask for links, keys or passwords in the chat.";
@@ -5086,6 +5098,8 @@ export const AGENT_CARD_KINDS = [
   "task",
   "hr",
   "question",
+  // ADR-0185: connect a computer or choose a folder (`ocw_computer`), platform-owned.
+  "computer",
   "profile",
   "connector_offer",
   "connector_setup",
@@ -5567,6 +5581,13 @@ export const AgentChannelConnectorCallResponse = z.object({
   content: z.string(),
   truncated: z.boolean().default(false),
   isError: z.boolean().default(false),
+  /** ADR-0183: the size of the whole text, and where it is in the bot's sandbox. */
+  totalBytes: z.number().int().positive().optional().catch(undefined),
+  savedAs: z
+    .string()
+    .regex(/^[\w-]{1,60}\/[\w-][\w.-]{0,199}$/u)
+    .optional()
+    .catch(undefined),
   /** The account that answered, when the person has several or its address is known. */
   account: AgentChannelAccount.optional().catch(undefined),
 });

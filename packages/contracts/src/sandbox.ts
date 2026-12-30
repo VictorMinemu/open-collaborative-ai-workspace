@@ -887,6 +887,7 @@ export const TOOL_ACTIVITY: Readonly<Record<string, readonly [ActivityVerb, stri
   ocw_reminder_cancel: ["used_tool", "reminders"],
   ocw_automation_manage: ["used_tool", "scheduled work"],
   ocw_teammate: ["used_tool", "messages with colleagues"],
+  ocw_computer: ["posted_card", "your computer"],
   ocw_work_status: ["used_tool", "work status"],
   ocw_work_zone_read: ["used_tool", "Work Zone sessions"],
   ocw_work_zone_control: ["used_tool", "a Work Zone session"],

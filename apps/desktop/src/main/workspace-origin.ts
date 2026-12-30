@@ -326,6 +326,10 @@ export function createInstalledWindow(input: WorkspaceWindow) {
       if (role !== "main" || !transport) return Promise.resolve({ status: "unavailable" } as const);
       return transport.sessionEditor(...args);
     },
+    approveOwnPairing(...args: Parameters<ReturnType<typeof createWorkspaceTransport>["approveOwnPairing"]>) {
+      if (role !== "main" || !transport) return Promise.resolve(false);
+      return transport.approveOwnPairing(...args);
+    },
     folderIdentity(event: Electron.IpcMainInvokeEvent, deviceId: string, signal: AbortSignal) {
       if (role !== "main" || !transport) throw Error("Folder access unavailable");
       return transport.folderIdentity(event, deviceId, signal);

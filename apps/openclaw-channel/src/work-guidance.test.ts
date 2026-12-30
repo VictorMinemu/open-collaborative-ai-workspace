@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { autonomyGuidance } from "./autonomy-guidance.js";
 import { briefGuidance, workGuidance } from "./work-guidance.js";
 
 it("gives agents executable, schema-valid examples in both languages", async () => {
@@ -104,4 +105,23 @@ it("turns 'tell me about important mail' into one watch, never a draft line (ADR
     expect(workGuidance(ask)).toContain(draft);
     expect(workGuidance(ask)).not.toContain("ocw_automation_propose");
   }
+});
+
+it("tries other ways before it reports a failure, with what this turn has, and never past a no (ADR-0183)", () => {
+  const all = ["ocw_sandbox_exec", "ocw_browser_open", "ocw_connector_call"];
+  const text = workGuidance("cuánto facturamos", true, all);
+  expect(text).toContain("up to three really different ways");
+  expect(text).toContain("never something to get around");
+  expect(text).toContain("never repeat it blind");
+  expect(text).toContain("with code");
+  // Only the ways this turn really has.
+  const browser = workGuidance("mira esto", false, ["ocw_browser_open"]);
+  expect(browser).toContain("up to three really different ways");
+  expect(browser).not.toContain("ocw_sandbox_exec");
+  expect(browser).not.toContain("with code");
+  expect(workGuidance("hola")).not.toContain("really different ways");
+  // Short: every private turn pays for it.
+  const added = autonomyGuidance(all).filter((l) => /really different ways|with code/u.test(l));
+  expect(added).toHaveLength(2);
+  expect(added.join("\n").length).toBeLessThan(1_300);
 });

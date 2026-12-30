@@ -170,6 +170,7 @@ describe("OpenClaw 2026.9.7 registration of the real entry", () => {
       "ocw_approval_answer",
       "ocw_settings",
       "ocw_teammate",
+      "ocw_computer",
       "ocw_apps",
       "ocw_app_data",
       "ocw_task_start",
