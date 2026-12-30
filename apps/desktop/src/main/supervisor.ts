@@ -105,6 +105,10 @@ export class DaemonSupervisor extends EventEmitter {
   get waitingToRestart() {
     return this.restartTimer !== null && !this.child && !this.bound;
   }
+  /** Supervision without a process of this shell: it is waiting, or nothing answered. Only a proof tells which. */
+  private get withoutProcess() {
+    return !this.child && !this.bound && this._state !== "running" && this._state !== "stopped";
+  }
   get nextDelayMs() {
     return backoffDelay(this.attempt, this.opts);
   }
@@ -354,19 +358,27 @@ export class DaemonSupervisor extends EventEmitter {
     current: () => boolean = () => true,
     automatic: boolean | "required" = false,
   ) {
-    if (!current() || this.stopping || (this.checking && this._state !== "running")) return false;
+    if (!current() || this.stopping) return false;
     if (!hold) {
-      // A runtime that never starts must not keep the app from the update that repairs it. It is stopped here only
-      // between two starts, and the proof below still has to find no owner.
-      const failing = this.waitingToRestart;
+      // A runtime that never starts or never answers must not keep the app from the update that repairs it.
+      // Supervision stops here only without a process, and the proof below still has to find no owner.
+      const failing = this.withoutProcess;
+      if (this.checking && !failing) return false;
+      const { wanted, _state: before } = this;
       if (failing) {
+        // A check in flight can no longer launch or adopt anything.
         this.cancel();
         this.setState("stopped");
+        await this.checking;
       }
       const allowed = await this.provenAbsent(current);
-      if (!allowed && failing && this._state === "stopped" && !this.wanted) await this.start();
+      if (!allowed && failing && this._state === "stopped" && !this.wanted) {
+        if (wanted) await this.start();
+        else this.setState(before);
+      }
       return allowed;
     }
+    if (this.checking && this._state !== "running") return false;
     const owner = this.bound;
     if (!owner || hold.instanceId !== owner.instanceId || !hold.holdId || this._state !== "running")
       return false;

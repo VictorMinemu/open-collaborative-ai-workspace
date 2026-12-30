@@ -210,6 +210,7 @@ import {
   UPDATE_CHECK_INTERVAL_MS,
   type UpdateCheckResult,
 } from "./update-check";
+import { updateDaemonKind } from "./update-daemon-kind";
 import {
   drawsTitleBar,
   drawsWindowButtons,
@@ -936,13 +937,15 @@ function onAppUpdateChange(): void {
 }
 
 function appDaemonKind(): DaemonKind {
-  if (lifecycleAction || resetting || enrollment?.busy || externalDaemon) return "external_install";
-  if (supervisor.state === "running" && storageGate().start) return "ours";
-  if (supervisor.state === "stopped" && storageGate().start) return paused ? "paused" : "stopped";
-  // It fails on every start and none is running now: the update that repairs it must be able to install.
-  // `stopForInstall` proves again that no runtime owns this installation.
-  if (supervisor.waitingToRestart && storageGate().start) return "stopped";
-  return "external_install";
+  return updateDaemonKind({
+    state: supervisor.state,
+    external: externalDaemon,
+    changing: !!lifecycleAction || resetting || !!enrollment?.busy,
+    paused,
+    storageReady: storageGate().start,
+    waitingToRestart: supervisor.waitingToRestart,
+    waitedMs: Date.now() - runtimeSince,
+  });
 }
 
 /**

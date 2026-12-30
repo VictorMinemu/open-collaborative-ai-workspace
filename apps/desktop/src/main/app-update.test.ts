@@ -17,6 +17,7 @@ import {
   updateChannelMenu,
   updateErrorSentence,
 } from "./app-update";
+import { titleBarUpdate } from "./title-bar-update";
 
 const RELEASE_URL = "https://github.com/VictorMinemu/open-collaborative-ai-workspace/releases/tag/v0.5.1";
 const DOWNLOADED = "/Users/someone/Library/Caches/@ocwdesktop-updater/pending/OCW-v0.5.1-macos-arm64.zip";
@@ -205,6 +206,72 @@ describe("click to restart (07.13.1 D-07, Pitfall 3)", () => {
     h.controller.onQuit();
     expect(h.updater.install).not.toHaveBeenCalled();
   });
+
+  it("lets a click update when the runtime does not answer, once the proof finds none running", async () => {
+    await h.controller.check("click");
+    await flush();
+    h.daemon.kind = "unanswered";
+    await h.controller.restart();
+    await flush();
+    expect(h.hold).not.toHaveBeenCalled();
+    expect(h.quit).toHaveBeenCalledTimes(1);
+    expect(await h.controller.prepareQuit()).toBe(true);
+    expect(h.shutdown).toHaveBeenCalledExactlyOnceWith(null, expect.any(Function), false);
+    h.daemon.kind = "stopped";
+    h.controller.onQuit();
+    expect(h.updater.install).toHaveBeenCalledExactlyOnceWith(true, true);
+  });
+
+  it("says that the runtime does not answer, and offers the download, when the proof fails", async () => {
+    await h.controller.check("click");
+    await flush();
+    h.daemon.kind = "unanswered";
+    h.shutdown.mockResolvedValue(false);
+    await h.controller.restart();
+    expect(await h.controller.prepareQuit()).toBe(false);
+    h.controller.onQuit();
+    expect(h.updater.install).not.toHaveBeenCalled();
+    expect(labels(h.controller)).toEqual([UPDATE_SENTENCES.runtimeUnproven, "Restart to update to v0.5.1"]);
+    expect(titleBarUpdate(h.controller.view())).toMatchObject({
+      detail: UPDATE_SENTENCES.runtimeUnproven,
+      primary: { action: "restart" },
+      secondary: { action: "openRelease" },
+    });
+  });
+
+  it.each([
+    ["changing", "installation-1:instance-1", UPDATE_SENTENCES.runtimeChanging],
+    ["unanswered", null, UPDATE_SENTENCES.runtimeUnproven],
+  ] as const)("never blames a runtime started by hand (%s, owner %s)", async (kind, owner, sentence) => {
+    await h.controller.check("click");
+    await flush();
+    h.daemon.kind = kind;
+    h.daemon.owner = owner;
+    await h.controller.restart();
+    expect(h.quit).not.toHaveBeenCalled();
+    expect(h.controller.view()).toMatchObject({ phase: "ready", notice: sentence });
+  });
+
+  it("moves the app only when no runtime can be running", async () => {
+    h.daemon.kind = "unanswered";
+    const move = vi.fn();
+    await h.controller.holdThen(move);
+    expect(move).not.toHaveBeenCalled();
+    expect(h.controller.view().notice).toBe(UPDATE_SENTENCES.runtimeUnproven);
+  });
+
+  it.each(["changing", "unanswered"] as const)(
+    "never installs on a normal quit while the runtime is %s",
+    async (kind) => {
+      h.controller.onDaemonStatus(status("automatic"));
+      await flush();
+      h.daemon.kind = kind;
+      expect(await h.controller.prepareQuit()).toBe(false);
+      h.controller.onQuit();
+      expect(h.shutdown).not.toHaveBeenCalled();
+      expect(h.updater.install).not.toHaveBeenCalled();
+    },
+  );
 
   it("never installs on a normal quit at automatic while such a daemon runs", async () => {
     h.controller.onDaemonStatus(status("automatic"));
@@ -769,14 +836,17 @@ describe("the unattended restart (automatic only, D-08)", () => {
     expect(h.quit).not.toHaveBeenCalled();
   });
 
-  it("never while a daemon started by hand runs from the install folder (review WR-03)", async () => {
-    await readyAt("automatic");
-    h.daemon.kind = "external_install";
-    h.idle.seconds = 7200;
-    await vi.advanceTimersByTimeAsync(5 * MIN);
-    expect(h.hold).not.toHaveBeenCalled();
-    expect(h.quit).not.toHaveBeenCalled();
-  });
+  it.each(["external_install", "changing", "unanswered"] as const)(
+    "never while the runtime is %s (review WR-03)",
+    async (kind) => {
+      await readyAt("automatic");
+      h.daemon.kind = kind;
+      h.idle.seconds = 7200;
+      await vi.advanceTimersByTimeAsync(5 * MIN);
+      expect(h.hold).not.toHaveBeenCalled();
+      expect(h.quit).not.toHaveBeenCalled();
+    },
+  );
 
   it("never at notify, even when the person is away", async () => {
     await readyAt("notify");
