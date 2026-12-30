@@ -2149,6 +2149,7 @@ describe("AgentCardView: the 07.26 platform kinds (D-34, CD-5, UI-SPEC ยง 2.1, ย
   describe("keepViewerView (live updates keep the viewer's view until GET /cards/:id answers)", () => {
     it("includes the per-viewer Mini app kinds alongside the existing viewer cards", () => {
       expect([...PER_VIEWER_CARD_KINDS].sort()).toEqual([
+        "computer",
         "connect",
         "connector_offer",
         "connector_setup",
