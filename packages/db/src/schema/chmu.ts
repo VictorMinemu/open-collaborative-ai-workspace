@@ -93,6 +93,7 @@ export const usageAttempts = appSchema.table(
         "meeting_minutes",
         "meeting_brief",
         "start_check",
+        "pulse_check",
       ],
     }).notNull(),
     executionKey: uuid("execution_key").notNull(),
@@ -126,7 +127,7 @@ export const usageAttempts = appSchema.table(
     index("usage_attempts_pending_idx").on(t.createdAt).where(sql`state in ('reserved','dispatched')`),
     check(
       "usage_attempts_producer_ck",
-      sql`producer in ('chat','title','agent_chat_title','session_summary','digest','agent_turn','work_zone','private','meeting_minutes','meeting_brief','start_check') and ordinal > 0 and char_length(model_id) between 1 and 256`,
+      sql`producer in ('chat','title','agent_chat_title','session_summary','digest','agent_turn','work_zone','private','meeting_minutes','meeting_brief','start_check','pulse_check') and ordinal > 0 and char_length(model_id) between 1 and 256`,
     ),
     check(
       "usage_attempts_state_ck",

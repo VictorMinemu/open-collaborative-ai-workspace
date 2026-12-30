@@ -13,6 +13,7 @@ import { MEMORY_LIMITS, MemoryPath, MemoryReferences, MemoryScopeKind } from "./
 import { MINI_APP_TOOL_NAMES, type MiniAppToolName } from "./mini-app-tools";
 import { Permission } from "./permissions";
 import { PersonMessagesPolicy, TurnPersonRequest } from "./person-requests";
+import { TurnPulse } from "./pulse-wake";
 import { SANDBOX_LIMITS } from "./sandbox";
 import { DELEGATE_TOOL } from "./tool-approvals";
 
@@ -807,6 +808,8 @@ export const TurnContext = z.object({
   importReview: TurnImportReview.optional(),
   /** ADR-0151: present only on a run turn of a colleague's request (origin `person_request`). */
   personRequest: TurnPersonRequest.optional(),
+  /** ADR-0198: present only on a wake's turn (origin `pulse`), which answers with `ocw_pulse_report`. */
+  pulse: TurnPulse.optional(),
   /** ADR-0185: the owner's own computers, only on turns offered `ocw_computer`; empty = they have none. */
   computers: z.array(TurnComputer).max(COMPUTER_LIMITS.perTurn).optional(),
 });
@@ -958,6 +961,8 @@ export const BUILTIN_TOOLS = {
   notice: "ocw_notice",
   /** ADR-0157: the one answer of a watch's run; offered only there. */
   watchReport: "ocw_watch_report",
+  /** ADR-0198: the one answer of a wake of Pulse; offered only there. */
+  pulseReport: "ocw_pulse_report",
   /**
    * 07.25 D-06: a bot writes one small text file (≤ 1 MiB, closed extension list) as an attachment of its reply, decided
    * in agent-channel/file-send.ts; offered on every turn the bot replies in, tainted included, never on the HR-locked
@@ -1110,6 +1115,13 @@ export const BUILTIN_TOOLS = {
    */
   hrProfile: "ocw_hr_profile",
 } as const;
+
+/**
+ * Whether a turn answers only with its report: a watch's check (ADR-0157) or a wake of Pulse (ADR-0198). The API decides
+ * what its person hears, so nothing else it writes is posted and no message of theirs joins it.
+ */
+export const speaksThroughReport = (tools: readonly string[]): boolean =>
+  tools.includes(BUILTIN_TOOLS.watchReport) || tools.includes(BUILTIN_TOOLS.pulseReport);
 
 export const OCW_WEB_TOOL_NAMES = [BUILTIN_TOOLS.ocwWebSearch, BUILTIN_TOOLS.ocwWebRead] as const;
 export const SEARCH_TOOL_NAMES = [

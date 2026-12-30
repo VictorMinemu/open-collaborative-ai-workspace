@@ -70,6 +70,7 @@ const createdAt = () => ts("created_at").notNull().defaultNow();
  * person's turn; its ref is the question).
  * Phase 07.26 (D-37): `onboarding` (an interview turn) and `import` (the import review turn).
  * ADR-0151: `person_request` (a colleague's request reached this agent; its ref is the request).
+ * ADR-0198: `pulse` (a wake; its ref is the wake).
  */
 const TURN_ORIGIN_KINDS = [
   "mention",
@@ -85,6 +86,7 @@ const TURN_ORIGIN_KINDS = [
   "onboarding",
   "import",
   "person_request",
+  "pulse",
 ] as const;
 const TURN_ORIGIN_KINDS_SQL = sql.raw(`(${TURN_ORIGIN_KINDS.map((k) => `'${k}'`).join(",")})`);
 /** Phase 07.23 (D-08): the closed palette of agent colours, the eight keys of `@ocw/contracts` `AGENT_COLORS`. */
@@ -5099,6 +5101,7 @@ export const aiUsageRecords = appSchema.table(
         "agent_turn",
         "invocation",
         "start_check",
+        "pulse_check",
       ],
     }).notNull(),
     requesterUserId: uuid("requester_user_id").notNull(),
@@ -5145,7 +5148,7 @@ export const aiUsageRecords = appSchema.table(
       "ai_usage_records_kind_check",
       sql`(${t.kind} in ('chat','title') and ${t.generationId} is not null and ${t.conversationId} is not null)
         or (${t.kind} in ('memory_review','skill_evaluation') and ${t.subjectId} is not null and ${t.generationId} is null and ${t.conversationId} is null and (${t.backend} in ('org_key','mock') or (${t.backend} = 'pool_chatgpt' and ${t.poolAccountId} is not null)))
-        or (${t.kind} in ('digest','session_summary','invocation','start_check') and ${t.subjectId} is not null and ${t.generationId} is null)
+        or (${t.kind} in ('digest','session_summary','invocation','start_check','pulse_check') and ${t.subjectId} is not null and ${t.generationId} is null)
         or (${t.kind} = 'work_zone' and ${t.subjectId} is not null and ${t.workSessionId} is not null and ${t.generationId} is null and ${t.conversationId} is null)
         or (${t.kind} = 'agent_turn' and ${t.subjectId} is not null and ${t.generationId} is null and ${t.conversationId} is not null)
         or (${t.kind} = 'agent_chat_title' and ${t.subjectId} is not null and ${t.generationId} is null)`,

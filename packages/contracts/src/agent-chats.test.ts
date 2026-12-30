@@ -468,6 +468,8 @@ describe("additive fields on existing contracts (07.23 R1, R7, R8, R11, R15)", (
       "import",
       // ADR-0151: a colleague's request, and its answer.
       "person_request",
+      // ADR-0198: a wake of Pulse; no message carries it.
+      "pulse",
     ]);
     expect(MessageOrigin.parse({ kind: "onboarding", refId: A }).kind).toBe("onboarding");
     expect(MessageOrigin.parse({ kind: "import", refId: A }).kind).toBe("import");

@@ -167,12 +167,18 @@ it("keeps one private row per person: nobody else reads it, and only for their o
   await expect(insert(as(owner), bot)).rejects.toThrow();
   const wake = () =>
     app.withTenant(as(owner), (tx) =>
-      tx.execute(sql`insert into app.pulse_wakes(organization_id,user_id,agent_id,pulse_id,cause,day,lease_until)
-        values (${org},${owner},${bot},${pulse},'planned','2027-01-01',now())`),
+      tx.execute(sql`insert into app.pulse_wakes(organization_id,user_id,agent_id,pulse_id,cause,event_id,tainted,day,lease_until)
+        values (${org},${owner},${bot},${pulse},'planned',uuidv7(),false,'2027-01-01',now())`),
     );
   await wake();
   await expect(wake()).rejects.toThrow(); // one open at a time
-  for (const table of ["pulse_people", "pulse_wakes"]) {
+  await app.withTenant(as(owner), async (tx) => {
+    await tx.execute(sql`insert into app.pulse_told(organization_id,user_id,pulse_id,key_hash)
+      values (${org},${owner},${pulse},repeat('a',64))`);
+    await tx.execute(sql`insert into app.pulse_matters(organization_id,user_id,pulse_id,what,tainted,expires_at)
+      values (${org},${owner},${pulse},'Ask again',false,now())`);
+  });
+  for (const table of ["pulse_people", "pulse_wakes", "pulse_told", "pulse_matters"]) {
     const read = async (who: ReturnType<typeof as>) =>
       (await app.withTenant(who, (tx) => tx.execute(sql`select 1 from ${sql.raw(`app.${table}`)}`))).rows
         .length;
@@ -293,7 +299,7 @@ it("a suspension cancels an open wake and leaves the person's decision alone", a
   const bot = await agent(owner);
   const pulse = await signUp(owner, bot);
   await su.query(
-    "insert into app.pulse_wakes(organization_id,user_id,agent_id,pulse_id,cause,day,lease_until) values ($1,$2,$3,$4,'planned','2027-01-01',now())",
+    "insert into app.pulse_wakes(organization_id,user_id,agent_id,pulse_id,cause,event_id,tainted,day,lease_until) values ($1,$2,$3,$4,'planned',uuidv7(),false,'2027-01-01',now())",
     [org, owner, bot, pulse],
   );
   await su.query("update app.org_members set deactivated_at=now() where organization_id=$1 and user_id=$2", [

@@ -8027,7 +8027,7 @@ BEGIN
 
   -- ADR-0198. Their decision about Pulse is theirs and stays as it is; the look checks access again.
   UPDATE app.pulse_wakes SET state='cancelled',reason='suspended',finished_at=now()
-  WHERE organization_id=org AND (user_id=p_user OR agent_id=p_agent) AND state IN ('queued','running');
+  WHERE organization_id=org AND (user_id=p_user OR agent_id=p_agent) AND state IN ('running','reported');
 
   -- Never infer non-delivery. Keep the entire reservation until a receipt arrives.
   UPDATE app.pulse_reservations SET state='uncertain'
@@ -14106,7 +14106,7 @@ DO $human_pulse$
 BEGIN
   IF to_regclass('app.pulse_people') IS NULL THEN RETURN; END IF;
   REVOKE DELETE, TRUNCATE ON app.pulse_people FROM ocw_app;
-  REVOKE TRUNCATE ON app.pulse_wakes FROM ocw_app;
+  REVOKE TRUNCATE ON app.pulse_wakes, app.pulse_told, app.pulse_matters FROM ocw_app;
 
   -- Claims due looks and moves them on in one statement: a second tick or replica finds nothing, and a crash after this
   -- costs one look. The spread keeps a company that starts together from staying together.

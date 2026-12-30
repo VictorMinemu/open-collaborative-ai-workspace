@@ -5,6 +5,7 @@ import type {
   FollowUpTerms,
   HelperClaim,
   MissionPlan,
+  PulsePending,
   PulsePlan,
   PulseSettings,
 } from "@ocw/contracts";
@@ -267,12 +268,20 @@ export const pulsePeople = appSchema.table(
     decidedBy: text("decided_by", { enum: ["default", "person"] }).notNull(),
     version: version(),
     plan: jsonb("plan").$type<PulsePlan>().notNull(),
-    /** The one chat where it writes; null until the first message. */
+    /** The one chat where it writes and its standing card; null until the first wake. */
     conversationId: uuid("conversation_id"),
+    cardMessageId: uuid("card_message_id"),
     /** The next look for something new, which costs no model. */
     lookAt: ts("look_at"),
     /** The next moment to think even when nothing is new. */
     wakeAt: ts("wake_at"),
+    /** What is newer than this was neither judged nor told to a wake yet. */
+    newsAt: ts("news_at").notNull().defaultNow(),
+    /** Small questions asked on `reads_day`, the person's own day. */
+    readsDay: date("reads_day"),
+    reads: integer("reads").notNull().default(0),
+    /** Wakes that failed in a row. */
+    failures: integer("failures").notNull().default(0),
     createdAt: createdAt(),
     updatedAt: ts("updated_at").notNull().defaultNow(),
   },
@@ -305,7 +314,17 @@ export const pulsePeople = appSchema.table(
   ],
 );
 
-/** One time the agent was woken to think. A look that finds nothing new leaves no row. */
+const ofPulse = (t: Owner & { pulseId: AnyPgColumn }, name: string) =>
+  foreignKey({
+    name: `${name}_person_fk`,
+    columns: [t.organizationId, t.userId, t.pulseId],
+    foreignColumns: [pulsePeople.organizationId, pulsePeople.userId, pulsePeople.id],
+  }).onDelete("cascade");
+
+/**
+ * One time the agent was woken to think. A look that finds nothing new leaves no row. `running`: its turn is at work;
+ * `reported`: its message waits for the second look and the checks before it is posted.
+ */
 export const pulseWakes = appSchema.table(
   "pulse_wakes",
   {
@@ -313,11 +332,19 @@ export const pulseWakes = appSchema.table(
     ...actor(),
     pulseId: uuid("pulse_id").notNull(),
     cause: text("cause", { enum: ["introduction", "planned", "news"] }).notNull(),
-    state: text("state", { enum: ["queued", "running", "done", "failed", "cancelled"] })
+    state: text("state", { enum: ["running", "reported", "done", "failed", "cancelled"] })
       .notNull()
-      .default("queued"),
+      .default("running"),
     /** Why it ended as it did: a code, never words of the turn. */
     reason: text("reason"),
+    eventId: uuid("event_id").notNull(),
+    /** Its facts held words from outside, so what it wrote carries the mark too. */
+    tainted: boolean("tainted").notNull(),
+    /** The report's message, draft and keys. Kept a while after a refusal, for the next wakes to know. */
+    pending: jsonb("pending").$type<PulsePending>(),
+    /** The second look. `unchecked`: nobody could be asked and the agent's own judgement stands. */
+    verdict: text("verdict", { enum: ["send", "wait", "unchecked"] }),
+    messageId: uuid("message_id"),
     /** The person's own calendar day, which the daily limit counts. */
     day: date("day").notNull(),
     leaseUntil: ts("lease_until").notNull(),
@@ -326,21 +353,74 @@ export const pulseWakes = appSchema.table(
   },
   (t) => [
     ...personal(t, "pulse_wakes"),
-    foreignKey({
-      name: "pulse_wakes_person_fk",
-      columns: [t.organizationId, t.userId, t.pulseId],
-      foreignColumns: [pulsePeople.organizationId, pulsePeople.userId, pulsePeople.id],
-    }).onDelete("cascade"),
+    ofPulse(t, "pulse_wakes"),
     check(
       "pulse_wakes_state_ck",
-      sql`cause in ('introduction','planned','news') and state in ('queued','running','done','failed','cancelled')
- and ((state in ('done','failed','cancelled'))=(finished_at is not null)) and (reason is null or reason ~ '^[a-z_]{1,40}$')`,
+      sql`cause in ('introduction','planned','news') and state in ('running','reported','done','failed','cancelled')
+ and ((state in ('done','failed','cancelled'))=(finished_at is not null)) and (reason is null or reason ~ '^[a-z_]{1,40}$')
+ and (state<>'reported' or pending is not null) and (verdict is null or verdict in ('send','wait','unchecked'))
+ and (pending is null or octet_length(pending::text)<=32768)`,
     ),
+    unique("pulse_wakes_event_uq").on(t.organizationId, t.eventId),
     /** Two ticks, or two replicas, open one wake. */
     uniqueIndex("pulse_wakes_open_uq")
       .on(t.organizationId, t.userId)
-      .where(sql`state in ('queued','running')`),
+      .where(sql`state in ('running','reported')`),
     index("pulse_wakes_day_idx").on(t.organizationId, t.userId, t.day),
+  ],
+);
+
+/** What was told, as keyed hashes: the same thing in the same state is never told twice, whatever the words. */
+export const pulseTold = appSchema.table(
+  "pulse_told",
+  {
+    id: id(),
+    ...owner(),
+    pulseId: uuid("pulse_id").notNull(),
+    keyHash: text("key_hash").notNull(),
+    stateHash: text("state_hash"),
+    toldAt: ts("told_at").notNull().defaultNow(),
+  },
+  (t) => [
+    ...owned(t, "pulse_told"),
+    ofPulse(t, "pulse_told"),
+    unique("pulse_told_key_uq").on(t.organizationId, t.userId, t.keyHash),
+    check(
+      "pulse_told_hash_ck",
+      sql`key_hash ~ '^[0-9a-f]{64}$' and (state_hash is null or state_hash ~ '^[0-9a-f]{64}$')`,
+    ),
+  ],
+);
+
+/** What the agent has on its mind for this person. They see it and correct it by talking. */
+export const pulseMatters = appSchema.table(
+  "pulse_matters",
+  {
+    id: id(),
+    ...owner(),
+    pulseId: uuid("pulse_id").notNull(),
+    what: text("what").notNull(),
+    why: text("why"),
+    lookAt: ts("look_at"),
+    /** Written in a marked wake: every wake that reads it is marked. */
+    tainted: boolean("tainted").notNull(),
+    state: text("state", { enum: ["open", "done", "dropped"] })
+      .notNull()
+      .default("open"),
+    expiresAt: ts("expires_at").notNull(),
+    closedAt: ts("closed_at"),
+    createdAt: createdAt(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    ...owned(t, "pulse_matters"),
+    ofPulse(t, "pulse_matters"),
+    check(
+      "pulse_matters_state_ck",
+      sql`state in ('open','done','dropped') and (state='open')=(closed_at is null)
+ and char_length(what) between 1 and 200 and (why is null or char_length(why) between 1 and 300)`,
+    ),
+    index("pulse_matters_open_idx").on(t.organizationId, t.userId, t.lookAt).where(sql`state='open'`),
   ],
 );
 
