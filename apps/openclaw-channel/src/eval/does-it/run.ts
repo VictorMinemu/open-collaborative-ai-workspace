@@ -9,7 +9,7 @@ import { DOES_IT_CASES, type DoesItCase } from "./cases.ts";
 import { type DoesItPlan, gradePlan } from "./grade.ts";
 
 /**
- * The opt-in Spanish evaluation of ADR-0161 with the production guidance. It uses a CLI the developer is already signed
+ * The opt-in Spanish evaluation of ADR-0161 and ADR-0183 with the production guidance. It uses a CLI the developer is already signed
  * in to, so it needs no key, and it runs no tool: the model only says what it would do. Never part of `test`.
  *
  *   OCW_EVAL_CONFIRM=subscription node src/eval/does-it/run.ts claude|codex [model] [case ids...]

@@ -212,7 +212,7 @@ export interface WorkSessionStartOptions {
   /** ADR-0158: the session whose agent asked for this one, as the author of its running turn (the actor). */
   parentSessionId?: string;
   /**
-   * ADR-0173, server-only: the session looks into the project and answers once. Claude Code in `plan`, seen by its owner
+   * ADR-0186, server-only: the session looks into the project and answers once. Claude Code in `plan`, seen by its owner
    * alone, with no grant and no writer lease; `input` names no setting.
    */
   readOnly?: true;
@@ -1107,7 +1107,7 @@ function settingsFailure(field: string, reason: ControlDenialReason): WorkSessio
 
 // ---------------------------------------------------------------- helpers shared with the prompt routes
 
-/** ADR-0173: a session that only looked takes nothing more, whoever asks. */
+/** ADR-0186: a session that only looked takes nothing more, whoever asks. */
 export const readOnlySession = () =>
   conflict("This session only looked at the project. Start a new one to work on it.", "read_only_session");
 

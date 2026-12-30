@@ -64,7 +64,7 @@ export const MINI_APPS_SERVICE_ID = "00000000-0000-4000-8000-000000000173";
 
 export interface ConnectorEntry {
   serverId: string;
-  /** A tool of the author's mini apps (ADR-0173), answered here and never by a service. */
+  /** A tool of the author's mini apps (ADR-0186), answered here and never by a service. */
   app?: AppToolName;
   /** The service's own name for the tool. */
   toolName: string;
@@ -181,7 +181,7 @@ async function botAllows(
   );
 }
 
-/** The mini app tools of a prompt (ADR-0173), with the same rules of the organization as in the person's own chat. */
+/** The mini app tools of a prompt (ADR-0186), with the same rules of the organization as in the person's own chat. */
 export async function usableApps(
   tx: Tx,
   principal: WorkPromptPrincipal,

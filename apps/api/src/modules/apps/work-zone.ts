@@ -15,7 +15,7 @@ import type { AppActor, Apps } from "./context";
 import { assertGrain } from "./store";
 
 /**
- * ADR-0173: the same two tools for a Work Zone session, as the author of its prompt. They travel over the connector
+ * ADR-0186: the same two tools for a Work Zone session, as the author of its prompt. They travel over the connector
  * bridge (ADR-0117), so a device needs no update to show them. One call and one answer hold 32 KiB there.
  */
 

@@ -103,7 +103,7 @@ export interface AutomationDeps {
   modelGateway: ModelGateway;
   /** The bot's memory in run turns (09's runner hands it to `deliverAutomationRun`). */
   memory?: MemoryService;
-  /** ADR-0173: reads a mini app at night. */
+  /** ADR-0186: reads a mini app at night. */
   appReview: AppReviewPort;
 }
 

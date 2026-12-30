@@ -112,7 +112,7 @@ export type ProposalStartOutcome =
   | { state: "waiting_for_owner"; ownerName: string; until: string }
   | { state: "failed"; code: string };
 
-/** ADR-0173: what the night review of a mini app leaves for the morning. `itemId` is stored as the proposal's event. */
+/** ADR-0186: what the night review of a mini app leaves for the morning. `itemId` is stored as the proposal's event. */
 export interface FindingProposal {
   itemId: string;
   agentId: string;
@@ -144,7 +144,7 @@ export interface WorkZoneProposalService {
     p: { turn: Pick<AgentTurnRow, "userId"> },
   ): Promise<AgentChannelWorkZoneProjectsResponse>;
   /**
-   * ADR-0173: the same proposal without an agent's turn, for the person whose tenant transaction this is. The computer
+   * ADR-0186: the same proposal without an agent's turn, for the person whose tenant transaction this is. The computer
    * may be off: it waits for days, and Start checks everything again. The caller tells the person.
    */
   proposeFinding(tx: Tx, p: FindingProposal): Promise<{ approvalId: string }>;
@@ -166,7 +166,7 @@ const OWNER_ANSWER_MS = 24 * 60 * 60 * 1000;
 /** 07.16 D-18 (PD-15): the notice of a proposal made after the bot read outside content. */
 export const TAINTED_PROPOSAL_NOTICE =
   "Proposed after reading outside content. Read the prompt before you start it.";
-/** ADR-0173: every finding was written from entries of an app, whoever wrote them. */
+/** ADR-0186: every finding was written from entries of an app, whoever wrote them. */
 const FINDING_NOTICE = "It was written from what people put in the app. Read the prompt before you start it.";
 const MAX_PROJECTS = 50;
 
@@ -422,7 +422,7 @@ export function workZoneStartKind(deps: {
     ttlMs: WORK_ZONE_PROPOSAL_LIMITS.pendingTtlMs,
     maxTtlMs: FINDING_TTL_MS,
 
-    // ADR-0173: the review tells about all of a night's proposals at once, and hears each answer itself.
+    // ADR-0186: the review tells about all of a night's proposals at once, and hears each answer itself.
     async quiet(tx, row) {
       return !!(await loadProposal(tx, row.resourceId))?.finding;
     },
@@ -534,7 +534,7 @@ export function workZoneStartKind(deps: {
     },
 
     // ADR-0150: before any outside content reached the chat, a yes to its card is enough. A finding of the night only
-    // starts on Tandem's own screen (ADR-0173): nobody asked for it, and strangers' words are in it.
+    // starts on Tandem's own screen (ADR-0186): nobody asked for it, and strangers' words are in it.
     async answerable(tx, row, { outside }) {
       return !outside && !(await loadProposal(tx, row.resourceId))?.finding;
     },

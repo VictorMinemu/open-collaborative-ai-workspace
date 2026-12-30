@@ -28,7 +28,7 @@ export interface AppReviewModule extends ApiModule {
   tick(now?: Date): Promise<number>;
 }
 
-/** The night review of a mini app (ADR-0173). */
+/** The night review of a mini app (ADR-0186). */
 export function createAppReviewModule(deps: ReviewDeps): AppReviewModule {
   const { core } = deps;
   const names = async (tx: Parameters<AppReviewPort["names"]>[0], s: AppReviewSettings) => {

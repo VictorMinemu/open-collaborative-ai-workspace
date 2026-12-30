@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { RUNTIMES } from "@/components/work-zone/meta";
 
-/** What a person may change of a mini app's review (ADR-0173); its app, list and project stay. */
+/** What a person may change of a mini app's review (ADR-0186); its app, list and project stay. */
 export interface ReviewValue {
   tellAt: string;
   perNight: string;

@@ -808,7 +808,7 @@ export function automationErrorText(
     // ADR-0157: a watch is a repeating schedule of the person's own agent, in its own chat.
     case "watch_not_allowed":
       return "This kind of automation repeats in your own agent's chat. Pick your agent and a repeating schedule.";
-    // ADR-0173: the nightly review of a mini app.
+    // ADR-0186: the nightly review of a mini app.
     case "app_review_not_allowed":
       return "Pick an app you can change, one of its lists, and a project where you can start sessions.";
     case "app_review_exists":
@@ -875,7 +875,7 @@ export interface AutomationDraftDefaults {
   maxRunsPerDay: string;
   /** ADR-0157: a proposed watch's settings; null = an ordinary automation. */
   watch: AutomationWatch | null;
-  /** ADR-0173: a proposed review of a mini app; null = any other automation. */
+  /** ADR-0186: a proposed review of a mini app; null = any other automation. */
   appReview: AutomationAppReview | null;
 }
 

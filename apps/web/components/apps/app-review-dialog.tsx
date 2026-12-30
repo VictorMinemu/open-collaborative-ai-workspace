@@ -36,7 +36,7 @@ export const reviewHref = (a: Pick<Automation, "id">) => `/bots/automations?edit
 export const useAppReview = (appId: string) =>
   useAutomations("mine").data?.automations.find((a) => a.appReview?.appId === appId) ?? null;
 
-/** Creates the nightly review of one app (ADR-0173). Saving it is the person's permission to investigate, once. */
+/** Creates the nightly review of one app (ADR-0186). Saving it is the person's permission to investigate, once. */
 export function ReviewAppDialog({ detail, close }: { detail: AppDetail; close: () => void }) {
   const { app, collections } = detail;
   const agents = usePersonalAgents();

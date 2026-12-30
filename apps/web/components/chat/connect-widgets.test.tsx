@@ -964,3 +964,14 @@ describe("choice: the service's name on a sign-in commit, and same-named teams (
     expect(hidden).toContain('aria-label="hidden character U+202E"');
   });
 });
+
+describe("connect secret: where the service comes from (ADR-0182)", () => {
+  it("says it before the field, and nothing when there is nothing to say", () => {
+    const out = render(secret({ source: "official" }));
+    expect(text(out)).toContain("Official connection, straight to the service.");
+    expect(out.indexOf('data-testid="connect-source"')).toBeLessThan(
+      out.indexOf('data-testid="connect-secret-field"'),
+    );
+    expect(tagsOf(render(secret()), "connect-source")).toEqual([]);
+  });
+});

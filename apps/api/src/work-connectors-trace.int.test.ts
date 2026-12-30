@@ -59,7 +59,7 @@ const descriptionOf = (name: string) => {
 const WHOAMI = descriptionOf("whoami");
 const ECHO_AUTH = descriptionOf("echo_auth");
 const CREATE = descriptionOf("create_record");
-/** All that a turn sees, in order: the tools of the one connected service and the two of the mini apps (ADR-0173). */
+/** All that a turn sees, in order: the tools of the one connected service and the two of the mini apps (ADR-0186). */
 const SEEN = [
   CREATE,
   expect.stringMatching(/^Mini apps of Tandem/),

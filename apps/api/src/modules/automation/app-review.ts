@@ -3,7 +3,7 @@ import type { Tx } from "@ocw/db";
 import type { AutomationRow, RunRow } from "./actions";
 
 /**
- * The review of a mini app (ADR-0173) as the scheduler sees it: `modules/app-review` does the work. Every call runs in
+ * The review of a mini app (ADR-0186) as the scheduler sees it: `modules/app-review` does the work. Every call runs in
  * the transaction of the person the automation belongs to.
  */
 export interface AppReviewPort {

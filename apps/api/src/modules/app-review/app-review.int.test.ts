@@ -9,7 +9,7 @@ import { type HrStack, startHrStack } from "../../testing-hr";
 import { connectWithProject, invite, pairDevice } from "../../testing-workzone";
 
 /**
- * ADR-0173: the night review of a mini app on real PostgreSQL, Redis and pg-boss, with a contracts-level fake computer.
+ * ADR-0186: the night review of a mini app on real PostgreSQL, Redis and pg-boss, with a contracts-level fake computer.
  * Ana keeps a tracker and has it reviewed in her project; Ben writes in it.
  */
 

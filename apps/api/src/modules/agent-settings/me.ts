@@ -2,6 +2,7 @@ import { isKnownTimeZone, type SettingsChange } from "@ocw/contracts";
 import { type Tx, tenantOf } from "@ocw/db";
 import type { Core } from "../../core";
 import { badRequest, forbidden } from "../../lib/errors";
+import type { PulseByChat } from "../background";
 import { loadDictationLanguage, saveDictationLanguage } from "../dictation";
 import { setPersonTimeZone } from "../identity";
 import { muteKind, noticePreferences, unmuteKind, updateNoticePreferences } from "../notice";
@@ -16,10 +17,16 @@ function localTime(instant: string, timeZone: string | null): string {
   return `${text.format(new Date(instant))} (${zone})`;
 }
 
+const PULSE = "pulse";
+const SPENDS = "May spend";
+const MICROS = 1_000_000;
+/** Cents when that is exact, else every decimal: a limit is never shown lower than it is. */
+const usd = (micros: number) => (micros / MICROS).toFixed(micros % 10_000 === 0 ? 2 : 6);
+
 const onOff = (value: boolean) => (value ? "on" : "off");
 
 /** The person's own settings: always theirs, through the functions of their Settings pages. */
-export function mySettings(core: Core, perms: PermissionService): SettingsAreaHandler {
+export function mySettings(core: Core, perms: PermissionService, pulse: PulseByChat): SettingsAreaHandler {
   async function current(tx: Tx, userId: string) {
     const { timeZone, ...summary } = await noticePreferences(tx, userId);
     return {
@@ -30,7 +37,9 @@ export function mySettings(core: Core, perms: PermissionService): SettingsAreaHa
     };
   }
 
-  async function applyOne(tx: Tx, userId: string, change: SettingsChange): Promise<void> {
+  const zoneOf = async (tx: Tx, userId: string) => (await noticePreferences(tx, userId)).timeZone;
+
+  async function applyOne(tx: Tx, userId: string, agentId: string, change: SettingsChange): Promise<void> {
     const who = { kind: "user", userId } as const;
     switch (change.op) {
       case "me.notifications": {
@@ -46,6 +55,9 @@ export function mySettings(core: Core, perms: PermissionService): SettingsAreaHa
         return;
       case "me.notice_kind":
         await (change.values.muted ? muteKind : unmuteKind)(tx, core, userId, change.values.kind);
+        return;
+      case "me.pulse":
+        await pulse.change(tx, agentId, change.values, await zoneOf(tx, userId));
         return;
       case "me.time_zone":
         if (!isKnownTimeZone(change.values.timeZone))
@@ -69,11 +81,22 @@ export function mySettings(core: Core, perms: PermissionService): SettingsAreaHa
   }
 
   return {
-    async read(tx, userId) {
-      return { canChange: true, askInstead: [], current: await current(tx, userId), missing: [] };
+    async read(tx, userId, _search, agentId) {
+      const now = await current(tx, userId);
+      const beat = await pulse.read(tx, agentId, now.timeZone);
+      const { settings: _hours, dailyMicros = 0, ...rest } = beat ?? {};
+      return {
+        canChange: true,
+        askInstead: [],
+        // Off, `when` is what turning it on would do.
+        current: { ...now, pulse: beat && { ...rest, dailyLimitUsd: dailyMicros / MICROS } },
+        missing: [],
+      };
     },
-    async facts(tx, userId) {
+    async facts(tx, userId, agentId) {
       const { notifications, summary, timeZone, dictationLanguage } = await current(tx, userId);
+      const beat = await pulse.read(tx, agentId, timeZone);
+      const spends = beat?.enabled ? beat.dailyMicros : 0;
       return [
         {
           key: "notifications",
@@ -97,6 +120,14 @@ export function mySettings(core: Core, perms: PermissionService): SettingsAreaHa
             ["At", summary.digestTime],
           ],
         },
+        {
+          key: PULSE,
+          label: "Pulse",
+          parts: [
+            ["Looks at your follow-ups", (beat?.enabled && beat.when) || "off"],
+            [SPENDS, spends > 0 ? `up to $${usd(spends)} a day` : "nothing", String(spends)],
+          ],
+        },
         { key: "muted", label: "Muted notices", parts: [], items: summary.mutedKinds },
         { key: "zone", label: "Time zone", parts: [["Yours", timeZone ?? ""]] },
         {
@@ -106,8 +137,13 @@ export function mySettings(core: Core, perms: PermissionService): SettingsAreaHa
         },
       ];
     },
-    async apply(tx, userId, changes) {
-      for (const change of changes) await applyOne(tx, userId, change);
+    async apply(tx, userId, changes, agentId) {
+      for (const change of changes) await applyOne(tx, userId, agentId, change);
+    },
+    // ADR-0184: with a daily limit above zero Pulse may spend, so leaving it on is decided on the card.
+    decidesPay(_before, after, changes) {
+      const spends = after.find((fact) => fact.key === PULSE)?.parts.find(([name]) => name === SPENDS)?.[2];
+      return changes.some((c) => c.op === "me.pulse") && !!spends && spends !== "0";
     },
   };
 }

@@ -30,7 +30,7 @@ type Turn = {
   text: string;
   connectors: ConnectorBridgeGrant | null;
   workspace: { generation: string } | null;
-  /** ADR-0173: the session may only read its project. */
+  /** ADR-0186: the session may only read its project. */
   readOnly: boolean;
 };
 const BRIDGE = { version: 1 as const, runtimes: ["claude-code" as const] };

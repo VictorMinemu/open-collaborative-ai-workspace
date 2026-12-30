@@ -40,6 +40,7 @@ import {
   type AccountGroupReason,
   accountGroupCheck,
   accountsUsableHere,
+  companyServicesFor,
   currentTurn,
   memberAccountFacts,
 } from "../bot-capabilities";
@@ -72,6 +73,7 @@ import {
 } from "../connectors";
 import { mcpServerUsable, structuralInputSchema, usableMcpServerSql } from "../mcp";
 import type { PermissionService } from "../organization";
+import type { SandboxdClient } from "../sandbox";
 import {
   type AdaptiveClaim,
   finishAdaptiveCall,
@@ -91,6 +93,7 @@ import {
   postAccountChoice,
 } from "./connect-account-choice";
 import { type ConnectCardReason, postConnectCard } from "./connect-card";
+import { type SaveDeps, saveResult, savesResults } from "./connector-results";
 import { awaitHelperApproval } from "./subagent-return";
 import {
   APPROVAL_MESSAGES,
@@ -392,6 +395,7 @@ async function decideNow(tx: Tx, perms: PermissionService, core: Core, turn: Age
       humanUserId: turn.userId,
       conversationKind: turn.conversationKind,
       conversationId: turn.conversationId,
+      companyServices: companyServicesFor(turn.originKind),
       ...(turn.taskId && (turn.originKind === "task" || turn.originKind === "work_session")
         ? { unattended: true, taskContinuation: { taskId: turn.taskId, eventId: turn.eventId } }
         : {}),
@@ -443,6 +447,8 @@ type CallDecided =
         api: PreparedApiConnectorCall | undefined;
         /** ADR-0166: the account the answer names, so the agent can say which one it used. */
         named: AgentChannelAccount | null;
+        /** ADR-0183: a cut answer of this call may be saved in the agent's sandbox. */
+        saves: boolean;
       };
     };
 
@@ -712,6 +718,7 @@ export function registerConnectorRoutes(
   core: Core,
   perms: PermissionService,
   toolApproval: ToolApprovalGate,
+  sandbox: SandboxdClient | null = null,
 ): void {
   const calls = createConnectorCallService(core);
   scope.post(
@@ -725,7 +732,12 @@ export function registerConnectorRoutes(
         response: { 200: AgentChannelConnectorCallResponse },
       },
     },
-    async (req) => callConnector(core, perms, toolApproval, cellOf(req), req.body),
+    async (req) =>
+      callConnector(core, perms, toolApproval, cellOf(req), req.body, undefined, {
+        perms,
+        toolApproval,
+        sandbox,
+      }),
   );
 
   scope.post(
@@ -841,7 +853,10 @@ export async function callConnector(
   cell: CellPrincipal,
   body: AgentChannelConnectorCall,
   httpUrl?: URL,
+  /** ADR-0183: saves the whole text of a cut answer; without it a cut answer is only marked. */
+  saving?: SaveDeps,
 ): Promise<AgentChannelConnectorCallResponse> {
+  const startedAt = Date.now();
   const calls = createConnectorCallService(core);
   const logical = `${body.connector}__${body.tool}`;
   // Ids and names only: never the arguments. Whose credential (`credential`) is named once the server is known.
@@ -1199,7 +1214,10 @@ export async function callConnector(
           accountId: chosen.accountId,
         });
       const named = !fixed && !forColleague && (pick.several || chosen.address) ? accountName(chosen) : null;
-      return { go: { turn, server, tool, callId: claim.callId, key, fixed, account, audit, api, named } };
+      const saves = !!saving?.sandbox && (await savesResults(tx, turn));
+      return {
+        go: { turn, server, tool, callId: claim.callId, key, fixed, account, audit, api, named, saves },
+      };
     },
   );
   if ("refused" in decided) {
@@ -1312,7 +1330,28 @@ export async function callConnector(
     const code = failure?.code ?? "upstream_error";
     throw new HttpError(502, code, MESSAGES[code]);
   }
-  return decided.go.named ? { ...answer, account: decided.go.named } : answer;
+  // The whole text stays here: the answer names its size and, once saved, where the agent finds it.
+  const savedAs =
+    answer.full !== undefined && saving && decided.go.saves
+      ? await saveResult(core, saving, cell, {
+          eventId: body.eventId,
+          agentId: body.agentId,
+          callId,
+          serverId: server.id,
+          server: server.name,
+          tool: tool.name,
+          text: answer.full,
+          startedAt,
+        })
+      : null;
+  return {
+    content: answer.content,
+    truncated: answer.truncated,
+    isError: answer.isError,
+    ...(answer.full !== undefined ? { totalBytes: Buffer.byteLength(answer.full) } : {}),
+    ...(savedAs ? { savedAs } : {}),
+    ...(decided.go.named ? { account: decided.go.named } : {}),
+  };
 }
 
 async function runInventory(

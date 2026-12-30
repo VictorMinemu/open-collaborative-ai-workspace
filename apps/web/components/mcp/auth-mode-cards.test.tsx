@@ -446,3 +446,13 @@ describe("serverFormInitial", () => {
     fetchSpy.mockRestore();
   });
 });
+
+describe("the personal agents switch of a new server (ADR-0182)", () => {
+  it("is in the dialog, on, with what it means; an existing server keeps it on its card", () => {
+    const out = dialog(null);
+    const [control] = out.match(/<[^>]*data-testid="mcp-personal"[^>]*>/) ?? [];
+    expect(control).toContain('aria-checked="true"');
+    expect(out).toContain("Works in each person&#x27;s own agent, for the people chosen above.");
+    expect(dialog(server("org_secret"))).not.toContain('data-testid="mcp-personal"');
+  });
+});

@@ -9,6 +9,7 @@ export {
 } from "./account-offer";
 export { backgroundOffer, backgroundScope } from "./background-offer";
 export { isOrganizationHrAgent, organizationHrAgentMatcher } from "./hr-lock";
+export { listOwnComputers } from "./own-computers";
 export { type PrivatePolicyInput, privateTurnPolicy } from "./private-policy";
 
 import type { ApiModule, Core } from "../../core";
@@ -27,7 +28,8 @@ export {
   taskPolicyFor,
 } from "./capabilities";
 export { loadAllGrants, loadCatalog, loadGrants, replaceGrants } from "./catalog";
-export { grantsInEffect } from "./connected-tools";
+export { type CompanyServiceState, companyServiceState, turnOnService } from "./company-service";
+export { companyServicesFor, grantsInEffect } from "./connected-tools";
 export {
   crossSiteFor,
   MEMBER_DATA_SITES_MAX,

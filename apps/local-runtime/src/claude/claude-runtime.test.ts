@@ -4390,8 +4390,8 @@ describe("ClaudeCodeRuntime — the device owner's own setup (ADR-0135)", () => 
   });
 });
 
-// ADR-0173: an investigation carries other people's words, so what it may do never depends on what they say.
-describe("ClaudeCodeRuntime — a session that only reads (ADR-0173)", () => {
+// ADR-0186: an investigation carries other people's words, so what it may do never depends on what they say.
+describe("ClaudeCodeRuntime — a session that only reads (ADR-0186)", () => {
   const someSkills = { dir: "/tmp/ocw-skills", names: ["a-skill"] };
   const hookCall = (cwd: string, tool_name: string, tool_input: unknown) =>
     ({

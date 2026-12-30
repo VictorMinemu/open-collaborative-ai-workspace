@@ -12,7 +12,7 @@ import { startFakeDevice } from "../support/work-zone-device";
 import { ADMIN, shot } from "./env";
 
 /**
- * ADR-0173: the whole loop of a tracker. People write what is wrong, at night it is read and looked into in the
+ * ADR-0186: the whole loop of a tracker. People write what is wrong, at night it is read and looked into in the
  * owner's project without touching it, and in the morning the owner starts or discards each piece with one press.
  * The computer is a signed peer whose Claude Code says what this spec wants; everything else is the real thing.
  */

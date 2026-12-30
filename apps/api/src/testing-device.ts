@@ -356,7 +356,7 @@ export class FakeDevice {
       promptFiles?: 1;
       /** ADR-0135: the daemon loads its owner's own agent setup (`hello.personalSetup`); sent only when given. */
       personalSetup?: 1;
-      /** ADR-0173: the daemon runs read-only sessions (`hello.readOnly`); sent only when given. */
+      /** ADR-0186: the daemon runs read-only sessions (`hello.readOnly`); sent only when given. */
       readOnly?: 1;
       /** 07.22 (R1): the daemon creates project folders (`hello.projectCreate`); sent only when given. */
       scratch?: boolean;

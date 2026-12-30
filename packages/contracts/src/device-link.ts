@@ -246,7 +246,7 @@ export const DEVICE_PROMPT_FILES_VERSION = 1;
 export const DEVICE_SKILLS_VERSION = 1;
 /** ADR-0135: the daemon loads the device owner's own agent setup in the turns that person writes. */
 export const DEVICE_PERSONAL_SETUP_VERSION = 1;
-/** ADR-0173: this daemon runs a session that can only read its project (`SessionStartPayload.readOnly`). */
+/** ADR-0186: this daemon runs a session that can only read its project (`SessionStartPayload.readOnly`). */
 export const DEVICE_READ_ONLY_VERSION = 1;
 
 /**
@@ -720,7 +720,7 @@ export const HelloFrame = z.object({
   skills: z.number().int().min(1).optional(),
   /** ADR-0135: `DEVICE_PERSONAL_SETUP_VERSION` or later. Absent = the API never sends `personalSetup`. */
   personalSetup: z.number().int().min(1).optional().catch(undefined),
-  /** ADR-0173: `DEVICE_READ_ONLY_VERSION` or later. Absent = the API starts no read-only session there. */
+  /** ADR-0186: `DEVICE_READ_ONLY_VERSION` or later. Absent = the API starts no read-only session there. */
   readOnly: z.number().int().min(1).optional().catch(undefined),
   /**
    * 07.18.1 (D-02, ADR-0057): `DEVICE_MODEL_PROXY_VERSION` when the daemon can run a session through the API's model
@@ -1694,7 +1694,7 @@ export const SessionStartPayload = z.object({
    */
   personalSetup: z.literal(true).optional(),
   /**
-   * ADR-0173: the session investigates and changes nothing. Its agent has file reading and search inside the project and
+   * ADR-0186: the session investigates and changes nothing. Its agent has file reading and search inside the project and
    * no other tool: no shell, network, MCP server, skill or setting of the project or its owner. Sent only to a device
    * whose hello carried `readOnly`. An older daemon would drop the key and run an ordinary session.
    */

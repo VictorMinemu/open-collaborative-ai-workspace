@@ -9,10 +9,12 @@ import {
   EnrollDeviceRequest,
   EnrollDeviceResponse,
   formatUserCode,
+  INSTALLED_WORKSPACE_ORIGIN,
   LegacyDeviceEnrollment,
   LegacyPairingPoll,
   normalizeUserCode,
   Ok,
+  OwnPairingRequest,
   PAIRING_INTERVAL_SECONDS,
   PAIRING_TTL_SECONDS,
   type PairingErrorCode,
@@ -30,7 +32,7 @@ import type { FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { type App, authOf, type Core, tenant } from "../../core";
 import { randomToken, sha256Hex } from "../../lib/crypto";
-import { badRequest, conflict, HttpError, notFound } from "../../lib/errors";
+import { badRequest, conflict, forbidden, HttpError, notFound } from "../../lib/errors";
 import type { RedisClient } from "../../lib/redis";
 import { AuthzDeniedError, type PermissionService } from "../organization";
 import {
@@ -567,6 +569,22 @@ export function registerDevicePairingRoutes(
         // Last, still inside the transaction: a lost race rolls the enrollment row and the audit row back.
         return { approvedName: name };
       });
+      return { ok: true as const };
+    },
+  );
+
+  // ADR-0185: the installed app's own request, confirmed by the person in a native window. app.ts binds the viewer.
+  app.post(
+    "/devices/pairings/own",
+    { ...decider, schema: { tags: ["device"], body: OwnPairingRequest, response: { 200: Ok } } },
+    async (req) => {
+      const { userCode, fingerprint, name } = req.body;
+      if (req.headers.origin !== INSTALLED_WORKSPACE_ORIGIN) throw forbidden();
+      const canonical = canonicalOf(userCode);
+      const review = await grants.reviewOwn(req, canonical, fingerprint);
+      const signed = await grants.byUser(req, canonical);
+      if (!review || !signed) throw notFoundCode();
+      await decideInTransaction(req, grants.decision(req, signed, review, name));
       return { ok: true as const };
     },
   );

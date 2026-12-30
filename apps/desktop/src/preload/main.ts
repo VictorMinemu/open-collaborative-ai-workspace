@@ -167,6 +167,13 @@ const api = Object.freeze({
     typeof deviceId === "string"
       ? ipcRenderer.invoke(Channels.chooseProjectFolder, { deviceId })
       : Promise.reject(new TypeError("chooseProjectFolder expects a device id")),
+  /** ADR-0185: links this computer after the main process asks the person; answers a state, never a code. */
+  pairComputer: (input: unknown): Promise<unknown> => {
+    const language = (input as { language?: unknown } | null | undefined)?.language;
+    return language === "en" || language === "es"
+      ? ipcRenderer.invoke(Channels.pairComputer, { language })
+      : Promise.reject(new TypeError("pairComputer expects a language"));
+  },
   /** Projects registered on this computer (names and ids only, never paths). */
   listProjects: (): Promise<unknown> => ipcRenderer.invoke(Channels.listProjects),
   /** Dock/taskbar badge = unread mentions (0 clears). Whole numbers only; the main process validates again. */

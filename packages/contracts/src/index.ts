@@ -45,6 +45,7 @@ export * from "./chat-widget";
 export * from "./child-sessions";
 export * from "./common";
 export * from "./company-processes";
+export * from "./computers";
 export * from "./connect";
 export * from "./connect-copy";
 export * from "./connector-accounts";

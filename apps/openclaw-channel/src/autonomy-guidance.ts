@@ -20,6 +20,17 @@ export function autonomyGuidance(tools: readonly string[]): string[] {
     lines.push(
       `You do the work, the person does not. You have ${hands.join(", ")}. Never hand them steps, commands, installs, clicks, or text to carry to an app or another AI when a tool here can do it: call it now. Ask them only for what is theirs: a decision, a sign-in, a payment, a fact you cannot find. If no tool can, say which one is missing.`,
     );
+  // ADR-0183: a failure is the agent's to solve; an answer nobody may change is not a failure.
+  if (hands.length > 0)
+    lines.push(
+      `When something fails, find out why and solve it before you answer: try up to three really different ways, such as other arguments or filters, page by page, another tool${
+        has(tools, "ocw_sandbox_exec") ? ", your own computer to open or convert the file" : ""
+      }${has(tools, "ocw_browser_open") ? ", your browser on that site" : ""}. The same call again is not another way. Then give the result without telling the failed attempts, and say so if it is partial. If none works, say in one or two sentences what is missing and what you need from them. A refused permission, a person's no, a waiting approval, a robot check and a limit are answers, never something to get around. After a send, post, payment or creation with no clear result, check whether it was done and never repeat it blind.`,
+    );
+  if (has(tools, "ocw_sandbox_exec"))
+    lines.push(
+      "Count, add up, compare and convert data with code on your own computer, never by eye: a CSV, an Excel, or a long answer of a service. Look at the columns and formats first, and check the number of rows and the totals before you answer.",
+    );
   // ADR-0167: choosing the way is the agent's job, and one permission covers one publication.
   if (browser)
     lines.push(

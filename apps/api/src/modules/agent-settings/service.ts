@@ -49,11 +49,24 @@ const TITLE: Readonly<Record<SettingsArea, string>> = {
   hr: "Change Human resources settings",
   me: "Change your settings",
   company: "Change company settings",
+  follow_ups: "Update your follow-ups",
 };
+/** Where the approvals inbox says it belongs. */
+const PLACE: Readonly<Record<SettingsArea, string>> = {
+  hr: "Settings",
+  me: "Settings",
+  company: "Settings",
+  follow_ups: "Follow-ups",
+};
+/** Each person has their own, so only their own changes wait for each other. */
+const PERSONAL: ReadonlySet<SettingsArea> = new Set(["me", "follow_ups"]);
+
+/** The person, and the agent of theirs they are talking to. */
+type Asker = Pick<Turn, "userId" | "agentId">;
 
 interface Review {
   rows: ReviewRow[];
-  /** It decides who is paid or how. */
+  /** It decides who is paid or how, or lets an agent spend. */
   pay: boolean;
 }
 interface Payload extends Review {
@@ -85,18 +98,18 @@ export function createAgentSettings(
    */
   async function review(
     tx: Tx,
-    userId: string,
+    { userId, agentId }: Asker,
     area: SettingsArea,
     changes: readonly SettingsChange[],
     keep: (review: Review) => boolean = () => false,
   ): Promise<Review> {
     const { facts, apply, decidesPay } = areas[area];
-    const before = await facts(tx, userId);
+    const before = await facts(tx, userId, agentId);
     return withSavepoint(
       tx,
       async (sp) => {
-        await apply(sp, userId, changes);
-        const after = await facts(sp, userId);
+        await apply(sp, userId, changes, agentId);
+        const after = await facts(sp, userId, agentId);
         return { rows: reviewRows(before, after), pay: decidesPay?.(before, after, changes) ?? false };
       },
       keep,
@@ -105,10 +118,10 @@ export function createAgentSettings(
 
   async function read(
     tx: Tx,
-    userId: string,
+    { userId, agentId }: Asker,
     { area, search }: Extract<AgentChannelSettings, { action: "read" }>,
   ): Promise<AgentChannelSettingsResponse> {
-    const reading = await areas[area].read(tx, userId, search);
+    const reading = await areas[area].read(tx, userId, search, agentId);
     const operations = SETTINGS_OPERATIONS.map((op) => ({ op, spec: settingsOperation(op) }))
       .filter(({ spec }) => reading.canChange && spec.area === area)
       .map(({ op, spec }) => ({ op, needsId: spec.target, values: spec.help }));
@@ -134,11 +147,11 @@ export function createAgentSettings(
 
     let reviewed: Review;
     try {
-      reviewed = await review(tx, userId, area, changes);
+      reviewed = await review(tx, turn, area, changes);
     } catch (err) {
       if (!(err instanceof HttpError) || err.statusCode >= 500) throw err;
       if (err.statusCode !== 403) return refuse(err.code, err.message);
-      const { askInstead } = await areas[area].read(tx, userId);
+      const { askInstead } = await areas[area].read(tx, userId, undefined, agentId);
       return refuse(
         "not_allowed",
         askInstead.length > 0
@@ -179,7 +192,7 @@ export function createAgentSettings(
         ),
       );
     if ((today?.n ?? 0) >= SETTINGS_PROPOSALS_PER_DAY)
-      return refuse("daily_limit", "Too many proposals today. They can change it in Settings.");
+      return refuse("daily_limit", "Too many proposals today. They can change it on its page.");
 
     const [proposal] = await tx
       .insert(settingsProposals)
@@ -233,7 +246,7 @@ export function createAgentSettings(
 
   approvals.register(settingsKind(review, areas));
   return (tx, turn, input) =>
-    input.action === "read" ? read(tx, turn.userId, input) : propose(tx, turn, input.changes);
+    input.action === "read" ? read(tx, turn, input) : propose(tx, turn, input.changes);
 }
 
 const NOT_ALLOWED = { ok: false, code: "settings_not_allowed" } as const;
@@ -250,7 +263,7 @@ async function load(tx: Tx, row: ApprovalRow) {
 function settingsKind(
   review: (
     tx: Tx,
-    userId: string,
+    asker: Asker,
     area: SettingsArea,
     changes: readonly SettingsChange[],
     keep: (review: Review) => boolean,
@@ -278,6 +291,10 @@ function settingsKind(
       const { p, payload } = await load(tx, row);
       return (await areas[payload.area].said?.(tx, p.requestedBy, payload.changes)) ?? [];
     },
+    async keeps(tx, row) {
+      const { payload } = await load(tx, row);
+      return areas[payload.area].keeps?.(payload.changes) ?? null;
+    },
     // The card shows all of it, so a yes in words is enough, as for any payment; after outside content, not for pay.
     async answerable(tx, row, { outside }) {
       return !outside || !(await load(tx, row)).payload.pay;
@@ -297,7 +314,7 @@ function settingsKind(
     },
     async headline(tx, row) {
       const { payload } = await load(tx, row);
-      return { title: TITLE[payload.area], context: "Settings", requester: "Your agent", tags: [] };
+      return { title: TITLE[payload.area], context: PLACE[payload.area], requester: "Your agent", tags: [] };
     },
     async card(tx, row) {
       const { payload } = await load(tx, row);
@@ -305,7 +322,8 @@ function settingsKind(
         card: {
           kind: "approval",
           title: TITLE[payload.area],
-          summary: "Nothing changes until you approve.",
+          // Read before and after the decision, so it holds in both.
+          summary: "Applied only with your approval.",
           fields: payload.rows,
           status: "pending",
           actions: [{ kind: "open", label: "Review", target: `/approvals/${row.id}` }],
@@ -328,12 +346,13 @@ function settingsKind(
       const { area, changes, rows } = payload;
       // One approved change of an area at a time, so what is compared is what is written over.
       await tx.execute(
-        sql`select pg_advisory_xact_lock(hashtextextended(${`settings:${area}:${area === "me" ? deciderUserId : tenantOf(tx).organizationId}`}, 0))`,
+        sql`select pg_advisory_xact_lock(hashtextextended(${`settings:${area}:${PERSONAL.has(area) ? deciderUserId : tenantOf(tx).organizationId}`}, 0))`,
       );
       try {
         await areas[area].lock?.(tx);
+        const asker = { userId: deciderUserId, agentId: p.agentId };
         const asShown = (now: Review) => isDeepStrictEqual(now.rows, rows);
-        if (!asShown(await review(tx, deciderUserId, area, changes, asShown))) return CHANGED;
+        if (!asShown(await review(tx, asker, area, changes, asShown))) return CHANGED;
       } catch (err) {
         if (!(err instanceof HttpError) || err.statusCode >= 500) throw err;
         // It could be applied when it was proposed, so what it rests on moved: their rights, or the settings.

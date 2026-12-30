@@ -47,7 +47,7 @@ import type { AppServices } from "./index";
 import { alone, changes } from "./write";
 
 /**
- * One call of a mini app to a connected service, as the person who has it open (ADR-0173).
+ * One call of a mini app to a connected service, as the person who has it open (ADR-0186).
  *
  * The page is somebody else's code, so nothing it says is trusted: it names a service and a tool the app declared, and
  * the person has allowed these tools with one account of theirs. Then the rules every connector call follows decide.

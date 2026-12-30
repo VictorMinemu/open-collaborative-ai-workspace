@@ -988,7 +988,7 @@ describe("AgentCardView: a linked Work Zone proposal card (07.5-14, D-03, UI-SPE
     expect(buttons(html)).toEqual(["Start session", "Dismiss"]);
   });
 
-  it("ADR-0173: what a review found is decided on the card in one press, once all of its order is on it", () => {
+  it("ADR-0186: what a review found is decided on the card in one press, once all of its order is on it", () => {
     const fields = [
       { label: "Cause", value: "<b>Totals</b> are cut before the tax." },
       { label: "Plan", value: "Round once, at the end." },
@@ -2169,6 +2169,9 @@ describe("AgentCardView: the 07.26 platform kinds (D-34, CD-5, UI-SPEC ยง 2.1, ย
     expect(hasViewerCopy({ ...request, personRequest: {} as AgentCard["personRequest"] })).toBe(true);
     expect(hasViewerCopy(connectCard(undefined))).toBe(false);
     expect(hasViewerCopy(connectCard(connectView()))).toBe(true);
+    // ADR-0185: a live update of the computer card brings no view, so the card is read again.
+    expect(hasViewerCopy({ ...request, kind: "computer" })).toBe(false);
+    expect(hasViewerCopy({ ...request, kind: "computer", computer: {} as AgentCard["computer"] })).toBe(true);
     expect(hasViewerCopy({ ...request, kind: "generic" })).toBe(true);
     expect(hasViewerCopy({ ...request, kind: "generic", viewerCan: undefined })).toBe(false);
   });
@@ -2201,6 +2204,7 @@ describe("AgentCardView: the 07.26 platform kinds (D-34, CD-5, UI-SPEC ยง 2.1, ย
   describe("keepViewerView (live updates keep the viewer's view until GET /cards/:id answers)", () => {
     it("includes the per-viewer Mini app kinds alongside the existing viewer cards", () => {
       expect([...PER_VIEWER_CARD_KINDS].sort()).toEqual([
+        "computer",
         "connect",
         "connector_offer",
         "connector_setup",

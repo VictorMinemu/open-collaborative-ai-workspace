@@ -18,12 +18,15 @@ it("a test container gets a free host port that neither macOS nor Docker hands o
 it("a port that already answers is not used", async () => {
   const server = createServer((socket) => socket.end());
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  // Its own claims: the machine's keep a fixed port for ten minutes, and a third run would look for one forever.
+  const claims = mkdtempSync(join(tmpdir(), "ocw-test-claims-"));
   try {
     const busy = (server.address() as { port: number }).port;
     const candidates = [busy, busy, 20_123];
-    expect((await testPort(80, () => candidates.shift() ?? 20_124)).host).not.toBe(busy);
+    expect((await testPort(80, () => candidates.shift() ?? 20_124, claims)).host).not.toBe(busy);
   } finally {
     server.close();
+    rmSync(claims, { recursive: true, force: true });
   }
 });
 

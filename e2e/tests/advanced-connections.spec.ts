@@ -117,7 +117,8 @@ test("an admin turns advanced connections on and the member signs in from the or
     ).toHaveCount(1);
     expect(await cardMessageId(member.card)).toBe(original);
     expect(nav.visited).toHaveLength(0);
-    await expect(member.card).not.toContainText(/composio/i);
+    // ADR-0182: the sign-in says who will keep the account, before the tap.
+    await expect(member.card.getByTestId("connect-source")).toHaveText(CONNECT_COPY.en.source_composio);
     await reviewAdvanced(member.page, "sign-in", CONNECT_CARD);
     expect(await tapSignIn(member.page, "Gmail", "en")).toBe(1);
     await expect(member.page).toHaveURL(

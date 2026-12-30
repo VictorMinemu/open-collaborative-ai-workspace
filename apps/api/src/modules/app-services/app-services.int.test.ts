@@ -16,7 +16,7 @@ import {
 import { connectBridgeAccount, connectSecondAccount } from "../../testing-work-connectors";
 
 /**
- * ADR-0173, plan 36-05: connected services inside a mini app. Ana makes the app and has the CRM; Ben and Cleo use the
+ * ADR-0186, plan 36-05: connected services inside a mini app. Ana makes the app and has the CRM; Ben and Cleo use the
  * app, Ben with a CRM account of his own. The page can only do what these routes allow, so they are called as it would.
  */
 let s: ApiConnectorsStack;

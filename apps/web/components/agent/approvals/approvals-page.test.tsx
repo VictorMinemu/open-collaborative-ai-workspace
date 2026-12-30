@@ -490,7 +490,7 @@ describe("ApprovalItemDecision: each kind decides in place like its card (07.24-
     );
   });
 
-  it("ADR-0173: what a review found is read and answered on the item", () => {
+  it("ADR-0186: what a review found is read and answered on the item", () => {
     const found = workZone(5, null, {
       cause: "Totals are cut before the tax.",
       plan: "Round once.",

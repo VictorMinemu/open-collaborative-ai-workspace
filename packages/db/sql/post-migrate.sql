@@ -13972,7 +13972,7 @@ BEGIN
 END
 $made_apps$;
 
--- The night review of a mini app (ADR-0173): the reviewer's own work, and what is said about it beside each row.
+-- The night review of a mini app (ADR-0186): the reviewer's own work, and what is said about it beside each row.
 DO $app_review$
 BEGIN
   -- An older schema replays this file in the upgrade tests.
@@ -14032,7 +14032,7 @@ BEGIN
 END
 $app_review$;
 
--- What a person lets a mini app do with their connected accounts (ADR-0173). Nobody else sees it, the app's owner included.
+-- What a person lets a mini app do with their connected accounts (ADR-0186). Nobody else sees it, the app's owner included.
 DO $app_services$
 BEGIN
   IF to_regclass('app.app_service_grants') IS NULL THEN RETURN; END IF;

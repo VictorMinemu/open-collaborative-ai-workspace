@@ -26,7 +26,7 @@ import { createPermissionService } from "../organization";
 import { usableApps } from "./grant";
 
 /**
- * ADR-0173, plan 36-03: a Work Zone session makes, changes and fills the mini apps of whoever wrote its prompt, over a
+ * ADR-0186, plan 36-03: a Work Zone session makes, changes and fills the mini apps of whoever wrote its prompt, over a
  * real Device Link. Ben has no account of any service. Ana has one, and an app of hers that Ben may use.
  */
 const fixture = connectorBridgeFixture();

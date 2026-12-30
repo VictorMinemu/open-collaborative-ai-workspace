@@ -38,6 +38,7 @@ const OURS = [
   "20270128090000_mini_apps_night_review",
   "20270129090000_mini_apps_services",
   "20270130090000_start_check",
+  "20270204090000_computer_card",
 ];
 const INTEGRATION_HEAD = "20270121090000_settings_proposals";
 

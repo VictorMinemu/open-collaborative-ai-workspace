@@ -9,6 +9,7 @@ import {
   HealthResponse,
   INSTALLED_WORKSPACE_ORIGIN,
   isWorkspaceLivePath,
+  OWN_PAIRING_ROUTE,
   PROMPT_ORIGIN_HEADER,
   PROMPT_ORIGIN_ROUTE,
   PromptOriginTarget,
@@ -80,7 +81,7 @@ import {
   createAutomationModule,
   createSignInMail,
 } from "./modules/automation";
-import { createBackgroundModule, readWorkStatus } from "./modules/background";
+import { createBackgroundModule, followUpsArea, pulseByChat, readWorkStatus } from "./modules/background";
 import {
   createBotCapabilitiesModule,
   currentTurn,
@@ -202,9 +203,9 @@ export interface BuiltApp {
   sandbox: SandboxModule;
   /** Bot browsers (07.8-14): the context module and its `browser` events handler (tests drive their own consumers). */
   browser: BrowserModule;
-  /** The Work Zone session module (07.16-06): tests call its `start` with a bot's agent option. */
-  /** ADR-0173: tests move its clock. */
+  /** ADR-0186: tests move its clock. */
   appReview: AppReviewModule;
+  /** The Work Zone session module (07.16-06): tests call its `start` with a bot's agent option. */
   workSession: WorkSessionModule;
   workspaceMcp: OcwMcpModule;
   /** The Work Zone browser module (07.13-08): tests reach its device handler and hub. */
@@ -407,6 +408,7 @@ export async function buildApp(
     ),
     ["/api/auth/token", "GET"],
     [PROMPT_ORIGIN_ROUTE, "POST"],
+    [OWN_PAIRING_ROUTE, "POST"],
   ] as readonly (readonly [string, string])[]);
   // The sockets of the installed client: each proves its session before the upgrade (`authenticateUpgrade`).
   const installedSocket = (method: string, url: string) =>
@@ -448,10 +450,11 @@ export async function buildApp(
       ? undefined
       : workspaceOperation(req.method, req.url);
     const expected = req.headers["x-ocw-viewer"];
-    const challenge = req.url === PROMPT_ORIGIN_ROUTE;
-    if ((operation || challenge) && req.headers["x-ocw-workspace"] !== "installed") throw rejectOrigin();
+    // Asked by the desktop's main process alone; its page has no operation for either.
+    const mainOnly = req.url === PROMPT_ORIGIN_ROUTE || req.url === OWN_PAIRING_ROUTE;
+    if ((operation || mainOnly) && req.headers["x-ocw-workspace"] !== "installed") throw rejectOrigin();
     let viewer: WorkspaceViewer | undefined;
-    if (operation?.scope === "member" || challenge) {
+    if (operation?.scope === "member" || mainOnly) {
       if (typeof expected !== "string" || !expected) throw rejectOrigin();
       // Keep each request bound to the current cookie owner. The owning module
       // still performs its regular live role, membership and resource checks.
@@ -465,7 +468,7 @@ export async function buildApp(
       };
     } else if (expected !== undefined || (operation && req.headers.cookie)) throw rejectOrigin();
     if (installedSocket(req.method, req.url) || req.url === "/api/auth/token") return;
-    if (challenge) {
+    if (mainOnly) {
       if (req.headers["content-type"] !== "application/json") throw rejectOrigin();
       return;
     }
@@ -916,8 +919,8 @@ export async function buildApp(
     artifactModule,
     miniApps,
     madeApps,
-    appServices, // ADR-0173: connected services inside mini apps
-    appReview, // ADR-0173: what a mini app collects, looked into at night
+    appServices, // ADR-0186: connected services inside mini apps
+    appReview, // ADR-0186: what a mini app collects, looked into at night
     // 07.25-14: Files (D-02, D-07): Saved files and the file reference resolver
     createFilesModule(core, { memory, sandbox, storage: artifactModule.storage }),
     createSidebarModule(core), // ADR-0159: a person's open sections and groups of chats
@@ -983,8 +986,9 @@ export async function buildApp(
         readWorkStatus,
         settings: createAgentSettings(core, approvals.service, {
           hr: hr.settings,
-          me: mySettings(core, perms),
+          me: mySettings(core, perms, pulseByChat({ core, perms })),
           company: companySettings(core, perms),
+          follow_ups: followUpsArea({ core, perms }),
         }), // ADR-0161: settings by chat, each area through its own module
         apps: madeApps.tools, // ADR-0173: the owner's mini apps
         sessions: workSession.sessionControl, // ADR-0129: the owner's existing Work Zone sessions

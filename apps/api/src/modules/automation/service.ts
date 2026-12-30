@@ -164,7 +164,7 @@ export interface AutomationService {
   caps(tx: Tx): Promise<AutomationCaps>;
   /** ADR-0157: the most runs a day a watch of this agent may plan: never more than the turns the agent has. */
   watchRunsCap(tx: Tx, agentId: string, caps: AutomationCaps): Promise<number>;
-  /** ADR-0173: the review an app has, whoever keeps it. */
+  /** ADR-0186: the review an app has, whoever keeps it. */
   reviewOf(tx: Tx, appId: string): Promise<AutomationRow | null>;
   toDto(tx: Tx, row: AutomationRow, viewer: AutomationActor): Promise<Automation>;
   /** `toDto` for many rows in one batched read, in their order (07.24-18: the Scheduled page). */
@@ -1523,7 +1523,7 @@ export function createAutomationService(
               caps,
             )
           : null;
-      // ADR-0173: a review stays one, of the same app in the same project.
+      // ADR-0186: a review stays one, of the same app in the same project.
       const review = before.appReview ? { ...before.appReview, ...input.appReview } : null;
       if (input.appReview && !review) throw appReviewNotAllowed();
       if (

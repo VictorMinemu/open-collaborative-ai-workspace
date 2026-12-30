@@ -40,7 +40,7 @@ import {
 } from "./rows";
 
 /**
- * The night review of a mini app (ADR-0173). A run of the automation opens a night; from there every step is taken from
+ * The night review of a mini app (ADR-0186). A run of the automation opens a night; from there every step is taken from
  * the rows, one at a time, so a restart loses nothing: read and group the new entries, investigate what is worth it,
  * leave the findings for the morning, and follow what the person decides. No agent with tools ever reads an entry: a
  * session that can only read does, and what it says is stored as text for a person to judge.

@@ -116,7 +116,7 @@ export const useShareApp = (id: string) =>
   );
 export const useUnshareApp = (id: string) =>
   useChange((from: AppUnshare) => api.post(at(id, "/shares/remove"), { body: from, schema: AppShares }));
-/** The connected services of an app, with the accounts of whoever looks (ADR-0173). */
+/** The connected services of an app, with the accounts of whoever looks (ADR-0186). */
 export function useAppServices(id: string) {
   return useQuery({
     queryKey: appKeys.services(id),

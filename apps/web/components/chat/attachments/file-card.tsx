@@ -384,8 +384,9 @@ function CardFrame({
     <div
       data-testid="file-card"
       data-attachment-id={attachment.id}
+      // A width of its own, not `w-full`: a size container adds nothing to a bubble that fits its content.
       className={cn(
-        "flex w-full max-w-[22rem] items-center gap-3 rounded-lg border bg-background py-2 pr-2 pl-2.5 shadow-xs dark:bg-input/20",
+        "flex w-[22rem] max-w-full items-center gap-3 rounded-lg border bg-background py-2 pr-2 pl-2.5 shadow-xs dark:bg-input/20",
         menu && "@container/file-card flex-wrap justify-end",
       )}
     >
@@ -470,7 +471,7 @@ function ViewerFileCard({ attachment, viewer }: { attachment: Attachment; viewer
       ctx={ctx}
       handlers={handlers}
       keyOpenedAt={keyOpenedAt}
-      className="w-full max-w-[22rem]"
+      className="w-[22rem] max-w-full"
     >
       <CardFrame
         attachment={attachment}

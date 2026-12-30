@@ -240,7 +240,7 @@ afterAll(async () => {
 
 describe("who it is for: one tap and the same card carries on", () => {
   it("Víctor taps Just me: the same card becomes his own sign-in, audited once, no card action for the bot", async () => {
-    const row = await cardOf(await victorTurn(), { service: "Notion" }, "choice");
+    const row = await cardOf(await victorTurn(), { service: "Notion", for: { kind: "ask" } }, "choice");
     const res = await choose(f.s.victor, row, [
       optionOf(row, { kind: "audience", audience: { kind: "owner" } }),
     ]);
@@ -266,7 +266,11 @@ describe("who it is for: one tap and the same card carries on", () => {
   });
 
   it("Víctor taps Whole company: a sign-in for the company, decided again", async () => {
-    const row = await cardOf(await victorTurn(), { service: "Notion", account: "info@" }, "choice");
+    const row = await cardOf(
+      await victorTurn(),
+      { service: "Notion", account: "info@", for: { kind: "ask" } },
+      "choice",
+    );
     const res = await choose(f.s.victor, row, [
       optionOf(row, { kind: "audience", audience: { kind: "company" } }),
     ]);
@@ -279,7 +283,7 @@ describe("who it is for: one tap and the same card carries on", () => {
   });
 
   it("Víctor's company tap after losing the right to give it: 403 and the card fails, nothing shared", async () => {
-    const row = await cardOf(await victorTurn(), { service: "Notion" }, "choice");
+    const row = await cardOf(await victorTurn(), { service: "Notion", for: { kind: "ask" } }, "choice");
     await f.s.su.query(
       `insert into app.permission_rules (organization_id, scope_unit_id, subject_kind, subject_id, permission, effect)
        values ($1, null, 'user', $2, 'mcp.manage', 'deny')`,
@@ -304,7 +308,7 @@ describe("who it is for: one tap and the same card carries on", () => {
   });
 
   it("Víctor taps A team: the same card becomes a searchable multi-select of teams that commits into the sign-in", async () => {
-    const row = await cardOf(await victorTurn(), { service: "Notion" }, "choice");
+    const row = await cardOf(await victorTurn(), { service: "Notion", for: { kind: "ask" } }, "choice");
     const res = await choose(f.s.victor, row, [optionOf(row, { kind: "pick_audience", pick: "teams" })]);
     expect(res.body).toEqual({ next: "card" });
     const moved = await requestRow(row.id);
@@ -325,7 +329,7 @@ describe("who it is for: one tap and the same card carries on", () => {
   });
 
   it("Víctor taps Some people: a multi-select of active people", async () => {
-    const row = await cardOf(await victorTurn(), { service: "Notion" }, "choice");
+    const row = await cardOf(await victorTurn(), { service: "Notion", for: { kind: "ask" } }, "choice");
     await ok(choose(f.s.victor, row, [optionOf(row, { kind: "pick_audience", pick: "people" })]));
     const moved = await requestRow(row.id);
     expect(moved.change).toMatchObject({ question: "which_people", multi: true, searchable: "people" });
@@ -530,7 +534,7 @@ describe("only the asker, only the card's own options, once", () => {
   let row: Json;
 
   beforeEach(async () => {
-    row = await cardOf(await victorTurn(), { service: "Notion" }, "choice");
+    row = await cardOf(await victorTurn(), { service: "Notion", for: { kind: "ask" } }, "choice");
   });
 
   it("an option id the request does not hold: 400; two ids on a single choice: 400; nothing moves", async () => {
@@ -583,7 +587,7 @@ async function multiSelect(
   pick: "teams" | "people",
   service = "Notion",
 ): Promise<Json> {
-  const row = await cardOf(await ask(), { service, account: `${pick}@` }, "choice");
+  const row = await cardOf(await ask(), { service, account: `${pick}@`, for: { kind: "ask" } }, "choice");
   await ok(choose(who, row, [optionOf(row, { kind: "pick_audience", pick })]));
   return requestRow(row.id);
 }
@@ -711,7 +715,7 @@ describe("a multi-select commits straight into the sign-in (R-03)", () => {
     const row = await multiSelect(f.s.victor, victorTurn, "teams");
     expect((await options(f.ben, row, "sop")).status).toBe(404);
     expect((await options(f.s.eve, row, "sop")).status).toBe(404);
-    const single = await cardOf(await victorTurn(), { service: "Notion" }, "choice");
+    const single = await cardOf(await victorTurn(), { service: "Notion", for: { kind: "ask" } }, "choice");
     expect((await options(f.s.victor, single, "sop")).status).toBe(409);
   });
 });
@@ -793,7 +797,11 @@ describe("the commit starts the sign-in only when the sign-in card has nothing n
 });
 
 it("resumes the agent with the API draft request after an admin chooses Just me, exactly once", async () => {
-  const row = await cardOf(await victorTurn(), { service: "Warehouse Custom" }, "choice");
+  const row = await cardOf(
+    await victorTurn(),
+    { service: "Warehouse Custom", for: { kind: "ask" } },
+    "choice",
+  );
   const pick = [optionOf(row, { kind: "audience", audience: { kind: "owner" } })];
   expect((await choose(f.s.victor, row, pick)).status).toBe(200);
   expect(await requestRow(row.id)).toMatchObject({

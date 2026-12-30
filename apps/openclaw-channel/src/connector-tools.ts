@@ -87,6 +87,10 @@ export const NAME_THE_ACCOUNT =
 export const NO_TURN = "There is no active conversation turn, so I can't use this tool now.";
 export const UNREACHABLE = "The workspace could not be reached. Try again later.";
 
+/** ADR-0183: a read is worth another way; a change with no clear result is checked, never repeated blind. */
+const OTHER_WAY =
+  "If this call only reads, ask for less or try another way. If it sends or changes something, it may have been done: check before any repeat.";
+
 /** The refusal codes with an approval sentence of their own (07.5; built per call, they name the tool). */
 type ApprovalRefusalCode = Exclude<AgentChannelToolRefusal, keyof typeof REFUSAL_SENTENCE>;
 
@@ -113,8 +117,8 @@ export const REFUSAL_SENTENCE = {
   key_use_unknown: "The result is uncertain. Do not repeat the operation. The owner must check its status.",
   host_not_allowed: "That key may not be sent to this host.",
   egress_refused: "The workspace refused to contact that address.",
-  upstream_error: "The service returned an error. Try again later.",
-  timeout: "The service did not answer in time. Try again later.",
+  upstream_error: `The service returned an error without a reason. ${OTHER_WAY}`,
+  timeout: `The service did not answer in time. ${OTHER_WAY}`,
 } as const satisfies Record<
   Exclude<
     AgentChannelToolRefusal,
@@ -331,7 +335,7 @@ function callTool(deps: Deps, ctx: ConnectorToolContext): OpenClawAgentTool {
           answer(
             // Ours, and first: nothing the service answers can stand in for it.
             (r.account ? `${accountUsed(r.account)}\n` : "") +
-              (r.truncated ? `${r.content}\n[Result truncated by the workspace.]` : r.content),
+              (r.truncated ? `${cutNotice(r)}\n${r.content}` : r.content),
             !r.isError,
             r.isError ? "tool_error" : undefined,
           ),
@@ -340,6 +344,16 @@ function callTool(deps: Deps, ctx: ConnectorToolContext): OpenClawAgentTool {
       );
     },
   };
+}
+
+const kb = (bytes: number) => `${Math.ceil(bytes / 1024)} KB`;
+
+/** ADR-0183: ours and before the content, so a part never reads as the whole. */
+function cutNotice(r: { content: string; totalBytes?: number | undefined; savedAs?: string | undefined }) {
+  const part = `Only the first ${kb(utf8Bytes(r.content))}${r.totalBytes ? ` of ${kb(r.totalBytes)}` : ""} of this answer are below.`;
+  return r.savedAs
+    ? `[${part} The whole answer is in your sandbox at ${r.savedAs}: filter, count and add it up there with ocw_sandbox_exec, never from this part.]`
+    : `[${part} Never count, add up or conclude from a part: call again asking for less (filters, dates, fewer fields, page by page) or for the total itself. Repeat only a call that reads.]`;
 }
 
 /** One line, bounded: names and descriptions come from admins, members and third-party servers. */

@@ -317,7 +317,7 @@ function FactCell({
 const SECTION_TITLE = "font-semibold text-muted-foreground text-xs uppercase tracking-wider";
 
 const PANEL = "whitespace-pre-wrap border px-4 py-3 leading-5";
-/** ADR-0173: what a mini app's review found, before the prompt it wrote for the fix. Model text, never Markdown. */
+/** ADR-0186: what a mini app's review found, before the prompt it wrote for the fix. Model text, never Markdown. */
 function FindingSections({ finding }: { finding: WorkFinding }) {
   const part = (title: string, body: ReactNode) => (
     <section className="grid min-w-0 gap-1.5">

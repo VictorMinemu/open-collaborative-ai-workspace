@@ -1,5 +1,5 @@
 /**
- * What the read-only session is asked (ADR-0173). It holds no tool that changes, runs or sends anything, whatever these
+ * What the read-only session is asked (ADR-0186). It holds no tool that changes, runs or sends anything, whatever these
  * words or the entries say; the wording only makes the answer useful.
  */
 

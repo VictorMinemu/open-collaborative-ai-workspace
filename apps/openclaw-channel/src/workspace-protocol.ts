@@ -351,7 +351,7 @@ export const AgentChannelApprovalAnswerResponse = z.union([
 
 // ADR-0161: settings by chat (contracts `agent-settings.ts`). The API holds each change to its operation's own shape and
 // a read says what that shape is, so neither list is repeated here.
-const area = z.enum(["hr", "me", "company"]);
+const area = z.enum(["hr", "me", "company", "follow_ups"]);
 const opName = z.string().regex(/^[a-z_.]{3,60}$/u);
 const settingsChange = z.strictObject({
   op: opName,

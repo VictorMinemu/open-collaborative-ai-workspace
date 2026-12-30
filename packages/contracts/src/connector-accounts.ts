@@ -57,7 +57,7 @@ export type ConnectorAccountAadForm =
  * Where a connector call ran, audited with every call through a shared account (D-04). `bot_turn` = the Agent Channel
  * connector proxy; `watched_record` = a watched record's check or write-back; `settings_probe` = Settings › MCP servers
  * Re-probe (07.40 review MD-03); `work_zone` = a Work Zone prompt over the connector bridge (07.42); `mini_app` = a mini app
- * its viewer has open (ADR-0173). Later phases add
+ * its viewer has open (ADR-0186). Later phases add
  * surfaces additively.
  */
 export const ConnectorCallSurface = z.enum([

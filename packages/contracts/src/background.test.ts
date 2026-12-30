@@ -4,6 +4,7 @@ import {
   PulseConfirmation,
   PulseSettings,
   parsePulseUsd,
+  pulseWhen,
   ROUTINE_TEMPLATES,
   RoutineEnrollment,
 } from "./background";
@@ -24,6 +25,19 @@ const confirm = {
   expectedLimitVersion: 2,
   actionHash: "a".repeat(64),
 };
+it("says when Pulse looks in one line", () => {
+  expect(pulseWhen(settings)).toBe("Monday to Friday, 09:00–17:00, every hour (America/Bogota)");
+  expect(pulseWhen({ ...settings, intervalMinutes: 180, days: [0, 6, 3] })).toBe(
+    "Wed, Sat, Sun, 09:00–17:00, every 3 hours (America/Bogota)",
+  );
+  expect(pulseWhen({ ...settings, intervalMinutes: 45, days: [0, 1, 2, 3, 4, 5, 6], start: "22:00" })).toBe(
+    "Every day, 22:00–17:00 the next day, every 45 minutes (America/Bogota)",
+  );
+  // The window has room for one look only.
+  expect(pulseWhen({ ...settings, intervalMinutes: 1440 })).toBe(
+    "Monday to Friday, once a day at 09:00 (America/Bogota)",
+  );
+});
 describe("Pulse confirmation", () => {
   it("requires both revisions, explicit consent and an exact ceiling", () => {
     expect(PulseConfirmation.parse(confirm)).toEqual(confirm);

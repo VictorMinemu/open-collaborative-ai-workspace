@@ -801,7 +801,7 @@ type InlineProps = {
  * card's visible reason while the device (live from `useDevices`), its runtime or the project blocks it. The API decides
  * again on Start whatever this says.
  *
- * ADR-0181: an order the list may not decide only opens. A finding of a review is the exception (ADR-0173): the item
+ * ADR-0181: an order the list may not decide only opens. A finding of a review is the exception (ADR-0186): the item
  * itself shows all of its order, read from the review, so it is answered here, in one press, on the review's route.
  */
 function WorkZoneDecision({ open, ...props }: InlineProps & { open: ReactNode }) {

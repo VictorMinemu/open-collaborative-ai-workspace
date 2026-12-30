@@ -35,7 +35,7 @@ import { basename, join } from "node:path";
 import { Duplex } from "node:stream";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { LOCAL_CONTROL_PROOF_MS, PRODUCT_NAME, type WorkspaceViewer } from "@ocw/contracts";
+import { COMPUTER_COPY, LOCAL_CONTROL_PROOF_MS, PRODUCT_NAME, type WorkspaceViewer } from "@ocw/contracts";
 import {
   FolderChoose,
   type FolderDesktopIdentity,
@@ -88,6 +88,8 @@ import {
   type OnboardingStatus,
   OpenChatWindowArgs,
   OpenFileWindowArgs,
+  PairComputerArgs,
+  type PairComputerResult,
   PairingCodeArgs,
   type PublicProject,
   parseArgs,
@@ -170,6 +172,7 @@ import {
   recordInstallFailure,
   sweepLeftovers,
 } from "./mac-update";
+import { pairComputer } from "./pair-computer";
 import { DesktopOwnership, type DesktopScope, hasLaunchReceipt } from "./pidfile";
 import { channelSwitch, createPlatformUpdater, type UpdaterMode, updaterMode } from "./platform-updater";
 import { bindPower, PowerStatus } from "./power";
@@ -654,6 +657,64 @@ async function retryRuntime(): Promise<void> {
   await starting;
   await supervisor.retry();
   await pollStatus();
+}
+
+/** The one pairing of this app, whether its window or the agent's card (ADR-0185) started it. */
+function desktopEnrollment(): DesktopEnrollment {
+  enrollment ??= new DesktopEnrollment(store, async () => {
+    if (!paused && !stoppedByUser && !quitting) {
+      await starting;
+      if (externalDaemon || !(await supervisor.reconnect()))
+        throw new ControlError("runtime control unavailable");
+    }
+    publishStatus();
+  });
+  return enrollment;
+}
+
+/** ADR-0185: the native question before this computer is linked from the agent's card. */
+async function confirmPairing(language: "en" | "es", device: string): Promise<boolean> {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  const copy = COMPUTER_COPY[language];
+  const fill = (text: string) => text.replace("{product}", PRODUCT_NAME).replace("{device}", () => device);
+  const { response } = await dialog.showMessageBox(mainWindow, {
+    type: "question",
+    title: PRODUCT_NAME,
+    message: fill(copy["confirm.message"]),
+    detail: fill(copy["confirm.detail"]),
+    buttons: [copy["confirm.no"], copy["confirm.yes"]],
+    defaultId: 1,
+    cancelId: 0,
+    noLink: true,
+  });
+  return response === 1;
+}
+
+let pairing: Promise<PairComputerResult> | null = null;
+function pairThisComputer(event: IpcMainInvokeEvent, language: "en" | "es", active: () => boolean) {
+  const window = primary;
+  if (!window) return Promise.resolve<PairComputerResult>({ state: "failed" });
+  const device = store.config.deviceName ?? hostname().replace(/\.local$/, "");
+  // A second press joins the first one: one question, one request.
+  pairing ??= (async () => {
+    if (store.config.version === 1) await store.migrate();
+    return pairComputer({
+      active,
+      running: () => !paused && !stoppedByUser && !quitting && !resetting,
+      // A runtime this app does not supervise is linked by its own command: the window says so.
+      removed: () => removedFromWorkspace() || externalDaemon,
+      enrollment: desktopEnrollment,
+      deviceName: device,
+      confirm: () => confirmPairing(language, device),
+      approve: (request) => window.approveOwnPairing(event, request, new AbortController().signal),
+      openWindow: openOnboarding,
+    });
+  })()
+    .catch((): PairComputerResult => ({ state: "failed" }))
+    .finally(() => {
+      pairing = null;
+    });
+  return pairing;
 }
 
 /** The workspace no longer accepts this computer: refused now, or a removal already on record. */
@@ -1690,6 +1751,9 @@ function registerIpc(): void {
   handle(Channels.addProject, fromWeb, (arg, _event, active) =>
     addProjectFlow(parseArgs(AddProjectArgs, arg)?.name, active),
   );
+  handle(Channels.pairComputer, fromWeb, (arg, event, active) =>
+    pairThisComputer(event, parseArgs(PairComputerArgs, arg).language, active),
+  );
   handle(Channels.chooseProjectFolder, fromWeb, (arg, _event, active) =>
     chooseProjectFolder(parseArgs(ChooseProjectFolderArgs, arg).deviceId, {
       deviceId: store.config.deviceId ?? null,
@@ -1814,15 +1878,10 @@ function registerIpc(): void {
       if (resetting || !active()) return { state: "locked" };
       if (removedFromWorkspace()) return { state: "removed" };
     }
-    enrollment ??= new DesktopEnrollment(store, async () => {
-      if (!paused && !stoppedByUser && !quitting) {
-        await starting;
-        if (externalDaemon || !(await supervisor.reconnect()))
-          throw new ControlError("runtime control unavailable");
-      }
-      publishStatus();
-    });
-    return parseArgs(EnrollResult, enrollment.handle(args.action === "again" ? { action: "status" } : args));
+    return parseArgs(
+      EnrollResult,
+      desktopEnrollment().handle(args.action === "again" ? { action: "status" } : args),
+    );
   });
   // The page names an action only. Opening the review never approves it: a signed-in person does, in the browser.
   handle(Channels.onboardingPairingCode, fromOnboarding, async (arg) => {

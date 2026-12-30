@@ -52,7 +52,7 @@ describe("Work Zone prompt uploads in shell commands (ADR-0045)", () => {
   });
 });
 
-describe("a session that only reads its project (ADR-0173)", () => {
+describe("a session that only reads its project (ADR-0186)", () => {
   const home = mkdtempSync(join(tmpdir(), "ocw-read-only-"));
   afterAll(() => rmSync(home, { recursive: true, force: true }));
   const cwd = join(home, "project");

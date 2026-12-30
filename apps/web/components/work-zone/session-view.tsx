@@ -989,7 +989,7 @@ function LoadedSession({
                 />
               ) : null}
               {session.readOnly ? (
-                // ADR-0173: it looked at the project for a review and takes no more messages.
+                // ADR-0186: it looked at the project for a review and takes no more messages.
                 <div className="mx-auto w-full max-w-3xl px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6 sm:pb-4">
                   <p
                     data-testid="composer-read-only"

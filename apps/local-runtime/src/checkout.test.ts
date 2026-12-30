@@ -776,7 +776,7 @@ it("refuses an unresolved native owner after the guard is killed", async () => {
   }
 }, 30_000);
 
-// ADR-0173: an investigation neither waits for the session that writes a repository nor makes one wait.
+// ADR-0186: an investigation neither waits for the session that writes a repository nor makes one wait.
 it("reads a repository while another session writes it, and blocks nobody", async () => {
   git("init", "-q", "-b", "main");
   git("commit", "--allow-empty", "-qm", "base");

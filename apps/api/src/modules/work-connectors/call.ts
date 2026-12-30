@@ -401,7 +401,7 @@ async function decideAndRun(
 
   type Stop = ReturnType<typeof stopper>;
   /**
-   * ADR-0173: a mini app call. It is one change of our own database, so it counts together with its record or not at
+   * ADR-0186: a mini app call. It is one change of our own database, so it counts together with its record or not at
    * all. Null = the person must say yes first, and nothing was changed.
    */
   async function appCall(

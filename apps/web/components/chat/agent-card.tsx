@@ -49,6 +49,7 @@ import {
   type LucideIcon,
   MessageCircle,
   MessageCircleQuestionMark,
+  MonitorSmartphone,
   Package,
   PencilLine,
   Play,
@@ -148,6 +149,8 @@ import { useSkillDraftDiff, useUndoSkillDraft } from "@/lib/skill-chat-queries";
 import { cn } from "@/lib/utils";
 import { useDevices, useWorkZoneOrgSync } from "@/lib/workzone-queries";
 import { AllowedByMessage, ChatReceipt } from "./chat-receipt";
+import { ComputerCard } from "./computer-card";
+import { computerCardPill, computerText } from "./computer-card-model";
 import {
   ConnectCard,
   connectKindLabelOf,
@@ -232,6 +235,8 @@ const KIND: Record<AgentCardKind, { label: string; icon: ComponentType<{ classNa
   // ADR-0151: a colleague's message through their agent (body: `PersonRequestCard`).
   person_request: { label: "Message", icon: MessageCircle },
   person_trust: { label: "Message", icon: MessageCircle },
+  // ADR-0185: connect a computer or choose a folder on it (body: `ComputerCard`).
+  computer: { label: "Your computer", icon: MonitorSmartphone },
 };
 
 /** Status pill colours: text at AA contrast on its tint in light and dark. */
@@ -2050,7 +2055,7 @@ function WorkZoneProposalCard({
       : null;
   const showButtons = pending && requester && known;
   const readonly = pending && known && !requester;
-  // ADR-0173: found by a mini app's review. Each answer is one press; the whole prompt is on the card (ADR-0181).
+  // ADR-0186: found by a mini app's review. Each answer is one press; the whole prompt is on the card (ADR-0181).
   const cause = fieldOf(card, "Cause");
   const finding = cause !== null;
 
@@ -2134,7 +2139,7 @@ function WorkZoneProposalCard({
                 testId="agent-card-wz-prompt"
                 data-whole
                 className="px-3 py-2"
-                // Several findings wait together in one chat, each with its cause and plan above (ADR-0173).
+                // Several findings wait together in one chat, each with its cause and plan above (ADR-0186).
                 maxHeight={finding ? "max-h-28" : "max-h-[min(28rem,60vh)]"}
                 more="Show the whole order"
               >
@@ -2826,6 +2831,51 @@ function OrdinaryAgentCard({
       </article>
     );
   }
+  // ADR-0185: the owner's computer card, in its own frame and in the card's language. A reader without the view (an
+  // administrator, an older message) sees the stored title alone.
+  if (platform && card.kind === "computer" && card.computer) {
+    const view = card.computer;
+    return (
+      <article
+        data-testid="agent-card"
+        data-kind={card.kind}
+        data-version={card.version}
+        aria-labelledby={`${summaryId}-title`}
+        aria-describedby={summaryId}
+        className={cn(
+          "@container mt-1 w-full overflow-hidden border bg-card text-card-foreground",
+          privateConversationId
+            ? "max-w-[36rem] rounded-2xl border-foreground/10 shadow-(--shadow-raised)"
+            : "max-w-[34rem] rounded-xl shadow-xs",
+        )}
+      >
+        <p id={summaryId} className="sr-only">
+          {summary}
+        </p>
+        <h3 id={`${summaryId}-title`} className="sr-only">
+          {card.title}
+        </h3>
+        <ComputerCard
+          messageId={messageId}
+          view={view}
+          header={(state, language) => {
+            const pill = computerCardPill(state, language);
+            return (
+              <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 gap-y-1.5">
+                <span className="flex min-w-0 items-center gap-1.5 font-medium text-muted-foreground text-xs">
+                  <KindIcon className="size-3.5 shrink-0" aria-hidden />
+                  <span className="truncate" data-testid="agent-card-kind">
+                    {computerText(language, "kind")}
+                  </span>
+                </span>
+                <StatusPill key={state} status={pill.status} label={pill.label} />
+              </div>
+            );
+          }}
+        />
+      </article>
+    );
+  }
   const notices = platform && !linkedKind && !signIn && !question && !own ? (card.notices ?? []) : [];
   const agent = author ? { id: author.id, name: author.name } : null;
 
@@ -2856,7 +2906,7 @@ function OrdinaryAgentCard({
           compactConnection
             ? "mt-0.5 shrink-0"
             : inlineConnection
-              ? connect.widget === "sign_in"
+              ? connect.widget === "sign_in" && !("source" in connect && connect.source)
                 ? "mt-2.5 shrink-0"
                 : "shrink-0"
               : signIn

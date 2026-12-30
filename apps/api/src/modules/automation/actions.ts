@@ -61,7 +61,7 @@ export interface AutomationSeamDeps {
   modelGateway: ModelGateway;
   /** Memory files of the bot's run turns (07.2-11), like any turn; absent = run turns carry no memory. */
   memory?: MemoryService;
-  /** ADR-0173: the review of a mini app. */
+  /** ADR-0186: the review of a mini app. */
   appReview: AppReviewPort;
   service: AutomationService;
 }

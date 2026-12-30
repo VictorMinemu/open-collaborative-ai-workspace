@@ -697,7 +697,7 @@ export async function reserveCheckout(cwd: string): Promise<CheckoutBinding> {
   }
 }
 
-/** ADR-0173: a session that can only read. It holds no writer lease, and nothing can be written through its binding. */
+/** ADR-0186: a session that can only read. It holds no writer lease, and nothing can be written through its binding. */
 export async function readerCheckout(cwd: string): Promise<CheckoutBinding> {
   return shareCheckout(cwd, await locate(cwd), true);
 }

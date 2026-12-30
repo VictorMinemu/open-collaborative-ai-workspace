@@ -691,6 +691,8 @@ describe("bootstrap schema (07.26 D-02, D-20, D-27, D-29, D-38)", () => {
         // ADR-0151: a colleague's request, and what the person allows them.
         "person_request",
         "person_trust",
+        // ADR-0185: connects a computer or chooses a folder on it.
+        "computer",
       ].sort(),
     );
     /** Phase 07.27 (D-46): the four skill kinds, all mutable, appended after 07.26's. */

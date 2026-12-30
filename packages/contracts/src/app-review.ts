@@ -4,7 +4,7 @@ import { Id } from "./common";
 import { RuntimeId } from "./session-events";
 
 /**
- * The review of a mini app (ADR-0173): an ordinary automation that looks at the new rows of one collection, investigates
+ * The review of a mini app (ADR-0186): an ordinary automation that looks at the new rows of one collection, investigates
  * what is worth doing in a project with a session that can only read, and leaves proposals for the morning. Leaf module:
  * `automations.ts` and `work-zone-proposals.ts` import it.
  */

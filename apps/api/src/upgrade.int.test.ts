@@ -268,11 +268,13 @@ const SIDEBAR_ORDERS = "20270125090000_sidebar_orders";
 /** ADR-0173: who an app is shared with, its files and the requests to share it (new tables, columns with a default). */
 const SHARED_APPS = "20270126090000_mini_apps_sharing";
 const WORK_ZONE_CONTINUE = "20270127090000_work_zone_continue";
-/** ADR-0173: the nightly review of an app, and sessions that only read (one column, false on every upgraded row). */
+/** ADR-0186: the nightly review of an app, and sessions that only read (one column, false on every upgraded row). */
 const APP_REVIEW = "20270128090000_mini_apps_night_review";
-/** ADR-0173: which connected account each person lets an app use (a new table). */
+/** ADR-0186: which connected account each person lets an app use (a new table). */
 const APP_SERVICES = "20270129090000_mini_apps_services";
 const START_CHECK = "20270130090000_start_check";
+/** ADR-0185: the `computer` card kind and its partial index. */
+const COMPUTER_CARD = "20270204090000_computer_card";
 const POST_MIGRATE = join(
   dirname(fileURLToPath(import.meta.url)),
   "../../../packages/db/sql/post-migrate.sql",
@@ -437,6 +439,7 @@ const HEAD_ONLY = [
   APP_REVIEW,
   APP_SERVICES,
   START_CHECK,
+  COMPUTER_CARD,
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -728,7 +731,7 @@ async function checkoutFacts(prior: pg.Pool, org: string) {
       // ADR-0158: null on every upgraded row.
       "pending_runtime",
       "parent_session_id",
-      // ADR-0173: false on every upgraded row.
+      // ADR-0186: false on every upgraded row.
       "read_only",
       // ADR-0178: null on every upgraded row.
       "relaunch",
@@ -2729,6 +2732,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         APP_REVIEW,
         APP_SERVICES,
         START_CHECK,
+        COMPUTER_CARD,
       ]);
       const client = new pg.Client({ connectionString: urls.migrator });
       await client.connect();

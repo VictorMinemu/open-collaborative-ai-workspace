@@ -259,7 +259,7 @@ function ItemChips({ chips, approvalId }: { chips: ItemChip[]; approvalId: strin
   );
 }
 
-/** ADR-0173: why a review proposes it, what could go wrong and the whole order, to answer without opening it. */
+/** ADR-0186: why a review proposes it, what could go wrong and the whole order, to answer without opening it. */
 function FindingBrief({ approvalId }: { approvalId: string }) {
   const { data } = useApproval(approvalId);
   const promptId = useId();

@@ -387,6 +387,7 @@ export function registerBotCapabilityRoutes(
               defaults.enabled.filter(matches),
               tools,
               defaults.available.filter(matches),
+              defaults.company,
             );
           }
           const indexed = new Map(

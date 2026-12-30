@@ -2,6 +2,7 @@ import type { IncomingHttpHeaders } from "node:http";
 import {
   canonicalJson,
   INSTALLED_WORKSPACE_ORIGIN,
+  OWN_PAIRING_ROUTE,
   PRIVATE_CONFIRMATION_HEADER,
   PRIVATE_CONFIRMATION_SECONDS,
   type PrivateAction,
@@ -44,6 +45,8 @@ export function installedMemberRequest(req: PrivateRequest, auth: AuthContext) {
     headers["x-ocw-viewer"] !== workspaceViewerKey(auth)
   )
     return false;
+  // ADR-0185: the desktop's main process, never its page (which has no such operation), for the pairing it started.
+  if (url === OWN_PAIRING_ROUTE) return method === "POST" && headers["x-ocw-client"] === "desktop";
   const operation = workspaceOperation(method, url);
   if (operation?.scope !== "member") return false;
   if (/^\/api\/v1\/me\/exports(?:[/?]|$)/.test(url))

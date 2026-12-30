@@ -111,13 +111,24 @@ export const ConnectAudienceWords = z.discriminatedUnion("kind", [
 ]);
 export type ConnectAudienceWords = z.infer<typeof ConnectAudienceWords>;
 
+/**
+ * ADR-0182: `ocw_connect`'s words. Saying nothing means "just me" for everyone, admins included, so nobody is asked what
+ * the sign-in card already states. `ask` is for a person who said it is for others without saying whom: an admin or a
+ * lead then chooses on the card.
+ */
+export const ConnectWhoFor = z.discriminatedUnion("kind", [
+  ...ConnectAudienceWords.options,
+  z.strictObject({ kind: z.literal("ask") }),
+]);
+export type ConnectWhoFor = z.infer<typeof ConnectWhoFor>;
+
 /** `POST /agent-channel/v1/connect` (`ocw_connect`): bound to the delivered turn, decided as its asker. */
 export const AgentChannelConnect = z.strictObject({
   eventId: Id,
   agentId: Id,
   service: ConnectService,
   account: ConnectAccountLabel.optional(),
-  for: ConnectAudienceWords.optional(),
+  for: ConnectWhoFor.optional(),
   language: ConnectLanguage.optional(),
   workspace: ConnectWorkspace.optional(),
 });
@@ -298,6 +309,10 @@ export const ConnectChoiceQuestion = z.enum([
   "keeps_own_use",
   /** 07.41-25 (gap A): more than one bot the asker may read answers to the name. */
   "which_bot",
+  /** ADR-0182: the company's service is off in this assistant; the only option turns it on in this chat. */
+  "use_service",
+  /** ADR-0182: the company keeps the service out of personal assistants; an admin's one tap allows it there. */
+  "allow_service",
 ]);
 export type ConnectChoiceQuestion = z.infer<typeof ConnectChoiceQuestion>;
 
@@ -392,6 +407,14 @@ export const ConnectUnreviewed = z.strictObject({
 });
 export type ConnectUnreviewed = z.infer<typeof ConnectUnreviewed>;
 
+/**
+ * ADR-0182: where the service comes from, said before the person signs in or pastes a key. Server-decided from the bound
+ * server, never from its name: `official` = the vendor's own address in the reviewed directory; `composio` = a third
+ * party that keeps the account; `company` = an admin added it; `public_list` = nobody reviewed it.
+ */
+export const ConnectSource = z.enum(["official", "composio", "company", "public_list"]);
+export type ConnectSource = z.infer<typeof ConnectSource>;
+
 /** W2: the sign-in button; the tap is the consent to exactly this audience (R-03). */
 export const ConnectSignInView = z.strictObject({
   ...askerBase,
@@ -410,7 +433,9 @@ export const ConnectSignInView = z.strictObject({
    * `service`.
    */
   signInService: z.string().min(1).max(CONNECT_LIMITS.serviceMax).nullable().optional(),
-  /** A public-list install's host and namespace (`ConnectUnreviewed`); absent or null for reviewed and catalog ones. */
+  /** ADR-0182: where the service comes from; absent when the server has nothing certain to say. */
+  source: ConnectSource.optional(),
+  /** A public-list install's host and namespace (`ConnectUnreviewed`); absent or null for reviewed and catalog. */
   unreviewed: ConnectUnreviewed.nullable().optional(),
   /**
    * 07.41-18 review: the tap also opens the service itself to the whole company (named people the service was not
@@ -436,7 +461,9 @@ export const ConnectSecretView = z.strictObject({
   /** Where to find the key, server-composed from the reviewed directory ("Holded → Settings → Developers"). */
   hint: z.string().min(1).max(200).nullable(),
   audience: ConnectAudienceLine,
-  /** A public-list install's host and namespace (`ConnectUnreviewed`); absent or null for reviewed and catalog ones. */
+  /** ADR-0182: where the service comes from; absent when the server has nothing certain to say. */
+  source: ConnectSource.optional(),
+  /** A public-list install's host and namespace (`ConnectUnreviewed`); absent or null for reviewed and catalog. */
   unreviewed: ConnectUnreviewed.nullable().optional(),
   /**
    * 07.41-21 review: as on the sign-in card, saving the key also opens the service itself to the whole company (named

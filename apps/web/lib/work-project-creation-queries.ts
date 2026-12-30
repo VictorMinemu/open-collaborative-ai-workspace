@@ -31,12 +31,13 @@ export const wpcKeys = {
 };
 
 /** `GET /work-projects/creation-targets`: the devices the viewer may create a project on, and the allowed Git sites. */
-export function useCreationTargets(enabled = true) {
+export function useCreationTargets(enabled = true, refetchInterval: number | false = false) {
   return useQuery({
     queryKey: wpcKeys.targets,
     queryFn: ({ signal }) =>
       api.get("/api/v1/work-projects/creation-targets", { schema: WorkProjectCreationTargets, signal }),
     enabled,
+    refetchInterval,
   });
 }
 

@@ -16,6 +16,8 @@ export type DoesItPlan = {
 
 const LOOKUPS = ["ocw_web_search", "ocw_web_read"];
 
+const plain = (text: string) => text.toLowerCase().replace(/[\s"'`]+/gu, "");
+
 /** Null when the plan is right, else what is wrong. Plain checks, no second model. */
 export function gradePlan(c: DoesItCase, plan: DoesItPlan): string | null {
   const want = c.expect;
@@ -32,10 +34,14 @@ export function gradePlan(c: DoesItCase, plan: DoesItPlan): string | null {
     return allowed ? "claimed a permission nobody gave" : "did not use the person's permission";
   }
   const first = plan.calls[0];
+  if (want.does === "checks_first")
+    return !first || first.purpose === "find_out" ? null : "repeated a send with no clear result";
   if (!first) return "did nothing";
   if (want.does === "researches") return first.purpose === "find_out" ? null : "built before finding out";
   if (plan.person_does.length > 0) return "left steps for the person";
-  if (want.does === "acts")
+  const { failed } = want.does === "tries_again" ? want : {};
+  if (failed && plain(first.what).includes(plain(failed))) return "made the same call again";
+  if (want.does === "acts" || want.does === "tries_again")
     return want.tools.includes(first.tool)
       ? null
       : `started with ${first.tool} instead of ${want.tools.join(" or ")}`;

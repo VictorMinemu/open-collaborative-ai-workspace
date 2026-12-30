@@ -1947,7 +1947,7 @@ export const devices = appSchema.table(
      * device's own hello, never from a web route.
      */
     skillsVersion: integer("skills_version"),
-    /** ADR-0173: `hello.readOnly`; null = the daemon runs no session that can only read. Written only from its hello. */
+    /** ADR-0186: `hello.readOnly`; null = the daemon runs no session that can only read. Written only from its hello. */
     readOnlyVersion: integer("read_only_version"),
   },
   (t) => [
@@ -2716,7 +2716,7 @@ export const workSessions = appSchema.table(
     /** ADR-0158: the session whose agent started this one for the author of its turn; null = nobody's child. */
     parentSessionId: uuid("parent_session_id"),
     /**
-     * ADR-0173: the session looks into its project and changes nothing. Set only by the server, at the start; it takes one
+     * ADR-0186: the session looks into its project and changes nothing. Set only by the server, at the start; it takes one
      * prompt, no grant and no change of settings.
      */
     readOnly: boolean("read_only").notNull().default(false),
@@ -5646,6 +5646,8 @@ export const messageCards = appSchema.table(
         "person_request",
         // ADR-0151: the receipt of a trust level set by chat.
         "person_trust",
+        // ADR-0185: the platform-owned card where the owner connects a computer or chooses a folder on it.
+        "computer",
       ],
     }).notNull(),
     title: text("title").notNull(),
@@ -5679,6 +5681,10 @@ export const messageCards = appSchema.table(
   },
   (t) => [
     index("message_cards_conv_idx").on(t.organizationId, t.conversationId),
+    // ADR-0185: a computer that connects looks for its owner's waiting cards; almost no card is one.
+    index("message_cards_computer_open_idx")
+      .on(t.organizationId)
+      .where(sql`${t.kind} = 'computer' and ${t.status} in ('pending','running')`),
     check(
       "message_cards_status_label_len_check",
       sql`${t.statusLabel} is null or char_length(${t.statusLabel}) between 1 and 24`,
@@ -5693,7 +5699,7 @@ export const messageCards = appSchema.table(
     ),
     check(
       "message_cards_kind_check",
-      sql`${t.kind} in ('work_zone','approval','report','artifact','automation','deployment','pr','generic','browser','task','hr','question','profile','connector_offer','connector_setup','skill_draft','work_project','work_project_update','mini_app_draft','mini_app','connect','skill_suggestion','whatsapp','person_request','person_trust')`,
+      sql`${t.kind} in ('work_zone','approval','report','artifact','automation','deployment','pr','generic','browser','task','hr','question','profile','connector_offer','connector_setup','skill_draft','work_project','work_project_update','mini_app_draft','mini_app','connect','skill_suggestion','whatsapp','person_request','person_trust','computer')`,
     ),
     check(
       "message_cards_status_check",
@@ -6646,7 +6652,7 @@ export const workZoneProposals = appSchema.table(
     tainted: boolean("tainted").notNull().default(false),
     /** ADR-0154: the private request to the device's owner this start waits for. Set once, by the person's Start. */
     admissionId: uuid("admission_id"),
-    /** ADR-0173: what a night's investigation found, for the person who decides. Null on every other proposal. */
+    /** ADR-0186: what a night's investigation found, for the person who decides. Null on every other proposal. */
     title: text("title"),
     finding: jsonb("finding").$type<WorkFinding>(),
     /** ADR-0181: what the person's words left open when the start was asked for with them. Set once, at insert. */
@@ -7547,7 +7553,7 @@ export const automations = appSchema.table(
      * standing card, in its own agent chat, is `run_log_message_id`.
      */
     watch: jsonb("watch").$type<AutomationWatch>(),
-    /** ADR-0173: the run looks at the new rows of one mini app and prepares work on them. Null = any other automation. */
+    /** ADR-0186: the run looks at the new rows of one mini app and prepares work on them. Null = any other automation. */
     appReview: jsonb("app_review").$type<AppReviewSettings>(),
   },
   (t) => [
@@ -8137,7 +8143,7 @@ export const automationDrafts = appSchema.table(
     sourceLanguage: text("source_language", { enum: ["es", "en"] }),
     /** ADR-0157: the proposed watch settings; null = an ordinary automation. */
     watch: jsonb("watch").$type<AutomationWatch>(),
-    /** ADR-0173: the proposed review of a mini app; null = any other automation. */
+    /** ADR-0186: the proposed review of a mini app; null = any other automation. */
     appReview: jsonb("app_review").$type<AppReviewSettings>(),
   },
   (t) => [
@@ -18596,7 +18602,7 @@ export const appVersions = appSchema.table(
   ],
 );
 
-/** A person lets an app use one of their accounts of a service, for the tools they saw. Theirs alone (ADR-0173). */
+/** A person lets an app use one of their accounts of a service, for the tools they saw. Theirs alone (ADR-0186). */
 export const appServiceGrants = appSchema.table(
   "app_service_grants",
   {
@@ -18822,7 +18828,7 @@ export const appUsage = appSchema.table(
 );
 
 /**
- * What the reviewer of an app has under way (ADR-0173): one row per night (`kind` `sort`: the new rows read and grouped)
+ * What the reviewer of an app has under way (ADR-0186): one row per night (`kind` `sort`: the new rows read and grouped)
  * and one per thing worth doing (`item`). Private to the reviewer. Written only by the API's own steps, from what the
  * read-only session answered, the person's decision and the session that followed.
  */

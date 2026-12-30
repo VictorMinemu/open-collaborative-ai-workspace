@@ -112,7 +112,7 @@ export function createAppBridge(port: Port, host: AppBridgeHost) {
   };
 
   /**
-   * ADR-0173: what needs the person's word is asked by this page, and only it knows the hash that says yes: the frame
+   * ADR-0186: what needs the person's word is asked by this page, and only it knows the hash that says yes: the frame
    * never hears of it, and nothing the frame sends is passed on as one.
    */
   async function callService({ key, tool, args }: Args) {

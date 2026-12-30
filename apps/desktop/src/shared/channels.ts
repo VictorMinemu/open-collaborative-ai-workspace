@@ -29,6 +29,7 @@ export const Channels = {
   addProject: "ocw:add-project",
   /** ADR-0128: the native picker for New project; only the device's reference and the folder's name come back. */
   chooseProjectFolder: "ocw:choose-project-folder",
+  pairComputer: "ocw:pair-computer",
   listProjects: "ocw:list-projects",
   statusChanged: "ocw:status-changed",
   /** Dock/taskbar badge = the unread mention count (CHAT-10); the only thing web content may set. */

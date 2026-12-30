@@ -2206,7 +2206,7 @@ export class WorkSessionService implements DeviceSessionHandler {
     const account = await this.commandAccount(tx, s);
     if (folderGeneration && account?.kind !== "proxy")
       throw new Error("Folder workspace account unavailable");
-    // ADR-0173: a session that only looks gets no skill, and holds no checkout that a restart could prove.
+    // ADR-0186: a session that only looks gets no skill, and holds no checkout that a restart could prove.
     const skills = s.readOnly ? null : await this.sessionSkills(tx, s);
     let resumeId = s.runtimeSessionId;
     // Codex allocates an id before the first turn creates its on-disk history.
@@ -4497,7 +4497,7 @@ export class WorkSessionService implements DeviceSessionHandler {
     const images = await preparePromptImages(tx, cmd);
     const account = await this.prepareAccount(tx, cmd);
     if ((cmd.kind === "session.start" || cmd.kind === "prompt") && (await this.looksOnly(tx, cmd))) {
-      // ADR-0173: a daemon that does not hold it to reading would run an ordinary session, so it gets nothing.
+      // ADR-0186: a daemon that does not hold it to reading would run an ordinary session, so it gets nothing.
       return (
         this.deps.hub.runsReadOnly(cmd.deviceId)
           ? { images, account, ...(admission ? { admission } : {}) }

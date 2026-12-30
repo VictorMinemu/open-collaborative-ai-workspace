@@ -118,7 +118,7 @@ export type AutomationProposeInput = Omit<AgentChannelAutomationPropose, "instru
   action?: "agent_turn" | "reminder" | undefined;
   /** A reminder's note (plain text, at most `REMINDER_NOTE_MAX`). */
   note?: string | undefined;
-  /** ADR-0173: the review of a mini app, from `ocw_apps`. */
+  /** ADR-0186: the review of a mini app, from `ocw_apps`. */
   appReview?: AppReviewSettings | undefined;
   /** The board channel of a `board_date` schedule, and only then. */
   boardId?: string | undefined;
@@ -296,11 +296,11 @@ interface DraftWords {
   targetLabel: string;
   when: string;
   firstRun: string | null;
-  /** ADR-0173: of a review. */
+  /** ADR-0186: of a review. */
   appReview: AutomationAppReview | null;
 }
 
-/** ADR-0173: what a review reads, where it looks and when it speaks. */
+/** ADR-0186: what a review reads, where it looks and when it speaks. */
 function reviewFields(r: AutomationAppReview): AgentCardField[] {
   return [
     { label: "Reads", value: `New entries of ${r.appName}` },
@@ -1132,7 +1132,7 @@ async function proposeAutomation(
     return refuse("reminder_not_allowed", REMINDER_TOOL_SENTENCES.not_personal);
   if (watch && (!decided.personal || target.kind !== "dm" || input.routineTemplate))
     return refuse("watch_not_allowed", proposalSentences.watchNotAllowed(person));
-  // ADR-0173: read for the person who asked, in their own agent's chat, with what they may do today.
+  // ADR-0186: read for the person who asked, in their own agent's chat, with what they may do today.
   const review = input.appReview ?? null;
   if (review) {
     const why =

@@ -489,7 +489,7 @@ interface LocalLink {
   modelProxy: boolean;
   /** ADR-0135: the device's hello carried `personalSetup`; an older daemon may refuse a prompt with that key. */
   personalSetup: boolean;
-  /** ADR-0173: the device's hello carried `readOnly`; an older daemon would run such a session as an ordinary one. */
+  /** ADR-0186: the device's hello carried `readOnly`; an older daemon would run such a session as an ordinary one. */
   readOnly: boolean;
   scratch: boolean;
   folders: HelloFrame["folders"];
@@ -718,6 +718,7 @@ export class DeviceHub {
   private workspaceFactory: DeviceWorkspaceFactory | null = null;
   private connectorsFactory: DeviceConnectorsFactory | null = null;
   private projects: DeviceProjectHandler | null = null;
+  private readyListener: ((device: VerifiedDeviceSocket) => Promise<void>) | null = null;
   readonly offlineGraceMs: number;
   private readonly maxFrameBytes: number;
   /** What session start and the device DTO decide compatibility with (07.11 D-04, PD-12, PD-13). */
@@ -811,6 +812,11 @@ export class DeviceHub {
 
   get sessionToolHandler(): DeviceSessionToolHandler | null {
     return this.sessionTools;
+  }
+
+  /** ADR-0185: told once per link, after its hello was applied and what waited for the device was sent. */
+  onDeviceReady(listener: (device: VerifiedDeviceSocket) => Promise<void>): void {
+    this.readyListener = listener;
   }
 
   /** 07.22: where the device's project creation frames and the acks of its `project.create` commands go. */
@@ -1496,7 +1502,7 @@ export class DeviceHub {
     return this.links.get(deviceId)?.personalSetup === true;
   }
 
-  /** ADR-0173: whether the device connected here holds a read-only session to reading. */
+  /** ADR-0186: whether the device connected here holds a read-only session to reading. */
   runsReadOnly(deviceId: string): boolean {
     return this.links.get(deviceId)?.readOnly === true;
   }
@@ -1887,7 +1893,7 @@ export class DeviceHub {
           // 07.27 (D-23): likewise only from the device's own hello; null (an older daemon) never gets a `skills` field,
           // and the session view reads it as "Update the runtime to use skills".
           skillsVersion: hello.skills ?? null,
-          // ADR-0173: likewise. A start is refused where it is null, and never sent where the link did not announce it.
+          // ADR-0186: likewise. A start is refused where it is null, and never sent where the link did not announce it.
           readOnlyVersion: hello.readOnly ?? null,
           // 07.22 (D-04): likewise only from the device's own hello; null never gets a `project.create`. Whether a root
           // is set up, never which one (principle 7).
@@ -1972,6 +1978,12 @@ export class DeviceHub {
     // Redeliver everything not acked yet (at-least-once), then anything new.
     link.filesReady = true;
     await this.flush(device.deviceId, true);
+    void this.readyListener?.(device).catch((err: unknown) =>
+      this.opts.log.warn(
+        { deviceId: device.deviceId, error: (err as Error | undefined)?.name },
+        "device ready listener failed",
+      ),
+    );
     // The resume ACK, inventory and initial replay precede all waiting-prompt lookups.
     const sessions = hello.sessions;
     if (sessions?.length)

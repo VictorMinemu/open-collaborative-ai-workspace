@@ -287,7 +287,7 @@ export function readOnlyDenyRules(): string[] {
 }
 
 /**
- * ADR-0173: a session that only reads. Deny by default: the three tools above, and only on paths whose real place is
+ * ADR-0186: a session that only reads. Deny by default: the three tools above, and only on paths whose real place is
  * inside the project. Its prompt carries what other people wrote, so nothing here depends on the model behaving.
  */
 export async function readOnlyDenyReason(

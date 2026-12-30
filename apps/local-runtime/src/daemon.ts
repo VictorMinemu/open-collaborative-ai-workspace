@@ -875,7 +875,7 @@ interface ActiveSession {
   worktreeBranch: string | null;
   /** The session mode the server last authorized here (start / configure); per-turn caps only lower it. */
   mode: PermissionMode;
-  /** ADR-0173: it reads its project and is given nothing to act with. */
+  /** ADR-0186: it reads its project and is given nothing to act with. */
   readOnly: boolean;
   /** A late settings report cannot authorize another turn. Only a new, verified mode can clear it. */
   modeFault?: symbol;
@@ -2563,7 +2563,7 @@ export class Daemon {
       skills: DEVICE_SKILLS_VERSION,
       // ADR-0135: this daemon can load the owner's own Claude Code setup in the turns they write.
       personalSetup: DEVICE_PERSONAL_SETUP_VERSION,
-      // ADR-0173: and a session that only reads its project.
+      // ADR-0186: and a session that only reads its project.
       readOnly: DEVICE_READ_ONLY_VERSION,
       // 07.22 (R1): this daemon creates project folders; whether its managed root is set up (never which one).
       ...(!this.folderService
@@ -4693,7 +4693,7 @@ export class Daemon {
     };
     checkOwner();
     if (payload.worktree && (folder || project.scratch)) throw new Error("checkout_unavailable");
-    // ADR-0173: only Claude Code can read a project without a shell. Everything it could act with is left out below.
+    // ADR-0186: only Claude Code can read a project without a shell. Everything it could act with is left out below.
     const readOnly = payload.readOnly === true;
     if (
       readOnly &&

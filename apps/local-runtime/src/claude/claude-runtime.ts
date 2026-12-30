@@ -256,7 +256,7 @@ type SessionAccount =
 interface Session {
   checkout?: CheckoutBinding;
   folder?: FolderAdapterGrant;
-  /** ADR-0173: reads its project and nothing else, whatever a later message or setting says. */
+  /** ADR-0186: reads its project and nothing else, whatever a later message or setting says. */
   readOnly: boolean;
   id: string;
   cwd: string;
@@ -881,7 +881,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       extraArgs: { "replay-user-messages": null },
       // Project settings + CLAUDE.md. User settings could carry personal allow-rules that would bypass the platform
       // approval gate, so they load only in the device owner's own turns and with those rules off (ADR-0135).
-      // ADR-0173: a read-only session loads no settings at all, since a project's hooks are commands.
+      // ADR-0186: a read-only session loads no settings at all, since a project's hooks are commands.
       settingSources: s.folder || s.readOnly ? [] : personal ? ["user", "project"] : ["project"],
       ...(personal ? { managedSettings: personalSetupLock(s.cwd, credential.env) } : {}),
       ...(s.folder ? { tools: [...FOLDER_CLAUDE_TOOLS], strictMcpConfig: true, mcpServers: {} } : {}),

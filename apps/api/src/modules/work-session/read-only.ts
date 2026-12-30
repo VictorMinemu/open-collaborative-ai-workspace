@@ -9,7 +9,7 @@ import { createWorkSession, startIfAdmitted, type WorkSessionStartCode } from ".
 import { audienceTarget } from "./visibility";
 
 /**
- * Sessions that look into a project and answer once (ADR-0173). No terminal, network, connector, skill or write tool:
+ * Sessions that look into a project and answer once (ADR-0186). No terminal, network, connector, skill or write tool:
  * the device holds them to reading, and one that cannot do so gets nothing. Every call runs in the person's own tenant
  * transaction, whose session it is.
  */

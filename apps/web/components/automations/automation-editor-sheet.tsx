@@ -174,7 +174,7 @@ interface Values {
   model: AutomationModel | null;
   /** ADR-0157: a watch's settings. The form never turns an automation into one, or one into something else. */
   watch: WatchValue | null;
-  /** ADR-0173: a mini app's review; like a watch, never turned into anything else. */
+  /** ADR-0186: a mini app's review; like a watch, never turned into anything else. */
   review: (ReviewValue & { of: AutomationAppReview }) | null;
   /**
    * 07.26 (D-18, § 4.11): an imported routine's schedule as its source wrote it, shown under When when the form could
@@ -843,7 +843,7 @@ export function AutomationEditorSheet({
   // A new automation picks the first usable bot (personal bots first, as the API lists them). A proposal (`?draft=`)
   // always keeps its own bot, and the functional update never replaces a bot already set in the same render.
   const bots = options.data?.bots ?? [];
-  // ADR-0157, ADR-0173: only a personal agent keeps a watch or a review.
+  // ADR-0157, ADR-0186: only a personal agent keeps a watch or a review.
   const fixedKind = !!values.watch || !!values.review;
   const offered = fixedKind ? bots.filter((b) => b.personal) : bots;
   useEffect(() => {

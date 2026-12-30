@@ -11,6 +11,7 @@ import type {
   ApprovalScope,
   ApprovalSummary,
   BotTaskWakeReason,
+  CardActionComputer,
   ConnectLanguage,
   CoordinationBrief,
   QuestionAnswerRequest,
@@ -283,6 +284,8 @@ export interface CardAction {
    * 07.41 review IN-07: in the request's `language`, and `chose` when the person only picked an account they already
    * had (nothing was connected). Neither reaches the card action event, which keeps the service and the label only.
    */
+  /** ADR-0185: their computer connected, or the folder they chose on it was added (`cardAction.computer`). */
+  computer?: CardActionComputer | undefined;
   /** A completed audience choice can resume drafting without claiming a connection was saved. */
   apiDraft?: { requestId: string; language: ConnectLanguage };
   connected?:
@@ -457,6 +460,8 @@ export const CARD_VIEW_FIELDS = {
   person_request: "personRequest",
   // ADR-0151: the receipt of a trust level set by chat, viewed only by the person who set it.
   person_trust: "personTrust",
+  // ADR-0185: the owner's own computers and folders, viewed only by the owner.
+  computer: "computer",
 } as const;
 export type CardViewKind = keyof typeof CARD_VIEW_FIELDS;
 export type CardViewField = (typeof CARD_VIEW_FIELDS)[CardViewKind];

@@ -565,7 +565,7 @@ export async function fireRun(
           return null;
         }
       }
-      // ADR-0173: no agent takes a turn. What people wrote is read by a session that can only read.
+      // ADR-0186: no agent takes a turn. What people wrote is read by a session that can only read.
       if (a.appReview) {
         await tx.update(automations).set({ lastRunAt: sql`now()` }).where(eq(automations.id, a.id));
         const reason = await deps.appReview.fire(tx, { run, automation: a }, now);

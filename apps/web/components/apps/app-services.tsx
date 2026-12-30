@@ -25,7 +25,7 @@ import type { ServiceCall } from "@/lib/app-bridge";
 import { useAllowService, useAppServices, useStopService } from "@/lib/app-queries";
 
 /**
- * ADR-0173: an app uses a connected service only with an account the person picked here, for the tools they saw here,
+ * ADR-0186: an app uses a connected service only with an account the person picked here, for the tools they saw here,
  * and each call that changes something only after they saw it. The app cannot open, fill in or answer any of this.
  */
 

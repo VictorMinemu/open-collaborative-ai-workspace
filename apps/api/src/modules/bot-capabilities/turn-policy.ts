@@ -17,6 +17,8 @@ import {
   type BrowserToolName,
   BUILTIN_TOOLS,
   CHAT_OPEN_FLAGS,
+  COMPUTER_FLAGS,
+  COMPUTER_LIMITS,
   CONFINED_TOOL_FLAGS,
   CONNECT_FLAGS,
   CONNECTIONS_FLAGS,
@@ -156,12 +158,18 @@ import {
   grantKey as toolKey,
 } from "./capabilities";
 import { loadAllGrants, loadCatalog, loadGrants } from "./catalog";
-import { connectedTools, type TaskContinuation } from "./connected-tools";
+import {
+  companyCellTools,
+  connectedTools,
+  servicesOwnersMayNotUse,
+  type TaskContinuation,
+} from "./connected-tools";
 import { delegationOffer } from "./delegation-offer";
 import { HR_AGENT_TOOLS, isOrganizationHrAgent } from "./hr-lock";
 import { stickyMemberData } from "./member-data";
 import { loadTurnMemory } from "./memory";
 import { miniAppsAvailable, miniAppToolsForTurn } from "./mini-app-tools";
+import { listOwnComputers } from "./own-computers";
 import { internetConfigured, loadPolicy, type SearchEnv } from "./policy";
 import { findBot, loadBotFacts } from "./routes";
 import { buildTurnAttachments, withoutReadTool } from "./turn-attachments";
@@ -298,6 +306,7 @@ export const PLATFORM_RESERVE_TOOLS: ReadonlySet<string> = new Set<string>([
   // Phase 34 (D-03): the personal WhatsApp tools keep their reserved slots; plan 12 decides when they are offered.
   BUILTIN_TOOLS.whatsappRead,
   BUILTIN_TOOLS.whatsappDraft,
+  BUILTIN_TOOLS.computer,
   BUILTIN_TOOLS.teammate,
   ...BOOTSTRAP_TOOL_NAMES,
   ...MINI_APP_TOOL_NAMES,
@@ -486,6 +495,8 @@ function assemble(
   automations = false,
   /** The turn's message is in the thread of a card this bot watches with an update tool (07.6-14). */
   recordUpdate = false,
+  /** ADR-0182: private defaults (`toolKey`s), offered after every tool somebody chose, so they never take its slot. */
+  defaults: ReadonlySet<string> = new Set(),
 ): AssembledTools {
   const tools: string[] = [];
   const toolFlags: Record<string, TurnToolFlags> = {};
@@ -569,11 +580,13 @@ function assemble(
   // organization tool never takes a platform capability's place. A proxied source's logical tools are not OpenClaw
   // tools (the plugin reaches every one through `ocw_connector_call`): they take no slot.
   // Catalog results are paginated separately.
-  for (const source of catalog) {
+  const chosenFirst = defaults.size > 0 ? [false, true] : [false];
+  for (const [source, byDefault] of chosenFirst.flatMap((d) => catalog.map((c) => [c, d] as const))) {
     const proxied = proxiedSource(source);
     if (cellWide && proxied) continue;
     for (const t of source.tools) {
-      if (!effectiveToolNames.has(`${source.sourceKind}:${source.sourceId}:${t.name}`)) continue;
+      const key = `${source.sourceKind}:${source.sourceId}:${t.name}`;
+      if (!effectiveToolNames.has(key) || defaults.has(key) !== byDefault) continue;
       const flags = catalogFlags(source, t.sideEffecting);
       if (proxied && isConnectorLogicalTool(t.name)) addConnector(t.name, flags);
       else if (slots < TURN_CATALOG_TOOLS_MAX) add(t.name, flags);
@@ -738,6 +751,10 @@ export async function computeTurn(
     ownerRun?: boolean;
     /** Phase 07.6 (D-02): the turn starts tainted, so it is never offered `ocw_automation_propose`. */
     tainted?: boolean;
+    /** ADR-0182: this delivery itself brings content from outside (never a mark that came with the chat). */
+    broughtOutside?: boolean;
+    /** ADR-0182: false = the turn's origin never carries the company's services (`companyServicesFor`). */
+    companyServices?: boolean;
     /** Phase 07.6-14: the turn is in the thread of a card this bot watches with an update tool. */
     recordUpdate?: boolean;
   },
@@ -773,6 +790,7 @@ export async function computeTurn(
   const catalog = await loadCatalog(tx, { descriptions: false });
   const connectorWriteRules = new Map<string, "always" | "when_tainted">();
   let connectorAccounts: ReadonlyMap<string, ReadonlySet<string>> = new Map();
+  let privateDefaults: ReadonlySet<string> = new Set();
   const longTasks = taskPolicyFor({ scope: row.scope, caps, policy }).enabled;
   const grants = await loadGrants(tx, row.id);
   let offers: Awaited<ReturnType<typeof turnAccountOffers>> | undefined;
@@ -788,9 +806,12 @@ export async function computeTurn(
     (await perms.decide(tx, { kind: "user", userId: p.humanUserId }, "bot.configure", resource)).allowed
   ) {
     const wake = p.taskContinuation && { ...p.taskContinuation, conversationId: p.conversationId };
-    const defaults = await connectedTools(tx, row, p.humanUserId, catalog, grants, loadOffers, wake);
+    // ADR-0182: the company's services only where a person is asking and brought nothing from outside with it.
+    const company = !p.unattended && !p.broughtOutside && p.companyServices !== false;
+    const defaults = await connectedTools(tx, row, p.humanUserId, catalog, grants, loadOffers, wake, company);
     for (const name of defaults.writes) connectorWriteRules.set(name, "always");
     connectorAccounts = defaults.accounts;
+    privateDefaults = new Set(defaults.enabled.map(toolKey));
     grants.push(...defaults.enabled);
   }
   // Decide the human side only for tools that pass every other check (the tool layer, one per tool).
@@ -1027,7 +1048,13 @@ export async function computeTurn(
     workZone,
     automations,
     p.recordUpdate === true,
+    privateDefaults,
   );
+  // ADR-0182: a change through a tool the cell runs itself asks like one through the proxy (the loop below).
+  for (const name of connectorWriteRules.keys()) {
+    if (assembled.toolFlags[name] && !assembled.connectorTools.has(name))
+      assembled.toolFlags[name] = { untrustedOutput: true, sideEffecting: true, approval: "always" };
+  }
   // Structural discovery in an interactive owner chat must not turn a direct
   // request into a read-then-write. Real provider results still taint the turn.
   const directOwner =
@@ -1212,13 +1239,19 @@ export async function inChannel(tx: Tx, conversationId: string): Promise<boolean
 export async function currentTurnTools(
   tx: Tx,
   perms: PermissionService,
-  p: { agentId: string; humanUserId: string; conversationKind: string; conversationId?: string | null },
+  p: {
+    agentId: string;
+    humanUserId: string;
+    conversationKind: string;
+    conversationId?: string | null;
+    companyServices?: boolean;
+  },
   env: SearchEnv,
   /** The AI chat's current audience (06-10): the gate re-decides scoped tools with today's readers. */
   audience?: TurnAudience | null,
-): Promise<TurnTools> {
+): Promise<TurnTools & Pick<CurrentTurnTools, "connectorWriteRules">> {
   const turn = await currentTurn(tx, perms, p, env, audience);
-  return { tools: turn.tools, toolFlags: turn.toolFlags };
+  return { tools: turn.tools, toolFlags: turn.toolFlags, connectorWriteRules: turn.connectorWriteRules };
 }
 
 /**
@@ -1235,6 +1268,7 @@ export async function currentTurn(
     conversationId?: string | null;
     unattended?: boolean;
     taskContinuation?: TaskContinuation;
+    companyServices?: boolean;
   },
   env: SearchEnv,
   audience?: TurnAudience | null,
@@ -1299,7 +1333,7 @@ async function memoryScopeKind(tx: Tx, conversationId: string, conversationKind:
   return humanCount === 1 ? "dm" : "dm_shared";
 }
 
-/** The private chat where a watch (ADR-0157) or the review of an app (ADR-0173) tells its owner what it found. */
+/** The private chat where a watch (ADR-0157) or the review of an app (ADR-0186) tells its owner what it found. */
 export async function isWatchChat(tx: Tx, conversationId: string): Promise<boolean> {
   const [row] = await tx
     .select({ id: automations.id })
@@ -1752,6 +1786,7 @@ export async function turnPolicy(
         ? { taskContinuation: { taskId: p.task.taskId, eventId: p.eventId } }
         : {}),
       tainted: taintedAtStart,
+      broughtOutside: !broughtNothing,
       recordUpdate,
     },
     core.env,
@@ -2313,6 +2348,29 @@ export async function turnPolicy(
       );
       if (allowed) reserve(allowed, TEAMMATE_FLAGS);
     }
+    // ADR-0185: which computers the owner has, and the card to connect one or choose a folder on it. A tainted turn
+    // keeps it: the tool only shows the person a card, and what they do there is their own gesture.
+    if (
+      ownerMessage &&
+      computed.personalOwner &&
+      scopeKind === "dm" &&
+      !p.unattended &&
+      !p.chain &&
+      !p.invoked &&
+      !p.importReview &&
+      !p.briefOnly &&
+      (await perms.decide(tx, { kind: "user", userId: p.humanUserId }, "work_session.create", orgResource()))
+        .allowed
+    ) {
+      const [allowed] = await perms.filterFor(
+        tx,
+        { kind: "agent", agentId: p.agentId, onBehalfOfUserId: p.humanUserId },
+        [BUILTIN_TOOLS.computer],
+        "bot.tool.use",
+        (tool) => ({ ...computed.toolResource, tool }),
+      );
+      if (allowed) reserve(allowed, COMPUTER_FLAGS);
+    }
     for (const name of SEARCH_TOOL_NAMES) reserve(name, SEARCH_TOOL_FLAGS);
     if (p.localFolder?.rights.length && !p.unattended && !p.chain)
       reserve(BUILTIN_TOOLS.localFolder, LOCAL_FOLDER_FLAGS);
@@ -2451,6 +2509,10 @@ export async function turnPolicy(
     p.skills && p.skills.length > 0 && computed.toolFlags[BUILTIN_TOOLS.skillRead]
       ? TurnSkillSummary.array().max(TURN_SKILLS_LISTED_MAX).parse(p.skills)
       : null;
+  // ADR-0185: their own computers, connected ones first; an empty list says they have none.
+  const computers = computed.toolFlags[BUILTIN_TOOLS.computer]
+    ? (await listOwnComputers(tx, p.humanUserId)).slice(0, COMPUTER_LIMITS.perTurn)
+    : null;
   // The person's own notes about their services are theirs: never beside a colleague's request.
   const connectorNotes =
     scopeKind === "dm" && !personRequest ? await connectorNotesFor(tx, p.humanUserId, computed.tools) : [];
@@ -2472,6 +2534,7 @@ export async function turnPolicy(
           : {}),
         ...(scopeKind === "dm" ? { privateBotChat: true } : {}),
         ...(connectorNotes.length ? { connectorNotes } : {}),
+        ...(computers ? { computers } : {}),
         tools: computed.tools,
         toolFlags: computed.toolFlags,
         ...(consult && !routineScope && !p.watchRun
@@ -2682,6 +2745,7 @@ export async function cellAgentCapabilities(
       (r) => (r as { agent_id: string }).agent_id,
     ),
   );
+  const closed = await servicesOwnersMayNotUse(tx);
   const out = new Map<string, { tools: string[] }>();
   for (const row of rows) {
     const caps = readCapabilities(row);
@@ -2692,12 +2756,21 @@ export async function cellAgentCapabilities(
       configured: { internet: configured },
       human: null,
     });
+    const explicit = grantsByAgent.get(row.id) ?? [];
+    const company = companyCellTools(row, catalog, explicit);
+    const unusable = closed.get(row.id);
+    const ordered = unusable
+      ? [
+          ...catalog.filter((s) => !unusable.has(s.sourceId)),
+          ...catalog.filter((s) => unusable.has(s.sourceId)),
+        ]
+      : catalog;
     const tools = effectiveTools({
       scope: row.scope,
       caps,
       policy,
       catalog,
-      grants: grantsByAgent.get(row.id) ?? [],
+      grants: [...explicit, ...company],
       humanToolAllowed: () => null,
     });
     const names = new Set(tools.filter((t) => t.effective).map(toolKey));
@@ -2706,7 +2779,18 @@ export async function cellAgentCapabilities(
         row.status === "disabled"
           ? []
           : [
-              ...assemble(effective, null, catalog, names, false, keyHolders.has(row.id)).tools,
+              ...assemble(
+                effective,
+                null,
+                ordered,
+                names,
+                false,
+                keyHolders.has(row.id),
+                false,
+                false,
+                false,
+                new Set(company.map(toolKey)),
+              ).tools,
               ...confinedCellTools(caps, env.OCW_SANDBOX_URL !== null),
             ],
     });

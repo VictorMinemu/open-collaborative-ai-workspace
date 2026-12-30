@@ -13,7 +13,7 @@ export interface AppServices {
 }
 
 /**
- * Connected services inside mini apps (ADR-0173). An app says which tools of which services its page may ask for. Each
+ * Connected services inside mini apps (ADR-0186). An app says which tools of which services its page may ask for. Each
  * person decides once whether it may use one of their own accounts for them, and sees every call that changes something
  * before it leaves. The page never learns a key, an address or an account id, and never reaches a service itself.
  */

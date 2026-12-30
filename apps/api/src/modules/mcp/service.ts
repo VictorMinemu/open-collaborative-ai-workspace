@@ -1497,10 +1497,14 @@ export async function orgSecretHeaders(
  * The org-enabled, organization-headers servers as the cell renders them (D-13; 07.4 C-01: never a per-member one;
  * 07.14: never an organization-account one, whose token stays in the API). Header values are revealed only here and in `orgSecretHeaders`; the caller
  * must send the result over the authenticated Agent Channel and never log it. `tools` (the server's
- * `toolFilter.include`) = MCP tool names granted on any live bot, minus dangerous names; per-bot exposure is
- * still decided by each agent's `alsoAllow` and every turn.
+ * `toolFilter.include`) = MCP tool names granted on any live bot or `offered` to one by default (ADR-0182), minus
+ * dangerous names; per-bot exposure is still decided by each agent's `alsoAllow` and every turn.
  */
-export async function cellMcpServers(core: Core, tx: Tx): Promise<CellMcpServer[]> {
+export async function cellMcpServers(
+  core: Core,
+  tx: Tx,
+  offered: ReadonlySet<string> = new Set(),
+): Promise<CellMcpServer[]> {
   const rows = await tx
     .select()
     .from(mcpServers)
@@ -1524,6 +1528,21 @@ export async function cellMcpServers(core: Core, tx: Tx): Promise<CellMcpServer[
       ),
     )
     .where(and(eq(botToolGrants.sourceKind, "mcp"), isNull(agents.deletedAt)));
+  // ADR-0182: a company service is a default of personal agents, never a stored grant, so it is read from the offer.
+  const known = await tx
+    .select({
+      serverId: mcpServerTools.serverId,
+      name: mcpServerTools.name,
+      openclaw: mcpServerTools.openclawName,
+    })
+    .from(mcpServerTools)
+    .where(
+      inArray(
+        mcpServerTools.serverId,
+        rows.map((s) => s.id),
+      ),
+    );
+  const listed = [...granted, ...known.filter((t) => offered.has(t.openclaw))];
 
   const sandbox = core.env.OCW_MCP_SANDBOX_URL?.replace(/\/+$/, "") ?? null;
   const out: CellMcpServer[] = [];
@@ -1547,10 +1566,11 @@ export async function cellMcpServers(core: Core, tx: Tx): Promise<CellMcpServer[
         value: await core.secrets.reveal(tx, h.secretId),
       });
     }
-    const tools = granted
-      .filter((g) => g.serverId === s.id && !isDangerousToolName(g.openclaw))
-      .map((g) => g.name)
-      .sort();
+    const tools = [
+      ...new Set(
+        listed.filter((g) => g.serverId === s.id && !isDangerousToolName(g.openclaw)).map((g) => g.name),
+      ),
+    ].sort();
     out.push({
       id: s.id,
       safeName: s.safeName,

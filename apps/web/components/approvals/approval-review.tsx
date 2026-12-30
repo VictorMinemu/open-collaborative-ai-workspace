@@ -255,7 +255,7 @@ export function ApprovalPill({
   kind: string;
   status: ApprovalRequestStatus;
   useBy?: string | null;
-  /** ADR-0173: found by a mini app's review, whose No is Discard. */
+  /** ADR-0186: found by a mini app's review, whose No is Discard. */
   finding?: boolean;
   className?: string;
   /** The review header's pill is a status (`role="status"`); row pills are plain text. */

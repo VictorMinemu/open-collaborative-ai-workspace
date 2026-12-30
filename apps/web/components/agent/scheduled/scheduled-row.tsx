@@ -114,7 +114,7 @@ export function doneReason(
   }
 }
 
-/** Reminder or Task (UI-SPEC § 7.3), Watch (ADR-0157) or Review (ADR-0173). */
+/** Reminder or Task (UI-SPEC § 7.3), Watch (ADR-0157) or Review (ADR-0186). */
 export const kindWord = (item: Pick<ScheduledItem, "actionKind" | "watch" | "appReview">) =>
   item.actionKind === "reminder" ? "Reminder" : item.watch ? "Watch" : item.appReview ? "Review" : "Task";
 

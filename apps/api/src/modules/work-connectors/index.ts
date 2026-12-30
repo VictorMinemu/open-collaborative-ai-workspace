@@ -36,7 +36,7 @@ export function createWorkConnectorsModule(
     /** Where a call asks a person (`work_connector.call`). Null: nobody can be asked, so such a call is refused. */
     approvals: ApprovalService | null;
     perms: PermissionService;
-    /** ADR-0173: the author's mini apps, over the same bridge. Null: they are not served. */
+    /** ADR-0186: the author's mini apps, over the same bridge. Null: they are not served. */
     apps?: WorkApps | null | undefined;
   },
 ): WorkConnectorsModule {
