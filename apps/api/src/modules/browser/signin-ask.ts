@@ -50,7 +50,7 @@ import {
   writeAnswer,
 } from "./signin-steps";
 import { draftOf, moveDraft, refuseDraft } from "./signin-vault";
-import { askedOf, cardText, kindOf, stepAfter } from "./signin-words";
+import { askedOf, cardText, kindOf, sameCard, stepAfter } from "./signin-words";
 import { announce } from "./takeover";
 
 /**
@@ -65,7 +65,8 @@ import { announce } from "./takeover";
  * - "they are in" is compared with what a stranger sees (`prove`); without a proof the sign-in ends saying so, and never
  *   over a session that works.
  *
- * The person's own saved sign-in for that exact address answers a step before anybody is asked.
+ * The person's own saved sign-in for that exact address answers a step before anybody is asked, where only a sign-in can
+ * be what it sends (`savedAnswer`).
  */
 
 const PROVE_TIMEOUT_MS = 20_000;
@@ -219,6 +220,7 @@ async function stepOf(
           options: named(options, read.options),
           submit: read.submit,
           remember: read.remember,
+          oneForm: read.oneForm,
           plan,
         }
       : {}),
@@ -393,13 +395,13 @@ async function place(
     before.kind !== "none" &&
     request.cardMessageId &&
     isOwn(request, turn) &&
-    before.kind === step.kind &&
-    askedOf(before) === askedOf(step)
+    sameCard(before, step)
   ) {
-    // The same question described again: what they are typing stays where it is.
+    // The same card described again: what they are typing stays where it is, under the words they have read.
+    const { at, refused, message, fields, options } = before;
     const [same] = await tx
       .update(browserSigninRequests)
-      .set({ step: { ...step, at: before.at, refused: before.refused || step.refused } })
+      .set({ step: { ...step, at, refused, message, fields, options } })
       .where(eq(browserSigninRequests.id, request.id))
       .returning();
     if (!same) throw gone();
@@ -442,10 +444,16 @@ const withoutState = (s: StoredSignInStep) => {
   return rest;
 };
 
-/** The person's own saved sign-in for exactly this address, once for each thing it can answer. */
+/**
+ * The person's own saved sign-in for exactly this address, once for each thing it can answer. Nobody sees this one go, so
+ * it goes only where a sign-in is all it can be: the page asks who they are (here, or before in this same sign-in), and
+ * the button is the form's own. A password asked alone may confirm something else ("type it to delete the account"): the
+ * card asks them, with the saved one a tap away.
+ */
 async function savedAnswer(core: Core, tx: Tx, r: SignInRequest, agentId: string) {
   const { step } = r;
-  if (!step?.secure || !step.plan || step.byHand) return null;
+  if (!step?.secure || !step.plan || step.byHand || !step.oneForm) return null;
+  if (!step.fields.some((f) => f.kind === "username") && !step.given?.includes("username")) return null;
   if (step.fields.some((f) => step.given?.includes(f.kind))) return null;
   const draft = await draftOf(core, tx, r);
   // They typed it themselves this time: what they typed counts, not what they saved once.
@@ -568,13 +576,23 @@ async function blocked(deps: SignInDeps, t: SignInTenant, p: Call): Promise<Begu
 const proofOf = (out: Awaited<ReturnType<typeof askPage>>): SandboxdSignInProof | null =>
   out?.ok && "visited" in out ? out : null;
 
+/** The page the bot would look at to see whether they are in: one of this site, and nothing an address could ask it to do. */
+export function checkOf(
+  check: string | undefined,
+  page: Pick<LoadedContext, "host" | "secure">,
+): string | null {
+  const url = check && URL.canParse(check) ? new URL(check) : null;
+  if (!url || !(url.protocol === "https:" || (!page.secure && url.protocol === "http:"))) return null;
+  return inSite(siteOf(page.host), url.host) ? url.origin + url.pathname : null;
+}
+
 /** "They are in", says the bot. */
 async function finish(deps: SignInDeps, t: SignInTenant, p: Call, now: SignInRequest): Promise<Begun> {
   const { core, client } = deps;
   const { context, ask, turn } = p;
   const at = { ...targetOf(t, turn), contextId: context.id };
   const site = siteOfOrigin(`https://${context.host}`);
-  const checkHost = ask.check && URL.canParse(ask.check) ? new URL(ask.check).host : null;
+  const check = checkOf(ask.check, context);
   const proof = proofOf(
     await askPage(
       client,
@@ -582,14 +600,15 @@ async function finish(deps: SignInDeps, t: SignInTenant, p: Call, now: SignInReq
       {
         action: "prove",
         ...site,
-        ...(ask.check && checkHost && inSite(siteOf(context.host), checkHost) ? { check: ask.check } : {}),
+        ...(check ? { check } : {}),
       },
       PROVE_TIMEOUT_MS,
     ),
   );
   if (!proof) return refused("timeout");
   const landing = validHost(hostOfOrigin(proof.origin));
-  if (!landing || !proof.secure || proof.state === "asks" || proof.state === "unreadable")
+  // A page in the clear: only the person signs in there, by hand. The card never writes on one.
+  if (!landing || (!proof.secure && !proof.byHand) || proof.state === "asks" || proof.state === "unreadable")
     return refused("signin_not_in");
   const confirmed = proof.state === "proved";
   const step = now.step;

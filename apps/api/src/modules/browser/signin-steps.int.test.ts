@@ -435,6 +435,21 @@ describe("what was saved", () => {
     expect(t.fake(c.contextId)?.fills ?? 0).toBe(0);
   }, 20_000);
 
+  it("goes by itself only where it can be nothing but a sign-in: a password asked alone, or another button, is the person's", async () => {
+    const only = async (steps: Json[]) => {
+      await t.control("/browser/expire");
+      await t.flow(HOST, steps);
+      const a = await t.ask(HOST);
+      expect(a.answer).toEqual({ posted: true, status: "posted", host: HOST });
+      expect(t.fake(a.contextId)?.fills ?? 0).toBe(0);
+      // One tap away, and theirs.
+      expect((await card(a.messageId)).saved).toHaveLength(1);
+      return a;
+    };
+    await only([{ kind: "password", accept: { password: PASS } }]);
+    await only([{ kind: "credentials", accept: ANA, loose: true }]);
+  });
+
   it("is never tried twice once the site refused it: the card says so, and the new password replaces it", async () => {
     await t.control("/browser/expire");
     await t.flow(HOST, [
@@ -795,6 +810,13 @@ describe("the other questions a sign-in asks", () => {
     expect((await t.follow(a.messageId)).said).toMatchObject({ status: "signed_in" });
     // The password the site refused is not saved because of what they did by hand.
     expect(await profilesOf(`https://${HOST}`)).toEqual([]);
+
+    // A page without encryption gets nothing from the card; what they do there themselves still counts.
+    const CLEAR = "app.steps-in-clear.test";
+    await t.flow(CLEAR, [{ kind: "captcha" }], { clear: true });
+    const c = await t.ask(CLEAR, undefined, undefined, { next: "page" });
+    await onThePage(c.contextId, signIn(c.contextId));
+    expect((await t.follow(c.messageId)).said).toMatchObject({ status: "signed_in" });
   });
 
   it("the site took the password before it asked for the code: a wrong code spares it", async () => {

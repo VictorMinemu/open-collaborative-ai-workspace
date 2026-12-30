@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   type BrowserSignInStep,
   type BrowserSignInStepKind,
@@ -36,10 +37,29 @@ export function kindOf(fields: Fields): BrowserSignInStepKind {
 
 /** The question itself, in the site's words: the same one again, right after an answer, is an answer not taken. */
 export const askedOf = (s: Pick<BrowserSignInStep, "origin" | "fields" | "options">): string =>
-  canonicalJson([s.origin, s.fields.map((f) => [f.kind, f.page]), s.options.map((o) => o.page)]).slice(
-    0,
-    2000,
-  );
+  createHash("sha256")
+    .update(canonicalJson([s.origin, s.fields.map((f) => [f.kind, f.page]), s.options.map((o) => o.page)]))
+    .digest("hex");
+
+/**
+ * Whether a step described again is the very card the person has in front of them: the same question, and the same button,
+ * box, number and hidden fields behind it. Only then their answer to the one still counts for the other.
+ */
+export const sameCard = (shown: StoredSignInStep, now: StoredSignInStep): boolean => {
+  const facts = (s: StoredSignInStep) =>
+    canonicalJson([
+      askedOf(s),
+      s.kind,
+      s.secure,
+      s.submit,
+      s.remember,
+      s.number,
+      s.oneForm ?? false,
+      s.fields.map((f) => [f.id, f.secret]),
+      s.options.map((o) => o.id),
+    ]);
+  return facts(shown) === facts(now) && (shown.refused || !now.refused);
+};
 
 /** What a sign-in keeps from one step to the next. */
 const carried = (s: StoredSignInStep | null) => {
