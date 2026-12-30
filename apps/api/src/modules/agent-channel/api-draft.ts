@@ -191,6 +191,7 @@ async function produce(
         tools: preview.actions.length,
         warnings: preview.warnings,
         host: preview.host,
+        ...(staged.keyUntried ? { keyUntried: true as const } : {}),
         ...(read
           ? {
               total: read.total,

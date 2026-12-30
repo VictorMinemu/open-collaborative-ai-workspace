@@ -124,6 +124,15 @@ describe("for a team, after reading the documentation", () => {
     expect(await requestOf(res.body?.requestId)).toMatchObject({ tainted: true });
   });
 
+  it("offers nobody without the right to share a way around it", async () => {
+    const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "Conecta Helpwoot" });
+    await taint(ev);
+    const cards = (await f.cardsIn(f.novaDm, "connect")).length;
+    const res = await f.connect(ev, { service: "Helpwoot", for: { kind: "company" } });
+    expect(res.body).toMatchObject({ ok: false, code: "outside_content" });
+    expect(await f.cardsIn(f.novaDm, "connect")).toHaveLength(cards);
+  });
+
   it.each([
     ["a reviewed service", { service: "Notion", for: { kind: "teams", names: ["Guest care"] } }],
     [

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { ApiConnectorDefinition, ApiTool } from "./api-connector";
+import type { ApiConnectorDefinition } from "./api-connector";
 import { detectSensitive, hasBlockingFinding } from "./sensitive-data";
 import { scanTextField } from "./skill-scan";
 import { canonicalJson } from "./tool-approvals";
@@ -87,9 +87,6 @@ export function isForbiddenApiAuthHeader(name: string) {
 const INLINE_CREDENTIAL =
   /\b(?:passwd|password|passcode|contraseña|authorization|cookie|(?:access[ _-]?|refresh[ _-]?|id[ _-]?)?token|(?:api|private)[ _-]?key|(?:client[ _-]?)?secret)["']?\s*[:=]\s*\S/iu;
 const WRITE_VERB = /^(?:send|delete|remove|publish|pay|transfer|cancel)/i;
-/** A read whose name or path says it changes something: warned about on the card and never run to try a key. */
-export const apiReadLooksLikeWrite = (tool: Pick<ApiTool, "method" | "name" | "pathTemplate">): boolean =>
-  tool.method === "GET" && [tool.name, ...tool.pathTemplate.split("/")].some((word) => WRITE_VERB.test(word));
 
 /** The definition is already parsed and depth-bounded. Check map keys too, never retain matched text. */
 export function scanApiConnectorDefinition(definition: ApiConnectorDefinition): ApiScanFinding[] {
@@ -131,7 +128,11 @@ export function scanApiConnectorDefinition(definition: ApiConnectorDefinition): 
     // The body's type follows from the body: an action never says another one.
     for (const pair of tool.headers ?? [])
       if (refusedHeader(pair) || apiHeaderKey(pair.name) === "content-type") add("header_forbidden", index);
-    if (apiReadLooksLikeWrite(tool)) add("get_looks_like_write", index);
+    if (
+      tool.method === "GET" &&
+      (WRITE_VERB.test(tool.name) || tool.pathTemplate.split("/").some((segment) => WRITE_VERB.test(segment)))
+    )
+      add("get_looks_like_write", index);
   });
   return [...findings.values()];
 }

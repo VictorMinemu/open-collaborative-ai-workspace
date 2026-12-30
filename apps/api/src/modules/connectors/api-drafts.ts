@@ -78,6 +78,7 @@ export function apiPreviewOf(
   },
 ): ConnectApiPreview {
   const base = new URL(definition.baseUrl);
+  const check = definition.tools.find((tool) => tool.name === definition.keyCheck);
   const signInHosts = apiCredentialHosts(definition).filter((host) => host !== base.hostname);
   // Match buildApiRequest while leaving placeholders intact and omitting request data.
   const prefix = base.pathname.replace(/\/$/u, "");
@@ -95,6 +96,7 @@ export function apiPreviewOf(
           : tool.pathTemplate,
       changesData: isApiWrite(tool),
     })),
+    ...(check ? { keyCheck: check.title ?? check.name } : {}),
     outsideContent,
     ...(sourceHost ? { sourceHost } : {}),
     // Said on the card only when something is missing: "150 of 166".
@@ -294,6 +296,9 @@ export async function stageApiDraft(
       })
       .returning();
     if (!row) throw new Error("Failed to stage an API draft");
-    return { status: "staged" as const, draftId: row.id, preview: await preview(row) };
+    // The agent names the read that tries the key; when it named none and there is one, it is told.
+    const keyUntried =
+      !definition.keyCheck && definition.tools.some((t) => t.readOnly && !t.inputSchema.required.length);
+    return { status: "staged" as const, draftId: row.id, preview: await preview(row), keyUntried };
   });
 }

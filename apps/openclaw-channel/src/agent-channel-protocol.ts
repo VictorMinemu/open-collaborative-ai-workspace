@@ -7328,6 +7328,7 @@ export const AgentChannelApiDraftResponse = z.discriminatedUnion("status", [
     tools: z.int().min(1).max(200),
     warnings: draftWarnings,
     host: draftHost.optional(),
+    keyUntried: z.literal(true).optional(),
     total: z.int().positive().optional(),
     dropped: z.array(ApiDropped).max(API_DRAFT_LIMITS.droppedListed).optional(),
     droppedCount: z.int().nonnegative().optional(),

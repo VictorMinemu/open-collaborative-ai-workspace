@@ -16,7 +16,7 @@ import { decideAccountAudience } from "./account-rights";
 import { createSharedAccountVersioned } from "./account-store";
 import { closeApiDraft, loadApiDraft, verifyApiDefinition } from "./api-drafts";
 import { grantApiClientCredentials } from "./api-oauth";
-import { apiKeyProbes, keyStanding } from "./api-run";
+import { apiKeyCheck, keyStanding } from "./api-run";
 import {
   createApiConnectorServer,
   createApiConnectorVersion,
@@ -258,15 +258,15 @@ export async function saveApiConnectorDraft(
       ? await grantApiClientCredentials(core, definition, input.value)
       : { kind: "secret" as const, serverUrl: baseUrl, value: input.value };
   if (!bundle) return { kind: "rejected" };
-  // The key is tried with a real read before it is saved (ADR-0194), whether or not the draft named one.
-  const probes = apiKeyProbes(definition);
-  if (probes.length > 0) {
+  // The key is tried with a real read before it is saved (ADR-0194): the one the draft named, stated on the card.
+  const check = apiKeyCheck(definition);
+  if (check) {
     const credential = bundle.kind === "secret" ? bundle.value : bundle.accessToken;
     if (!credential) stale();
-    const { standing } = await keyStanding(core, { probes, credential });
+    const standing = await keyStanding(core, { check, credential });
     // Many services answer 403 to a key they don't know: no read worked, so nothing says this one is good.
     if (standing === "refused" || standing === "known") return { kind: "rejected" };
-    if (standing === "down" || (standing === "unknown" && definition.keyCheck))
+    if (standing === "down" || standing === "unknown")
       throw new HttpError(503, "service_unavailable", "The service is unavailable. Try again later.");
   }
   return core.db.withTenant(ctx, async (tx) => {

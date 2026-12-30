@@ -2273,6 +2273,9 @@ async function beginForBot(
       tainted: tainted && !widens,
     });
     if ("refuse" in rights) return refuse(tx, turn, rights.refuse, rights.sentence);
+    // Who may not share it gets no card to ask an admin for it after outside content, as before.
+    if (tainted && "choose" in rights.station2 && rights.station2.choose === "over_reach")
+      return refuse(tx, turn, "outside_content");
     const own = await ownWhatsAppSentence(
       tx,
       { core, perms },

@@ -52,14 +52,17 @@ the same turn, and a person may have 30 drafts a day.
 comparison with the forbidden names treats them as the same. Headers that change the method, the address or the origin of
 a request are forbidden, whatever their spelling.
 
-**The key is tried with a real read before it is saved,** with the draft's own check or up to three reads that need no
-input and do not look like a change. When a definition has no such read, the key is saved untried.
+**The key is tried with a real read before it is saved.** The agent names that read after reading the documentation
+(`keyCheck`, a GET without inputs) and the card states it. The server never picks one itself: a harmless name proves
+nothing about what a read does, and a list of words would only pretend to. A draft that names none, when it could, is
+told so and may be corrected in the same turn. Otherwise the key is saved untried.
 
 **A refused action is not a lost account.** A 403 is an answer about that action. A 401 on a key account is checked with
-up to three of the same reads: if the service accepts the key for one, or knows it and only lacks the right, the account
-stays connected and the agent explains. If all of them refuse the key, or there is nothing to try, the person is asked to
-connect again. If the service does not answer, nothing is decided. The reads go to the same address with the same key,
-their answers are dropped, and the audit names them (`keyReads`). An empty answer to a change reads as done.
+the same `keyCheck` read, which worked when the key was saved. If the service accepts the key there, or knows it and only
+lacks the right, the account stays connected and the agent explains. If it refuses the key too, or there is no such read,
+the person is asked to connect again. If the service does not answer, nothing is decided. The read goes to the same
+address with the same key, its answer is dropped, and the audit names it (`keyCheck`). An empty answer to a change reads
+as done.
 
 ## Consequences
 
@@ -67,7 +70,7 @@ their answers are dropped, and the audit names them (`keyReads`). An empty answe
   another kind of key.
 - A service that answers 403 to a revoked key keeps the account connected. The agent is told that a key refused for
   everything may no longer be valid.
-- A read used to check a key may be one that a rule turns off for the agent. Its answer reaches nobody.
+- The read that checks a key may be one that a rule turns off for the agent. Its answer reaches nobody.
 - A person can still tick without reading. The card says the address and the audience next to the box, and nothing else in
   the path relies on the documentation being honest: only HTTPS and public hosts, no redirects, and every change asks.
 

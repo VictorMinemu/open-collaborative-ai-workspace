@@ -3,7 +3,6 @@ import {
   ApiConnectorDefinition,
   type ApiRequest,
   type ApiTool,
-  apiReadLooksLikeWrite,
   buildApiRequest,
   CONNECTOR_TOOL_LIMITS,
   HTTP_TOOL_LIMITS,
@@ -29,67 +28,44 @@ export type PreparedApiConnectorCall = PreparedDefinition & {
   serverId: string;
   versionId: string;
   versionSha256: string;
-  /** Reads that need no input: what tells a refused key from one refused action (`keyStanding`). */
-  probes: PreparedDefinition[];
+  /** Another read, which tells a refused key from one refused action (`keyStanding`); null when there is none. */
+  keyCheck: PreparedDefinition | null;
 };
 
-/** How many reads a key is tried with, at most (ADR-0194). */
-const PROBES_MAX = 3;
 /**
- * The definition's reads without inputs, its own key check first, each ready to run. One that looks like a change is
- * never among them: nobody asked for it.
+ * ADR-0194: the read a key is tried with, ready to run: the one the agent named after reading the documentation
+ * (`keyCheck`: a GET without inputs), stated on the card. Null when the draft named none. The server never picks one
+ * itself: what a read does is not something its name proves.
  */
-export function apiKeyProbes(definition: ApiConnectorDefinition, except?: string): PreparedDefinition[] {
-  const reads = definition.tools.filter(
-    (t) =>
-      t.readOnly && t.name !== except && t.inputSchema.required.length === 0 && !apiReadLooksLikeWrite(t),
-  );
-  reads.sort((a, b) => Number(b.name === definition.keyCheck) - Number(a.name === definition.keyCheck));
-  return reads.slice(0, PROBES_MAX).flatMap((t) => {
-    const built = prepareApiDefinitionCall(definition, t.name, {});
-    return built.ok ? [built.prepared] : [];
-  });
+export function apiKeyCheck(definition: ApiConnectorDefinition): PreparedDefinition | null {
+  if (!definition.keyCheck) return null;
+  const built = prepareApiDefinitionCall(definition, definition.keyCheck, {});
+  return built.ok ? built.prepared : null;
 }
 
 /**
- * ADR-0194: what the service makes of a key, by up to three reads that need no input (answers are dropped):
- * `accepted` = one of them worked; `known` = none worked, but the service knew the key and only lacked the right (403);
- * `refused` = every read that said something about the key refused it (401); `unknown` = nothing did; `down` = the
- * service gave no usable answer at all.
+ * What the service makes of a key, by that read (its answer is dropped): `accepted`; `known` = it knows the key, which
+ * only lacks the right (403); `refused` (401); `down` = no usable answer; `unknown` = one that says nothing about it.
  */
 export type KeyStanding = "accepted" | "known" | "refused" | "unknown" | "down";
 export async function keyStanding(
   core: Core,
   p: {
-    probes: readonly PreparedDefinition[];
+    check: PreparedDefinition;
     credential: string;
     additionalSecrets?: readonly string[];
     signal?: AbortSignal | undefined;
   },
-): Promise<{ standing: KeyStanding; reads: string[] }> {
-  const seen: Array<number | null> = [];
-  const reads: string[] = [];
-  for (const prepared of p.probes) {
-    const { httpStatus } = await runApiConnectorCall(core, {
-      prepared,
-      credential: p.credential,
-      ...(p.additionalSecrets ? { additionalSecrets: p.additionalSecrets } : {}),
-      signal: p.signal,
-    });
-    seen.push(httpStatus);
-    reads.push(prepared.tool.name);
-    if (httpStatus !== null && httpStatus >= 200 && httpStatus < 300) return { standing: "accepted", reads };
-    // A service that doesn't answer now is not asked again.
-    if (httpStatus === null) break;
-  }
-  const standing = seen.includes(403)
-    ? "known"
-    : seen.includes(401)
-      ? "refused"
-      : seen.length > 0 && seen.every((s) => s === null || s >= 500)
-        ? "down"
-        : "unknown";
-  return { standing, reads };
+): Promise<KeyStanding> {
+  const { httpStatus } = await runApiConnectorCall(core, {
+    prepared: p.check,
+    credential: p.credential,
+    ...(p.additionalSecrets ? { additionalSecrets: p.additionalSecrets } : {}),
+    signal: p.signal,
+  });
+  if (httpStatus === null || httpStatus >= 500) return "down";
+  if (httpStatus >= 200 && httpStatus < 300) return "accepted";
+  return httpStatus === 401 ? "refused" : httpStatus === 403 ? "known" : "unknown";
 }
 
 /** Resolve the mapping before claiming a call. An API setup test uses the same mapper with no account yet. */
@@ -148,7 +124,7 @@ export async function prepareApiConnectorCall(
     serverId,
     versionId: version.versionId,
     versionSha256: version.versionSha256,
-    probes: apiKeyProbes(parsed.data, toolName),
+    keyCheck: parsed.data.keyCheck === toolName ? null : apiKeyCheck(parsed.data),
   };
   return { ok: true, prepared } as const;
 }

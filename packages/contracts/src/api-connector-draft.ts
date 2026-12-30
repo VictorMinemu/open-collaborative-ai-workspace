@@ -177,6 +177,8 @@ export const AgentChannelApiDraftResponse = z.discriminatedUnion("status", [
     warnings: draftWarnings,
     /** Where the key will go, so the agent can check it before the person does. */
     host: draftHost.optional(),
+    /** The draft names no read to try the key with, though it has one that needs no input: the agent names it. */
+    keyUntried: z.literal(true).optional(),
     /** How many operations the document has, and which asked ones were left out. */
     total: z.int().positive().optional(),
     dropped: z.array(ApiDropped).max(API_DRAFT_LIMITS.droppedListed).optional(),
@@ -226,6 +228,8 @@ export const ConnectApiPreview = z.strictObject({
     )
     .min(1)
     .max(API_CONNECTOR_LIMITS.tools),
+  /** The title of the read the key is tried with before it is saved. */
+  keyCheck: draftText(120).optional(),
   /** How many operations the service's document has: the card never passes a part for the whole. */
   total: z.int().positive().optional(),
   outsideContent: z.boolean(),

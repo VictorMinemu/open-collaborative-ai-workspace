@@ -82,7 +82,11 @@ const parameters = {
           description: "Operation key to description.",
         },
         title: { type: "string" },
-        keyCheck: { type: "string", description: "Included read operation to check the key." },
+        keyCheck: {
+          type: "string",
+          description:
+            "Always name one when there is one: the key of an included read that needs no input, is harmless and only works with a valid key (the profile, a list). The key is tried with it before it is saved.",
+        },
         definition: {
           type: "object",
           description:
@@ -131,6 +135,11 @@ export function renderApiDraft(r: AgentChannelApiDraftResponse): string {
         `Draft posted${r.host ? ` for ${r.host}` : ""} with ${r.tools}${r.total ? ` of the ${r.total} actions in the document` : " actions"}. Nothing is saved until the person reviews the card, pastes their key or signs in, and saves.`,
         ...(r.total && r.total > r.tools
           ? ["Tell the person these numbers: it is not the whole service."]
+          : []),
+        ...(r.keyUntried
+          ? [
+              "The key would be saved without trying it: draft again with keyCheck, a harmless read that needs no input.",
+            ]
           : []),
         ...droppedLines(r.dropped, r.droppedCount),
       ].join("\n");

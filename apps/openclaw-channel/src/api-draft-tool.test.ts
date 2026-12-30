@@ -128,6 +128,17 @@ describe("API draft caller", () => {
     expect(text).toContain("not the whole service");
     expect(text).toContain("Left out: 18");
     expect(text).toContain("- uses another kind of key: POST /platform/accounts");
+    expect(text).not.toContain("keyCheck");
+  });
+  it("asks for the read that tries the key when the draft could name one", () => {
+    const text = renderApiDraft({
+      status: "card_posted",
+      draftId: request,
+      tools: 3,
+      warnings: [],
+      keyUntried: true,
+    });
+    expect(text).toContain("draft again with keyCheck");
   });
   it("reports the same draft or field issues without echoing arbitrary refusal text", () => {
     expect(renderApiDraft({ status: "same_draft", draftId: request })).toContain("already");

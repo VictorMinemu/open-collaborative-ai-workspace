@@ -46,6 +46,12 @@ describe("declarative actions preview", () => {
     expect(words(render({ total: 2 }))).not.toContain("It covers");
     expect(words(render({ total: 166 }, "es"))).toContain("Cubre 2 de las 166 acciones");
   });
+  it("says which read tries the key", () => {
+    expect(words(render({ keyCheck: "Show profile" }))).toContain(
+      "To check your key, this is read once before saving: Show profile",
+    );
+    expect(words(render())).not.toContain("To check your key");
+  });
   it("names and has confirmed every address a credential goes to", () => {
     const api = { host: "items.example.org", signInHosts: ["login.example.net"] };
     expect(words(render({ auth: "company_sign_in", ...api }))).toContain(

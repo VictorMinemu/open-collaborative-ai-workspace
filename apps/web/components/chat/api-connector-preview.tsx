@@ -86,6 +86,11 @@ export function ApiConnectorPreview({
           {copyNodes(language, "api_sign_in_at", { host: api.signInHosts.join(", ") })}
         </p>
       ) : null}
+      {api.keyCheck ? (
+        <p data-testid="api-key-check">
+          {connectText(language, "api_key_check")} <UntrustedText text={api.keyCheck} />
+        </p>
+      ) : null}
       <p data-testid="api-counts" className="flex flex-wrap gap-x-4 gap-y-1">
         <span>{copyNodes(language, "api_reads", { n: n - w })}</span>
         <span>{copyNodes(language, "api_writes", { n: w })}</span>

@@ -202,8 +202,8 @@ export type ConnectorCallOutcome = {
     method: string;
     httpStatus: number | null;
     bytes: number;
-    /** The reads made only to see whether the key still works after a 401; their answers are dropped. */
-    keyReads?: string[];
+    /** The read made only to see whether the key still works after a 401; its answer is dropped. */
+    keyCheck?: string;
     apiVersionId: string;
   };
   durationMs: number;
@@ -499,17 +499,19 @@ export function createConnectorCallService(
         }
         // A 401 on a token that still looked valid: exactly one forced refresh and one retry (D-01).
         if (api && api.auth.kind !== "oauth_company_app") {
-          // ADR-0194: a service may refuse one action with a 401 (an admin's action, another kind of key). Only a key
-          // it refuses for everything asked is a lost connection; when nothing can be asked, this 401 is the word.
-          const { standing, reads } = await keyStanding(core, {
-            probes: api.probes,
-            credential: token.secretParts[0] ?? "",
-            additionalSecrets: token.secretParts,
-            signal,
-          });
-          if (apiAudit) apiAudit.keyReads = reads;
-          if (standing === "accepted" || standing === "known") return answered(ONE_ACTION_REFUSED);
-          if (standing === "down") throw new McpUpstreamError("upstream_error");
+          // ADR-0194: a service may refuse one action with a 401 (an admin's action, another kind of key). The key
+          // check, which worked when the key was saved, says whether the key itself is lost; without one, this 401 does.
+          if (api.keyCheck) {
+            const standing = await keyStanding(core, {
+              check: api.keyCheck,
+              credential: token.secretParts[0] ?? "",
+              additionalSecrets: token.secretParts,
+              signal,
+            });
+            if (apiAudit) apiAudit.keyCheck = api.keyCheck.tool.name;
+            if (standing === "accepted" || standing === "known") return answered(ONE_ACTION_REFUSED);
+            if (standing === "down") throw new McpUpstreamError("upstream_error");
+          }
           await deps.markNeedsReconnect(core, { ...key, code: "upstream_unauthorized" });
           return refused("needs_reconnect");
         }
