@@ -13,5 +13,5 @@
 An independent review by reading found two medium and three low issues. Four were fixed with a failing test first. The
 fifth, that a stored permission follows its older rules, is stated in ADR-0182.
 
-**Not run:** `pnpm verify`, the Playwright specs (four edited and only typechecked), a Docker stack, a real OpenClaw cell
+**Not run:** `pnpm verify`, the Playwright specs (three specs, a helper and a proof script edited, only typechecked), a Docker stack, a real OpenClaw cell
 and real accounts.
