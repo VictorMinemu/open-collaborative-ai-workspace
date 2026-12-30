@@ -26,6 +26,13 @@ describe("inert (WR-01)", () => {
     }
   });
 
+  it("an entity never spells an address, and a plain & stays", () => {
+    expect(inert("https&colon;//evil.example")).toBe("https\\&colon;//evil.example");
+    expect(inert("ana&commat;evil.example")).toBe("ana\\&commat;evil.example");
+    expect(inert("https&#58;//evil.example")).toBe("https&\\#58;//evil.example");
+    expect(inert("Sol & Mar, R&D")).toBe("Sol & Mar, R&D");
+  });
+
   it("collapses whitespace: a name never opens a new block (break, list, heading)", () => {
     expect(inert("Ana\n\n---")).toBe("Ana ---");
     expect(inert("Ana\n1. x")).toBe("Ana 1. x");

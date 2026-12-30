@@ -4,6 +4,7 @@ import {
   AGENT_CARD_TITLE_MAX,
   BOARD_DATE_CARDS_PER_RUN,
   FAN_OUT_LIMITS,
+  inertMarkdown,
   ORIGIN_DEFAULT_EMOJI,
 } from "@ocw/contracts";
 import { automationConversations, automationRuns, automations, type Tx } from "@ocw/db";
@@ -22,7 +23,7 @@ import type { PermissionService } from "../organization";
 import type { AutomationRow, RunRow, SettledFireResult } from "./actions";
 import { decideAccess, type FireDecision, localDate, runsToday } from "./budget";
 import { externalKeyHash, itemKeySecret } from "./fan-out";
-import { defuseMentions, inertMarkdown } from "./inbound-card";
+import { defuseMentions } from "./inbound-card";
 import { writeReminderNotice } from "./reminder";
 import type { AutomationService } from "./service";
 

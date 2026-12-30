@@ -75,6 +75,7 @@ export * from "./hr/index";
 export * from "./hr-agent-channel";
 export * from "./identity";
 export * from "./incognito";
+export * from "./inert-markdown";
 export * from "./invocation";
 export * from "./key-import";
 export * from "./key-use";

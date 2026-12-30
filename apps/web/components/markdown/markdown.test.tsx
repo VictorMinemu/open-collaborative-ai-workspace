@@ -1,3 +1,4 @@
+import { inertMarkdown } from "@ocw/contracts";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import {
@@ -131,6 +132,77 @@ describe("Markdown: no raw HTML, no unsafe URLs (T-04-02-01)", () => {
       const rel = html.match(/rel="([^"]*)"/)?.[1] ?? "";
       expect(rel.split(/\s+/)).toEqual(expect.arrayContaining(["noopener", "noreferrer", "nofollow"]));
     }
+  });
+});
+
+describe("Markdown: outside text the API made inert is only text", () => {
+  /** What the person reads: no tags, no entities, no invisible joiners. */
+  const read = (html: string) =>
+    html
+      .replace(/<[^>]*>/g, "")
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&quot;/g, '"')
+      .replace(/&#x27;/g, "'")
+      .replace(/&amp;/g, "&")
+      .replace(/\u2060/g, "")
+      .trim();
+
+  const ADDRESSES = [
+    "https://evil.example/a?b=1&c=2",
+    "http://evil.example",
+    "HTTPS://EVIL.example",
+    "www.evil.example",
+    "_www.evil.example_",
+    "ana@acme.example",
+    "ana_b+x@acme.example",
+    "mailto:ana@acme.example",
+    "xmpp:ana@acme.example/chat",
+    "<https://evil.example>",
+    "<ana@acme.example>",
+    "[pay](https://evil.example)",
+    "[pay][a] [a]: https://evil.example",
+    "[a]: https://evil.example",
+    "![pixel](https://evil.example/p.png)",
+    '<a href="https://evil.example">pay</a>',
+    "https&colon;//evil.example",
+    "https&#58;//evil.example",
+    "https:&sol;&#x2F;evil.example",
+    "www&period;evil.example",
+    "ana&commat;acme.example",
+    "https:\u200b//evil.example",
+    "https://\u200bevil.example",
+    "ww\u200bw.evil.example",
+    "https\\://evil.example",
+    "www\\.evil.example",
+    "ana\\@acme.example",
+  ];
+  for (const text of ADDRESSES) {
+    it(`${JSON.stringify(text)} cannot be pressed and reads whole`, () => {
+      for (const variant of ["chat", "document"] as const) {
+        // Alone, after a platform prefix and inside bold, as the messages that use it put it.
+        expect(render(inertMarkdown(text), { variant })).not.toMatch(/<a[\s>]|<img|\shref="/i);
+        for (const body of [`- Note: ${inertMarkdown(text)}`, `**${inertMarkdown(text)}**: x`])
+          expect(render(body, { variant })).not.toMatch(/<a[\s>]|<img|\shref="/i);
+        expect(read(render(`Note: ${inertMarkdown(text)}`, { variant }))).toBe(
+          `Note: ${text}`.replace(/\u2060/g, ""),
+        );
+      }
+    });
+  }
+
+  it("an escape alone does not stop a bare address: the reason for the joiner", () => {
+    expect(attrs(render("https\\://evil.example"), "href")).toEqual(["https://evil.example/"]);
+  });
+
+  it("ordinary text keeps every mark in sight", () => {
+    const text = "Rate 3*4 - a_b (x) \\ C:\\dir & ~2 #1 | {y} <b> `q` 50% - ok!";
+    expect(read(render(`Note: ${inertMarkdown(text)}`))).toBe(`Note: ${text}`);
+  });
+
+  it("the platform's own link next to it still works", () => {
+    const html = render(`${inertMarkdown("Pay at https://evil.example")} [Open](/approvals/1)`);
+    expect(attrs(html, "href")).toEqual(["/approvals/1"]);
   });
 });
 

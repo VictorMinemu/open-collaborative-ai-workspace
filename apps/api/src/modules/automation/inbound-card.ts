@@ -6,6 +6,7 @@ import {
   AUTOMATION_LIMITS,
   BOARD_CARD_DESCRIPTION_MAX,
   type InboundConfig,
+  inertMarkdown,
   MENTION_TOKEN_RE,
   resolveJsonPointer,
 } from "@ocw/contracts";
@@ -65,16 +66,6 @@ export function defuseMentions(text: string): string {
 function oneLine(text: string): string {
   // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are exactly what is removed here.
   return text.replace(/[\u0000-\u001f\u007f\s]+/gu, " ").trim();
-}
-
-/**
- * One line of text as inert Markdown (07.6 review A LO-02): every character that starts a link, an image, emphasis,
- * code, strikethrough, HTML or an entity is backslash-escaped, so `[Reset your password](https://…)` in a subject shows
- * as typed and never as a link in a post by the bot. `#`, `!`, `|` and `{}` are left alone: mid-line (the text always
- * follows a prefix on one line) they format nothing.
- */
-export function inertMarkdown(text: string): string {
-  return text.replace(/[\\`*_[\]()<>~&]/g, "\\$&");
 }
 
 const cut = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
