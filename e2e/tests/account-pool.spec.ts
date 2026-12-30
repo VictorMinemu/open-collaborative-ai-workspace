@@ -209,7 +209,11 @@ test("Claude pool: a member's session moves to the next account when the first o
       0,
     );
     // The account is with the rest of the session's details, behind ⋯.
-    await inDetails(s, () => expect(s.getByTestId("session-account")).toHaveAttribute("title", new RegExp(`^Pool account ${NEXT} `, "u")),
+    await inDetails(s, () =>
+      expect(s.getByTestId("session-account")).toHaveAttribute(
+        "title",
+        new RegExp(`^Pool account ${NEXT} `, "u"),
+      ),
     );
     // The session after the switch: the header chip and the switch line, readable in both themes.
     await axeBothThemes(s, '[data-testid="session-header"]');

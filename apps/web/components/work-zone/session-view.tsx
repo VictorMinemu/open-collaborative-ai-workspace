@@ -59,7 +59,7 @@ import { Composer, type ComposerApi } from "./composer";
 import { ConnectorCallBanner, ConnectorPlaces } from "./connector-rows";
 import { EventStream, HistoryBar } from "./event-stream";
 import { sessionAttachRefusal } from "./image-gate";
-import { hostAvailable, offlineSinceText, OnlineDot, permissionModeMeta, RUNTIMES } from "./meta";
+import { hostAvailable, OnlineDot, offlineSinceText, permissionModeMeta, RUNTIMES } from "./meta";
 import { PhoneSessionHeader } from "./phone-session-header";
 import { normalQueuePosition, queuedPrompts, queueTarget } from "./prompt-state";
 import { createQueueState, QueueContext, queueSteer } from "./queue-panel";
