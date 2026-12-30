@@ -66,9 +66,9 @@ export function stepTitle(step: BrowserSignInStep): string {
 const NOTES: Record<NonNullable<BrowserSignInView["note"]>, string> = {
   changed: "The page changed before the answer went in. Check what it asks now.",
   insecure_form:
-    "This page would send your answer without encryption or to another site, so nothing was written.",
+    "This page would send your answer without encryption or to another site, so it was not sent.",
   not_sent:
-    "Your answer is on the page, but it was not sent: there is a robot check, or the button changed. Open the page, finish there and hand it back.",
+    "Your answer is on the page, but it was not sent: there is a robot check, something covers the button, or the button changed. Open the page, finish there and hand it back.",
   unavailable: "The page didn’t answer in time. Check what it asks now.",
   elsewhere:
     "The sign-in ended on another site. Open the page and check where it is before you hand it back.",
