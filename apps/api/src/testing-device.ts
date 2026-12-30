@@ -5,6 +5,7 @@ import {
   DeviceExchangeChallenge,
   DeviceGrantBinding,
   DeviceRotationChallenge,
+  type DeviceTerminalReport,
   deviceProofBytes,
   type FolderCapabilities,
   RUNTIME_FILE_ROUTE,
@@ -350,6 +351,8 @@ export class FakeDevice {
       usageReceipts?: import("@ocw/contracts").RuntimeUsageCapability;
       /** 07.13 (D-19, PD-20): the Work Zone browser report (`hello.browser`); sent only when given. */
       browser?: { version: 1; optIn: boolean };
+      /** ADR-0203: the daemon can hold its owner's terminals (`hello.terminals`); sent only when given. */
+      terminals?: DeviceTerminalReport;
       /** 07.13 review MD-01: the pages open on the device as it says hello (`hello.browserPages`); sent only when given. */
       browserPages?: Array<{ sessionId: string; signedIn: boolean }>;
       /** ADR-0045: the daemon copies prompt files into the tree (`hello.promptFiles`); sent only when given. */
@@ -420,6 +423,7 @@ export class FakeDevice {
       ...(opts.controlTargets !== false ? { controlTargets: 1 } : {}),
       ...(opts.modelProxy !== undefined ? { modelProxy: opts.modelProxy } : {}),
       ...(opts.browser ? { browser: opts.browser } : {}),
+      ...(opts.terminals ? { terminals: opts.terminals } : {}),
       ...(opts.browserPages ? { browserPages: opts.browserPages } : {}),
       ...(opts.promptFiles !== undefined ? { promptFiles: opts.promptFiles } : {}),
       ...(opts.personalSetup !== undefined ? { personalSetup: opts.personalSetup } : {}),

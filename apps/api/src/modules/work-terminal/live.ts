@@ -110,7 +110,7 @@ export function registerTerminalLive(
         },
       );
       if (v.closed) return;
-      if (!found) return drop(v, WORK_TERMINAL_CLOSE.gone, "ended");
+      if (!found) return drop(v, WORK_TERMINAL_CLOSE.done, "ended");
       if (endsBecause(found.refusal)) return drop(v, WORK_TERMINAL_CLOSE.noPermission, "no access");
       v.deviceId = found.device.id;
       const frame: WorkTerminalServerFrame = {
@@ -208,7 +208,7 @@ export function registerTerminalLive(
       if (now - v.typed.at >= 1_000) v.typed = { at: now, bytes: 0 };
       v.typed.bytes += Buffer.byteLength(frame.data);
       if (v.typed.bytes > 2 * WORK_TERMINAL_LIMITS.inputBytesPerSecond) {
-        drop(v, 1008, "too fast");
+        drop(v, 1011, "too fast");
         return;
       }
       op = { op: "input", ...to, data: frame.data };
@@ -303,11 +303,9 @@ export function registerTerminalLive(
         stop: Promise.resolve(null),
         chain: Promise.resolve(),
       };
-      if (
-        [...viewers.values()].filter((o) => o.terminalId === terminalId).length >=
-        WORK_TERMINAL_LIMITS.viewers
-      )
-        return socket.close(WORK_TERMINAL_CLOSE.tooManyViewers, "too many windows");
+      // The newest window always works: the oldest gives its place up for good (it may ask for it back).
+      const open = [...viewers.values()].filter((o) => o.terminalId === terminalId && !o.closed);
+      if (open.length >= WORK_TERMINAL_LIMITS.viewers) drop(open[0]!, WORK_TERMINAL_CLOSE.done, "replaced");
       viewers.set(v.id, v);
       v.stop = core.bus
         .subscribe(outputChannel(v.id), (raw) => {
@@ -319,7 +317,7 @@ export function registerTerminalLive(
       let queue: Promise<void> = ready;
       let pending = 0;
       socket.on("message", (raw, isBinary) => {
-        if (++pending > 256) return drop(v, 1008, "too fast");
+        if (++pending > 256) return drop(v, 1011, "too fast");
         queue = queue.then(() => onMessage(v, raw, isBinary)).finally(() => pending--);
       });
       socket.on("close", () => {

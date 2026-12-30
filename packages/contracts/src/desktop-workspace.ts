@@ -3,6 +3,7 @@ import { browserLivePath } from "./browser";
 import type { ConnectorLoopbackCommand } from "./connectors";
 import { WorkspaceTransferRequest } from "./desktop-transfer";
 import { workLivePath } from "./work-browser";
+import { workTerminalPath } from "./work-terminals";
 
 export {
   WORKSPACE_CHUNK_BYTES,
@@ -62,23 +63,27 @@ export interface WorkspaceReply {
 }
 const connection = { id: z.uuid() };
 /**
- * ADR-0153: a live view of a bot's page or of a Work Zone session's page. A kind and an id, never a URL: main builds
+ * ADR-0153: a live view of a bot's page or of a Work Zone session's page, or (ADR-0203) the person's terminal. A kind and an id, never a URL: main builds
  * the address and proves the session itself.
  */
 export const WorkspaceLiveTarget = z.strictObject({
-  kind: z.enum(["browser", "work_browser"]),
+  kind: z.enum(["browser", "work_browser", "work_terminal"]),
   id: z.uuid(),
 });
 export type WorkspaceLiveTarget = z.infer<typeof WorkspaceLiveTarget>;
 const LIVE_ROUTE =
-  /^\/api\/v1\/live\/(?:browser|work-browser)\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  /^\/api\/v1\/live\/(?:browser|work-browser|work-terminal)\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** The API path of a live view. */
 export const workspaceLivePath = (t: WorkspaceLiveTarget): string =>
-  t.kind === "browser" ? browserLivePath(t.id) : workLivePath(t.id);
-/** True for exactly the two live view paths: no query, no other route. */
+  t.kind === "browser"
+    ? browserLivePath(t.id)
+    : t.kind === "work_browser"
+      ? workLivePath(t.id)
+      : workTerminalPath(t.id);
+/** True for exactly those live paths: no query, no other route. */
 export const isWorkspaceLivePath = (path: string): boolean => LIVE_ROUTE.test(path);
-/** The live views one window may hold open at once. */
-export const WORKSPACE_LIVE_MAX = 4;
+/** The live views and terminals one window may hold open at once. */
+export const WORKSPACE_LIVE_MAX = 8;
 /** The largest live frame main hands to a window (an uncompressed 1280×800 page is far below it as JPEG). */
 export const WORKSPACE_LIVE_FRAME_BYTES = 4 * 1024 * 1024;
 export const WorkspaceSocketCommand = z.discriminatedUnion("op", [

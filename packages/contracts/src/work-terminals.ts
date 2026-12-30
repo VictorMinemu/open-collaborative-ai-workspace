@@ -179,11 +179,10 @@ export const WorkTerminalServerFrame = z.discriminatedUnion("type", [
 export type WorkTerminalServerFrame = z.infer<typeof WorkTerminalServerFrame>;
 
 export const WORK_TERMINAL_CLOSE = {
-  /** It ended, or it never existed for this person. */
-  gone: 4404,
+  /** It ended, or a newer window took this one's place: the list says which. */
+  done: 1000,
   noPermission: 4403,
   sessionExpired: 4401,
-  tooManyViewers: 4429,
 } as const;
 
 // ---- Device Link ----

@@ -1660,7 +1660,7 @@ describe("installed realtime transport", () => {
       p.send.mockImplementation(async (url: string) =>
         Response.json(url === base + me.path ? profile : { token: ticket() }),
       );
-      const live = (kind: "browser" | "work_browser" = "browser") => ({
+      const live = (kind: "browser" | "work_browser" | "work_terminal" = "browser") => ({
         ...op(),
         live: { kind, id: randomUUID() },
       });
@@ -1680,6 +1680,7 @@ describe("installed realtime transport", () => {
       for (const [kind, path] of [
         ["browser", "browser"],
         ["work_browser", "work-browser"],
+        ["work_terminal", "work-terminal"],
       ] as const) {
         const command = live(kind);
         await opened(command);
@@ -1735,6 +1736,27 @@ describe("installed realtime transport", () => {
       transport.close();
     });
 
+    it("carries a terminal's bytes and state, and only what a person can do in it (ADR-0203)", async () => {
+      const { live, opened, events, wire, transport } = views();
+      const command = live("work_terminal");
+      const native = await opened(command);
+      const running = { type: "state", state: "running", exitCode: null, busy: true, online: true };
+      native.onmessage({ data: JSON.stringify(running) });
+      expect(events().at(-1)).toEqual({ op: "message", id: command.id, data: JSON.stringify(running) });
+      const before = events().length;
+      native.onmessage({ data: JSON.stringify(state) });
+      expect(events()).toHaveLength(before);
+      native.onmessage({ data: Buffer.from([2, 1, 0]) });
+      expect(events().at(-1)).toEqual({ op: "frame", id: command.id, data: new Uint8Array([2, 1, 0]) });
+      expect(await wire(command.id, { type: "input", data: "ls\r" })).toBe(true);
+      expect(await wire(command.id, { type: "resize", cols: 80, rows: 24 })).toBe(true);
+      expect(await wire(command.id, { type: "take", resume: null })).toBe(false);
+      expect(await wire(command.id, { type: "input", data: "x", path: "/etc" })).toBe(false);
+      native.onclose({ code: 1000 });
+      expect(events().at(-1)).toEqual({ op: "ended", id: command.id, code: 1000 });
+      transport.close();
+    });
+
     it("sends only what each view accepts", async () => {
       const { live, opened, wire, transport } = views();
       const bot = live();
@@ -1753,10 +1775,10 @@ describe("installed realtime transport", () => {
       transport.close();
     });
 
-    it("runs beside the realtime connection, four at most, and frees the place of a closed one", async () => {
+    it("runs beside the realtime connection, eight at most, and frees the place of a closed one", async () => {
       const { live, opened, socket, natives, transport } = views();
       expect(await socket(op())).toBe(true);
-      const open = [live(), live(), live(), live()];
+      const open = Array.from({ length: 8 }, () => live());
       for (const command of open) await opened(command);
       expect(await socket(live())).toBe(false);
       expect(await socket(open[0])).toBe(false);
