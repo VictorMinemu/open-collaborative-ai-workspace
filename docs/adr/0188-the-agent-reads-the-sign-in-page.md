@@ -50,10 +50,12 @@ of page to *understand* a sign-in any more.
 - **All of it is checked again right before the press**, with the pointer already there: the same element with the same
   role and the same words (a countdown in them may differ), no payment, no other data in the form, the same places it
   sends to. A page can change while the person writes. If it did before the answer was written, nothing is written. If it
-  did after, the answer stays on the page **not sent**, the card says so, and the person finishes in the live view.
+  did after, the answer stays on the page **not sent**, the card says so, and the person finishes in the live view. When
+  the agent names no button, it is the one that Enter presses, and the card shows it.
 - **A form with a robot check nobody answered is not sent** (ADR-0152's rule, kept). The check is known by its shape: a
-  visible frame in the form with an empty hidden answer next to it. A mark that floats over the page asks nothing. A check
-  that answers itself within two seconds lets the form go. Otherwise it is the person's, in the live view.
+  visible frame, or a box nobody ticked, with an empty hidden answer next to it. Such a box is never ticked as "stay signed
+  in" either. A mark that floats over the page asks nothing. A check that answers itself within two seconds lets the form
+  go. Otherwise it is the person's, in the live view.
 - **The strictest reading of a field wins.** A field the page masks, or marks as a password or a code, is secret whatever
   the model called it. A text field called a password by the model is one too. Codes are never saved.
 - **Three voices, never mixed.** The site's address is the platform's own line. What the page calls a field or a button is
@@ -63,25 +65,31 @@ of page to *understand* a sign-in any more.
   only into a form that sends to its own site. The model never sees one.
 - **The user name is the only answer the agent may read back.** Any other one is hidden if the page repeats it, and so is
   a user name that is a card's number by its own arithmetic (length and check digit). That one is not saved either.
-- **Out of the site it is locked to, the agent reads only a page that asks for a sign-in now**, before and after an answer
-  went in, as in ADR-0152. A provider's step that asks nothing (a list of accounts, a notice) is for the live view.
+- **At another company's address the agent reads only a page that asks for a sign-in now**, before and after an answer went
+  in, the first time too. Its own site is the one it was locked to, or else the one the person was first asked on and the
+  pages it had opened. A provider's step that asks nothing (a number to tap on the phone, a list of accounts) is for the
+  live view: with the person's answer in, the provider's other pages are open too, and a link can choose which one comes.
 - **Somebody has to sign in.** An answer on the card, a saved sign-in of the person's, typing in the live view, or having
   had the page and given it back. Without one of these, `in` is refused, however well the page would prove. A link in a
   message can bring the browser into its writer's own account, and that must never be kept as the person's.
 - **Signed in is a fact, not an opinion.** When the agent says `in`, the platform opens a few addresses of the site twice: in
   the person's browser and in a clean one that belongs to nobody. An address counts only if the person's browser **stays**
-  on it and is not asked to sign in, and the stranger is asked there or sent to a page of this same sign-in. Two browsers
-  that look different prove nothing: a site that locked the account sends the person, and only them, to a page that asks
-  nothing. An address the person was sent to does not count either. Anything else ends as **unconfirmed**: the card and the
-  agent say so plainly, and a good saved session is not replaced.
-- **The addresses are the platform's:** the site's front page, the last two the agent opened before the sign-in, and the page
-  that asked, which can only speak against. The agent names none, so it can't point at one that does something, such as
-  signing out. None is opened with what followed its `?`, where one-use links carry their key.
+  on it, down to its `?` and `#`, and is not asked to sign in, and the stranger is asked there or sent to a page of this
+  same sign-in. Two browsers that look different prove nothing: a site that locked the account sends the person, and only
+  them, to a page that asks nothing. An address the person was sent to does not count, nor one that shows the same as
+  another. Anything else ends as **unconfirmed**: the card and the agent say so plainly, and a good saved session is not
+  replaced.
+- **Opening an address can do something**, such as signing the visitor in as somebody else, or out. The person's browser
+  opens the site's front page and the page that asked. Only if that settles nothing does it open one of the last two the
+  agent had opened before, and only one where the clean browser was asked to sign in: a link that signs in whoever opens it
+  never gets there. That page has to hold twice, so one that ends the session proves nothing. The agent names no address
+  for this, and none is opened with what followed its `?`, where one-use links carry their key.
 - **A saved sign-in goes by itself only into one form that is nothing but a sign-in:** user name and password in one
   `<form>` with a single button that sends it. It ticks no box. Elsewhere, such as a page that asks only the password,
   has two buttons or builds its fields without a form, the saved one is a tap away on the card.
-- **A saved sign-in that goes in is no longer used by itself until it worked.** The proof gives it back. A site does not
-  always say in words that it refused a password, and a second try nobody asked for may lock the account.
+- **A saved sign-in that goes in is no longer used by itself until it worked.** The proof gives it back, and so does an
+  answer that never reached the page. A site does not always say in words that it refused a password, and a second try
+  nobody asked for may lock the account.
 - A page in the clear (`http:`) is never written by the card. A sign-in there can be proved only where the person typed it
   themselves in the live view.
 
@@ -122,8 +130,15 @@ there never leaves the person without a card.
 - More sign-ins end unconfirmed than with a looser proof: a site with a single address for its form and its application,
   one that shows its front page to everybody when the agent opened no other page before, one that sends members on from
   every address tried. The tool asks the agent to open the page it needs before the sign-in page, which is the best proof.
-- What the proof can't tell: a site that shows its "account locked" notice **on its own front page**, at `/`, to the person
-  and a sign-in form there to a stranger.
+- What the proof can't tell: a site that shows its notice ("account locked", "confirm it on your phone") **in place** of one
+  page only, with no other address and no field, while it asks a stranger to sign in there. A notice shown in place of
+  every page is told apart, because two addresses then show the same.
+- A sign-out link the agent had opened before may be opened again in the person's browser, when the front page settles
+  nothing. The sign-in then ends unconfirmed and the person signs in again. Nobody gets in by it.
+- Between the last check of the button and the press there are a few milliseconds. A page made for it can move a window
+  under the pointer in that time, as on any browser.
+- Another company's button drawn in a frame, with an empty hidden answer of its own beside it, looks like a robot check:
+  that form is sent by the person, in the live view.
 - What "somebody has to sign in" can't tell: a hostile page that signs the browser into another account **and** gets the
   person to answer a card on that site. The card names the site, and the live view shows whose account it is.
 - A sign-in with a QR code alone needs the page handed back in the live view: nobody typed anything on the card.
