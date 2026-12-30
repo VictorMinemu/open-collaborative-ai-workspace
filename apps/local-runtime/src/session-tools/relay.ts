@@ -20,7 +20,7 @@
 // and no session lock per call of a looping agent); a refused or unanswered settle may be tried again.
 //
 // ADR-0158: `start_child`, `children`, `message_child` and `stop_child` while the newest grant names agents
-// (`children`); the turn's own grant decides a call. Each is one `session.child` frame, its texts through
+// (`children`), and `settle_child` while it also says `children.settle` (ADR-0201); the turn's own grant decides a call. Each is one `session.child` frame, its texts through
 // `sanitizeString` first, answered by `session.child.result` within 12 s. No answer to a call that changes something is
 // `unknown`, never `not_available`: the API may have done it.
 //
@@ -65,12 +65,12 @@ import {
   childRefusalResult,
   childResult,
   childToolDescription,
+  childToolsOf,
   isChildTool,
   notAvailableResult,
   refusalResult,
   renameDescription,
   renameResult,
-  SESSION_CHILD_TOOLS,
   type SessionChildTool,
   SKILL_READ_TOOL,
   type SkillReadTool,
@@ -373,7 +373,7 @@ export class SessionToolRelay {
     return [
       "rename",
       ...(s.latestGrant?.settle === true ? (["settle"] as const) : []),
-      ...(s.latestGrant?.children ? SESSION_CHILD_TOOLS : []),
+      ...childToolsOf(s.latestGrant?.children),
     ];
   }
 
@@ -451,7 +451,9 @@ export class SessionToolRelay {
     if (!this.offered(s)) return this.refuseChild(s, "not_available");
     const turn = s.turn;
     if (!turn) return this.refuseChild(s, "no_turn");
-    if (!turn.grant?.children) return this.refuseChild(s, "not_available");
+    const grant = turn.grant?.children;
+    // A Codex list fixed at app-server start may still show a tool this turn's API does not have.
+    if (!childToolsOf(grant).includes(tool)) return this.refuseChild(s, "not_available");
     const roots = this.opts.rootsFor(s.id);
     // Only relative paths and no secret cross the wire, whatever the agent wrote.
     const clean =
@@ -476,6 +478,7 @@ export class SessionToolRelay {
         sessionId: s.id,
         promptId: turn.promptId,
         call: call.data,
+        ...(grant?.settle ? { settled: true as const } : {}),
       }),
       signal,
       {

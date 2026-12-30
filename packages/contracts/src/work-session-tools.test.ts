@@ -50,6 +50,7 @@ describe("ocw_session tool names and input (07.13.1.1-01, D-07, PD-08)", () => {
       "start_child",
       "children",
       "message_child",
+      "settle_child",
       "stop_child",
     ]);
   });
@@ -120,6 +121,58 @@ describe("ocw_session tool names and input (07.13.1.1-01, D-07, PD-08)", () => {
       expect(PromptPayload.parse({ ...prompt0713, sessionTools: broken }).sessionTools).toBeUndefined();
     }
     expect(PromptPayload.parse(prompt0713)).not.toHaveProperty("sessionTools");
+  });
+});
+
+describe("settled child sessions, old and new sides", () => {
+  const agents = [{ agent: "codex", models: ["gpt-6.1-sol"] }];
+  const child = {
+    id: SESSION_ID,
+    title: "Parser review",
+    agent: "codex",
+    model: null,
+    state: "finished",
+    branch: null,
+    answer: null,
+  };
+  const call = {
+    type: "session.child",
+    requestId: REQUEST_ID,
+    sessionId: SESSION_ID,
+    promptId: "p-1",
+    call: { tool: "children", input: {} },
+  };
+
+  it("the grant says whether the API settles children; an API that says nothing does not", () => {
+    const grant = (children: object) => SessionToolsGrant.parse({ rename: true, children }).children;
+    expect(grant({ agents, settle: true })).toEqual({ agents, settle: true });
+    expect(grant({ agents })).toEqual({ agents });
+    // An unreadable value takes only this tool away, not child sessions.
+    expect(grant({ agents, settle: "yes" })?.settle).toBeUndefined();
+    expect(grant({ agents, settle: "yes" })?.agents).toEqual(agents);
+  });
+
+  it("a device says it reads the settled mark; both frames parse with and without it", () => {
+    expect(DeviceToServerFrame.parse(call)).toEqual(call);
+    expect(DeviceToServerFrame.parse({ ...call, settled: true })).toMatchObject({ settled: true });
+    expect(DeviceToServerFrame.safeParse({ ...call, settled: false }).success).toBe(false);
+    for (const c of [child, { ...child, settled: true }, { ...child, settled: false }]) {
+      const frame = {
+        type: "session.child.result",
+        requestId: REQUEST_ID,
+        result: { ok: true, children: [c] },
+      };
+      expect(ServerToDeviceFrame.parse(frame)).toEqual(frame);
+    }
+  });
+
+  it("settle_child takes one id and nothing else", () => {
+    const settle = (input: object) =>
+      DeviceToServerFrame.safeParse({ ...call, call: { tool: "settle_child", input } }).success;
+    expect(settle({ child_id: SESSION_ID })).toBe(true);
+    expect(settle({})).toBe(false);
+    expect(settle({ child_id: "nope" })).toBe(false);
+    expect(settle({ child_id: SESSION_ID, force: true })).toBe(false);
   });
 });
 
