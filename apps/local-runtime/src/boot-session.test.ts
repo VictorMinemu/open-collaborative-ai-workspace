@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { currentBoot } from "./boot-session";
+import { currentBoot } from "./boot-session.js";
 
 it("names this start of the system, the same one every time", () => {
   const boot = currentBoot();

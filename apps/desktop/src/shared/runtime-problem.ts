@@ -18,6 +18,8 @@ export interface RuntimeProblemInputs {
   lastExit: number | "blocked" | null;
   /** The fixed code of a start that was refused before any process existed (ADR-0199). */
   refusal?: string | null;
+  /** How long starts have been refused. Each new attempt changes the state for a moment, not this. */
+  refusedMs?: number;
   /** How long the runtime has been in this state. */
   waitedMs: number;
   /** The runtime has listed the coding tools of this computer. */
@@ -25,6 +27,12 @@ export interface RuntimeProblemInputs {
 }
 
 export function runtimeProblem(p: RuntimeProblemInputs): string | null {
+  if (
+    p.refusal &&
+    (p.daemon === "unavailable" || p.daemon === "starting") &&
+    (p.refusedMs ?? 0) >= REFUSAL_PATIENCE_MS
+  )
+    return `The runtime could not start (${p.refusal}). Tandem keeps trying by itself. You can also retry now.`;
   switch (p.daemon) {
     case "external":
       return "Another Tandem runtime is already running on this computer. Stop it, then retry.";
@@ -36,8 +44,6 @@ export function runtimeProblem(p: RuntimeProblemInputs): string | null {
           : `The runtime closes right after it starts${typeof p.lastExit === "number" ? ` (code ${p.lastExit})` : ""}. Retry, or install the latest Tandem.`;
       return p.waitedMs >= START_PATIENCE_MS ? "The runtime is taking too long to start." : null;
     case "unavailable":
-      if (p.refusal && p.waitedMs >= REFUSAL_PATIENCE_MS)
-        return `The runtime could not start (${p.refusal}). Tandem keeps trying by itself. You can also retry now.`;
       return p.waitedMs >= START_PATIENCE_MS ? "The runtime does not answer." : null;
     case "running":
       return !p.toolsKnown && p.waitedMs >= TOOLS_PATIENCE_MS

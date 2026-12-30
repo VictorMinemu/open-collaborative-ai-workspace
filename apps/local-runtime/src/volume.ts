@@ -27,26 +27,31 @@ async function appleVolume(selector: string) {
   return { name: `apple:${uuid}`, device: rdev };
 }
 
+const missing = (error: unknown) => {
+  if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  return null;
+};
+
 /** The lasting name of the mounted volume with this device number, or null when the system gives none (a network or
- * btrfs mount): then the number is all there is, as before. */
+ * btrfs mount): then the number is all there is, as before. Throws when the system did not answer, which says nothing
+ * about the volume. */
 export async function volumeName(device: bigint): Promise<string | null> {
-  try {
-    if (process.platform === "darwin") {
-      for (const disk of (await readdir("/dev")).filter((name) => /^disk\d+(?:s\d+)*$/.test(name))) {
-        if ((await lstat(join("/dev", disk), { bigint: true })).rdev !== device) continue;
-        const volume = await appleVolume(disk);
-        return volume?.device === device ? volume.name : null;
-      }
+  if (process.platform === "darwin") {
+    for (const disk of (await readdir("/dev")).filter((name) => /^disk\d+(?:s\d+)*$/.test(name))) {
+      // Another disk may be taken out while this looks.
+      const node = await lstat(join("/dev", disk), { bigint: true }).catch(missing);
+      if (node?.rdev !== device) continue;
+      const volume = await appleVolume(disk);
+      return volume?.device === device ? volume.name : null;
     }
-    if (process.platform === "linux") {
-      for (const uuid of await readdir(LINUX_DISKS)) {
-        const disk = await stat(join(LINUX_DISKS, uuid), { bigint: true });
-        const name = `linux:${uuid}`;
-        if (disk.isBlockDevice() && disk.rdev === device && VOLUME_NAME.test(name)) return name;
-      }
+  }
+  if (process.platform === "linux") {
+    // Without udev (a container) there is no such folder and no names.
+    for (const uuid of (await readdir(LINUX_DISKS).catch(missing)) ?? []) {
+      const disk = await stat(join(LINUX_DISKS, uuid), { bigint: true }).catch(missing);
+      const name = `linux:${uuid}`;
+      if (disk?.isBlockDevice() && disk.rdev === device && VOLUME_NAME.test(name)) return name;
     }
-  } catch {
-    /* No name: the caller keeps comparing the number. */
   }
   return null;
 }

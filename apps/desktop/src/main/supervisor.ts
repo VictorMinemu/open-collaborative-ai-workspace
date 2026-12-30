@@ -55,6 +55,9 @@ export type SupervisorState =
   | "external"
   | "unavailable";
 
+/** A runtime this shell did not launch may take this long to answer after its process appears. */
+export const FOREIGN_START_MS = 30_000;
+
 export function backoffDelay(attempt: number, o: Pick<BackoffOptions, "initialMs" | "maxMs" | "factor">) {
   return Math.min(o.maxMs, Math.round(o.initialMs * o.factor ** Math.max(0, attempt)));
 }
@@ -71,6 +74,9 @@ export class DaemonSupervisor extends EventEmitter {
   private refusals = 0;
   private refusedWhy: StartRefusal | null = null;
   private refusedUntil = 0;
+  private refusedAt = 0;
+  /** Since when a process this shell did not launch has been about to answer. */
+  private foreignSince: number | null = null;
   private stopping: Promise<boolean> | undefined;
   private checking: Promise<void> | undefined;
   private _state: SupervisorState = "stopped";
@@ -110,6 +116,10 @@ export class DaemonSupervisor extends EventEmitter {
   /** Why the last start was refused, while it stays refused. The next one comes by itself. */
   get refusal() {
     return this.refusedWhy;
+  }
+  /** How long starts have been refused, whatever each attempt looks like in between. */
+  get refusedMs() {
+    return this.refusedWhy ? this.now() - this.refusedAt : 0;
   }
   /** Every start so far failed and the next one is only scheduled: this shell runs no process now. */
   get waitingToRestart() {
@@ -170,8 +180,7 @@ export class DaemonSupervisor extends EventEmitter {
   /** ADR-0199: a start that is refused is asked again by itself, with growing pauses. Only while this shell has no
    * process: one it started or adopted is asked at every poll, as before. */
   private paceRefusals() {
-    const why =
-      this._state === "unavailable" && this.withoutProcess ? (this.deps.ownership.refusal ?? null) : null;
+    const why = this.refusedNow();
     if (!why) {
       this.refusals = 0;
       this.refusedUntil = 0;
@@ -180,8 +189,21 @@ export class DaemonSupervisor extends EventEmitter {
       this.refusals++;
     }
     if (why === this.refusedWhy) return;
+    if (!this.refusedWhy) this.refusedAt = this.now();
     this.refusedWhy = why;
     this.emit("refused", why);
+  }
+
+  private refusedNow(): StartRefusal | null {
+    const foreign = this._state === "starting" && this.withoutProcess;
+    if (!foreign) this.foreignSince = null;
+    if (!this.withoutProcess) return null;
+    if (this._state === "unavailable") return this.deps.ownership.refusal ?? null;
+    if (!foreign) return null;
+    // The recorded process is alive and nothing listens. It may be another shell's runtime about to answer, or a
+    // program that has its number: after a while it is a refusal like any other. Its veto stays.
+    this.foreignSince ??= this.now();
+    return this.now() - this.foreignSince >= FOREIGN_START_MS ? "process_not_answering" : null;
   }
 
   private async check(revision: number) {
@@ -307,6 +329,7 @@ export class DaemonSupervisor extends EventEmitter {
     this.refusals = 0;
     this.refusedUntil = 0;
     this.refusedWhy = null;
+    this.foreignSince = null;
   }
 
   /** Ordinary quit drops shell resources only. No shutdown, lease release,

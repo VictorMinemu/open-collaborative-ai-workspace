@@ -1,5 +1,5 @@
-// ADR-0199. A process number means nothing after the computer restarts: another program may have it. The launch record
-// keeps which start of the system it was written in, compared for equality and never by the clock.
+// ADR-0199. A process number means nothing after the computer restarts: another program may have it. What keeps one
+// also keeps which start of the system it was written in, compared for equality and never by the clock.
 import { type ExecFileSyncOptionsWithStringEncoding, execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { uptime } from "node:os";
@@ -54,9 +54,14 @@ export interface Boot {
   /** When it began, by a clock that may have been set since. */
   at: number;
 }
-let session: string | null | undefined;
+let session: string | null = null;
+let reads = 0;
 export function currentBoot(): Boot {
-  if (session === undefined) session = read();
+  // One failed read must not decide for as long as the app runs, nor may a system without an answer be asked for ever.
+  if (session === null && reads < 3) {
+    reads++;
+    session = read();
+  }
   return { session, at: Date.now() - uptime() * 1000 };
 }
 

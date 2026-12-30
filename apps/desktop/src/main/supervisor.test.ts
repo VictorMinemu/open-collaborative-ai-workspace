@@ -181,6 +181,7 @@ describe("DaemonSupervisor", () => {
     }
     expect(asked).toEqual([1, 3, 7, 15, 23]);
     expect(said).toHaveBeenCalledExactlyOnceWith("installation_lock_refused");
+    expect(h.sup.refusedMs).toBe(24_000);
     // The person never has to ask, but may: at once.
     await h.sup.retry();
     expect(h.claim).toHaveBeenCalledTimes(7);
@@ -191,6 +192,22 @@ describe("DaemonSupervisor", () => {
     expect(h.sup.state).toBe("running");
     expect(h.sup.refusal).toBeNull();
     expect(said).toHaveBeenLastCalledWith(null);
+  });
+  it("says that a live process of another start does not answer, and keeps its veto (ADR-0199)", async () => {
+    const h = harness({ state: "starting" });
+    await h.sup.start();
+    for (let second = 0; second < 29; second++) await h.advance(1000);
+    expect(h.sup.refusal).toBeNull();
+    await h.advance(1000);
+    expect(h.sup.refusal).toBe("process_not_answering");
+    const asked = h.probe.mock.calls.length;
+    for (let second = 0; second < 7; second++) await h.advance(1000);
+    expect(h.probe.mock.calls.length - asked).toBe(3);
+    expect(h.claim).not.toHaveBeenCalled();
+    h.set({ state: "absent" });
+    await h.advance(8000);
+    expect(h.spawn).toHaveBeenCalledOnce();
+    expect(h.sup.refusal).toBeNull();
   });
   it("does not launch when the installation lease is held between probe and startup", async () => {
     const h = harness();

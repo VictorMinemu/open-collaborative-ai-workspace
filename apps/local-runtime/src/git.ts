@@ -606,9 +606,13 @@ export async function ensureSessionWorktree(
       branch !== selectedBranch(sessionId.replaceAll("-", "").slice(0, 12))
     )
       throw unavailable();
-    // ADR-0199: the copy of an existing session is never allocated again. Another folder in its place is not it.
-    if (expected && (!(await exists(path)) || (await directoryId(path)) !== expected.root))
-      throw new GitError(CHECKOUT_GONE, null);
+    // ADR-0199: the copy of an existing session is never allocated again. Another folder in its place is not it. One on
+    // another disk may be a mount point without its disk, so nothing is proven.
+    if (expected) {
+      const copy = (await exists(path)) ? await directoryId(path) : null;
+      if (copy && copy.split(":")[0] !== expected.root.split(":")[0]) throw unavailable();
+      if (copy !== expected.root) throw new GitError(CHECKOUT_GONE, null);
+    }
     return await withCheckoutAllocation(common.path, async (check) => {
       const current = async () => {
         await check();

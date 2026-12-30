@@ -5,6 +5,7 @@ import {
   closeSync,
   constants,
   fstatSync,
+  fsyncSync,
   lstatSync,
   openSync,
   readFileSync,
@@ -16,13 +17,13 @@ import { dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { LocalControlAuthority } from "@ocw/contracts/local-control-proof";
 import { z } from "zod";
+import { type Boot, currentBoot, fromEarlierBoot } from "../../../local-runtime/src/boot-session.js";
 import {
   assertControlPresent,
   reserveInstallation,
   unixControlHome,
 } from "../../../local-runtime/src/singleton.js";
 import { DaemonStatusPayload } from "../shared/ipc";
-import { type Boot, currentBoot, fromEarlierBoot } from "./boot-session";
 import {
   authenticatedControlStatus,
   ControlAbsent,
@@ -124,7 +125,14 @@ function replace(path: string, before: RecordFile | null, after: z.infer<typeof 
   const root = directory(path);
   const temp = join(dirname(path), `desktop-pid-${randomUUID()}`);
   const body = `${JSON.stringify(receipt.parse(after))}\n`;
-  writeFileSync(temp, body, { mode: 0o600, flag: "wx" });
+  const fd = openSync(temp, "wx", 0o600);
+  try {
+    writeFileSync(fd, body);
+    // A power cut must not leave an empty record: it would stop every later start.
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
   try {
     const parent = directory(path);
     if (parent.ino !== root.ino || parent.dev !== root.dev || !same(before, readPidfile(path)))

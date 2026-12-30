@@ -12,6 +12,7 @@ import { chmod, link, lstat, mkdir, open, readFile, rename, stat, unlink, writeF
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { compareRuntimeVersions, parseRuntimeVersion, scrubHostPaths } from "@ocw/contracts";
+import { currentBoot } from "../boot-session.js";
 import { defaultExec, type ExecFn } from "../claude/detect.js";
 import { sanitizeString } from "../sanitize.js";
 import { type InstallResolution, resolveInstall, updateCommandFor } from "./install-method.js";
@@ -90,7 +91,9 @@ export interface HeldInstallLock {
  * One lock file per install root (`<sha256(installRoot)>.lock`, directory 0700, file 0600, `open(…, "wx")`, `{ pid,
  * startedAt }` inside, plus `installerPid` once the installer runs), so two daemons of the same OS user never run two
  * installers on one install (Pitfall 5). A lock is taken over only when neither its daemon nor its installer's process
- * group is alive: a daemon restarted mid-install waits for the orphaned installer (07.11 review HI-04).
+ * group is alive: a daemon restarted mid-install waits for the orphaned installer (07.11 review HI-04). A lock from
+ * another start of the system has neither, whoever has those numbers now (ADR-0199). Only an exact name of that start
+ * proves it, never the clock: nothing else guards two installers.
  */
 export class InstallLock {
   constructor(
@@ -105,7 +108,13 @@ export class InstallLock {
     if (!st.isDirectory()) throw new Error("the update lock directory is not a directory");
     await chmod(this.dir, 0o700);
     const file = join(this.dir, `${createHash("sha256").update(installRoot).digest("hex")}.lock`);
-    const owner = { pid: process.pid, startedAt: new Date().toISOString(), nonce: randomUUID() };
+    const { session: boot } = currentBoot();
+    const owner = {
+      pid: process.pid,
+      startedAt: new Date().toISOString(),
+      nonce: randomUUID(),
+      ...(boot ? { boot } : {}),
+    };
     let token = JSON.stringify(owner);
 
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -178,13 +187,15 @@ export class InstallLock {
   }
 
   private async isStale(file: string, content: string): Promise<boolean> {
-    let owner: { pid?: unknown; installerPid?: unknown } = {};
+    let owner: { pid?: unknown; installerPid?: unknown; boot?: unknown } = {};
     try {
-      owner = JSON.parse(content) as { pid?: unknown; installerPid?: unknown };
+      owner = JSON.parse(content) as typeof owner;
     } catch {
       owner = {};
     }
     if (isPid(owner.pid)) {
+      const { session } = currentBoot();
+      if (session && typeof owner.boot === "string" && owner.boot !== session) return true;
       if (pidAlive(owner.pid)) return false;
       return !(isPid(owner.installerPid) && groupAlive(owner.installerPid));
     }

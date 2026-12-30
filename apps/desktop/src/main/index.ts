@@ -660,6 +660,7 @@ function currentRuntimeProblem(): string | null {
     failures: supervisor.failures,
     lastExit: runtimeExit,
     refusal: supervisor.refusal,
+    refusedMs: supervisor.refusedMs,
     waitedMs: Date.now() - runtimeSince,
     toolsKnown: !!lastReport?.runtimes,
   });

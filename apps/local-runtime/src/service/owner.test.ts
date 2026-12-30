@@ -29,6 +29,7 @@ function deps(over: Partial<OwnerDeps> & { pidfile?: string | null; socket?: boo
       killed.push(pid);
       throw Object.assign(new Error("kill ESRCH"), { code: "ESRCH" });
     },
+    boot: () => ({ session: "this-start", at: Date.parse("2026-10-29T09:00:00.000Z") }),
     ...over,
   };
   return { d, requests, killed };
@@ -211,6 +212,19 @@ describe("runtimeOwnerConflict: one runtime per ~/.ocw (07.12, D-14, PD-15, RESE
       "the desktop app supervises the runtime on this account; use the desktop app or the service, not both",
     );
     expect(killed).toEqual([]);
+  });
+
+  it("ignores a live process number written in another start of the system (ADR-0199)", async () => {
+    const at = (record: object) => deps({ pidfile: JSON.stringify(record), kill: () => undefined }).d;
+    const startedAt = "2026-10-29T10:00:00.000Z";
+    for (const record of [
+      { pid: 4321, startedAt, boot: "another-start" },
+      { pid: 4321, startedAt: "2026-10-29T08:00:00.000Z" },
+    ])
+      expect(await runtimeOwnerConflict(HOME, at(record))).toEqual({ kind: "none" });
+    expect((await runtimeOwnerConflict(HOME, at({ pid: 4321, startedAt, boot: "this-start" }))).kind).toBe(
+      "desktop",
+    );
   });
 
   it("is desktop even while the service is active (the desktop's own daemon)", async () => {

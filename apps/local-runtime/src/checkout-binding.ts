@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants, type Stats } from "node:fs";
 import { link, lstat, mkdir, open, realpath, rm, unlink } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { CHECKOUT_GONE } from "@ocw/contracts";
 import { CheckoutAdmission } from "@ocw/protocol";
 import { z } from "zod";
@@ -91,7 +91,8 @@ type Selection = {
 };
 
 const unavailable = () => new Error("checkout_unavailable");
-/** The session's own folder is not there, or another is in its place: waiting does not help. */
+/** Shown on the disk where the session's folder was: it is not there, or another is in its place. Waiting does not
+ * help. In any doubt, for example about which disk this is, the answer is `unavailable`. */
 const gone = () => new Error(CHECKOUT_GONE);
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 const maxBytes = 4096;
@@ -273,9 +274,9 @@ const volumesOf = (store: Storage): Storage => ({ ...store, path: `${store.path}
  * ADR-0199. The same record with the device numbers its volumes have today, so every later comparison stays exact.
  *
  * With the volumes written beside it, each number is replaced by the one that volume has now. A record from before that
- * file has only numbers. It is taken as it is when the numbers still match. Otherwise only the case that can be shown
- * is accepted: the folder has the recorded inode, is on the disk that holds this very record, and already existed when
- * the record was written. A folder on any other disk is refused, whatever its inode.
+ * file has only numbers. Two cases are accepted, both only for a folder that already existed when the record was
+ * written: its number and inode still match, or it has the recorded inode on the disk that holds this very record. Any
+ * other one is refused, whatever its inode.
  */
 async function today<T extends RecordData | Allocation>(
   store: Storage,
@@ -286,15 +287,24 @@ async function today<T extends RecordData | Allocation>(
   const saved = await readPrivate(volumesOf(store), volumeRecord);
   if (!saved) {
     const folder = await lstat(project, { bigint: true });
-    if ((await physical(project)) === data.registration) return data;
     const written = await lstat(store.path, { bigint: true });
     const device = deviceOf(data.registration);
+    const home = String(folder.dev) === store.device;
+    if ((await physical(project)) === data.registration) {
+      // Disks may have exchanged their numbers. A folder made later is not the recorded one.
+      if (!home && folder.birthtimeNs > written.birthtimeNs) throw unavailable();
+      return data;
+    }
+    if (String(folder.dev) === device) throw gone();
     if (
-      String(folder.dev) !== store.device ||
+      !home ||
       data.registration !== `${device}:${folder.ino}` ||
-      folder.birthtimeNs > written.birthtimeNs
+      !folder.birthtimeNs ||
+      folder.birthtimeNs > written.birthtimeNs ||
+      // Another recorded disk had the number this one has now: they can no longer be told apart.
+      devices(data).has(store.device)
     )
-      throw gone();
+      throw unavailable();
     return renumber(data, new Map([[device, store.device]]));
   }
   if (saved.record !== digest(JSON.stringify(data)) || saved.store !== store.inode) throw unavailable();
@@ -311,13 +321,35 @@ async function today<T extends RecordData | Allocation>(
   return renumber(data, now);
 }
 
+/** An older record names no disk. On another disk than the records' own, a folder that already existed is good evidence
+ * that it is the same one, but the top folder of every disk has the same inode: that one is never tied to a disk, nor is
+ * a record that spans several. */
+async function identifies(store: Storage, project: string) {
+  const folder = await lstat(project, { bigint: true });
+  if (String(folder.dev) === store.device) return true;
+  const written = await lstat(store.path, { bigint: true });
+  return (
+    folder.birthtimeNs > 0n &&
+    folder.birthtimeNs <= written.birthtimeNs &&
+    (await lstat(dirname(project), { bigint: true })).dev === folder.dev
+  );
+}
+
 /** Writes which volume each number of a just verified record stands for. Best effort: without it the record keeps
- * working until the disks are renumbered, and the next start tries again. */
-async function rememberVolumes(store: Storage, data: RecordData, current: RecordData) {
+ * working until the disks are renumbered, and the next start tries again. If the system does not answer, nothing is
+ * written: an incomplete list would stay. */
+async function rememberVolumes(
+  store: Storage,
+  data: RecordData,
+  current: RecordData,
+  /** The project of a record that existed before this start. */
+  older: string | null,
+) {
   try {
     const target = volumesOf(store);
     if (process.platform === "win32" || (await readPrivate(target, volumeRecord))) return;
     const recorded = [...devices(data)];
+    if (older && (recorded.length > 1 || !(await identifies(store, older)))) return;
     const now = [...devices(current)];
     if (recorded.length !== now.length) return;
     const volumes: VolumeRecord["volumes"] = [];
@@ -439,7 +471,8 @@ export async function bindCheckout(scope: Request, current: () => boolean): Prom
     const stored = store ? await read(store) : null;
     if (stored && !!stored.linked !== scope.worktree) throw unavailable();
     const existing = store && stored ? await today(store, stored, scope.project) : null;
-    if (existing && existing.registration !== registration) throw gone();
+    if (existing && existing.registration !== registration)
+      throw deviceOf(existing.registration) === deviceOf(registration) ? gone() : unavailable();
     const capture = !!store && scope.negotiated && scope.capture && !scope.resume;
     if (scope.worktree && !existing && (scope.resume || (scope.negotiated && !capture))) throw unavailable();
     const journal =
@@ -500,7 +533,8 @@ export async function bindCheckout(scope: Request, current: () => boolean): Prom
       check();
     };
     await assertBound();
-    if (store && binding) await rememberVolumes(store, binding, existing ?? binding);
+    if (store && binding)
+      await rememberVolumes(store, binding, existing ?? binding, existing && scope.project);
     const report =
       capture && admission && startCommandId === scope.commandId
         ? { checkout: admission, startCommandId }
