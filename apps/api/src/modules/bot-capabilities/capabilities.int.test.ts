@@ -730,7 +730,7 @@ describe("per-turn policy (D-07, SC4)", () => {
     const toolFlags = Object.fromEntries(
       Object.entries(ev.turn.toolFlags as Record<string, unknown>).filter(([t]) => !TURN_SCOPED.includes(t)),
     );
-    expect(now).toEqual({ tools, toolFlags });
+    expect(now).toEqual({ tools, toolFlags, connectorWriteRules: new Map() });
   });
 
   it("denying internet to personal bots bites on the very next DM message, before any cell reconcile", async () => {

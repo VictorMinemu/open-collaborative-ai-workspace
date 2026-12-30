@@ -2864,7 +2864,7 @@ function OrdinaryAgentCard({
           compactConnection
             ? "mt-0.5 shrink-0"
             : inlineConnection
-              ? connect.widget === "sign_in"
+              ? connect.widget === "sign_in" && !("source" in connect && connect.source)
                 ? "mt-2.5 shrink-0"
                 : "shrink-0"
               : signIn

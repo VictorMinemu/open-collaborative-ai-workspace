@@ -49,6 +49,7 @@ import {
 } from "@/components/ui/panel-dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
+import { Switch } from "@/components/ui/switch";
 import { api, errorMessage, isApiError } from "@/lib/api";
 import {
   CredentialsRefusedError,
@@ -259,6 +260,8 @@ function ServerForm({
   const base = saved ?? server;
   const apiConnector = isApiConnector(base?.transport);
   const [audience, setAudience] = useState<McpServerAudience>(() => audienceDraft(server?.audience));
+  // ADR-0182: a service installed for people works in their own agents, unless the admin says no here.
+  const [personalAllowed, setPersonalAllowed] = useState(true);
   const [accountChoice, setAccountChoice] = useState<ConnectorAccountChoice>(
     server?.accountChoice ?? "default",
   );
@@ -651,7 +654,7 @@ function ServerForm({
       // Values typed in a hidden block are discarded: only the chosen mode's fields are sent.
       headers: rendersInCell(authMode) ? headerInputs() : [],
       orgEnabled: true,
-      personalAllowed: false,
+      personalAllowed,
       trustedChaining: false,
       authMode,
       ...createConnectorFields(),
@@ -846,6 +849,24 @@ function ServerForm({
               : undefined
           }
         />
+        {editing ? null : (
+          // biome-ignore lint/a11y/noLabelWithoutControl: the Switch renders the control inside the label
+          <label className="flex min-w-0 cursor-pointer items-center justify-between gap-3 max-lg:min-h-11">
+            <span className="min-w-0">
+              <span className="block font-medium text-[13px]">Allow personal agents</span>
+              <span id="mcp-personal-hint" className="block text-muted-foreground text-xs">
+                Works in each person's own agent, for the people chosen above.
+              </span>
+            </span>
+            <Switch
+              checked={personalAllowed}
+              onCheckedChange={setPersonalAllowed}
+              aria-label="Allow personal agents"
+              aria-describedby="mcp-personal-hint"
+              data-testid="mcp-personal"
+            />
+          </label>
+        )}
         {!apiConnector ? (
           <AuthModeCards
             restricted={audience.kind !== "everyone"}

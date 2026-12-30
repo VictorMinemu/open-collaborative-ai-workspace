@@ -766,7 +766,7 @@ test("e. the admin registers an MCP server; Sam's bot calls its tool in the same
   await expect(card.locator('[data-testid="mcp-tool"][data-tool="echo"]')).toBeVisible();
   await expect(card.locator('[data-testid="mcp-tool"][data-tool="write_note"]')).toBeVisible();
   const personal = card.getByTestId("mcp-flag-personalAllowed");
-  await personal.click();
+  // ADR-0182: on for personal agents since it was added.
   await expect(personal).toBeChecked();
   expect(await page.content()).not.toContain(MCP_TOKEN);
   await bothThemes(page, "proof-mcp-ready");
@@ -778,7 +778,7 @@ test("e. the admin registers an MCP server; Sam's bot calls its tool in the same
   await boss.context.close();
   await admin.dispose();
 
-  // Sam turns echo on for his bot and uses it in the same private chat.
+  // Sam finds echo on in his bot (ADR-0182) and uses it in the same private chat.
   const echo = `${state.safe}__echo`;
   const sam = await samInDm(browser);
   const sheet = await openBotSettings(sam.page);
@@ -788,7 +788,6 @@ test("e. the admin registers an MCP server; Sam's bot calls its tool in the same
     .click();
   const row = sheet.getByTestId("tools-section").locator(`[data-testid="tool-row"][data-tool="${echo}"]`);
   await expect(row.getByTestId("tool-switch")).toBeEnabled();
-  await row.getByTestId("tool-switch").click();
   await expect(row.getByTestId("tool-switch")).toBeChecked();
   await sam.page.keyboard.press("Escape");
   await expect(sheet).toBeHidden();

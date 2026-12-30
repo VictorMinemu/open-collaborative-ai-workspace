@@ -55,6 +55,8 @@ export async function seedNotionCatalog(admin: APIRequestContext): Promise<Notio
   const res = await admin.post("/api/v1/mcp-servers", {
     data: {
       name: "Notion",
+      // Allowed in personal agents, as a service the company installs for its people is (ADR-0182).
+      personalAllowed: true,
       transport: "streamable-http",
       url: NOTION_MCP_URL,
       authMode: "per_member_oauth",
@@ -233,7 +235,13 @@ export async function seedSignInService(admin: APIRequestContext, name: string):
     expect(res.ok(), `remove ${name} ${s.id}: ${res.status()}`).toBe(true);
   }
   const res = await admin.post("/api/v1/mcp-servers", {
-    data: { name, transport: "streamable-http", url: NOTION_MCP_URL, authMode: "per_member_oauth" },
+    data: {
+      name,
+      transport: "streamable-http",
+      url: NOTION_MCP_URL,
+      authMode: "per_member_oauth",
+      personalAllowed: true,
+    },
   });
   expect(res.ok(), `register ${name}: ${res.status()} ${await res.text()}`).toBe(true);
   const { id, safeName } = (await res.json()) as NotionServer;
@@ -429,6 +437,8 @@ export async function seedMicrosoftCompanyApp(admin: APIRequestContext): Promise
   const res = await admin.post("/api/v1/mcp-servers", {
     data: {
       name: MICROSOFT,
+      // Allowed in personal agents, as a service the company installs for its people is (ADR-0182).
+      personalAllowed: true,
       transport: "streamable-http",
       url: NOTION_MCP_URL,
       authMode: "per_member_oauth",
@@ -452,6 +462,7 @@ export async function seedKeyedService(admin: APIRequestContext, name: string): 
       name,
       transport: "streamable-http",
       url: `http://${FAKE_MCP_HOST}/keyed/mcp`,
+      personalAllowed: true,
       authMode: "per_member_secret",
       memberHeaderName: "Authorization",
       memberHeaderPrefix: "Bearer ",

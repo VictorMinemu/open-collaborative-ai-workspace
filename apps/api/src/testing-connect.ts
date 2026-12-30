@@ -194,7 +194,8 @@ export async function startConnectFixture(
         ).rows as Json[];
       },
       readCard: (who, messageId) => who.request("GET", `/api/v1/cards/${messageId}`),
-      registerService: (name, extra = {}) => registerConnector(s, { name, ...extra }),
+      // Allowed in personal agents, as a service the company installs for its people is (ADR-0182).
+      registerService: (name, extra = {}) => registerConnector(s, { name, personalAllowed: true, ...extra }),
       tap: (who, requestId, actionHash) =>
         who.request("POST", `/api/v1/connect/${requestId}/sign-in`, { actionHash }),
       async signInViaCard(who, cardMessageId) {

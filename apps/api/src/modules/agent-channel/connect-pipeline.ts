@@ -1,12 +1,12 @@
 import {
   type AgentChannelConnect,
-  type ConnectAudienceWords,
   type ConnectErrorCode,
   type ConnectLanguage,
   type ConnectOutcome,
   type ConnectorAccountAudience,
   type ConnectorAccountAudienceRefusalCode,
   type ConnectRefusal,
+  type ConnectWhoFor,
   composioToolkitFor,
   connectorLabelKey,
   directoryByAlias,
@@ -73,9 +73,11 @@ export function serviceKeyOf(value: string): string {
   return value.normalize("NFKC").toLowerCase().replace(/\s+/gu, " ").trim();
 }
 
-function audienceOf(words: ConnectAudienceWords | undefined): ConnectAudienceDraft {
+function audienceOf(words: ConnectWhoFor | undefined): ConnectAudienceDraft {
   switch (words?.kind) {
     case undefined:
+    // Nobody named yet: the card asks (`rightsStation`), and until then it is the asker's alone.
+    case "ask":
     case "me":
       return { kind: "owner" };
     case "company":
@@ -165,7 +167,9 @@ export type ConnectAudienceChoiceValue =
   | { kind: "audience"; audience: ConnectorAccountAudience }
   | { kind: "pick_audience"; pick: "teams" | "people" }
   | { kind: "name"; word: string; id: string }
-  | { kind: "ask_admin" };
+  | { kind: "ask_admin" }
+  /** ADR-0182: the owner turns the company's service on in this assistant; `allow`: an admin lets those have it first. */
+  | { kind: "use_service"; serverId: string; allow: boolean };
 
 /**
  * 07.41-20: the server-held value of one row of a multi-select of teams or people (`pick_audience`'s answer), and of a
@@ -904,7 +908,7 @@ export function keyInChat(
     service: string;
     account?: string | undefined;
     workspace?: string | undefined;
-    for?: ConnectAudienceWords | undefined;
+    for?: ConnectWhoFor | undefined;
   },
   understood: Pick<ConnectUnderstood, "service" | "label">,
 ): boolean {
@@ -921,12 +925,13 @@ export function keyInChat(
 
 /**
  * Every name the audience words carry, by kind (07.41-25 security review: the bot's name too). Exhaustive: a new kind
- * of `ConnectAudienceWords` does not compile until it says which names it carries.
+ * of `ConnectWhoFor` does not compile until it says which names it carries.
  */
-function audienceNamesOf(words: ConnectAudienceWords | undefined): readonly string[] {
+function audienceNamesOf(words: ConnectWhoFor | undefined): readonly string[] {
   if (words === undefined) return [];
   switch (words.kind) {
     case "me":
+    case "ask":
     case "company":
       return [];
     case "teams":

@@ -9,7 +9,6 @@ import {
 } from "@ocw/contracts";
 import {
   agents,
-  botToolGrants,
   connectorMemberNotes,
   mcpServers,
   mcpServerTools,
@@ -20,6 +19,7 @@ import {
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { type App, authOf, type Core, tenant } from "../../core";
 import { HttpError, notFound } from "../../lib/errors";
+import { grantsInEffect, loadCatalog } from "../bot-capabilities";
 import { mcpServerUsable } from "../mcp";
 import { loadPrincipalFacts, orgResource, type PermissionService, unitResource } from "../organization";
 import { loadToolApprovalPolicies, resolveToolApproval } from "../tool-approval";
@@ -64,27 +64,25 @@ async function sheetBots(
   editable: boolean,
   tools: ConnectorSheet["tools"],
 ): Promise<ConnectorSheet["bots"]> {
-  const bots = await tx
-    .select({ agentId: agents.id, name: agents.name })
+  const rows = await tx
+    .select()
     .from(agents)
     .where(and(eq(agents.scope, "personal"), eq(agents.ownerUserId, userId), isNull(agents.deletedAt)))
     .orderBy(asc(agents.name));
-  if (!bots.length) return [];
-  const grants = await tx
-    .select({ agentId: botToolGrants.agentId, tool: botToolGrants.toolName })
-    .from(botToolGrants)
-    .where(
-      and(
-        eq(botToolGrants.sourceKind, "mcp"),
-        eq(botToolGrants.sourceId, serverId),
-        inArray(
-          botToolGrants.agentId,
-          bots.map((b) => b.agentId),
-        ),
-      ),
+  if (!rows.length) return [];
+  // What each assistant may use now: a default (ADR-0118, ADR-0182) is never a stored grant.
+  const catalog = await loadCatalog(tx, { descriptions: false });
+  const inEffect = new Map<string, Set<string>>();
+  for (const bot of rows) {
+    const grants = await grantsInEffect(tx, bot, userId, catalog);
+    inEffect.set(
+      bot.id,
+      new Set(grants.filter((g) => g.sourceKind === "mcp" && g.sourceId === serverId).map((g) => g.tool)),
     );
+  }
+  const bots = rows.map((b) => ({ agentId: b.id, name: b.name }));
   return bots.map((b) => {
-    const set = new Set(grants.filter((g) => g.agentId === b.agentId).map((g) => g.tool));
+    const set = inEffect.get(b.agentId) ?? new Set<string>();
     const on = tools.filter((t) => set.has(t.tool)).length;
     const read = tools.every((t) => set.has(t.tool) === (t.readOnly && !t.destructive));
     return {

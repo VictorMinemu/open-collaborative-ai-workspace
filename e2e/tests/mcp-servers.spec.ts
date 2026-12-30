@@ -148,7 +148,8 @@ test("admin: register an MCP server with a write-only credential, see its tools,
     await expect(edit).toBeHidden();
 
     // ---- flags persist (personal bots stays off for the next test)
-    await flip(docs, "personalAllowed", true);
+    // ADR-0182: a new server works in personal agents unless the admin turned that off in the dialog.
+    await expect(docs.getByTestId("mcp-flag-personalAllowed")).toBeChecked();
     await flip(docs, "trustedChaining", true);
     await page.reload();
     await expect(serverCard(page, "Docs").getByTestId("mcp-flag-personalAllowed")).toBeChecked();
@@ -311,7 +312,7 @@ test("bot manager: enable one MCP tool on a team bot and use it; personal bots g
     await boss.page.goto(`${BASE_URL}/settings/mcp-servers`);
     await flip(serverCard(boss.page, "Docs"), "personalAllowed", true);
 
-    // ---- Sam enables echo himself and uses it in his DM
+    // ---- Sam finds echo on and uses it in his DM
     await sam.page.reload();
     await expect(sam.page.getByTestId("agent-chat-header")).toBeVisible();
     mine = (await openAgentSettings(sam.page)).getByTestId("tools-section");
@@ -324,8 +325,8 @@ test("bot manager: enable one MCP tool on a team bot and use it; personal bots g
       mine.locator(`[data-testid="tool-source"][data-source="${NOTES}"]`).getByTestId("tool-source-reason"),
     ).toBeVisible();
     await mine.locator('[data-source="Docs"]').getByTestId("tool-source-toggle").click();
+    // ADR-0182: allowed by the company is on in his own agent, with nothing to set.
     await expect(myEcho.getByTestId("tool-switch")).toBeEnabled();
-    await myEcho.getByTestId("tool-switch").click();
     await expect(myEcho.getByTestId("tool-switch")).toBeChecked();
     await sam.page.keyboard.press("Escape");
     await ask(sam.page, 'and here [[call echo {"text":"me"}]]', `Tool ${echo}: allowed`);

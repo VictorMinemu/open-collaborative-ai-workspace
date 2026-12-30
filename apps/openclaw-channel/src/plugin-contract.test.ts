@@ -8236,6 +8236,9 @@ describe("07.41 connect mirror (07.41-07 ↔ connect.ts, connect-copy.ts, bot-ca
       [{ ...base, for: { kind: "people", names: Array.from({ length: 11 }, (_, i) => `p${i}`) } }, false],
       [{ ...base, for: { kind: "me", ids: [U(3)] } }, false],
       [{ ...base, for: { kind: "everyone" } }, false],
+      // ADR-0182: others, without saying whom. Only `ocw_connect` takes it.
+      [{ ...base, for: { kind: "ask" } }, true],
+      [{ ...base, for: { kind: "ask", names: ["Soporte"] } }, false],
       [{ ...base, userId: U(3) }, false],
       [{ ...base, url: "https://mcp.notion.com" }, false],
       [{ eventId: U(1), service: "Notion" }, false],
@@ -8253,6 +8256,7 @@ describe("07.41 connect mirror (07.41-07 ↔ connect.ts, connect-copy.ts, bot-ca
       [{ ...listBase, action: "revoke", for: { kind: "people", names: ["Ben"] }, language: "en" }, true],
       [{ ...listBase, action: "disconnect", account: "info@" }, true],
       [{ ...listBase, action: "delete" }, false],
+      [{ ...listBase, action: "grant", for: { kind: "ask" } }, false],
       [{ ...listBase, workspace: "acme" }, false],
       [{ ...listBase, agentId: undefined }, false],
       [{ ...listBase, token: "x" }, false],

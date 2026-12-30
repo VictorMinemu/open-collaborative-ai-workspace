@@ -16,9 +16,11 @@ import {
   ConnectErrorCode,
   type ConnectLanguage,
   ConnectorAccountAudience,
+  type ConnectorAuthMode,
   type ConnectorDirectoryEntry,
   type ConnectReaderView,
   ConnectReceiptOutcome,
+  type ConnectSource,
   ConnectState,
   ConnectWidget,
   connectText,
@@ -27,6 +29,7 @@ import {
   FORMER_MEMBER_NAME,
   hasForbiddenConnectWord,
   Id,
+  isProviderHostedMode,
   normalizeConnectorUrl,
   type SessionEvent,
 } from "@ocw/contracts";
@@ -276,6 +279,21 @@ export interface ConnectBoundServer {
   url: string | null;
   /** ADR-0166: whether this workspace has another way in for an account its own app refuses. */
   otherWay?: boolean;
+  /** ADR-0182: what `sourceOf` reads to say where the service comes from. */
+  authMode?: ConnectorAuthMode;
+  registryName?: string | null;
+  installOrigin?: "admin" | "member";
+}
+
+/** Where the bound service comes from (ADR-0182), only as far as its row proves it; never from its name. */
+function sourceOf(server: ConnectBoundServer | null): ConnectSource | null {
+  if (!server?.authMode) return null;
+  if (isProviderHostedMode(server.authMode)) return "composio";
+  const url = server.url ? normalizeConnectorUrl(server.url) : null;
+  if (url !== null && CONNECTOR_DIRECTORY.some((e) => normalizeConnectorUrl(e.url) === url))
+    return "official";
+  if (server.registryName) return "public_list";
+  return server.installOrigin === "admin" ? "company" : null;
 }
 
 /** ADR-0166: a directory service that takes work or school accounts only, at its own address (as `signInServiceOf`). */
@@ -899,11 +917,14 @@ function askerViewOfRow(
       if (audience === undefined) return null;
       const candidate = ConnectStoredCandidate.safeParse(row.candidate ?? {});
       const workOnly = workOnlyOf(boundServerOf(row, names));
+      // A custom API says what it is in its own preview.
+      const source = api ? null : sourceOf(boundServerOf(row, names));
       return {
         ...base,
         ...(api ? { api } : {}),
         widget: "sign_in",
         ...(workOnly ? { workAccountsOnly: workOnly } : {}),
+        ...(source ? { source } : {}),
         ...(row.wayIn === "advanced" ? { advancedOn: true } : {}),
         label: row.label,
         labelKind: row.label ? labelKindOf(row.label) : "account",
@@ -918,10 +939,13 @@ function askerViewOfRow(
     }
     case "secret": {
       if (audience === undefined) return null;
+      // A custom API says what it is in its own preview.
+      const source = api ? null : sourceOf(boundServerOf(row, names));
       const candidate = ConnectStoredCandidate.safeParse(row.candidate ?? {});
       return {
         ...base,
         ...(api ? { api } : {}),
+        ...(source ? { source } : {}),
         widget: "secret",
         label: row.label,
         fieldLabel: "service_key",
@@ -1198,6 +1222,9 @@ export async function connectNamesOf(
               name: mcpServers.name,
               url: mcpServers.url,
               status: mcpServers.status,
+              authMode: mcpServers.authMode,
+              registryName: mcpServers.registryName,
+              installOrigin: mcpServers.installOrigin,
             })
             .from(mcpServers)
             .where(inArray(mcpServers.id, serverIds))
@@ -1207,6 +1234,9 @@ export async function connectNamesOf(
             name: m.name,
             url: m.url,
             toolsUnavailable: m.status === "error",
+            authMode: m.authMode,
+            registryName: m.registryName,
+            installOrigin: m.installOrigin,
             otherWay: core.env.composioBaseUrl !== null,
           },
         ]),
