@@ -88,18 +88,36 @@ function server(doc) {
 }
 function operations(doc, resolve) {
   const found = new Map();
+  // Every operation the document has, also those that are not read: a part is never counted as the whole.
+  found.count = 0;
   for (const [path, item] of Object.entries(doc.paths ?? {})) {
-    if (!/^\/\S*$/u.test(path) || path.length > 512) continue;
+    if (path.startsWith("x-")) continue;
+    const readable = /^\/\S*$/u.test(path) && path.length <= 512;
     let methods;
     try {
       methods = resolve(item);
     } catch (error) {
       if (error.message === "spec_invalid") throw error;
+      // Its operations are elsewhere: at least one, named by its path.
+      found.count++;
+      const key = `ANY ${path}`;
+      if (readable && found.size < 2000)
+        found.set(key, {
+          op: {},
+          broken: error.message,
+          method: "ANY",
+          key,
+          path,
+          summary: "",
+          parameters: [],
+        });
       continue;
     }
     for (const verb of ["get", "post", "put", "patch", "delete"]) {
       let op = methods[verb];
       if (!op) continue;
+      found.count++;
+      if (!readable || found.size === 2000) continue;
       const method = verb.toUpperCase(),
         key = `${method} ${path}`;
       let broken = null;
@@ -120,7 +138,6 @@ function operations(doc, resolve) {
         summary,
         parameters: methods.parameters ?? [],
       });
-      if (found.size === 2000) return found;
     }
   }
   return found;
@@ -139,7 +156,12 @@ function index(found) {
     rows.push({ key, summary, readOnlyCandidate: method === "GET" });
   }
   rows.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
-  const output = { status: "index", operations: [], total: rows.length, truncated: false };
+  const output = {
+    status: "index",
+    operations: [],
+    total: needle ? rows.length : found.count,
+    truncated: false,
+  };
   let bytes = Buffer.byteLength(JSON.stringify(output));
   for (const row of rows) {
     bytes += Buffer.byteLength(JSON.stringify(row)) + 1;
@@ -502,7 +524,7 @@ function convert(doc) {
     ),
     selected: kept.map(({ key, tool }) => ({ key, tool })),
     dropped,
-    total: found.size,
+    total: found.count,
   };
 }
 let reply;

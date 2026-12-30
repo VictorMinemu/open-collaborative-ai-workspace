@@ -144,6 +144,8 @@ describe("the API definition scan", () => {
           { code: "get_looks_like_write", severity: "warn", count: 1, tool: 0 },
         ]);
       }
+      const fixedQuery = [{ name: "action", value: word + "_all" }];
+      expect(scan({ tools: [tool], fixedQuery })).toMatchObject([{ code: "get_looks_like_write", tool: 0 }]);
     },
   );
 });

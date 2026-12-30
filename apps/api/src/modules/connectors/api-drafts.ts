@@ -8,10 +8,12 @@ import {
   ConnectApiPreview,
   canonicalJson,
   isApiWrite,
+  revealInvisible,
 } from "@ocw/contracts";
 import {
   apiConnectorVersions,
   connectorAccounts,
+  connectRequests,
   apiConnectorDrafts as drafts,
   type Tx,
   tenantOf,
@@ -53,15 +55,14 @@ const labels = {
   oauth_company_app: "company_sign_in",
 } as const;
 
-/** Every host that receives a credential of this connection. A model proposed them all: each is checked and shown. */
-function apiCredentialHosts({ baseUrl, auth }: ApiConnectorDefinition): string[] {
-  const urls = [baseUrl];
-  if (auth.kind === "oauth_company_app") {
-    urls.push(auth.tokenUrl);
-    if (auth.authorizationUrl) urls.push(auth.authorizationUrl);
-  }
-  return [...new Set(urls.map((url) => new URL(url).hostname))];
-}
+/** Where the sign-in of this connection sends a credential. A model proposed it: each is checked and shown. */
+const signInUrls = ({ auth }: ApiConnectorDefinition): URL[] =>
+  auth.kind === "oauth_company_app"
+    ? [auth.authorizationUrl, auth.tokenUrl].flatMap((url) => (url ? [new URL(url)] : []))
+    : [];
+
+/** A model's words as the card shows them: a character that hides or reorders text is spelled out. */
+const shown = (text: string) => revealInvisible(text).slice(0, 120).toWellFormed();
 
 export function apiPreviewOf(
   definition: ApiConnectorDefinition,
@@ -81,25 +82,35 @@ export function apiPreviewOf(
 ): ConnectApiPreview {
   const base = new URL(definition.baseUrl);
   const check = apiKeyCheck(definition)?.tool;
-  const signInHosts = apiCredentialHosts(definition).filter((host) => host !== base.hostname);
-  // Match buildApiRequest while leaving placeholders intact and omitting request data.
+  const signInAt = [...new Set(signInUrls(definition).map((url) => url.hostname + url.pathname))];
+  // What buildApiRequest sends, with placeholders for the values of a call. Never shortened: one that is too long to
+  // be shown is refused, since it is too long to be called.
   const prefix = base.pathname.replace(/\/$/u, "");
-  const pathOf = (tool: ApiTool) =>
-    prefix.length + tool.pathTemplate.length <= API_CONNECTOR_LIMITS.pathChars
-      ? prefix + tool.pathTemplate
-      : tool.pathTemplate;
+  const query = new URLSearchParams(
+    definition.fixedQuery.map((q): [string, string] => [q.name, q.value]),
+  ).toString();
+  const sentBy = (tool: ApiTool) => {
+    const headers = [...definition.fixedHeaders, ...(tool.headers ?? [])].map((h) => `${h.name}: ${h.value}`);
+    const path = prefix + tool.pathTemplate + (query && `?${query}`);
+    if (base.origin.length + path.length > API_CONNECTOR_LIMITS.urlChars) refusedDefinition("too_large");
+    return {
+      title: shown(tool.title ?? tool.name),
+      path,
+      ...(headers.length > 0 ? { headers } : {}),
+    };
+  };
   const preview = ConnectApiPreview.safeParse({
     service,
     host: base.hostname,
-    ...(signInHosts.length > 0 ? { signInHosts } : {}),
+    ...(prefix ? { basePath: prefix } : {}),
+    ...(signInAt.length > 0 ? { signInAt } : {}),
     auth: labels[definition.auth.kind],
     actions: definition.tools.map((tool) => ({
-      title: tool.title ?? tool.name,
+      ...sentBy(tool),
       method: tool.method,
-      path: pathOf(tool),
       changesData: isApiWrite(tool),
     })),
-    ...(check ? { keyCheck: { title: check.title ?? check.name, path: pathOf(check) } } : {}),
+    ...(check ? { keyCheck: sentBy(check) } : {}),
     outsideContent,
     ...(sourceHost ? { sourceHost } : {}),
     // Said on the card only when something is missing: "150 of 166".
@@ -141,7 +152,9 @@ export async function closeApiDraft(tx: Tx, id: string, state: "saved" | "supers
 /** The shared version gate runs the scan and static host checks first. DNS is never resolved while holding a lock. */
 export async function verifyApiDefinition(core: Core, value: unknown) {
   const checked = checkApiDefinition(core, value);
-  for (const host of apiCredentialHosts(checked.definition)) {
+  const { definition } = checked;
+  const urls = [new URL(definition.baseUrl), ...signInUrls(definition)];
+  for (const host of new Set(urls.map((url) => url.hostname))) {
     const failure = await apiHostResolves(core, host);
     if (failure) refusedDefinition(failure);
   }
@@ -236,7 +249,21 @@ export async function stageApiDraft(
         return base.id;
       })
     : null;
-  const { definition, scan } = await verifyApiDefinition(core, input.definition);
+  // A new connection has the name its card says, the person's own word for it, never one from the document: it is the
+  // name their colleagues will find it by.
+  const requestId = serverId ? null : input.connectRequestId;
+  const [request] = requestId
+    ? await core.db.withTenant(ctx, (tx) =>
+        tx
+          .select({ name: connectRequests.service })
+          .from(connectRequests)
+          .where(eq(connectRequests.id, requestId)),
+      )
+    : [];
+  const { definition, scan } = await verifyApiDefinition(
+    core,
+    request ? { ...Object(input.definition), name: request.name } : input.definition,
+  );
   const draftSha256 = sha256Hex(canonicalJson(definition));
   return core.db.withTenant(ctx, async (tx) => {
     const { organizationId, userId } = tenantOf(tx);

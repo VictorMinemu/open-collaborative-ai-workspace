@@ -30,7 +30,8 @@ it("limits scanning, rows and UTF8 bytes", async () => {
   );
   const r = await openApiIndex(Buffer.from(JSON.stringify({ openapi: "3.0.2", paths })), { specUrl });
   if (r.status !== "index") throw Error("missing index");
-  expect(r.total).toBe(2000);
+  // The whole document is counted, although only the first 2,000 are read.
+  expect(r.total).toBe(3000);
   expect(r.truncated).toBe(true);
   expect(r.operations.length).toBeLessThanOrEqual(500);
   expect(Buffer.byteLength(JSON.stringify(r))).toBeLessThanOrEqual(32768);
@@ -77,6 +78,18 @@ it.each([
     dropped: [{ key: create, reason }],
     definition: { tools: [{ name: "list_items" }] },
   });
+});
+it("counts and names what is in another file or cannot be read, never a part as the whole", async () => {
+  const doc = JSON.parse(sample.toString());
+  doc.paths["/v1/orders"] = { $ref: "./orders.yaml" };
+  doc.paths["/v1/bad path"] = { get: { responses: {} }, post: { responses: {} } };
+  doc.paths["x-notes"] = { get: {} };
+  const bytes = Buffer.from(JSON.stringify(doc));
+  const r = await openApiCandidate(bytes, { specUrl, include: "all" });
+  if (r.status !== "candidate") throw Error(JSON.stringify(r));
+  expect(r.total).toBe(9);
+  expect(r.dropped).toContainEqual({ key: "ANY /v1/orders", reason: "external_ref" });
+  expect(await openApiIndex(bytes, { specUrl })).toMatchObject({ total: 9 });
 });
 it.each([
   ["alias-bomb.yaml", "spec_invalid"],

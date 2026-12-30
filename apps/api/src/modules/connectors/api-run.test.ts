@@ -51,6 +51,34 @@ describe("the read a key is tried with (ADR-0194)", () => {
     });
     expect(preview(definition())).toBeUndefined();
   });
+  it("is stated as it is really sent, with its fixed query and headers", () => {
+    const d = definition({
+      tools: [{ ...read("list_orders", "/orders"), headers: [{ name: "X-Action", value: "export" }] }],
+      fixedQuery: [{ name: "do", value: "purge all" }],
+      fixedHeaders: [{ name: "X-Api-Version", value: "2" }],
+      keyCheck: "list_orders",
+    });
+    const card = apiPreviewOf(d, { service: "Shop", outsideContent: true, warnings: [] });
+    const sent = { path: "/v1/orders?do=purge+all", headers: ["X-Api-Version: 2", "X-Action: export"] };
+    expect(card.keyCheck).toEqual({ title: "list_orders", ...sent });
+    expect(card.actions[0]).toMatchObject(sent);
+    const { url } = apiKeyCheck(d)?.request ?? {};
+    expect(`${url?.pathname}${url?.search}`).toBe(sent.path);
+  });
+  it("is never one whose fixed query names a change", () => {
+    const d = definition({ fixedQuery: [{ name: "action", value: "delete_all" }], keyCheck: "list_orders" });
+    expect(apiKeyCheck(d)).toBeNull();
+  });
+  it("cannot hide its path behind the invisible characters of a title", () => {
+    const tool = { ...read("list_orders", "/orders"), title: "Orders\u202Eevil" };
+    const card = apiPreviewOf(definition({ tools: [tool], keyCheck: "list_orders" }), {
+      service: "Shop",
+      outsideContent: true,
+      warnings: [],
+    });
+    expect(card.keyCheck?.title).toBe("Orders⟨U+202E⟩evil");
+    expect(card.actions[0]?.title).toBe("Orders⟨U+202E⟩evil");
+  });
 });
 
 describe("the addresses the card states (ADR-0194)", () => {
@@ -65,17 +93,22 @@ describe("the addresses the card states (ADR-0194)", () => {
         ...(authorizationUrl ? { authorizationUrl } : {}),
       },
     });
-  it("names every other host a credential goes to", () => {
-    expect(preview(oauth("https://login.elsewhere.example/token"))).toMatchObject({
-      host: "api.shop.example",
-      signInHosts: ["login.elsewhere.example"],
-    });
-    expect(
-      preview(oauth("https://token.elsewhere.example/t", "https://login.elsewhere.example/a")).signInHosts,
-    ).toEqual(["token.elsewhere.example", "login.elsewhere.example"]);
+  it("has the path too: on a shared host it says whose the address is", () => {
+    expect(preview(definition())).toMatchObject({ host: "api.shop.example", basePath: "/v1" });
+    expect(preview(definition({ baseUrl: "https://api.shop.example/" })).basePath).toBeUndefined();
   });
-  it("adds nothing when the key only goes to the service", () => {
-    expect(preview(definition()).signInHosts).toBeUndefined();
-    expect(preview(oauth("https://api.shop.example/token")).signInHosts).toBeUndefined();
+  it("names every address of the sign-in, on the service's own host too", () => {
+    expect(preview(oauth("https://login.elsewhere.example/token")).signInAt).toEqual([
+      "login.elsewhere.example/token",
+    ]);
+    expect(
+      preview(oauth("https://api.shop.example/hooks/9/t", "https://login.elsewhere.example/a")).signInAt,
+    ).toEqual(["login.elsewhere.example/a", "api.shop.example/hooks/9/t"]);
+    expect(preview(definition()).signInAt).toBeUndefined();
+  });
+  it("is refused when it is too long to be stated or called, never shortened", () => {
+    const long = definition({ baseUrl: `https://api.shop.example/${"a".repeat(1900)}` });
+    expect(preview(long).actions[0]?.path).toBe(`/${"a".repeat(1900)}/orders`);
+    expect(() => preview(definition({ baseUrl: `https://api.shop.example/${"a".repeat(2020)}` }))).toThrow();
   });
 });

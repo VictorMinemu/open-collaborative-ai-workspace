@@ -9,6 +9,11 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { BODY, copyNodes, HINT } from "./connect-parts";
 
+/** Where a request goes and the fixed headers it carries, as the server sends them. */
+const sentAs = (method: string, { path, headers = [] }: { path: string; headers?: string[] | undefined }) =>
+  [`${method} ${path}`, ...headers].join(" · ");
+const addressOf = ({ host, basePath = "" }: Pick<ConnectApiPreview, "host" | "basePath">) => host + basePath;
+
 const DISCLOSURE = "min-h-11 lg:min-h-8 justify-self-start px-0";
 const VISIBLE = 5;
 /** A whole service has up to 200 actions: the list scrolls inside the card, never the chat with it. */
@@ -25,14 +30,14 @@ export function ApiConnectorConfirm({
   disabled,
   onChange,
 }: {
-  api: Pick<ConnectApiPreview, "host" | "signInHosts">;
+  api: Pick<ConnectApiPreview, "host" | "basePath" | "signInAt">;
   language: ConnectLanguage;
   checked: boolean;
   disabled: boolean;
   onChange: (checked: boolean) => void;
 }) {
   // Every address a credential goes to, not only the service's.
-  const hosts = [api.host, ...(api.signInHosts ?? [])];
+  const hosts = [addressOf(api), ...(api.signInAt ?? [])];
   const [before, after] =
     CONNECT_COPY[language][hosts.length > 1 ? "api_confirm_all" : "api_confirm"].split("{host}");
   return (
@@ -77,19 +82,19 @@ export function ApiConnectorPreview({
       <p data-testid="api-host">
         {prefix}
         <span dir="ltr" className="font-mono break-all">
-          {api.host}
+          {addressOf(api)}
         </span>
         {suffix}
       </p>
-      {api.signInHosts ? (
+      {api.signInAt ? (
         <p data-testid="api-sign-in-hosts">
-          {copyNodes(language, "api_sign_in_at", { host: api.signInHosts.join(", ") })}
+          {copyNodes(language, "api_sign_in_at", { host: api.signInAt.join(", ") })}
         </p>
       ) : null}
       {api.keyCheck ? (
         <p data-testid="api-key-check">
           {connectText(language, "api_key_check")} <UntrustedText text={api.keyCheck.title} />{" "}
-          <UntrustedText mono text={`GET ${api.keyCheck.path}`} />
+          <UntrustedText mono text={sentAs("GET", api.keyCheck)} />
         </p>
       ) : null}
       <p data-testid="api-counts" className="flex flex-wrap gap-x-4 gap-y-1">
@@ -142,7 +147,7 @@ export function ApiConnectorPreview({
           <ul className={cn("grid min-w-0 gap-1", LONG_LIST)}>
             {actions.map((action) => (
               <li key={action.method + action.path + action.title} className="min-w-0 font-mono text-xs">
-                <UntrustedText mono text={action.method + " " + action.path} />
+                <UntrustedText mono text={sentAs(action.method, action)} />
               </li>
             ))}
           </ul>

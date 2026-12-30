@@ -12,6 +12,8 @@ export const API_CONNECTOR_LIMITS = {
   descriptionChars: 1024,
   schemaBytes: 16384,
   pathChars: 512,
+  /** The longest address a call may have (`HTTP_TOOL_LIMITS.urlChars`, which this file cannot import). */
+  urlChars: 2048,
   placeholders: 8,
   fixedHeaders: 8,
   properties: 64,

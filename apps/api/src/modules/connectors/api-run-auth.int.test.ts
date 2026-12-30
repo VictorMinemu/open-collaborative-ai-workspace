@@ -127,9 +127,11 @@ it("keeps the account when the service refuses one action only, and asks to reco
     expect(await ok(read())).toMatchObject({ isError: false, content: expect.stringContaining("Done.") });
     configureFake(s, { answers: { [items]: 422 } });
     expect(await ok(read())).toMatchObject({ isError: true, content: "The service answered 422." });
-    // The service is down for the read that would tell: nothing is decided about the key.
-    configureFake(s, { answers: { [items]: 401, "/rest/v1/echo-auth": 503 } });
-    await fails(read(), 502, "upstream_error");
+    // The service is down, or tired of calls, for the read that would tell: nothing is decided about the key.
+    for (const answer of [503, 429]) {
+      configureFake(s, { answers: { [items]: 401, "/rest/v1/echo-auth": answer } });
+      await fails(read(), 502, "upstream_error");
+    }
     expect(await status()).toBe("connected");
 
     configureFake(s, { answers: {}, key: randomUUID() });

@@ -67,7 +67,8 @@ export async function keyStanding(
     ...(p.additionalSecrets ? { additionalSecrets: p.additionalSecrets } : {}),
     signal: p.signal,
   });
-  if (httpStatus === null || httpStatus >= 500) return "down";
+  // Too many calls says nothing about the key, and it ends by itself.
+  if (httpStatus === null || httpStatus >= 500 || httpStatus === 429) return "down";
   if (httpStatus >= 200 && httpStatus < 300) return "accepted";
   return httpStatus === 401 ? "refused" : httpStatus === 403 ? "known" : "unknown";
 }

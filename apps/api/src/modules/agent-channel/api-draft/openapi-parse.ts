@@ -37,7 +37,7 @@ const answer = z.discriminatedUnion("status", [
   z.strictObject({
     status: z.literal("index"),
     operations: z.array(ApiOperation).max(limits.indexRows),
-    total: z.int().min(0).max(2000),
+    total: z.int().min(0),
     truncated: z.boolean(),
   }),
   z.strictObject({
@@ -59,7 +59,7 @@ const answer = z.discriminatedUnion("status", [
       .min(1)
       .max(limits.include),
     dropped,
-    total: z.int().min(1).max(2000),
+    total: z.int().min(1),
   }),
   z.strictObject({ status: z.literal("nothing"), dropped }),
 ]);

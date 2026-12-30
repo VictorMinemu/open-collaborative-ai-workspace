@@ -210,12 +210,18 @@ export const AgentChannelApiDraftResponse = z.discriminatedUnion("status", [
 export type AgentChannelApiDraftResponse = z.infer<typeof AgentChannelApiDraftResponse>;
 
 /** The asker sees a review of the stored definition, never a credential or a full request. */
+/** Where a request really goes on its host: base path, action path and fixed query. No longer one could be called. */
+const sentPath = draftText(API_CONNECTOR_LIMITS.urlChars);
+/** The fixed headers a request carries ("X-Api-Version: 2"). */
+const sentHeaders = z.array(draftText(400)).min(1).max(12).optional();
 const changedTitles = z.array(draftText(120)).max(API_CONNECTOR_LIMITS.tools);
 export const ConnectApiPreview = z.strictObject({
   service: draftText(80),
   host: draftHost,
-  /** Where else a credential goes: the hosts of an OAuth sign-in that are not `host`. The person confirms them too. */
-  signInHosts: z.array(draftHost).min(1).max(2).optional(),
+  /** The path of its address, when it has one: on a shared host it says whose the address is. */
+  basePath: sentPath.optional(),
+  /** Where else a credential goes: the addresses (host and path) of an OAuth sign-in. The person confirms them too. */
+  signInAt: z.array(draftText(2400)).min(1).max(2).optional(),
   auth: z.enum(["header_key", "query_key", "bearer", "basic", "company_sign_in"]),
   actions: z
     .array(
@@ -223,13 +229,14 @@ export const ConnectApiPreview = z.strictObject({
         title: draftText(120),
         changesData: z.boolean(),
         method: ApiMethod,
-        path: draftText(512),
+        path: sentPath,
+        headers: sentHeaders,
       }),
     )
     .min(1)
     .max(API_CONNECTOR_LIMITS.tools),
-  /** The read the key is tried with before it is saved: its title is a model's, so its real path (a GET) goes with it. */
-  keyCheck: z.strictObject({ title: draftText(120), path: draftText(512) }).optional(),
+  /** The read the key is tried with before it is saved: its title is a model's, so what is sent (a GET) goes with it. */
+  keyCheck: z.strictObject({ title: draftText(120), path: sentPath, headers: sentHeaders }).optional(),
   /** How many operations the service's document has: the card never passes a part for the whole. */
   total: z.int().positive().optional(),
   outsideContent: z.boolean(),

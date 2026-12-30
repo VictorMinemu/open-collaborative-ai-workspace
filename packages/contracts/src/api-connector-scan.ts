@@ -123,6 +123,8 @@ export function scanApiConnectorDefinition(definition: ApiConnectorDefinition): 
     return forbidden(header) || header === apiHeaderKey(authHeader);
   };
   for (const pair of definition.fixedHeaders) if (refusedHeader(pair)) add("header_forbidden");
+  // A fixed query may choose what every action does (`?action=delete_all`).
+  const queryWrites = definition.fixedQuery.some(({ value }) => WRITE_VERB.test(value));
   tools.forEach((tool, index) => {
     walk(tool, index);
     // The body's type follows from the body: an action never says another one.
@@ -130,7 +132,9 @@ export function scanApiConnectorDefinition(definition: ApiConnectorDefinition): 
       if (refusedHeader(pair) || apiHeaderKey(pair.name) === "content-type") add("header_forbidden", index);
     if (
       tool.method === "GET" &&
-      (WRITE_VERB.test(tool.name) || tool.pathTemplate.split("/").some((segment) => WRITE_VERB.test(segment)))
+      (queryWrites ||
+        WRITE_VERB.test(tool.name) ||
+        tool.pathTemplate.split("/").some((segment) => WRITE_VERB.test(segment)))
     )
       add("get_looks_like_write", index);
   });

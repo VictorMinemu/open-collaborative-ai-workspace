@@ -34,10 +34,16 @@ account, or by a member while the company does not let members add services) not
 
 **The mark stays, and the person confirms.** After outside content, a connection for a team or the company may go on only
 when it is the company's own. The team is resolved by its stable id and the right to share is decided as always. The card
-states the address and who it is for, and with an OAuth sign-in every other host that receives a credential. The person ticks that both are right, and the API refuses the key or the sign-in
-without that (`confirm_first`). The confirmation belongs to the card's action hash: a new draft on the same card is
+states the whole address (host and base path: on a shared host the path says whose it is) and who it is for, and with an
+OAuth sign-in every address that receives a credential. The person ticks that both are right, and the API refuses the key
+or the sign-in without that (`confirm_first`). The confirmation belongs to the card's action hash: a new draft on the same card is
 confirmed again. This holds for every connection built this way, marked or not, because a model that read a page proposed
 the address the key goes to. The catalog, the public list, the provider and a bot's fixed account keep the old rule.
+
+**The card shows what is really sent.** Every action's path carries the base path, the fixed query and the fixed headers.
+What is too long to be shown is refused, never shortened. Characters that hide or reorder text are spelled out. The
+connection takes the name on the card, the person's own word, never the title of a document: colleagues find it by that
+name.
 
 **One bad action leaves, not the document.** The reader takes the whole document (`include: "all"`), drops only what it
 cannot express and says which and why. What a document leaves out, the agent reads in the documentation and passes as
@@ -53,14 +59,15 @@ comparison with the forbidden names treats them as the same. Headers that change
 a request are forbidden, whatever their spelling.
 
 **The key is tried with a real read before it is saved.** The agent names that read after reading the documentation
-(`keyCheck`, a GET without inputs) and the card states its title and its real path. One the scan warns may change data is not used. The server never picks one itself: a harmless name proves
-nothing about what a read does, and a list of words would only pretend to. A draft that names none, when it could, is
-told so and may be corrected in the same turn. Otherwise the key is saved untried.
+(`keyCheck`, a GET without inputs) and the card states its title and what is really sent. One the scan warns may change
+data is not used. The server never picks one itself: a harmless name proves nothing about what a read does, and a list of
+words would only pretend to. A draft that names none, when it could, is told so and may be corrected in the same turn.
+Otherwise the key is saved untried.
 
 **A refused action is not a lost account.** A 403 is an answer about that action. A 401 on a key account is checked with
 the same `keyCheck` read, which worked when the key was saved. If the service accepts the key there, or knows it and only
 lacks the right, the account stays connected and the agent explains. If it refuses the key too, or there is no such read,
-the person is asked to connect again. If the service does not answer, nothing is decided. The read goes to the same
+the person is asked to connect again. If the service does not answer, or answers that there were too many calls, nothing is decided. The read goes to the same
 address with the same key, its answer is dropped, and the audit names it (`keyCheck`). An empty answer to a change reads
 as done.
 

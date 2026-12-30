@@ -1306,12 +1306,13 @@ async function ownerView(
         .parse(version.scan)
         .filter((f) => f.severity === "warn")
         .map((f) => ApiScanWarningCode.parse(f.code));
-      const source = version.source as { host?: string } | null;
+      const source = version.source as { host?: string; total?: number } | null;
       api = apiPreviewOf(definition, {
         service: definition.name,
         warnings,
         outsideContent: version.outsideContent,
         sourceHost: source?.host,
+        total: source?.total,
       });
     }
     const checked = ConnectCardView.safeParse(askerViewOfRow(row, names, now, api));

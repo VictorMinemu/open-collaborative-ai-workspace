@@ -64,6 +64,8 @@ it("indexes and stages a reviewed selection once per turn, never sending a crede
   expect((await ok(f.ana.request("GET", "/api/v1/cards/" + row.card_message_id))).connect.api).toMatchObject({
     outsideContent: true,
     sourceHost: "fake-rest",
+    // Never the title of the document ("Fake Items"): colleagues find the connection by this name.
+    service: row.service,
   });
 });
 it("offers the tool with connect and bounds calls per turn", async () => {

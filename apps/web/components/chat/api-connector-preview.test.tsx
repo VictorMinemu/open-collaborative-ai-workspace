@@ -51,13 +51,15 @@ describe("declarative actions preview", () => {
     expect(out).toContain("To check your key, this is read once before saving: Show profile");
     expect(out).toContain("GET /v1/me");
     expect(words(render())).not.toContain("To check your key");
+    const sent = { title: "Show profile", path: "/v1/me?do=x", headers: ["X-Version: 2"] };
+    expect(words(render({ keyCheck: sent }))).toContain("GET /v1/me?do=x · X-Version: 2");
   });
   it("names and has confirmed every address a credential goes to", () => {
-    const api = { host: "items.example.org", signInHosts: ["login.example.net"] };
+    const api = { host: "items.example.org", basePath: "/a/7", signInAt: ["login.example.net/token"] };
     expect(words(render({ auth: "company_sign_in", ...api }))).toContain(
-      "The sign-in itself goes to login.example.net.",
+      "The sign-in itself goes to login.example.net/token.",
     );
-    const confirm = (hosts: { host: string; signInHosts?: string[] }) =>
+    const confirm = (hosts: { host: string; basePath?: string; signInAt?: string[] }) =>
       words(
         renderToStaticMarkup(
           <ApiConnectorConfirm
@@ -70,7 +72,7 @@ describe("declarative actions preview", () => {
         ),
       );
     expect(confirm(api)).toBe(
-      "I checked: items.example.org, login.example.net are the right addresses, and this is who it is for.",
+      "I checked: items.example.org/a/7, login.example.net/token are the right addresses, and this is who it is for.",
     );
     expect(confirm({ host: api.host })).toContain("items.example.org is the right address");
   });

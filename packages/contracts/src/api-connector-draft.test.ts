@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { HTTP_TOOL_LIMITS } from "./agent-channel";
+import { API_CONNECTOR_LIMITS } from "./api-connector";
 import {
   AgentChannelApiDraft,
   AgentChannelApiDraftResponse,
@@ -131,6 +133,7 @@ describe("the API drafting boundary", () => {
   });
   it("exposes previews only to askers and requires changes for updates", () => {
     expect(ConnectApiPreview.safeParse(preview).success).toBe(true);
+    expect(API_CONNECTOR_LIMITS.urlChars).toBe(HTTP_TOOL_LIMITS.urlChars);
     for (const bad of [
       { host: "https://example.com" },
       { host: "example.com:80" },

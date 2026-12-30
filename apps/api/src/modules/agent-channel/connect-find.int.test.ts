@@ -1115,7 +1115,7 @@ describe("the company's restrictions are never worked around (07.41-15 review)",
   it("an admin disabling a member's install makes it an admin's decision, for the creator and everyone else", async () => {
     await newDay(f.anaId);
     const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Solely" });
-    expect((await connect(ev, { service: "Solely" })).body).toMatchObject({ card: "choice" });
+    expect((await connect(ev, { service: "Solely", ...FROM_LIST })).body).toMatchObject({ card: "choice" });
     expect(await choose(f.anaId, await lastRequest())).toMatchObject({ kind: "card", widget: "secret" });
     const [anas] = await serversAt("https://solely.example/mcp");
     expect(anas).toMatchObject({ created_by: f.anaId, install_origin: "member" });
@@ -1170,7 +1170,7 @@ describe("the company's restrictions are never worked around (07.41-15 review)",
       oauthClient: undefined,
     });
     const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Sharedly" });
-    expect((await connect(ev, { service: "Sharedly" })).body).toMatchObject({ card: "choice" });
+    expect((await connect(ev, { service: "Sharedly", ...FROM_LIST })).body).toMatchObject({ card: "choice" });
     const asked = await lastRequest();
     const at = (asked.options as Json[]).findIndex((o) => o.value.pick?.name === "io.github.fake/sharedly");
     expect(at).toBeGreaterThanOrEqual(0);
