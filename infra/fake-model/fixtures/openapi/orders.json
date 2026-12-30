@@ -1,0 +1,63 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Fake Orders",
+    "version": "1.0.0"
+  },
+  "servers": [
+    {
+      "url": "/rest"
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "headerKey": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Api-Key"
+      }
+    }
+  },
+  "security": [
+    {
+      "headerKey": []
+    }
+  ],
+  "paths": {
+    "/v1/items": {
+      "get": {
+        "operationId": "listItems",
+        "tags": ["Items"],
+        "summary": "List items"
+      }
+    },
+    "/v1/orders": {
+      "get": {
+        "operationId": "listOrders",
+        "tags": ["Orders"],
+        "summary": "List orders"
+      },
+      "post": {
+        "operationId": "createOrder",
+        "tags": ["Orders"],
+        "summary": "Create an order",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["item"],
+                "properties": {
+                  "item": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -161,7 +161,8 @@ function resolver(doc, others) {
     if (pointer && !pointer.startsWith("/")) refuse("external_ref");
     if (url.href === root) return { file: doc, name: root, pointer };
     if (!others.has(url.href)) {
-      if (url.protocol === "https:" && url.href.length <= 2048) missing.add(url.href);
+      // The parent decides which addresses may be called.
+      if (/^https?:$/u.test(url.protocol) && url.href.length <= 2048) missing.add(url.href);
       refuse("external_ref");
     }
     return { file: others.get(url.href), name: url.href, pointer };

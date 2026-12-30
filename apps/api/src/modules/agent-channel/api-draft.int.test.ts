@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { API_DRAFT_LIMITS } from "@ocw/contracts";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import {
   type ApiConnectorsStack,
@@ -74,32 +75,37 @@ it("indexes and stages a reviewed selection once per turn, never sending a crede
 });
 it("offers the tool with connect and bounds calls per turn", async () => {
   const target = await begin();
-  for (let i = 0; i < 3; i++) expect(await post(target, index())).toMatchObject({ status: "index" });
+  for (let i = 0; i < API_DRAFT_LIMITS.indexCallsPerTurn; i++)
+    expect(await post(target, index())).toMatchObject({ status: "index" });
   expect(await post(target, index())).toMatchObject({ code: "api_draft_turn_limit" });
   expect(await post(target, inline())).toMatchObject({ status: "card_posted" });
   const calls = await s.su.query(
     "select decision from app.agent_tool_calls where tool='ocw_api_draft' and event_id=$1",
     [target.eventId],
   );
-  expect(calls.rows.filter((c) => c.decision === "allowed")).toHaveLength(4);
+  expect(calls.rows.filter((c) => c.decision === "allowed")).toHaveLength(
+    API_DRAFT_LIMITS.indexCallsPerTurn + 1,
+  );
 });
-it("lets the agent correct its draft in the same turn, three drafts at most", async () => {
+it("lets the agent correct its draft in the same turn, a few drafts at most", async () => {
   const target = await begin();
   const named = (value: string) => ({
     ...inline(),
     definition: { ...inline().definition, fixedQuery: [{ name: "region", value }] },
   });
   const ids: string[] = [];
-  for (const name of ["First", "Second", "Third"]) {
+  for (let i = 0; i < API_DRAFT_LIMITS.stagedPerTurn; i++) {
+    const name = "Draft " + i;
     const draft = await post(target, named(name));
     expect(draft).toMatchObject({ status: "card_posted" });
     ids.push(draft.draftId);
   }
-  expect(new Set(ids).size).toBe(3);
-  expect(await post(target, named("Fourth"))).toMatchObject({ code: "api_draft_turn_limit" });
+  expect(new Set(ids).size).toBe(API_DRAFT_LIMITS.stagedPerTurn);
+  expect(await post(target, named("One more"))).toMatchObject({ code: "api_draft_turn_limit" });
   // The one card shows the last of them.
-  const row = await requestFor(ids[2] as string);
-  expect(row.candidate.apiDraftId).toBe(ids[2]);
+  const last = ids.at(-1) as string;
+  const row = await requestFor(last);
+  expect(row.candidate.apiDraftId).toBe(last);
   const card = (await ok(f.ana.request("GET", "/api/v1/cards/" + row.card_message_id))).connect;
   expect(card).toMatchObject({ widget: "secret", confirm: true });
 });
@@ -201,4 +207,134 @@ it("only an editor can read a definition and confirm its changes", async () => {
     widget: "receipt",
     outcome: "updated",
   });
+});
+
+/** ADR-0204: more kinds of document, and connections that grow by parts. */
+const spec = (name: string, more: Json = {}) => ({
+  kind: "openapi",
+  mode: "include",
+  include: "all",
+  url: `${s.fakeRestBase}/specs/${name}`,
+  ...more,
+});
+const cardOf = async (row: Json) =>
+  (await ok(f.ana.request("GET", "/api/v1/cards/" + row.card_message_id))).connect;
+const titles = (api: Json) => api.actions.map((a: Json) => a.title);
+
+it("drafts from Swagger 2.0 and from a document split over files", async () => {
+  // This stack has no https, so the agent gives the address, as for a company's own server.
+  const old = await post(await begin(), spec("swagger2.json", { baseUrl: s.fakeRestBase }));
+  expect(old).toMatchObject({ status: "card_posted", tools: 2, total: 2, droppedCount: 0 });
+
+  const calls = s.fakeRest.stats().requests.length;
+  const split = await post(await begin(), spec("split.json"));
+  expect(split).toMatchObject({
+    status: "card_posted",
+    tools: 1,
+    total: 2,
+    dropped: [{ key: "POST /v1/items", reason: "external_ref" }],
+  });
+  const fetched = s.fakeRest.stats().requests.slice(calls);
+  expect(fetched.map((r: Json) => r.path)).toEqual(
+    expect.arrayContaining(["/rest/specs/split.json", "/rest/specs/split-items.json"]),
+  );
+  for (const r of fetched) expect(r).toMatchObject({ method: "GET", authKind: "none" });
+  const api = (await cardOf(await requestFor(split.draftId))).api;
+  expect(api).toMatchObject({ outsideContent: true, total: 2 });
+});
+
+it("grows a draft by parts on its one card, and never says a part is the whole", async () => {
+  const target = await begin();
+  const first = await post(target, spec("items.json", { include: ["GET /v1/items"] }));
+  expect(first).toMatchObject({ status: "card_posted", tools: 1, total: 6 });
+  const second = await post(target, spec("orders.json", { add: true }));
+  expect(second).toMatchObject({ status: "card_posted", tools: 3, added: 2, already: 1, total: 8 });
+  const row = await requestFor(second.draftId);
+  expect(row.id).toBe(target.request);
+  expect(row.candidate.apiDraftId).toBe(second.draftId);
+  const { api } = await cardOf(row);
+  expect(titles(api)).toEqual(["list_items", "list_orders", "create_order"]);
+  expect(api).toMatchObject({ total: 8, outsideContent: true });
+  expect(await post(target, spec("orders.json", { add: true }))).toMatchObject({ code: "nothing_new" });
+  // The same document again brings the rest of it, and is not counted twice.
+  expect(await post(target, spec("items.json", { add: true, include: ["POST /v1/items"] }))).toMatchObject({
+    tools: 4,
+    added: 1,
+    total: 8,
+  });
+});
+
+it("loses nothing when two parts arrive at once", async () => {
+  const target = await begin();
+  await post(target, spec("items.json", { include: ["GET /v1/items"] }));
+  const answers = await Promise.all([
+    post(target, spec("orders.json", { add: true })),
+    post(target, spec("items.json", { add: true, include: ["POST /v1/items"] })),
+  ]);
+  const posted = answers.filter((a) => a.status === "card_posted");
+  for (const a of answers) if (a.status !== "card_posted") expect(a).toMatchObject({ code: "edit_conflict" });
+  const { rows } = await s.su.query("select candidate from app.connect_requests where id=$1", [
+    target.request,
+  ]);
+  const { rows: drafts } = await s.su.query("select payload from app.api_connector_drafts where id=$1", [
+    rows[0].candidate.apiDraftId,
+  ]);
+  expect(drafts[0].payload.tools).toHaveLength(1 + posted.reduce((sum, a) => sum + a.added, 0));
+});
+
+it("adds to a saved connection: one card with what is new, one hash over the whole, conflict if it changed", async () => {
+  const definition = fakeItemsDefinition(s.fakeRestBase);
+  const { server, version } = await seedApiConnector(s, { owner: f.anaId, definition });
+  const ev = await f.turnOf(f.ana, f.novaDm, f.novaId);
+  const target = { eventId: ev.eventId, agentId: f.novaId, connector: server.safeName };
+  const before = definition.tools.length;
+  const first = await post(target, spec("orders.json", { add: true, include: ["GET /v1/orders"] }));
+  expect(first).toMatchObject({ status: "card_posted", tools: before + 1, added: 1 });
+  const row = await requestFor(first.draftId);
+  expect((await cardOf(row)).api).toMatchObject({
+    changes: { added: ["list_orders"], removed: [], changed: [] },
+    actions: expect.arrayContaining([expect.objectContaining({ title: "list_orders", change: "added" })]),
+  });
+  // The next part goes on the card that is still waiting, and the old yes no longer counts.
+  const second = await post(target, spec("orders.json", { add: true }));
+  expect(second).toMatchObject({ status: "card_posted", tools: before + 2, added: 1, already: 2 });
+  const now = await requestFor(second.draftId);
+  expect(now).toMatchObject({ id: row.id, base_version_id: version.id });
+  const confirm = (actionHash: string) =>
+    f.ana.request("POST", "/api/v1/connect/" + row.id + "/confirm", { actionHash });
+  expect((await confirm(row.action_hash)).status).toBe(409);
+  await ok(confirm(now.action_hash));
+  const versions = async () =>
+    (
+      await s.su.query(
+        "select seq,definition,outside_content from app.api_connector_versions where server_id=$1 order by seq",
+        [server.id],
+      )
+    ).rows;
+  const saved = await versions();
+  expect(saved).toHaveLength(2);
+  expect(saved[1].outside_content).toBe(true);
+  expect(saved[1].definition.tools.slice(0, before)).toEqual(saved[0].definition.tools);
+  expect(saved[1].definition.tools.slice(before).map((t: Json) => t.name)).toEqual([
+    "list_orders",
+    "create_order",
+  ]);
+  // Somebody else's address or key never comes in by adding.
+  expect(
+    await post(target, spec("orders.json", { add: true, baseUrl: "https://other.example" })),
+  ).toMatchObject({ code: "other_service" });
+  // A card made from a version that is no longer the last one is refused.
+  const stale = await post(target, spec("items.json", { add: true, include: ["GET /v1/items/{id}"] }));
+  if (stale.status === "card_posted") {
+    const waiting = await requestFor(stale.draftId);
+    await s.su.query(
+      "insert into app.api_connector_versions select (jsonb_populate_record(v, jsonb_build_object('id', gen_random_uuid(), 'seq', v.seq+1, 'definition_sha256', repeat('0',64)))).* from app.api_connector_versions v where server_id=$1 and seq=2",
+      [server.id],
+    );
+    const late = await f.ana.request("POST", "/api/v1/connect/" + waiting.id + "/confirm", {
+      actionHash: waiting.action_hash,
+    });
+    expect(late.status).toBe(409);
+    expect(await versions()).toHaveLength(3);
+  } else expect(stale).toMatchObject({ code: "nothing_new" });
 });

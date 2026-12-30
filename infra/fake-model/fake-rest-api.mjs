@@ -8,6 +8,9 @@ const fixtures = new Set([
   "external-ref.json",
   "ref-cycle.json",
   "swagger2.json",
+  "orders.json",
+  "split.json",
+  "split-items.json",
   "cookie-auth.json",
   "docs.html",
 ]);

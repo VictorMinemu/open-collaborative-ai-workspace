@@ -72,6 +72,9 @@ it("fetches each file with the checks of the document, without a key, and leaves
   expect(await fetchOpenApiDocument(strict, "http://docs.example/a.json")).toMatchObject({
     code: "spec_unreachable",
   });
+  const strictly = referredFiles(strict, "https://docs.example/a.json", 0);
+  expect((await strictly([`${base("one")}/a`, "http://docs.example/b.json"])).size).toBe(0);
+  expect(seen).toHaveLength(6);
 });
 
 it("asks a busy server once more, and one that stalls does not take the time of the others", async () => {

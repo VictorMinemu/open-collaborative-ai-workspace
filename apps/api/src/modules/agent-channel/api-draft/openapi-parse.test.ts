@@ -128,7 +128,6 @@ it("counts and names what is in another file or cannot be read, never a part as 
 });
 it.each([
   ["alias-bomb.yaml", "spec_invalid"],
-  ["swagger2.json", "spec_invalid"],
   ["cookie-auth.json", "unsupported_auth"],
 ])("refuses %s", async (name, code) => {
   expect(await openApiCandidate(fixture(name), { specUrl, include: [list] })).toMatchObject({
