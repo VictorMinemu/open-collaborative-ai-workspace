@@ -107,6 +107,14 @@ export async function draftSaved(core: Core, tx: Tx, r: Request, p: ProfileRow):
   return writeDraft(core, tx, r, { profileId: p.id, stepNo: r.stepNo, auto });
 }
 
+/** What was typed waits on the page, not sent: nobody knows that the site took it, so the next password replaces it. */
+export async function draftUnsent(core: Core, tx: Tx, r: Request): Promise<void> {
+  const draft = await draftOf(core, tx, r);
+  if (!draft || "profileId" in draft || draft.stepNo !== r.stepNo) return;
+  const { attempts: _taken, ...rest } = draft;
+  await writeDraft(core, tx, r, rest);
+}
+
 /** Nothing of the saved sign-in reached the page: it is used by itself as it was before (`draftSaved`). */
 export async function savedUnused(core: Core, tx: Tx, r: Request): Promise<void> {
   const draft = await draftOf(core, tx, r);

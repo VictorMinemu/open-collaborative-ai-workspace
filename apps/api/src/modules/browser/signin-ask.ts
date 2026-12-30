@@ -204,7 +204,7 @@ async function stepOf(
     origin: page.origin,
     secure: page.secure,
     message,
-    refused: ask.refused && (!!before?.answered || before?.byHand === true),
+    refused: ask.refused && (!!before?.answered || !!before?.held || before?.byHand === true),
     ...(usable && read
       ? {
           fields: named(fields, read.fields),
@@ -253,7 +253,8 @@ async function askPerson(
   const { request, saved } = placed;
   const done = (status: Status): Begun => ({ status, host, requestId: request.id });
   // R9: sandboxd keeps the page open while the card waits (best effort; the API's hold is the record).
-  await holdInSandboxd(core, client, { ...targetOf(t, turn), contextId: context.id, hold: true });
+  const waits = { ...targetOf(t, turn), contextId: context.id, hold: true, ...siteOfOrigin(step.origin) };
+  await holdInSandboxd(core, client, waits);
   if (saved) {
     await announce(core.bus, t.organizationId, context.id);
     const written = await writeAnswer(deps, t, saved.request, { values: saved.values }, "auto").catch(
@@ -378,7 +379,10 @@ async function place(
 ): Promise<SignInRequest> {
   const { turn, ask } = p;
   const before = request.step;
-  const answered = before?.answered;
+  // One that was not sent counts only when the bot says that the site refused it: the person may have sent it since. The
+  // same question again says nothing then.
+  const { held } = before ?? {};
+  const answered = before?.answered ?? (ask.refused ? held : undefined);
   // What the sign-in keeps is the row's as it is now, not what it was when the page was read.
   let step = stepAfter(before, withoutState(described));
   if (
@@ -389,10 +393,10 @@ async function place(
     sameCard(before, step)
   ) {
     // The same card described again: what they are typing stays where it is, under the words they have read.
-    const { at, refused, message, fields, options } = before;
+    const { at, refused, message, fields, options, unsent } = before;
     const [same] = await tx
       .update(browserSigninRequests)
-      .set({ step: { ...step, at, refused, message, fields, options } })
+      .set({ step: { ...step, at, refused, message, fields, options, ...(unsent ? { unsent } : {}) } })
       .where(eq(browserSigninRequests.id, request.id))
       .returning();
     if (!same) throw gone();
@@ -400,6 +404,10 @@ async function place(
   }
   // The site says no, or asks the very same thing again right after an answer: it did not take it.
   const again = !!answered && (ask.refused || answered.asked === askedOf(step));
+  if (held && (again || step.fields.length + step.options.length > 0)) {
+    const { held: _over, ...rest } = step;
+    step = rest;
+  }
   let r = request;
   if (again) {
     // A refused code says nothing about the password before it.
@@ -431,7 +439,7 @@ async function place(
 }
 
 const withoutState = (s: StoredSignInStep) => {
-  const { given: _g, byHand: _b, seen: _s, renews: _r, taken: _t, wakes: _w, ...rest } = s;
+  const { given: _g, byHand: _b, seen: _s, renews: _r, taken: _t, wakes: _w, held: _h, ...rest } = s;
   return rest;
 };
 
@@ -530,7 +538,13 @@ async function look(deps: SignInDeps, t: SignInTenant, p: Call, now: SignInReque
   if ("refused" in at) return refused(at.refused);
   // They said no to this very sign-in a moment ago.
   if ("over" in at) return { status: "posted", host, requestId: at.over.id };
-  await holdInSandboxd(core, client, { ...targetOf(t, turn), contextId: context.id, hold: true });
+  const waits = {
+    ...targetOf(t, turn),
+    contextId: context.id,
+    hold: true,
+    ...siteOfOrigin(`https://${host}`),
+  };
+  await holdInSandboxd(core, client, waits);
   return { status: "look", host, requestId: at.request.id };
 }
 

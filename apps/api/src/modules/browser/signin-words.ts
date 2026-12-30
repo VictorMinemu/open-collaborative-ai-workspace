@@ -63,7 +63,7 @@ export const sameCard = (shown: StoredSignInStep, now: StoredSignInStep): boolea
 
 /** What a sign-in keeps from one step to the next. */
 const carried = (s: StoredSignInStep | null) => {
-  const { given, byHand, seen, renews, taken, wakes } = s ?? {};
+  const { given, byHand, seen, renews, taken, wakes, held } = s ?? {};
   return {
     ...(given ? { given } : {}),
     ...(byHand ? { byHand } : {}),
@@ -71,6 +71,7 @@ const carried = (s: StoredSignInStep | null) => {
     ...(renews ? { renews } : {}),
     ...(taken ? { taken } : {}),
     ...(wakes ? { wakes } : {}),
+    ...(held ? { held } : {}),
   };
 };
 

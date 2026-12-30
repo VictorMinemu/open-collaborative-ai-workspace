@@ -821,6 +821,11 @@ export const StoredSignInStep = BrowserSignInStep.extend({
   at: z.number(),
   /** The last answer, until the bot said what came of it. */
   answered: z.strictObject({ stepNo: z.number(), kind: BrowserSignInStepKind, asked: z.string() }).optional(),
+  /**
+   * An answer that was on the page and was not sent (`unsent`), until the site asks something again. The person may have
+   * sent it themselves since, so the bot can still say that the site refused it.
+   */
+  held: z.strictObject({ stepNo: z.number(), kind: BrowserSignInStepKind, asked: z.string() }).optional(),
   /** What was answered already: a saved sign-in is not tried twice, nor over what the person typed. */
   given: z.array(BrowserSignInFieldKind).optional(),
   /** The site went on after a password: it took it. */

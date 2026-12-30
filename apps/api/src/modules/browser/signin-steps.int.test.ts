@@ -397,6 +397,42 @@ describe("what the bot says is a claim (ADR-0188)", () => {
     ).toMatchObject({ status: "signed_in" });
   });
 
+  it("a password the site refused after the person sent it themselves is not the one that is kept", async () => {
+    const WRONG = "OCW-SENTINEL-WRONG-1";
+    for (const refused of [true, false]) {
+      const host = refused ? "app.steps-robot-wrong.test" : "app.steps-robot-again.test";
+      await t.flow(host, [{ kind: "credentials", accept: ANA, robot: true }]);
+      const a = await t.ask(host);
+      const first = await card(a.messageId);
+      const values = { ...ANA, password: WRONG };
+      const held = await ok(
+        t.answer(a.messageId, { action: "submit", stepNo: first.stepNo, values, save: true }),
+      );
+      expect(held).toMatchObject({ note: "not_sent" });
+      // They answer the robot check and send it; the bot reads what the site says, or only finds the question again.
+      const again = await t.answered(
+        a.messageId,
+        { action: "check", stepNo: held.stepNo },
+        refused ? { refused: true } : {},
+      );
+      expect(again).toMatchObject({ step: { kind: "credentials", refused } });
+      expect(await t.requestOf(a.contextId)).toMatchObject({ attempts: refused ? 1 : 0 });
+      const right = await ok(
+        t.answer(a.messageId, { action: "submit", stepNo: again.stepNo, values: ANA, save: true }),
+      );
+      await t.control("/browser/signed-in", { contextId: a.contextId, cookieValue: `sent-${randomUUID()}` });
+      expect(
+        await t.answered(a.messageId, { action: "check", stepNo: right.stepNo }, { next: "in" }),
+      ).toMatchObject({ status: "signed_in" });
+      // The one that goes in by itself the next time is the right one.
+      expect(await profilesOf(`https://${host}`)).toHaveLength(1);
+      await t.flow(host, [{ kind: "credentials", accept: ANA }]);
+      await t.control("/browser/expire");
+      const b = await t.ask(host);
+      expect(b.answer).toMatchObject({ status: "signed_in" });
+    }
+  });
+
   it("where nothing tells a member from a stranger it ends as “not confirmed”, and never over a session that works", async () => {
     const HOST = "app.steps-unproved.test";
     await t.flow(HOST, [{ kind: "credentials", accept: ANA }], { unproved: true });

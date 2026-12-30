@@ -32,7 +32,7 @@ import {
   type SignInRequest,
   type SignInTenant,
 } from "./signin-complete";
-import { draftSaved, draftTyped, looksLikeCard, savedUnused, writeDraft } from "./signin-vault";
+import { draftSaved, draftTyped, draftUnsent, looksLikeCard, savedUnused, writeDraft } from "./signin-vault";
 import { askedOf, stepAfter } from "./signin-words";
 import { announce } from "./takeover";
 
@@ -314,8 +314,9 @@ export async function writeAnswer(
     const typedHosts = [...new Set([...now.typedHosts, host])].slice(-6);
     if (written === "not_sent") {
       const { secure } = step;
-      // The site never got it: the same question again is no refusal.
-      const theirs = { kind: "unknown", origin, secure, given, unsent: true } as const;
+      // The site has not got it: the same question again is no refusal, unless the bot reads that it is one (`place`).
+      const theirs = { kind: "unknown", origin, secure, given, unsent: true, held: answered } as const;
+      await draftUnsent(core, tx, now);
       await moveTo(tx, core, now, stepAfter(step, theirs), { typedHosts });
       return;
     }
@@ -324,7 +325,7 @@ export async function writeAnswer(
       core,
       now,
       action === "auto" ? null : written === "ok" ? "answered" : "changed",
-      written === "changed" ? {} : { answered, given },
+      written === "changed" ? {} : { answered, given, held: undefined },
       written === "changed" ? {} : { typedHosts },
     );
   });
