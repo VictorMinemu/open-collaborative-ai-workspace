@@ -62,7 +62,7 @@ blocked. Asana, Cal.com and Spotify pass it too.
 
 - Types of contracts, db, api, web and plugin; Biome; `pnpm guard`.
 - 2,792 unit tests and 354 web tests.
-- 46 integration files, one at a time. Four test files that still described the old limits, the old order or a sign-in
+- 45 integration files, one at a time. Test files that still described the old limits, the old order or a sign-in
   without the tick were brought up to date.
 - Not the whole `pnpm verify`: that is for the integrated tree.
 
