@@ -134,6 +134,15 @@ describe("Markdown: no raw HTML, no unsafe URLs (T-04-02-01)", () => {
   });
 });
 
+describe("Markdown: words the API made inert (ADR-0198)", () => {
+  it("no bare web address of an agent's own becomes a link; an escaped one would", () => {
+    const html = render("see https:\u2060//evil.example or www\u2060.evil.example");
+    expect(html).toContain("evil.example");
+    expect(html).not.toContain("<a");
+    expect(render("see https\\://evil.example")).toContain("<a");
+  });
+});
+
 describe("Markdown: images never load pixels (T-04-02-02)", () => {
   it("an image renders as a link to its URL, never an img element", () => {
     for (const variant of ["chat", "document"] as const) {

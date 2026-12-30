@@ -65,7 +65,9 @@ function readers(deps: BackgroundDeps): Record<PulseSource, Reader> {
     async approvals(tx, { userId }) {
       if (!deps.inbox) throw new Error("No approvals inbox");
       const { items } = await deps.inbox.list(tx, userId);
-      const asked = items.flatMap((i) => (i.type === "question" ? [i.pointer.cardMessageId] : []));
+      const asked = items.flatMap((i) =>
+        i.type === "question" && i.pointer?.cardMessageId ? [i.pointer.cardMessageId] : [],
+      );
       const askedAt = new Map(
         asked.length
           ? (
@@ -88,8 +90,8 @@ function readers(deps: BackgroundDeps): Record<PulseSource, Reader> {
           return thing("approvals", i.question.id, {
             text: `${i.agent.name} asked you a question and waits for your answer`,
             state: "pending",
-            at: askedAt.get(i.pointer.cardMessageId) ?? i.question.expiresAt,
-            href: i.pointer.route,
+            at: askedAt.get(i.pointer?.cardMessageId ?? "") ?? i.question.expiresAt,
+            href: i.pointer?.route ?? null,
           });
         const { approval } = i;
         // A title may be words of whoever asked, or of what they read: only one of the person's own work is shown.
@@ -124,7 +126,8 @@ function readers(deps: BackgroundDeps): Record<PulseSource, Reader> {
         ref
           ? [
               thing("work_zone", ref.id, {
-                text: `${title}: ${detail ?? ref.state}`,
+                // A title may be words of a colleague, or of what the session read.
+                text: `${ref.own ? title : "A Work Zone session"}: ${detail ?? ref.state}`,
                 state: ref.state,
                 at,
                 href,

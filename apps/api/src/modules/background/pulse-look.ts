@@ -168,7 +168,8 @@ async function answerPending(
   now: Date,
 ) {
   const person = await lockPulse(tx, { userId: actor.userId, pulseId: id });
-  const wake = person && (await openWake(tx, id));
+  if (!person) return;
+  const wake = await openWake(tx, id);
   // Another look finished it, or the person stopped it, while the small model thought.
   if (wake?.id !== wakeId || wake.state !== "reported") return;
   const check = await checkPending(tx, deps, person, wake, now);

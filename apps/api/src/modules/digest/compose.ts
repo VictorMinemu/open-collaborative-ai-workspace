@@ -22,7 +22,14 @@ export interface DigestItem {
   /** When it happened (shown in the person's zone). */
   at: Date;
   /** What it is, for whoever tells the same things elsewhere (ADR-0198). Never shown. */
-  ref?: { id: string; state: string; conversationId?: string; actorId?: string | null };
+  ref?: {
+    id: string;
+    state: string;
+    conversationId?: string;
+    actorId?: string | null;
+    /** The title comes from the person's own work, and nothing from outside entered it. */
+    own?: boolean;
+  };
 }
 
 export type DigestItems = Partial<Record<DigestSection, readonly DigestItem[]>>;

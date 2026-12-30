@@ -6,10 +6,14 @@ const said = (message: string, draft: string | null = null) => pulseMessage({ me
 it("keeps the agent's words and lines, and none of its mark-up works (ADR-0198)", () => {
   expect(said("Two things:\nAcme waits.")).toBe("Two things:\nAcme waits.");
   expect(inertWords("[pay](https://evil.example)")).not.toMatch(/\]\(|https:\/\//u);
+  // A backslash does not stop GFM from linking a bare address. `markdown.test.tsx` renders these same words.
   expect(inertWords("see https://evil.example or www.evil.example")).toBe(
-    "see https\\://evil.example or www\\.evil.example",
+    "see https:\u2060//evil.example or www\u2060.evil.example",
   );
-  expect(inertWords("write to ana@acme.example")).toBe("write to ana\\@acme.example");
+  expect(inertWords("HTTPS://evil.example WWW.evil.example")).not.toMatch(/:\/\/|www\./iu);
+  expect(inertWords("ask @sam")).toBe("ask \u2060@sam");
+  // Copied as it is, and read as it is when the person says yes to it.
+  expect(inertWords("write to ana@acme.example")).toBe("write to ana@acme.example");
   expect(inertWords("# Big\n![x](y)")).toMatch(/^\\# Big\n!\\\[x/u);
 });
 

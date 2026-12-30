@@ -58,5 +58,9 @@ it("wakes, asks the second look and posts through the app's own jobs", async () 
   await p.stopped("Payroll [[pulse:now]]", now());
   await look();
   expect((await p.wakes())[1]).toMatchObject({ state: "running", cause: "news" });
-  expect(f.get().fake?.requests("chat").length ?? 0).toBeGreaterThan(0);
+  const asked = f
+    .get()
+    .fake?.requests()
+    .filter((r) => JSON.stringify(r.body).includes("OCW_PULSE_"));
+  expect(asked?.length ?? 0).toBeGreaterThan(0);
 });

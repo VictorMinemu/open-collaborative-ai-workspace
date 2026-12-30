@@ -1,5 +1,5 @@
 import type { PulsePending } from "@ocw/contracts";
-import { inertMarkdown } from "../automation";
+import { defuseMentions, inertMarkdown } from "../automation";
 
 /** Where a thing of Tandem opens. Only the API writes these: a link of the agent's own never leaves as one. */
 export interface PulseLink {
@@ -9,12 +9,14 @@ export interface PulseLink {
 
 const LINKS_MAX = 3;
 
-/** The agent's words as typed: no link, picture, heading or mark-up of theirs works, bare addresses included. */
+/** U+2060: invisible, and never part of an address. GFM links a bare one after resolving escapes, so `\\` is no use. */
+const WORD_JOINER = "\u2060";
+
+/** The agent's words as typed: no link, picture, heading, mention or mark-up of theirs works, bare web addresses included. */
 export function inertWords(text: string): string {
-  return inertMarkdown(text)
-    .replace(/\b(https?):(?=\/\/)/giu, "$1\\:")
-    .replace(/\b(www)\./giu, "$1\\.")
-    .replace(/@/gu, "\\@")
+  return defuseMentions(inertMarkdown(text))
+    .replace(/:\/\//gu, `:${WORD_JOINER}//`)
+    .replace(/(www)\./giu, `$1${WORD_JOINER}.`)
     .replace(/^(\s*)([#|=]|-{3,})/gmu, "$1\\$2");
 }
 

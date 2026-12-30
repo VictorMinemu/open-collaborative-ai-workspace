@@ -260,6 +260,8 @@ export async function workZoneSessions(
       createdBy: workSessions.createdBy,
       deviceId: workSessions.deviceId,
       title: workSessions.title,
+      mcpTainted: workSessions.mcpTainted,
+      taintedAt: workSessions.taintedAt,
       status: workSessions.status,
       lastLocalSeq: workSessions.lastLocalSeq,
       updatedAt: workSessions.updatedAt,
@@ -309,7 +311,11 @@ export async function workZoneSessions(
       detail: named && project ? `${project.name} · ${state}` : state,
       at: at(r.updatedAt),
       // With where its events stand: failing or waiting again later is another state.
-      ref: { id: r.id, state: `${r.status} ${r.lastLocalSeq}` },
+      ref: {
+        id: r.id,
+        state: `${r.status} ${r.lastLocalSeq}`,
+        own: r.createdBy === userId && !r.mcpTainted && r.taintedAt === null,
+      },
     });
   }
   return out;

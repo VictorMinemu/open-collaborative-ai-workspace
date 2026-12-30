@@ -568,7 +568,8 @@ export function pulsePort(
       await core.db.withTenant({ organizationId, userId }, async (tx) => {
         const now = clock({ organizationId, userId });
         const person = await lockPulse(tx, { userId });
-        const wake = person && (await wakeOf(tx, eventId));
+        if (!person) return;
+        const wake = await wakeOf(tx, eventId);
         if (wake?.state !== "running") return;
         await endedWithoutReport(tx, deps, person, wake, outcome, now);
       });

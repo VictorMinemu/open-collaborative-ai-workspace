@@ -59,6 +59,11 @@ it("reads what waits for the person from every source, without anybody's prose",
     "insert into app.work_sessions(organization_id,title,created_by,status,last_local_seq) values ($1,'Fix the build',$2,'failed',7) returning id",
     [s.orgA, s.samId],
   );
+  // Words of a session that read outside content never reach the wake as if they were the person's.
+  const [marked] = await p.rows(
+    "insert into app.work_sessions(organization_id,title,created_by,status,last_local_seq,mcp_tainted) values ($1,'SECRET TITLE',$2,'failed',3,true) returning id",
+    [s.orgA, s.samId],
+  );
   const asked = await s.turnOf(s.sam, f.get().dm, p.actor.agentId);
   await ok(
     s.cell("/questions", {
@@ -83,9 +88,18 @@ it("reads what waits for the person from every source, without anybody's prose",
   expect(by("requests")).toMatchObject([
     { key: `requests:${request?.id}`, text: "Alex Kim waits for you about a request" },
   ]);
-  expect(by("work_zone")).toMatchObject([
-    { key: `work_zone:${session?.id}`, state: "failed 7", href: `/work-zone/${session?.id}` },
-  ]);
+  expect(by("work_zone")).toHaveLength(2);
+  expect(by("work_zone")).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        key: `work_zone:${session?.id}`,
+        text: "Fix the build: Failed",
+        state: "failed 7",
+        href: `/work-zone/${session?.id}`,
+      }),
+      expect.objectContaining({ key: `work_zone:${marked?.id}`, text: "A Work Zone session: Failed" }),
+    ]),
+  );
   expect(by("approvals")).toMatchObject([{ text: "Nova asked you a question and waits for your answer" }]);
   expect(JSON.stringify(things)).not.toContain("SECRET");
 
@@ -96,7 +110,7 @@ it("reads what waits for the person from every source, without anybody's prose",
     { ...p.actor, organizationId: s.orgB, userId: s.eveId },
   ])
     expect((await read(undefined, who)).things.filter((t) => mine.has(t.key))).toEqual([]);
-  await p.rows("delete from app.work_sessions where id=$1", [session?.id]);
+  await p.rows("delete from app.work_sessions where id=any($1)", [[session?.id, marked?.id]]);
   await p.rows("delete from app.agent_questions");
 });
 

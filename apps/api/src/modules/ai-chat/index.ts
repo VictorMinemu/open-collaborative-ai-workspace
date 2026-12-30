@@ -56,7 +56,7 @@ export { audienceOf, participantsOf, registerMemberRoutes } from "./members";
 /** Phase 07.6 (P-16): model calls that are not chat generations (digests, Work Zone session summaries). */
 export { runOneShot } from "./one-shot";
 export { loadPreferences, registerPreferenceRoutes } from "./prefs";
-export { judgePulse, type PulseJudge } from "./pulse-check";
+export { judgePulse, type PulseCheckRequest, type PulseJudge, type PulseVerdict } from "./pulse-check";
 export { type AfterFinalize, createRunLoop, type RunLoop } from "./run-loop";
 export { sessionUsage } from "./session-usage";
 export { registerShareRoutes, snapshotOf } from "./shares";
