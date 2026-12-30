@@ -305,6 +305,37 @@ describe("sign-in forms", { concurrency: 6 }, () => {
     await close(c);
   });
 
+  test("a sign-in that is only half way is not one, though its door sends the person on", async () => {
+    const c = await open(`${SHAPE}/password`);
+    const form = await card(c, {
+      fields: { username: "Email or username", password: "Password" },
+      submit: "Log in",
+    });
+    await answer(c, form.plan, { username: "room", password: SHAPES_PASSWORD }, SHAPE);
+    await shows(c, "One more thing");
+    // The platform posts a step of this sign-in for it: the page is part of the way in.
+    await agent.ok("contextSignIn", { contextId: c, action: "look", step: true });
+    assert.equal((await prove(c)).state, "unconfirmed");
+    await close(c);
+  });
+
+  test("a code in the clear is hidden, whatever the bot and the caller say of it", async () => {
+    const c = await open(`${SHAPE}/open-code`);
+    const made = await card(c, { fields: { text: "Verification code" }, submit: "Go on" });
+    assert.deepEqual([made.fields[0].kind, made.fields[0].secret], ["text", true]);
+    const values = { text: "918273" };
+    await agent.ok("contextSignIn", {
+      contextId: c,
+      action: "fill",
+      plan: made.plan,
+      origin: SHAPE,
+      values,
+      open: ["text"],
+    });
+    assert.ok(!JSON.stringify(await look(c)).includes("918273"));
+    await close(c);
+  });
+
   test("the page's technical facts beat what the bot said, always towards the stricter", async () => {
     const c = await open(`https://${APP}/fields`);
     const snap = await look(c);
@@ -740,6 +771,8 @@ describe("sign-in forms", { concurrency: 6 }, () => {
     assert.deepEqual([mail.host, mail.title], [PROVIDER_MAIL, ""]);
     const inbox = await agent.ok("contextSnapshot", { contextId: c });
     assert.deepEqual([inbox.title, inbox.nodes], ["", []]);
+    // Not to look either, whatever the platform says: nothing there asks for a sign-in.
+    assert.deepEqual((await look(c)).nodes, []);
     assert.ok(!JSON.stringify(inbox).includes("Private mail"));
     assert.equal((await agent.call("contextScreenshot", { contextId: c })).error.code, "paused");
     // Nor its files, wherever they end up; the site's own and a plain file elsewhere are the bot's as before.

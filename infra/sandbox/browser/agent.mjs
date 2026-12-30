@@ -300,7 +300,8 @@ const closedToBot = (ctx) => {
   const host = hostOf(ctx.page.url());
   return (
     !!host &&
-    !ctx.looking &&
+    ctx.looking !== true &&
+    ctx.looking !== host &&
     ctx.linkedHosts.length > 0 &&
     !hostInSite(ctx.siteLock, ctx.siteLockSubdomains, host) &&
     ctx.approvedHost !== host
@@ -489,6 +490,8 @@ async function contextOpen(input) {
     signingIn: false,
     typed: new Set(),
     typedCodes: new Set(),
+    /** The fields of the last card whose answers are hidden, whatever the caller says of them. */
+    secretFields: new Set(),
     known: new Set(),
     said: "",
     handAt: 0,
@@ -702,11 +705,15 @@ async function redactedSnapshot(ctx) {
   );
 }
 
-/** `fn` with the page of a sign-in open to the bot's eyes, when the platform says that one is under way. */
+/**
+ * `fn` with the page of a sign-in open to the bot's eyes, when the platform says that one is under way: any page once
+ * something was typed for it, and before that only the address that asks for a sign-in now.
+ */
 async function whileLooking(ctx, input, fn) {
   const looking = input.signIn === true;
   notPaused(ctx, looking);
-  ctx.looking = looking;
+  ctx.looking =
+    looking && (ctx.signingIn || ((await driverOf(ctx).signsIn()) && (hostOf(ctx.page.url()) ?? false)));
   try {
     return await fn();
   } finally {
@@ -1685,6 +1692,7 @@ async function describeSignIn(ctx, input) {
       return { ok: false, code: out.code };
     }
     const url = ctx.page.url();
+    ctx.secretFields = new Set(out.fields.filter((f) => f.secret).map((f) => f.id));
     if (spec.fields.length > 0) ctx.door = { url, marks: out.door };
     ctx.asked.add(placeOf(url));
     return {
@@ -1717,6 +1725,8 @@ async function contextSignIn(input) {
     if (action === "describe") return describeSignIn(ctx, input);
     if (action === "look") {
       const url = ctx.page.url();
+      // A step the card cannot show (a puzzle, an approval): being sent here is no sign of being in.
+      if (input.step === true) ctx.asked.add(placeOf(url));
       return { ok: true, host: hostOf(url), secure: url.startsWith("https:"), asks: await driver.signsIn() };
     }
     if (action === "watch") return { ok: true, shape: await driver.shape() };
@@ -1736,7 +1746,7 @@ async function contextSignIn(input) {
     for (const [id, value] of Object.entries(values)) {
       if (typeof value !== "string" || value.length < 1 || value.length > 4096)
         fail("invalid_request", "a value of 1 to 4096 characters");
-      if (open.has(id)) continue;
+      if (open.has(id) && !ctx.secretFields.has(id)) continue;
       // A code is written without its spaces: hide what reaches the page too.
       for (const v of [value, value.replace(/\s+/g, "")]) {
         ctx.typed.add(v);

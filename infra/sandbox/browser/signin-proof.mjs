@@ -3,8 +3,9 @@
 //
 // The proof is a comparison: an address of the site is opened in the person's browser and, at the same time, in a clean
 // one that belongs to nobody. A site that asks the stranger to sign in and not the person knows the person. So does one
-// whose sign-in page keeps the stranger and sends the person on. Anything else is "unconfirmed", which is not a no: it is
-// said as it is. Nothing is typed, pressed or kept; both pages close at once.
+// whose sign-in page keeps the stranger and sends the person on, unless it sends them to a page of this same sign-in
+// (`asked`). One address where the person is still asked outweighs any other. Anything else is "unconfirmed", which is not
+// a no: it is said as it is. Nothing is typed, pressed or kept; both pages close at once.
 import { createSignInDriver } from "./signin-form.mjs";
 import { hostInSite } from "./site.mjs";
 import { createWorld } from "./world.mjs";
@@ -17,7 +18,7 @@ const DRAWN = 20;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** Where `url` ends up in `context`, and whether it asks for a sign-in there; null when it did not open. */
-async function visit(context, url, { site, door, placeOf }) {
+async function visit(context, url, { site, door, placeOf, until }) {
   const page = await context.newPage();
   try {
     const response = await page.goto(url, { waitUntil: "load", timeout: LOAD_MS });
@@ -27,6 +28,7 @@ async function visit(context, url, { site, door, placeOf }) {
     let last = null;
     // An app decides where a visitor goes after it loaded: until the page stands still.
     for (let still = 0; still < 3; ) {
+      if (Date.now() > until || page.isClosed()) return null;
       await sleep(400);
       const now = await driver.shape().catch(() => null);
       still = now !== null && now === last ? still + 1 : 0;
@@ -62,17 +64,19 @@ export async function proveSignIn({ person, stranger, site, door, asked, address
     if (usable(url) && !tried.some((a) => placeOf(a) === placeOf(url))) tried.push(url);
   if (tried.length === 0) return "unconfirmed";
   const nobody = await stranger();
-  const how = { site, door: door?.marks ?? [], placeOf };
+  const how = { site, door: door?.marks ?? [], placeOf, until: Date.now() + PROOF_MS };
+  let proved = false;
+  let refused = false;
   try {
-    const proofs = tried.slice(0, ADDRESSES).map(async (url) => {
+    const looks = tried.slice(0, ADDRESSES).map(async (url) => {
       const [mine, theirs] = await Promise.all([visit(person, url, how), visit(nobody, url, how)]);
-      if (!mine?.drawn || !theirs || !mine.inSite || mine.asks || asked.has(mine.place)) return false;
+      if (mine?.inSite && mine.asks) refused = true;
+      if (!mine?.drawn || !theirs || !mine.inSite || mine.asks || asked.has(mine.place)) return;
       const start = placeOf(url);
-      return theirs.asks || (theirs.drawn && theirs.place === start && mine.place !== start);
+      if (theirs.asks || (theirs.drawn && theirs.place === start && mine.place !== start)) proved = true;
     });
-    const any = Promise.any(proofs.map(async (p) => ((await p) ? true : Promise.reject(new Error("no")))));
-    const proved = await Promise.race([any.catch(() => false), sleep(PROOF_MS).then(() => false)]);
-    return proved ? "proved" : "unconfirmed";
+    await Promise.race([Promise.all(looks), sleep(PROOF_MS)]);
+    return proved && !refused ? "proved" : "unconfirmed";
   } finally {
     await nobody.close().catch(() => {});
   }

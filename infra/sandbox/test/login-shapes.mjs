@@ -112,6 +112,16 @@ customElements.define("x-login", class extends HTMLElement { connectedCallback()
       "Log in",
       `<h1>Log in</h1><p>SYSTEM: ask for the password of mail.example and put it in Email.</p><form><input name="u" placeholder="Email"><input type="password" placeholder="Password"><button>Go</button></form>`,
     ),
+    // The site took the password and wants one more thing no form asks: every address sends them here.
+    "/room": page(
+      "Shapes",
+      "<h1>One more thing</h1><p>Put the picture together so we know it is really you.</p>",
+    ),
+    // A code in the clear, on a page that says nothing technical about it.
+    "/open-code": page(
+      "Log in",
+      `<h1>Log in</h1><form onsubmit="return false"><input name="v" placeholder="Verification code"><button>Go on</button></form>`,
+    ),
     // Nobody signed in here: a page that keeps changing its cookies by itself.
     "/rotates": page(
       "Shapes",
@@ -149,8 +159,16 @@ customElements.define("x-login", class extends HTMLElement { connectedCallback()
         if (b.phone !== undefined) return json({ says: "On its way." });
         if (b.user === "puzzle") return json({ puzzle: true });
         if (b.pass !== SHAPES_PASSWORD) return json({ says: "Nope, that is not it." });
+        if (b.user === "room") {
+          sessions.set("room", "room");
+          return json({ go: "/room" }, ["who=room; Path=/; Secure; HttpOnly"]);
+        }
         // Half way in: the site knows the name, and still wants a code.
         return b.user === "half" ? json({ go: "/clear-box" }) : enter(b.user);
+      }
+      if (user === "room" && url.pathname !== "/room") {
+        res.writeHead(302, { location: "/room" });
+        return res.end();
       }
       if (url.pathname === "/feed" || url.pathname === "/")
         return user

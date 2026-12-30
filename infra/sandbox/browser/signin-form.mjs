@@ -14,7 +14,8 @@
 // The button is then clicked by the agent with a real mouse event at a hit-tested point.
 //
 // Words are used in one place only, `secret()`: it refuses to let the BOT type in a field that looks like a password or a
-// code. It never decides what a card asks, and a page it does not recognise still gets its card.
+// code, and hides what the person types there. It never decides what a card asks, and a page it does not recognise still
+// gets its card.
 //
 // Text the page shows is untrusted: it goes to the person's card, quoted as the page's. Frames are never written.
 
@@ -256,16 +257,16 @@ export function installSignInWorld() {
     );
 
   /**
-   * What a field is, at its strictest. The bot says which one it is; the page's technical facts can only make it more
-   * secret: a one-time code is one whatever the bot says, a masked field it did not call a password is hidden and never
-   * kept, and only a real password field gives a password that may be kept.
+   * What a field is, at its strictest. The bot says which one it is; the page can only make it more secret: a one-time
+   * code is one whatever the bot says, a field that is masked or that the bot itself could not type in (`secret`) is
+   * hidden and never kept, and only a real password field gives a password that may be kept.
    */
   const strict = (el, said, boxes) => {
     if (said === "code" || boxes || /one-time-code/.test(autocomplete(el)))
       return { kind: "code", secret: true };
     const pin = el.inputMode === "numeric" || (el.maxLength > 0 && el.maxLength <= 8);
     if (said === "password" && technical(el) && !pin) return { kind: "password", secret: true };
-    if (said === "password" || technical(el)) return { kind: "text", secret: true };
+    if (said === "password" || secret(el)) return { kind: "text", secret: true };
     return { kind: said, secret: false };
   };
 
