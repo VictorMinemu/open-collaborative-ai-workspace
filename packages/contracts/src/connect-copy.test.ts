@@ -13,7 +13,7 @@ import { WorkConnectorCallCode } from "./work-connectors";
 const placeholders = (s: string) => [...s.matchAll(/\{([a-z]+)\}/g)].map((m) => m[1]).sort();
 
 describe("CONNECT_COPY (D-05, R-07)", () => {
-  it("limits the provider name to the admin card and Settings in both languages", () => {
+  it("names the provider on the admin card, in Settings and where a member signs in through it (ADR-0182), nowhere else", () => {
     for (const lang of ["en", "es"] as const) {
       const copy = CONNECT_COPY[lang];
       expect(copy.advanced_waiting).toContain("{admins}");
@@ -32,6 +32,8 @@ describe("CONNECT_COPY (D-05, R-07)", () => {
           "advanced_setup",
           "advanced_settings_disclosure",
           "advanced_settings_lead",
+          "source_composio",
+          "source_option_composio",
         ].sort(),
       );
     }

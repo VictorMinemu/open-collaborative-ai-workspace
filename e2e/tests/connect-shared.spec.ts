@@ -781,6 +781,7 @@ test("the public list: Tasks is installed for Ana alone; with the switch off the
     await cardIs(card, "sign_in");
     await expect(card.getByTestId("connect-audience")).toHaveText(connectText(ES, "audience_me"));
     await expect(card.getByTestId("connect-unreviewed")).toBeVisible();
+    await expect(card.getByTestId("connect-source")).toHaveText(connectText(ES, "source_public_list"));
     expect(await tasksServers()).toBe(1);
     expect(await connectionStatus(w.ana, "Tasks")).toBe("not_connected");
     // T-07.41-23-02: Ben's own list never shows Ana's install.

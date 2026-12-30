@@ -678,7 +678,12 @@ function serviceChoice(
                 shown: { host: c.host, version: c.version, updatedAtRegistry: c.updatedAtRegistry },
               } as const,
             }
-          : { label: c.label, detail: null, value: { kind: "service", pick: c.pick } as const },
+          : {
+              label: c.label,
+              // ADR-0182: the person chooses knowing another company will keep that account.
+              detail: connectText(language, "source_option_composio"),
+              value: { kind: "service", pick: c.pick } as const,
+            },
       )
       // Never cut: an option that can't be shown whole is not offered.
       .filter((o) => o.detail === null || o.detail.length <= CONNECT_LIMITS.optionDetailMax),
