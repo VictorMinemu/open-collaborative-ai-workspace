@@ -621,20 +621,13 @@ export const WhatsAppDraftResponse = z.union([
     ok: z.literal(true),
     status: z.literal("card_posted"),
     messageId: Id,
-    sentence: z.string().max(400),
+    sentence: z.string().max(300),
   }),
   z.strictObject({
     ok: z.literal(true),
     status: z.literal("draft_only"),
     text: z.string().min(1).max(WHATSAPP_LIMITS.draftMax),
     sentence: z.string().max(300),
-  }),
-  // ADR-0189: the owner's own message approved it and its one send is on its way; the card shows how it ends.
-  z.strictObject({
-    ok: z.literal(true),
-    status: z.literal("sending"),
-    messageId: Id,
-    sentence: z.string().max(400),
   }),
   whatsAppRefused,
 ]);

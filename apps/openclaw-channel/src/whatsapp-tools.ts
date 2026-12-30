@@ -3,7 +3,7 @@
  * `POST /whatsapp/draft`. The API decides every call (personal agent, the owner's turns and the follow-up runs they
  * created, the owner's allowed chats, the limits). The plugin only validates the shape, sends the trusted turn's ids,
  * wraps every read as untrusted content and marks the turn tainted after a successful read. A reply goes out only
- * when the API proves the owner approved it, by their own words (ADR-0189) or on its card.
+ * from its card, by the owner's tap or a yes they type under it (ADR-0189).
  */
 import type { OpenClawAgentTool, OpenClawPluginApi } from "openclaw/plugin-sdk/channel-core";
 import {

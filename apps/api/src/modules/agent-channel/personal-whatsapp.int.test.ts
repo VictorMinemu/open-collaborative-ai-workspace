@@ -576,7 +576,7 @@ describe("the whatsapp card and drafts", () => {
     expect(reply).toMatchObject({ ok: true, status: "card_posted" });
     if (!reply.ok || reply.status !== "card_posted") throw new Error("not posted");
     expect(reply.sentence).toContain("unofficial WhatsApp Web connection");
-    expect(reply.sentence).toContain("not as a quoted reply");
+    expect(reply.sentence).toContain("not a quoted reply");
     const after = (
       await s.su.query("select count(*)::int n from app.message_cards where conversation_id = $1", [
         event.conversation.id,

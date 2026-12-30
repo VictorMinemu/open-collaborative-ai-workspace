@@ -253,6 +253,12 @@ export function WhatsAppSendBody({
             <span className="text-muted-foreground">{before?.trim()}</span>
             <ChatIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
             <span className="min-w-0 truncate font-semibold">{untrustedNodes(view.chatName ?? "")}</span>
+            {/* ADR-0189: a group says so in words, not only by its icon, before anyone says yes to it. */}
+            {view.group ? (
+              <span data-testid="whatsapp-send-group" className="shrink-0 text-muted-foreground">
+                {`· ${c["picker.group"]}`}
+              </span>
+            ) : null}
             {after?.trim() ? <span>{after.trim()}</span> : null}
           </p>
         ) : (

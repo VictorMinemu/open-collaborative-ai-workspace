@@ -31,7 +31,6 @@ import {
 import { and, count, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
 import type { App, Core } from "../../core";
 import { notFound } from "../../lib/errors";
-import { consentScope } from "../approval";
 import { personalFollowUpOf, type WhatsAppOffer, whatsappOffer } from "../bot-capabilities/whatsapp-offer";
 import {
   listAllowedChats,
@@ -374,13 +373,22 @@ const POSTED_SENTENCE = "The WhatsApp card is in this chat for your owner to dec
 const SEND_CARD_SENTENCE =
   "The draft is in a card in this chat for your owner to review. Nothing is sent unless they approve it there.";
 /** ADR-0189: sending is off. The card turns it on and sends; the agent tells the risk before the owner agrees. */
-const SEND_OFF_SENTENCE = `Sending is off, so nothing was sent. The card in this chat turns it on and sends this message. Tell your owner, in their language: "${WHATSAPP_RISK_SENTENCE.en}" If they agree, answer the card.`;
+const SEND_OFF_SENTENCE = `Sending is off; nothing was sent. The card turns it on and sends this. Tell your owner, in their language: "${WHATSAPP_RISK_SENTENCE.en}"`;
 /** ADR-0189: quoting needs the quoted author's WhatsApp id, which Tandem does not keep; the reply is a new message. */
-const NOT_QUOTED = " It goes to that chat as a new message, not as a quoted reply.";
-const SENDING_SENTENCE =
-  "Your owner's own message approved it, so it is going out from their WhatsApp now. The card in this chat shows whether it was sent, not sent or not confirmed. Do not send it again.";
+const NOT_QUOTED = " It goes as a new message, not a quoted reply.";
+/** The same text to the same chat in this turn, already approved on its card: the same send, never a second one. */
 const ALREADY_SENTENCE =
-  "This message to this chat was already approved in this turn. It is the same send, not a new one: do not send it again.";
+  "Your owner already approved this message to this chat on its card. It is the same send: do not send it again.";
+/**
+ * Every sentence a draft answer can carry, with the reply note when it applies. A plugin from before ADR-0189 parses
+ * them with its own contract, at most 300 characters, so none may be longer (`personal-whatsapp.test.ts`).
+ */
+export const DRAFT_SENTENCES = [
+  POSTED_SENTENCE,
+  SEND_CARD_SENTENCE,
+  SEND_OFF_SENTENCE,
+  ALREADY_SENTENCE,
+].flatMap((s) => [s, s + NOT_QUOTED]);
 
 /** Whether `chatRef` is a chat of the link the agent may read now (scope `all`, or `chosen` and chosen). */
 async function allowedChat(tx: Tx, linkId: string, chatRef: string) {
@@ -488,8 +496,8 @@ async function draftCall(
       .select({ allowSend: messagingPersonal.allowSend })
       .from(messagingPersonal)
       .where(eq(messagingPersonal.linkId, link.id));
-    // 34-16 (D-03): the draft becomes one private, hash-bound `whatsapp.send` card only the owner decides, on the card
-    // or in their own words (ADR-0189). With sending off, the same card also turns it on, and only the card does.
+    // 34-16 (D-03): the draft becomes one private, hash-bound `whatsapp.send` card only the owner decides, by a tap or
+    // a yes typed under it (ADR-0189), never by the call. With sending off, the same card also turns it on.
     const enableSend = !settings?.allowSend;
     const proposed = await proposePersonalSend(tx, core, {
       turn: {
@@ -510,21 +518,13 @@ async function draftCall(
     if (!proposed) await admit();
     await auditDraft(tx, core, cell, turn, { action: "reply", chats: 1, chars: [...p.text].length });
     const quote = p.replyTo ? NOT_QUOTED : "";
-    if (proposed?.sent) {
-      const fresh = consentScope()?.outcome?.startsWith("applied;");
-      return {
-        ok: true,
-        status: "sending",
-        messageId: proposed.messageId,
-        sentence: (fresh ? SENDING_SENTENCE : ALREADY_SENTENCE) + quote,
-      };
-    }
     if (proposed)
       return {
         ok: true,
         status: "card_posted",
         messageId: proposed.messageId,
-        sentence: (enableSend ? SEND_OFF_SENTENCE : SEND_CARD_SENTENCE) + quote,
+        sentence:
+          (proposed.sent ? ALREADY_SENTENCE : enableSend ? SEND_OFF_SENTENCE : SEND_CARD_SENTENCE) + quote,
       };
     // No send kind on this core (sending is not wired): nothing is posted or sent; the agent shows the draft in chat.
     return { ok: true, status: "draft_only", text: p.text, sentence: WHATSAPP_SENTENCES.send_disabled };

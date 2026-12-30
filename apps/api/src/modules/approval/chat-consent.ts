@@ -481,8 +481,7 @@ async function evidenceFor(tx: Tx, p: ConsentProof, when?: "now"): Promise<Targe
   const approved = new Set(before.flatMap((r) => recipientEmails(JSON.parse(r.args))));
   const self = people.find((m) => m.id === userId)?.email;
   return {
-    // ADR-0189: "this message" is only what they wrote in it, never their own address.
-    own: [...own.map((m) => m.body), ...(self && !when ? [self] : [])],
+    own: [...own.map((m) => m.body), ...(self ? [self] : [])],
     seen: [...seen, ...chosen].map((m) => m.body),
     people: [
       ...people.flatMap((m) => (m.email ? [{ email: m.email, names: [m.name] }] : [])),
@@ -565,12 +564,9 @@ export async function publishedWith(tx: Tx, p: ConsentProof): Promise<Record<str
     .filter((args) => args.action === "publish");
 }
 
-/**
- * ADR-0161: whether the person wrote, or was shown, every one of these values. `now` (ADR-0189): in this message or
- * what the agent showed just before it.
- */
-export async function valuesSaid(tx: Tx, p: ConsentProof, said: Said, when?: "now"): Promise<boolean> {
-  return said.length === 0 || valuesShown(said, await evidenceFor(tx, p, when));
+/** ADR-0161: whether the person wrote, or was shown, every one of these values. */
+export async function valuesSaid(tx: Tx, p: ConsentProof, said: Said): Promise<boolean> {
+  return said.length === 0 || valuesShown(said, await evidenceFor(tx, p));
 }
 
 const fold = (s: string) =>

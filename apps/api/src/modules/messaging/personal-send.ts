@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import {
-  BUILTIN_TOOLS,
   connectLanguage,
   hasHiddenCharacters,
   Id,
@@ -18,7 +17,6 @@ import {
 import {
   agentOnboarding,
   agents,
-  agentToolCalls,
   agentTurns,
   approvalRequests,
   messages,
@@ -249,52 +247,31 @@ export async function chatNamed(tx: Tx, linkId: string, to: string): Promise<Cha
   return { ok: false, code: pick(all).length ? "chat_not_allowed" : "no_chat_named" };
 }
 
-/** A name as `wholeName` compares it: invisible characters dropped first, then folded to words (`phrase`). */
-const folded = (name: string) => phrase(name.replace(/\p{Default_Ignorable_Code_Point}/gu, "")).trim();
-
-/**
- * ADR-0189: the chat's whole name, the only words that name it without a card, or null. Null when it has no name the
- * owner can recognise, no letter (digits and signs read like figures), or when the name of any other chat of the link,
- * allowed or not and shown or not, holds it or is it once both are folded the same way (`folded`), even inside a word
- * ("Ana" is also "Ana María" and "Mariana"). No guess about where a name ends: anything less is the card's to settle.
- */
-async function wholeName(tx: Tx, chatId: string): Promise<string | null> {
-  const c = messagingPersonalChats;
-  const [chat] = await tx.select({ linkId: c.linkId, name: c.name }).from(c).where(eq(c.id, chatId));
-  const label = recipientLabel(chat?.name ?? null);
-  if (!chat || !label || !/\p{L}/u.test(label)) return null;
-  const own = folded(label);
-  if (own === "") return null;
-  const others = await tx
-    .select({ name: c.name })
-    .from(c)
-    .where(and(eq(c.linkId, chat.linkId), not(eq(c.id, chatId)), isNotNull(c.name)))
-    .limit(SAME_NAME_SCAN + 1);
-  // More chats than are compared: one of them could hold it, so the card decides.
-  if (others.length > SAME_NAME_SCAN) return null;
-  return others.some((o) => folded(o.name ?? "").includes(own)) ? null : label;
-}
-
-/** Lookups by name that found no chat, or several, earlier in this turn: the agent was still guessing who. */
-const GUESSED = ["no_chat_named", "several_chats"];
-async function guessedBefore(tx: Tx, eventId: string | null) {
-  if (!eventId) return true;
-  const [row] = await tx
-    .select({ id: agentToolCalls.id })
-    .from(agentToolCalls)
-    .where(
-      and(
-        eq(agentToolCalls.eventId, eventId),
-        eq(agentToolCalls.tool, BUILTIN_TOOLS.whatsappDraft),
-        inArray(agentToolCalls.reason, GUESSED),
-      ),
-    )
-    .limit(1);
-  return !!row;
-}
-
 /** Warnings that leave real doubt about who receives it: the card shows them, a word in the chat cannot settle them. */
 const DOUBT: ReadonlySet<PersonalRecipientWarning> = new Set(["self_named", "name_changed", "same_name"]);
+
+/**
+ * ADR-0189: a group whose name anyone in it can set (`group_named`, shown on every group's card) leaves no doubt when
+ * the owner chose it among their allowed chats (scope `chosen`) or already sent to it once from a card. With scope
+ * `all` and no earlier send, a group named like a person could be anyone: only the tap on its card counts.
+ */
+async function groupInDoubt(tx: Tx, draft: { id: string; chatId: string }) {
+  const c = messagingPersonalChats;
+  const [chat] = await tx
+    .select({ isGroup: c.isGroup, allowed: c.allowed, scope: messagingPersonal.scope })
+    .from(c)
+    .innerJoin(messagingPersonal, eq(messagingPersonal.linkId, c.linkId))
+    .where(eq(c.id, draft.chatId));
+  if (!chat?.isGroup) return false;
+  if (chat.scope === "chosen" && chat.allowed) return false;
+  const d = messagingPersonalDrafts;
+  const [sent] = await tx
+    .select({ id: d.id })
+    .from(d)
+    .where(and(eq(d.chatId, draft.chatId), eq(d.state, "submitted"), not(eq(d.id, draft.id))))
+    .limit(1);
+  return !sent;
+}
 
 /**
  * ADR-0189: whether the same text to the same chat may already have arrived (in flight, or its outcome unknown, in the
@@ -511,46 +488,27 @@ function sendKind(d: Deps): ApprovalKind {
       if (!draft) throw conflict("This draft is gone", "draft_gone");
       return hashTuple(tx, draft);
     },
-    // ADR-0150, ADR-0189: everything the hash binds but the draft's own id, so the same message asked twice is one.
+    // ADR-0150, ADR-0189: everything the hash binds but the draft's own id: a yes under one card closes its twins.
     async sameAction(tx, row) {
       const draft = await load(tx, row);
       if (!draft) throw conflict("This draft is gone", "draft_gone");
       return (await hashTuple(tx, draft)).slice(1);
     },
-    // Only the card settles these: turning sending on (it shows the risk), a recipient a name cannot tell apart, a
-    // warning that leaves doubt about who it is, or a text to this chat that may already have arrived.
-    async needsCard(tx, row) {
-      const draft = await load(tx, row);
-      if (!draft) return true;
-      if (draft.enableSend && !(await sendingOn(tx, draft.linkId))) return true;
-      const { warnings } = await recipient(tx, draft.chatId);
-      if (warnings.some((w) => DOUBT.has(w))) return true;
-      return (await wholeName(tx, draft.chatId)) === null || (await maybeSent(tx, draft));
-    },
-    // ADR-0189: without a card only when the agent named the chat by its whole name (`to`) without a failed lookup
-    // before it in this turn, no other chat's name holds it (`needsCard`), and that whole name (the label, not `to`)
-    // stands in the message that asks, or in what the agent showed just before it and the person agreed to. A chat
-    // picked from a read (`chatRef`) or by part of its name always gets the card.
-    saidNow: true,
-    async said(tx, row, args) {
-      const draft = await load(tx, row);
-      const label = draft ? await wholeName(tx, draft.chatId) : null;
-      const to = (args as { to?: unknown } | undefined)?.to;
-      const whole = !!label && typeof to === "string" && folded(to) === folded(label);
-      return [whole && label && !(await guessedBefore(tx, row.eventId)) ? [label] : []];
-    },
-    // After outside content the text itself must be the person's words, or shown to them, before their words send it.
-    async keeps(tx, row) {
-      return (await load(tx, row))?.body ?? null;
-    },
-    // A yes typed under the card is a yes to what the card shows: the chat, its warnings and the whole text. After
-    // outside content only when the whole text fits on the card at once.
-    async answerable(tx, row, { outside }) {
+    // ADR-0189: a WhatsApp always waits on its card; the call is never approved by the person's words. A yes typed
+    // under the card is a yes to what the card shows: the chat, its warnings and the whole text, so only when the whole
+    // text fits on the card at once, never with a warning that leaves doubt about who receives it, a group that could
+    // be anyone, or the same text to this chat that may already have arrived. Then only the tap counts.
+    async answerable(tx, row) {
       const draft = await load(tx, row);
       if (!draft?.body || draft.state !== "pending") return false;
       const { warnings } = await recipient(tx, draft.chatId);
-      if (warnings.some((w) => DOUBT.has(w)) || (await maybeSent(tx, draft))) return false;
-      return !outside || wholeOnCard(draft.body);
+      if (
+        warnings.some((w) => DOUBT.has(w)) ||
+        (await groupInDoubt(tx, draft)) ||
+        (await maybeSent(tx, draft))
+      )
+        return false;
+      return wholeOnCard(draft.body);
     },
     async canDecide(tx, userId, row) {
       if (row.requestedForUserId !== userId) return false;
@@ -752,8 +710,8 @@ export type ProposeInput = {
   admit: () => Promise<void>;
 };
 /**
- * `sent`: approved, by the owner's own message now (ADR-0150) or before in this turn for the same text and chat, and
- * its one send is queued or done. Otherwise its card waits.
+ * `sent`: the same text to the same chat was already approved in this turn, on its card, and its one send is queued or
+ * done. Otherwise its card waits (ADR-0189: the call itself never approves it).
  */
 export type ProposeResult =
   | { ok: true; approvalId: string; messageId: string; sent: boolean }
@@ -850,7 +808,7 @@ export async function proposePersonalSend(
     })
     .returning({ id: messagingPersonalDrafts.id });
   if (!draft) throw new Error("personal draft insert returned no row");
-  // ADR-0150: the owner's own message, proved by the approval service, may stand for their press on the card.
+  // ADR-0189: the call never approves it; the owner's tap, or a yes they type under the card (`answerable`), does.
   const made = await approvals.request(tx, {
     kind: WHATSAPP_SEND_KIND,
     resourceId: draft.id,
@@ -860,7 +818,7 @@ export async function proposePersonalSend(
     card: await cardTarget(tx, turn),
   });
   if (!made.cardMessageId) throw new Error("whatsapp.send card was not posted");
-  return { ok: true, approvalId: made.id, messageId: made.cardMessageId, sent: made.consented };
+  return { ok: true, approvalId: made.id, messageId: made.cardMessageId, sent: false };
 }
 
 /**

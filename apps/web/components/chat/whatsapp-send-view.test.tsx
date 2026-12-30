@@ -217,6 +217,16 @@ describe("pending (UI-SPEC § 6)", () => {
     );
   });
 
+  it("says Group in words next to a group's name, never next to a person's (ADR-0189)", () => {
+    const html = body("pending", { view: view({ recipientWarnings: ["group_named"] }) });
+    expect(html).toMatch(/data-testid="whatsapp-send-group"[^>]*>· Grupo</u);
+    expect(html.indexOf("Equipo producto")).toBeLessThan(html.indexOf("whatsapp-send-group"));
+    expect(body("pending", { view: view({ group: false, chatName: "Laura" }) })).not.toContain(
+      "whatsapp-send-group",
+    );
+    expect(PERSONAL_WA_COPY.en["picker.group"]).toBe("Group");
+  });
+
   it("offers no action to a reader who may not decide", () => {
     expect(labels(body("pending", { canDecide: false }))).toEqual([]);
   });

@@ -944,11 +944,9 @@ describe("personal WhatsApp tools (Phase 34, D-03)", () => {
     expect(WhatsAppDraftResponse.safeParse({ ...draft, text: "x".repeat(4_097) }).success).toBe(false);
     expect(WhatsAppDraftResponse.safeParse({ ...draft, messageId: MSG }).success).toBe(false);
     expect(WhatsAppDraftResponse.safeParse({ ...posted, status: "sent" }).success).toBe(false);
-    // ADR-0189: the owner's own words approved it; the card, not the answer, says how the one send ended.
-    const sending = { ok: true, status: "sending", messageId: MSG, sentence: "It is going out now." };
-    expect(WhatsAppDraftResponse.safeParse(sending).success).toBe(true);
-    expect(WhatsAppDraftResponse.safeParse({ ...sending, text: "hi" }).success).toBe(false);
-    expect(WhatsAppDraftResponse.safeParse({ ...sending, sentence: "x".repeat(401) }).success).toBe(false);
+    // ADR-0189: every send waits on its card, so a draft answer never says it is going out.
+    expect(WhatsAppDraftResponse.safeParse({ ...posted, status: "sending" }).success).toBe(false);
+    expect(WhatsAppDraftResponse.safeParse({ ...posted, sentence: "x".repeat(301) }).success).toBe(false);
     expect(
       WhatsAppDraftResponse.safeParse({
         ok: false,

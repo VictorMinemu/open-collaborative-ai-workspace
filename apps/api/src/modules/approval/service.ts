@@ -395,9 +395,13 @@ const CONSENT_KINDS: ReadonlySet<string> = new Set([
   SETTINGS_CHANGE_KIND,
   // ADR-0173: one of their own mini apps, with somebody they named.
   APP_SHARE_KIND,
-  // ADR-0189: one WhatsApp from their own number, to a chat they named.
-  WHATSAPP_SEND_KIND,
 ]);
+
+/**
+ * ADR-0189: cards a yes typed under them may answer (`answerable` decides), though the call that made them is never
+ * approved by the person's words: a WhatsApp always waits on its card.
+ */
+const ANSWERED_KINDS: readonly string[] = [TOOL_CALL_KIND, ...CONSENT_KINDS, WHATSAPP_SEND_KIND];
 
 /** Their text is read again in later turns, or runs on its own. */
 const STORED_TEXT_KINDS: ReadonlySet<string> = new Set([
@@ -822,11 +826,10 @@ export function createApprovalService(
     const exact = (await registry.get(row.kind)?.consentText?.(tx, row)) ?? null;
     const text = typeof exact?.text === "string" ? { text: exact.text } : args;
     // A kind that names the values it sets has nothing else of the agent's in it (an operation's name is no address).
-    const said = await registry.get(row.kind)?.said?.(tx, row, args);
-    const now = registry.get(row.kind)?.saidNow ? "now" : undefined;
-    if (said && !(await valuesSaid(tx, proof, said, now))) return "values";
+    const said = await registry.get(row.kind)?.said?.(tx, row);
+    if (said && !(await valuesSaid(tx, proof, said))) return "values";
     const kept = await registry.get(row.kind)?.keeps?.(tx, row);
-    if (kept && !(await textShown(tx, proof, { text: kept }, now))) return "outside_content";
+    if (kept && !(await textShown(tx, proof, { text: kept }))) return "outside_content";
     if (
       (!said || exact) &&
       !(await destinationsAllowed(tx, proof, stored ? withoutPaths(text) : text, "addresses"))
@@ -873,7 +876,7 @@ export function createApprovalService(
       .innerJoin(messageCards, eq(messageCards.messageId, messages.id))
       .where(
         and(
-          inArray(approvalRequests.kind, [TOOL_CALL_KIND, ...CONSENT_KINDS]),
+          inArray(approvalRequests.kind, ANSWERED_KINDS),
           eq(approvalRequests.status, "pending"),
           sql`${approvalRequests.expiresAt} > clock_timestamp()`,
           eq(approvalRequests.requestedForUserId, proof.turn.userId),
