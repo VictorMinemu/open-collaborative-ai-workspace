@@ -56,7 +56,7 @@ it("reads what waits for the person from every source, without anybody's prose",
     [s.orgA, s.alexId, s.samId],
   );
   const [session] = await p.rows(
-    "insert into app.work_sessions(organization_id,title,created_by,status,last_local_seq) values ($1,'Fix the build',$2,'failed',7) returning id",
+    "insert into app.work_sessions(organization_id,title,title_source,created_by,status,last_local_seq) values ($1,'Fix the build','heuristic',$2,'failed',7) returning id",
     [s.orgA, s.samId],
   );
   // A title that outside content or a colleague may have written never reaches the wake as if it were the person's.
