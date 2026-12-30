@@ -4,6 +4,7 @@ import {
   API_CONNECTOR_LIMITS,
   API_DRAFT_LIMITS,
   API_DRAFT_REFUSAL_SENTENCES,
+  ApiArea,
   ApiAuth,
   ApiConnectorDefinition,
   type ApiDraftRefusal,
@@ -11,6 +12,7 @@ import {
   ApiDropped,
   type ApiDropReason,
   ApiOperation,
+  type ApiSignIn,
   ApiTool,
   jsonBytes,
   scanApiConnectorDefinition,
@@ -42,6 +44,7 @@ const answer = z.discriminatedUnion("status", [
     operations: z.array(ApiOperation).max(limits.indexRows),
     total: z.int().min(0),
     truncated: z.boolean(),
+    areas: z.array(ApiArea).max(limits.areas).optional(),
   }),
   z.strictObject({
     status: z.literal("candidate"),
@@ -49,7 +52,11 @@ const answer = z.discriminatedUnion("status", [
     name: z.string(),
     auths: z
       .array(
-        z.strictObject({ auth: z.record(z.string(), z.unknown()), covered: z.array(z.int().nonnegative()) }),
+        z.strictObject({
+          auth: z.record(z.string(), z.unknown()),
+          covered: z.array(z.int().nonnegative()),
+          note: z.string().max(200).optional(),
+        }),
       )
       .max(100),
     selected: z
@@ -98,6 +105,7 @@ async function readOnce(
         maxBytes: limits.specBytes,
         indexRows: limits.indexRows,
         indexBytes: limits.indexBytes,
+        indexAreas: limits.areas,
         answerBytes: OPENAPI_PARSE_CAPS.answerBytes,
         maxTools: limits.include,
       }),
@@ -139,9 +147,10 @@ async function readWithFiles(
 }
 export async function openApiIndex(
   bytes: Uint8Array,
-  { specUrl, filter }: { specUrl: string; filter?: string | undefined },
+  options: { specUrl: string; filter?: string; area?: string; after?: string },
 ) {
-  const result = await readOnce(bytes, { specUrl, filter });
+  const { specUrl, filter, area, after } = options;
+  const result = await readOnce(bytes, { specUrl, filter, area, after });
   if (result.status === "refused") return result;
   return result.status === "index" && AgentChannelApiDraftResponse.safeParse(result).success
     ? result
@@ -191,13 +200,15 @@ const isUnsafe = (auth: ApiAuth, baseUrl: string, tool: ApiTool) => {
  * left out and named, so the agent and the person know the connection is not the whole service.
  */
 export async function openApiCandidate(bytes: Uint8Array, options: Selection, more?: MoreFiles) {
-  const { include, exclude, specUrl, names, descriptions, keyCheck, title, baseUrl, headers } = options;
+  const { include, areas, exclude, specUrl, names, descriptions, keyCheck, title, baseUrl, headers } =
+    options;
   const given = options.auth === undefined ? null : ApiAuth.safeParse(options.auth);
   if (given && !given.success)
     return { ...draftRefusal("api_definition_invalid"), issues: issuesOf(given.error, "auth") };
   const asked = {
     specUrl,
     include,
+    areas,
     exclude,
     baseUrl,
     headers: Object.fromEntries(Object.entries(headers ?? {}).map(([k, v]) => [k.toLowerCase(), v])),
@@ -213,13 +224,23 @@ export async function openApiCandidate(bytes: Uint8Array, options: Selection, mo
   const drop = (key: string, reason: ApiDropReason) => left.push({ key, reason });
   let selected = result.selected;
   let auth = given?.data ?? null;
+  let signIns: ApiSignIn[] = [];
   if (!auth) {
     // The first sign-in of the document the contract accepts: a document often names several.
-    const usable = result.auths
-      .map((c) => ({ covered: new Set(c.covered), auth: ApiAuth.safeParse(c.auth).data }))
-      .find((c) => c.auth);
-    if (!usable?.auth) return draftRefusal("unsupported_auth");
+    const choices = result.auths.flatMap(({ covered, auth, note }) => {
+      const { data } = ApiAuth.safeParse(auth);
+      return data ? [{ covered: new Set(covered), auth: data, note }] : [];
+    });
+    const [usable] = choices;
+    if (!usable) return draftRefusal("unsupported_auth");
     auth = usable.auth;
+    signIns = choices.slice(0, limits.signIns).map((c) => ({
+      kind: c.auth.kind,
+      ...(c.auth.kind === "api_key_header" ? { name: c.auth.header } : {}),
+      ...(c.auth.kind === "api_key_query" ? { name: c.auth.param } : {}),
+      ...(c.note ? { note: c.note } : {}),
+      ...(c === usable ? { used: true as const } : {}),
+    }));
     for (const [at, row] of selected.entries()) if (!usable.covered.has(at)) drop(row.key, "other_sign_in");
     selected = selected.filter((_, at) => usable.covered.has(at));
   }
@@ -272,5 +293,12 @@ export async function openApiCandidate(bytes: Uint8Array, options: Selection, mo
     ...(keyCheck !== undefined ? { keyCheck: check ?? "" } : {}),
   });
   if (!parsed.success) return { ...draftRefusal("api_definition_invalid"), issues: issuesOf(parsed.error) };
-  return { status: "candidate" as const, definition: parsed.data, dropped: left, total: result.total };
+  return {
+    status: "candidate" as const,
+    definition: parsed.data,
+    dropped: left,
+    total: result.total,
+    // The document's choices, when the agent named none: it knows which key the person has.
+    signIns,
+  };
 }

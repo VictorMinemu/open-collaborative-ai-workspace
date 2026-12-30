@@ -134,7 +134,7 @@ async function produce(
       if (fetched.status === "refused") return fetched;
       const { bytes } = fetched;
       const specUrl = source.url;
-      if (source.mode === "index") return openApiIndex(bytes, { specUrl, filter: source.filter });
+      if (source.mode === "index") return openApiIndex(bytes, { ...source, specUrl });
       const more = referredFiles(core, specUrl, bytes.byteLength);
       return openApiCandidate(bytes, { ...source, specUrl }, more);
     });

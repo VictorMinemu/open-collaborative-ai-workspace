@@ -8,12 +8,14 @@ import { ConnectorSafeName, jsonBytes } from "./connectors";
 export const API_DRAFT_LIMITS = {
   stagedPerTurn: 3,
   perDay: 30,
-  indexCallsPerTurn: 3,
+  indexCallsPerTurn: 8,
   indexRows: 500,
   indexBytes: 32768,
+  areas: 60,
+  signIns: 8,
   include: API_CONNECTOR_LIMITS.tools,
   /** Refused attempts and index reads of one turn, together. */
-  callsPerTurn: 12,
+  callsPerTurn: 16,
   droppedListed: 40,
   specBytes: 16777216,
   specMs: 20000,
@@ -63,6 +65,8 @@ const selection = z
     /** Exact keys, or "all" for every operation of the document (the first `include` of them). */
     include: z.union([z.literal("all"), z.array(operationKey).min(1).max(API_DRAFT_LIMITS.include)]),
     exclude: z.array(operationKey).max(API_DRAFT_LIMITS.include).optional(),
+    /** With "all": only the actions of these areas of the index. */
+    areas: z.array(draftText(80)).min(1).max(API_DRAFT_LIMITS.areas).optional(),
     /** How the key travels, from the documentation, when the document does not say it. */
     auth: z.record(z.string(), z.unknown()).optional(),
     /** The service's own address, when it is not the one in the document (self-hosted). The person confirms it. */
@@ -76,6 +80,7 @@ const selection = z
   })
   .refine((v) => {
     if (v.include === "all") return true;
+    if (v.areas) return false;
     const selected = new Set(v.include);
     return (
       selected.size === v.include.length &&
@@ -93,6 +98,10 @@ export const ApiDraftSource = z.union([
     mode: z.literal("index"),
     url: specUrl,
     filter: draftText(100, 0).optional(),
+    /** One of the areas the index named, exactly. */
+    area: draftText(80).optional(),
+    /** The last operation of the page before: the index goes on from there. */
+    after: operationKey.optional(),
   }),
   selection,
   z.strictObject({ kind: z.literal("definition"), definition: inlineDefinition }),
@@ -172,6 +181,16 @@ export const ApiDropReason = z.enum([
 export type ApiDropReason = z.infer<typeof ApiDropReason>;
 export const ApiDropped = z.strictObject({ key: operationKey, reason: ApiDropReason });
 export type ApiDropped = z.infer<typeof ApiDropped>;
+/** A group of actions as the document names it, with how many it has. */
+export const ApiArea = z.strictObject({ name: draftText(80), count: z.int().positive() });
+/** A way to sign in the document describes, in its words. The agent knows which key the person has. */
+export const ApiSignIn = z.strictObject({
+  kind: z.enum(["api_key_header", "api_key_query", "bearer", "basic", "oauth_company_app"]),
+  name: draftText(64).optional(),
+  note: draftText(200).optional(),
+  used: z.literal(true).optional(),
+});
+export type ApiSignIn = z.infer<typeof ApiSignIn>;
 const draftCode = z.string().regex(/^[a-z0-9_]{1,80}$/u);
 const draftWarnings = z.array(ApiScanWarningCode).max(256);
 export const AgentChannelApiDraftResponse = z.discriminatedUnion("status", [
@@ -181,6 +200,7 @@ export const AgentChannelApiDraftResponse = z.discriminatedUnion("status", [
       operations: z.array(ApiOperation).max(API_DRAFT_LIMITS.indexRows),
       total: z.int().nonnegative(),
       truncated: z.boolean(),
+      areas: z.array(ApiArea).max(API_DRAFT_LIMITS.areas).optional(),
     })
     .refine((v) => jsonBytes(v) <= API_DRAFT_LIMITS.indexBytes),
   z.strictObject({
@@ -196,6 +216,7 @@ export const AgentChannelApiDraftResponse = z.discriminatedUnion("status", [
     total: z.int().positive().optional(),
     dropped: z.array(ApiDropped).max(API_DRAFT_LIMITS.droppedListed).optional(),
     droppedCount: z.int().nonnegative().optional(),
+    signIns: z.array(ApiSignIn).max(API_DRAFT_LIMITS.signIns).optional(),
   }),
   z.strictObject({ status: z.literal("same_draft"), draftId: Id }),
   z.strictObject({

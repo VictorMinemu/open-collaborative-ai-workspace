@@ -11,10 +11,14 @@ const {
   baseUrl,
   authHeader,
   filter,
+  area,
+  areas,
+  after,
   maxBytes,
   answerBytes,
   indexRows,
   indexBytes,
+  indexAreas,
   maxTools,
   files = [],
 } = JSON.parse(options);
@@ -289,10 +293,28 @@ function operations(doc, resolve) {
   }
   return found;
 }
+/** The document's own groups: its tags, or the first part of the path that tells one action from another. */
+function areasOf(found) {
+  const paths = [...found.values()].map((row) => row.path.split("/").slice(1));
+  let common = 0;
+  while (paths.length && paths.every((p) => p.length > common + 1 && p[common] === paths[0][common]))
+    common++;
+  return ({ op, path }) => {
+    const tags = (Array.isArray(op.tags) ? op.tags : []).map((tag) => clean(tag, 80)).filter(Boolean);
+    if (tags.length) return [...new Set(tags)];
+    const parts = path.split("/").slice(1 + common);
+    return [clean(parts.find((part) => part && !part.startsWith("{")) ?? "/", 80)];
+  };
+}
 function index(found) {
   const rows = [];
+  const groupsOf = areasOf(found);
+  const groups = new Map();
   const needle = filter?.toLowerCase() ?? "";
-  for (const { key, method, summary, op } of found.values()) {
+  for (const row of found.values()) {
+    const { key, method, summary, op } = row;
+    const inside = groupsOf(row);
+    if (area !== undefined && !inside.includes(area)) continue;
     if (
       needle &&
       ![key, summary, op.operationId, ...(Array.isArray(op.tags) ? op.tags : [])].some(
@@ -300,23 +322,40 @@ function index(found) {
       )
     )
       continue;
+    for (const name of inside) groups.set(name, (groups.get(name) ?? 0) + 1);
     rows.push({ key, summary, readOnlyCandidate: method === "GET" });
   }
   rows.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   const output = {
     status: "index",
     operations: [],
-    total: needle ? rows.length : found.count,
+    total: needle || area !== undefined ? rows.length : found.count,
     truncated: false,
   };
-  let bytes = Buffer.byteLength(JSON.stringify(output));
-  for (const row of rows) {
-    bytes += Buffer.byteLength(JSON.stringify(row)) + 1;
-    if (bytes > indexBytes || output.operations.length === indexRows) {
-      output.truncated = true;
-      break;
+  const size = (value) => Buffer.byteLength(JSON.stringify(value));
+  const fill = () => {
+    let bytes = size(output);
+    output.operations = [];
+    output.truncated = false;
+    for (const row of rows) {
+      if (after !== undefined && row.key <= after) continue;
+      bytes += size(row) + 1;
+      if (bytes > indexBytes || output.operations.length === indexRows) {
+        output.truncated = true;
+        break;
+      }
+      output.operations.push(row);
     }
-    output.operations.push(row);
+  };
+  fill();
+  // Too many to read at once: at the start, the groups say where to look.
+  if (output.truncated && !needle && area === undefined && after === undefined && groups.size > 1) {
+    output.operations = [];
+    output.areas = [...groups]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, indexAreas)
+      .map(([name, count]) => ({ name, count }));
+    fill();
   }
   return output;
 }
@@ -355,8 +394,11 @@ function authChoices(doc, ops) {
   const choices = [];
   for (const key of Object.keys(schemes)) {
     let auth = null;
+    let note = "";
     try {
-      auth = authFor(resolve(schemes[key]));
+      const scheme = resolve(schemes[key]);
+      auth = authFor(scheme);
+      note = clean(scheme.description, 200).trim();
     } catch (error) {
       if (error.message === "spec_invalid") throw error;
     }
@@ -373,7 +415,7 @@ function authChoices(doc, ops) {
     });
     if (auth.kind === "oauth_company_app") auth.scopes = [...scopes];
     if (rules.some((set, at) => set.length > 0 && covered.includes(at)) || !said)
-      choices.push({ auth, covered });
+      choices.push({ auth, covered, ...(note ? { note } : {}) });
   }
   return choices.sort(
     (a, b) =>
@@ -626,7 +668,9 @@ function convert({ doc, others }) {
   if (!include) return index(found);
 
   const rows = [...found.values()];
-  const all = include === "all" ? rows.filter(({ key }) => !exclude.includes(key)) : [];
+  const groupsOf = areasOf(found);
+  const inAreas = (row) => !areas || groupsOf(row).some((name) => areas.includes(name));
+  const all = include === "all" ? rows.filter((row) => !exclude.includes(row.key) && inAreas(row)) : [];
   // "ANY /path" is a path described in another file: once that is read, it is every action of the path.
   const chosen =
     include === "all"
@@ -637,16 +681,20 @@ function convert({ doc, others }) {
           const inside = rows.filter((row) => row.path === path && !exclude.includes(row.key));
           return inside.length ? inside.map((row) => row.key) : [key];
         });
-  const wanted = [...new Set(chosen)].slice(0, maxTools);
+  const wanted = [...new Set(chosen)];
   // What cannot be read is named, and takes no action's place.
   const dropped = all.filter((row) => row.broken).map((row) => ({ key: row.key, reason: row.broken })),
     used = new Set();
-  if (include !== "all")
-    for (const key of [...new Set(chosen)].slice(maxTools)) dropped.push({ key, reason: "too_large" });
-  const elsewhere = all.filter((row) => row.broken === "external_ref").slice(0, maxTools - wanted.length);
+  const elsewhere = all.filter((row) => row.broken === "external_ref");
   let kept = [];
   let room = answerBytes / 2;
-  for (const key of wanted) {
+  for (const [at, key] of wanted.entries()) {
+    // The connection is full, or the document asks for too much work: what is left is counted, not read.
+    if (kept.length === maxTools || (kept.length && nodes > 150000)) {
+      if (include !== "all")
+        for (const left of wanted.slice(at)) dropped.push({ key: left, reason: "too_large" });
+      break;
+    }
     const row = found.get(key) ?? found.get(`ANY ${key.slice(key.indexOf(" ") + 1)}`);
     try {
       if (!row) refuse("not_found");
@@ -668,7 +716,7 @@ function convert({ doc, others }) {
     }
   }
   // First the files that finish an action already found, then those that hold more actions.
-  for (const row of elsewhere) need(row.raw, resolve);
+  for (const row of elsewhere.slice(0, maxTools - kept.length)) need(row.raw, resolve);
   const needs = [...missing].slice(0, 500);
   if (!kept.length) return { status: "nothing", dropped: dropped.slice(0, 200), needs };
   // OpenAPI operations override their path's servers, which override the document. An account pins one address, so
