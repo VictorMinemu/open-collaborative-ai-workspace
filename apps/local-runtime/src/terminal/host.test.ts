@@ -260,7 +260,7 @@ describe.runIf(posix)("a terminal", () => {
     };
     const t = start({ env: (file) => shellEnv(parent, file) });
     t.attach();
-    t.type("env; echo env-end\r");
+    t.type("env; echo env-'end'\r");
     await until(() => t.seen().includes("env-end\r"));
     expect(t.seen()).toContain("TERM=xterm-256color");
     expect(t.seen()).toContain("LC_CTYPE=en_US.UTF-8");
