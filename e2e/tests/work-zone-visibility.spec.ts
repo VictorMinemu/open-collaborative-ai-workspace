@@ -508,7 +508,8 @@ test("the whole panel: teams, people, inactive entries, See all, read-only, pers
     expect(puts()).toBe(0);
     const input = page.getByTestId("people-input");
     await input.fill("zzz");
-    await expect(people).toContainText(`No one in ${portalName} matches “zzz”.`);
+    // Colleagues outside the project are searched too (ADR-0199).
+    await expect(people).toContainText("No one in your organization matches “zzz”.");
     await input.fill("Pi");
     await expect(page.getByTestId(`people-option-${piaId}`)).toBeVisible();
     const pickPia = page.waitForResponse((r) => isVisibilityPut(teamsId)(r.request()));
