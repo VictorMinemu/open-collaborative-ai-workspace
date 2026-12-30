@@ -1,4 +1,6 @@
 import {
+  ACCOUNT_LIST_LIMITS,
+  type AgentChannelUsableAccount,
   accountMethodForMode,
   CONNECTOR_ACCOUNT_AAD_FORMS,
   CONNECTOR_WHO_CAN_USE_MAX,
@@ -32,7 +34,7 @@ import { egressFor } from "../../lib/egress";
 import { badRequest, conflict, notFound } from "../../lib/errors";
 import { mcpServerUsable } from "../mcp";
 import { orgResource, type PermissionService } from "../organization";
-import type { AccountCandidate } from "./account-choice";
+import { type AccountCandidate, accountCallNames, accountName } from "./account-choice";
 import { decideAccountManage } from "./account-rights";
 import { botAccountRights } from "./bot-accounts";
 import {
@@ -111,6 +113,70 @@ export async function accountCandidates(
       isDefault: r.is_default,
       status: r.status,
       legacyOrg: r.legacy_org,
+    };
+  });
+}
+
+/** ADR-0191: whose account it is, for the person who may use it. */
+export interface AccountWhose {
+  whose: NonNullable<AgentChannelUsableAccount["whose"]>;
+  teams?: string[];
+}
+
+const WHOSE = { owner: "own", company: "company", units: "teams", people: "people" } as const;
+
+/**
+ * ADR-0191: whose each of `userId`'s own candidates is. A team account names only the teams this person is in (the ones
+ * that give them the account), never the others it is shared with, and only when `named`: the caller passes false where
+ * anybody else reads the answer. A bot's account has no entry.
+ */
+export async function whoseAccounts(
+  tx: Tx,
+  p: { userId: string; accounts: readonly AccountCandidate[]; named: boolean },
+): Promise<Map<string, AccountWhose>> {
+  const out = new Map<string, AccountWhose>();
+  for (const a of p.accounts)
+    if (a.audienceKind !== "bot") out.set(a.accountId, { whose: WHOSE[a.audienceKind] });
+  const units = p.accounts.filter((a) => a.audienceKind === "units").map((a) => a.accountId);
+  if (!p.named || units.length === 0) return out;
+  const { rows } = await tx.execute(sql`
+    select a.account_id, t.name
+      from app.connector_account_audiences a
+      join app.org_units t on t.organization_id = a.organization_id and t.id = a.target_id
+     where a.kind = 'unit' and a.account_id = any(${sql.param(units)}::uuid[])
+       and exists (select 1 from app.unit_memberships um
+                     join app.org_units u on u.organization_id = um.organization_id and u.id = um.unit_id
+                    where um.organization_id = a.organization_id and um.user_id = ${p.userId}::uuid
+                      and t.id = any(u.path))
+     order by t.name, t.id`);
+  for (const raw of rows) {
+    const { account_id: id, name } = z.object({ account_id: z.string(), name: z.string() }).parse(raw);
+    const entry = out.get(id);
+    const shown = name
+      .replace(/[\s\p{Cc}\p{Cf}]+/gu, " ")
+      .trim()
+      .slice(0, 80);
+    if (!entry || !shown || (entry.teams?.length ?? 0) >= ACCOUNT_LIST_LIMITS.teams) continue;
+    entry.teams = [...(entry.teams ?? []), shown];
+  }
+  return out;
+}
+
+/** ADR-0191: `accounts` as the agent reads them: the name that reaches each one, whose it is and whether it works. */
+export async function describeAccounts(
+  tx: Tx,
+  p: { userId: string; accounts: readonly AccountCandidate[]; named: boolean },
+): Promise<Array<AgentChannelUsableAccount & { default: boolean }>> {
+  const names = accountCallNames(p.accounts);
+  const whose = await whoseAccounts(tx, p);
+  return p.accounts.map((a) => {
+    const named = accountName(a);
+    return {
+      ...named,
+      name: names.get(a.accountId) ?? named.name,
+      default: a.audienceKind === "owner" && a.isDefault,
+      ...whose.get(a.accountId),
+      ...(a.status === "needs_reconnect" ? { needsReconnect: true as const } : {}),
     };
   });
 }

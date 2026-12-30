@@ -34,7 +34,7 @@ import {
 } from "../connectors";
 import type { PermissionService } from "../organization";
 import { registerConnectChoiceRoutes } from "./connect-choice-routes";
-import { failConnectRequest } from "./connect-complete";
+import { failConnectRequest, failureOf } from "./connect-complete";
 import { registerConnectConfirmRoutes } from "./connect-confirm-routes";
 import { loadDecidableRequest } from "./connect-origin";
 import {
@@ -301,7 +301,7 @@ export async function signInFromCard(
           });
   } catch (err) {
     if (err instanceof HttpError)
-      await failRequest(core, req, row.id, "service_down", row.updatedAt).catch(() => {});
+      await failRequest(core, req, row.id, failureOf(err), row.updatedAt).catch(() => {});
     throw err;
   }
   if (started.kind === "unavailable") {

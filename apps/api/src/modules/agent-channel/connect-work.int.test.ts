@@ -695,7 +695,13 @@ describe("connections from a prompt", () => {
     expect(await connections(origin, { action: "list", service: "zendesk" })).toEqual({
       kind: "listed",
       service: "Zendesk",
-      accounts: [{ label: "soporte@", audience: { kind: "teams", names: ["Soporte", "Ventas"], more: 0 } }],
+      accounts: [
+        {
+          label: "soporte@",
+          audience: { kind: "teams", names: ["Soporte", "Ventas"], more: 0 },
+          canUse: false,
+        },
+      ],
       language: "en",
     });
     expect(await world()).toEqual({ ...before, calls: before.calls + 1 });

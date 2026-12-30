@@ -215,7 +215,7 @@ describe("the account field", () => {
           ocw_account: {
             type: "string",
             enum: ["Work", "Personal"],
-            description: "Which of your accounts to use",
+            description: "Which account to use: the person's own or one shared with them",
           },
         },
       },
@@ -224,9 +224,19 @@ describe("the account field", () => {
     expect(injectAccountChoice({ type: "object" }, ["Work"]).schema).toHaveProperty("properties.ocw_account");
   });
 
-  it("lists at most five labels, each once", () => {
+  it("lists every label once, and past the bound takes any name and says how many there are", () => {
     const { schema } = injectAccountChoice(base, ["1", "2", "1", "3", "4", "5", "6"]);
-    expect(schema).toHaveProperty("properties.ocw_account.enum", ["1", "2", "3", "4", "5"]);
+    expect(schema).toHaveProperty("properties.ocw_account.enum", ["1", "2", "3", "4", "5", "6"]);
+    const many = injectAccountChoice(
+      base,
+      Array.from({ length: 51 }, (_, n) => `account ${n}`),
+    );
+    expect(many.offered).toBe(true);
+    expect(many.schema).not.toHaveProperty("properties.ocw_account.enum");
+    expect(many.schema).toHaveProperty(
+      "properties.ocw_account.description",
+      expect.stringContaining("There are 51."),
+    );
   });
 
   it("is not added over the tool's own, without a label, or past the size of a schema", () => {

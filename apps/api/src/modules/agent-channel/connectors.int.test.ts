@@ -1034,6 +1034,7 @@ it("picks an explicitly named OAuth account through the proxy, refuses ambiguous
   expect(connectors.find((c: Json) => c.connector === safe).accounts).toContainEqual({
     name: "Café",
     address: extra.account_label,
+    whose: "own",
     default: false,
   });
   const named = await ok(invoke("CAFE"));

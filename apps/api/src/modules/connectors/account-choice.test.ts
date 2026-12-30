@@ -6,9 +6,9 @@ import {
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
-  ACCOUNT_CHOICE_LABELS_MAX,
   type AccountCandidate,
   type AccountPick,
+  accountCallNames,
   accountChoiceTie,
   pickAccount,
 } from "./account-choice";
@@ -290,11 +290,52 @@ describe("pickAccount: own default, then the most specific shared account (steps
     });
   });
 
-  it("a tie names at most five labels", () => {
+  it("a tie names every account (ADR-0191)", () => {
     const tied = ["F", "E", "D", "C", "B", "A", "G"].map((l) => cand(l, "people"));
     const pick = pickAccount({ candidates: tied });
-    expect(pick).toEqual({ refused: "account_choice_required", accounts: ["A", "B", "C", "D", "E"] });
-    expect(ACCOUNT_CHOICE_LABELS_MAX).toBe(5);
+    expect(pick).toEqual({
+      refused: "account_choice_required",
+      accounts: ["A", "B", "C", "D", "E", "F", "G"],
+    });
+    expect(accountChoiceTie({ candidates: tied })).toHaveLength(7);
+  });
+
+  it("ADR-0191: twenty own accounts hide no shared one, and each is reached by the name it is listed with", () => {
+    const own = Array.from({ length: 20 }, (_, i) => cand(`own ${i}`, "owner", { isDefault: i === 0 }));
+    const shared = [
+      cand("info@shop.test", "units"),
+      cand("hello@shop.test", "company"),
+      // Called like one of the person's own: the plain name is theirs, and this one says it is the shared one.
+      cand("OWN 3", "people"),
+    ];
+    const candidates = [...own, ...shared];
+    const pick = pickAccount({ candidates, mustName: true });
+    expect(pick).toMatchObject({ refused: "account_choice_required", nameIt: true });
+    const names = "refused" in pick ? pick.accounts : [];
+    expect(names).toHaveLength(23);
+    expect(names).toEqual(expect.arrayContaining(["info@shop.test", "hello@shop.test", "OWN 3 (shared)"]));
+    const reached = names.map((requestedLabel) => chosen(pickAccount({ candidates, requestedLabel })));
+    expect(new Set(reached)).toEqual(new Set(candidates.map((c) => c.accountId)));
+    expect(chosen(pickAccount({ candidates, requestedLabel: "own 3" }))).toBe(own[3]?.accountId);
+  });
+
+  it("ADR-0191: a made name never reaches an account called exactly so", () => {
+    const mine = cand("Info", "owner", { isDefault: true });
+    const shared = [cand("info", "units"), cand("info", "company"), cand("Info (shared)", "people")];
+    const candidates = [mine, ...shared];
+    const names = accountCallNames(candidates);
+    expect(new Set([...names.values()].map((n) => n.toLowerCase())).size).toBe(4);
+    expect(names.get(shared[2]?.accountId ?? "")).toBe("Info (shared)");
+    for (const [id, requestedLabel] of names)
+      expect(chosen(pickAccount({ candidates, requestedLabel }))).toBe(id);
+    // The same names whatever order they come in.
+    expect(accountCallNames([...candidates].reverse())).toEqual(names);
+    // Two long names cut to the same text stay apart.
+    const long = "a".repeat(60);
+    const cut = [cand(long, "owner"), cand(long, "units"), cand(long, "company")];
+    const cutNames = [...accountCallNames(cut).values()];
+    expect(new Set(cutNames).size).toBe(3);
+    expect(cutNames.every((n) => n.length <= 60)).toBe(true);
   });
 
   it("no candidates means no account", () => {
@@ -366,7 +407,7 @@ describe("pickAccount: properties", () => {
     accountChoice: fc.option(fc.constantFrom("default" as const, "ask" as const), { nil: undefined }),
   });
 
-  it("the result is an input candidate, a refusal from the wire list with input labels (at most 5), or none", () => {
+  it("the result is an input candidate, a refusal from the wire list with names that reach a candidate, or none", () => {
     fc.assert(
       fc.property(input, ({ candidates, requestedLabel, bound, accountChoice }) => {
         const boundAccountId =
@@ -378,8 +419,7 @@ describe("pickAccount: properties", () => {
           expect(candidates).toContain(pick.account);
         } else if ("refused" in pick) {
           expect(CONNECTOR_ACCOUNT_REFUSAL_CODES).toContain(pick.refused);
-          expect(pick.accounts.length).toBeLessThanOrEqual(ACCOUNT_CHOICE_LABELS_MAX);
-          const labels = new Set(candidates.map((c) => c.label));
+          const labels = new Set(accountCallNames(candidates).values());
           for (const l of pick.accounts) expect(labels.has(l)).toBe(true);
         } else {
           expect(pick).toEqual({ none: true });
@@ -483,7 +523,7 @@ describe("accountChoiceTie: the candidates a choice card may offer (07.41-22)", 
     expect("refused" in pick && pick.accounts).toEqual(accountChoiceTie(input).map((x) => x.label));
   });
 
-  it("is the person's own accounts under the ask rule, at most five", () => {
+  it("is every one of the person's own accounts under the ask rule", () => {
     const own = ["F", "E", "D", "C", "B", "A"].map((l) => cand(l, "owner"));
     expect(accountChoiceTie({ candidates: own, accountChoice: "ask" }).map((x) => x.label)).toEqual([
       "A",
@@ -491,6 +531,7 @@ describe("accountChoiceTie: the candidates a choice card may offer (07.41-22)", 
       "C",
       "D",
       "E",
+      "F",
     ]);
   });
 

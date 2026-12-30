@@ -171,6 +171,7 @@ const EN = {
   search_teams: "Search teams",
   search_people: "Search people",
   showing_of: "Showing {n} of {total}. Type to narrow.",
+  accounts_more: "Showing {n} of {total}. For another one, write its name in the chat.",
   no_team_matches: "No team matches “{query}”.",
   no_person_matches: "No one matches “{query}”.",
   clear_search: "Clear search",
@@ -249,6 +250,8 @@ const EN = {
   error_vendor_cancel: "You didn't finish signing in to {service}.",
   error_account_label_taken:
     "You already have a {service} account with that name. Ask to connect with a different name.",
+  error_connector_account_cap:
+    "You already have as many {service} accounts as you can. Remove one in Settings › Connections, then try again.",
   error_service_down: "{service} isn't answering right now. Try again in a few minutes.",
   error_company_app_missing:
     "Your company needs to register its {service} app first. An admin can do it in Settings.",
@@ -278,7 +281,10 @@ const EN = {
   // The model's sentence for every outcome and refusal (`connectModelSentence`).
   model_card_posted: "A card to connect {service} is now in the chat. Ask the person to use it.",
   model_already_connected:
-    "{service} is already connected. To add another account, call ocw_connect again with account: its address or a short name.",
+    "{service} is already connected: use the account that fits the request. Only to add one that is not connected yet, call ocw_connect again with account: its address or a short name.",
+  model_account_cap:
+    "All {n} accounts of their own for {service} are in use, so no other one can be connected. One has to be removed first in Settings › Connections. Accounts shared by a team or the company do not count.",
+  model_account_name: "That name can't be used for a shared {service} account. Call again with another name.",
   model_not_found: "I couldn't find a service called {service}.",
   model_has_api:
     "Check ocw_connector_find for an official connection. If it has a different name, retry ocw_connect with that name. Only use ocw_api_draft with this request id if the documentation covers the requested task.",
@@ -548,6 +554,7 @@ const ES: Readonly<Record<ConnectCopyKey, string>> = {
   search_teams: "Buscar equipos",
   search_people: "Buscar personas",
   showing_of: "Se ven {n} de {total}. Escribe para acotar.",
+  accounts_more: "Se ven {n} de {total}. Para usar otra, escribe su nombre en el chat.",
   no_team_matches: "Ningún equipo coincide con «{query}».",
   no_person_matches: "Nadie coincide con «{query}».",
   clear_search: "Borrar búsqueda",
@@ -616,6 +623,8 @@ const ES: Readonly<Record<ConnectCopyKey, string>> = {
   error_vendor_cancel: "No terminaste de iniciar sesión en {service}.",
   error_account_label_taken:
     "Ya tienes una cuenta de {service} con ese nombre. Pide conectarla con otro nombre.",
+  error_connector_account_cap:
+    "Ya tienes el máximo de cuentas de {service}. Quita una en Ajustes › Conexiones y vuelve a intentarlo.",
   error_service_down: "{service} no responde ahora. Inténtalo de nuevo en unos minutos.",
   error_company_app_missing:
     "Tu empresa debe registrar antes su app de {service}. Un administrador puede hacerlo en Ajustes.",
@@ -642,7 +651,11 @@ const ES: Readonly<Record<ConnectCopyKey, string>> = {
   turn_chose_account: "{name} eligió la cuenta {label} para {service}.",
   model_card_posted: "Hay una tarjeta en el chat para conectar {service}. Pide a la persona que la use.",
   model_already_connected:
-    "{service} ya está conectado. Para añadir otra cuenta, llama otra vez a ocw_connect con account: su dirección o un nombre corto.",
+    "{service} ya está conectado: usa la cuenta que encaje con lo que se pide. Solo para añadir una que aún no está conectada, llama otra vez a ocw_connect con account: su dirección o un nombre corto.",
+  model_account_cap:
+    "Sus {n} cuentas propias de {service} ya están en uso, así que no se puede conectar otra. Antes hay que quitar una en Ajustes › Conexiones. Las cuentas que comparte un equipo o la empresa no cuentan.",
+  model_account_name:
+    "Ese nombre no se puede usar para una cuenta compartida de {service}. Llama otra vez con otro nombre.",
   model_not_found: "No encontré ningún servicio llamado {service}.",
   model_has_api:
     "Busca una conexión oficial con ocw_connector_find. Si tiene otro nombre, reintenta ocw_connect con ese nombre. Usa ocw_api_draft con este id solo si la documentación permite la tarea solicitada.",

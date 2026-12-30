@@ -395,7 +395,7 @@ describe("ocw_connections for a bot", () => {
     expect(listed.body).toMatchObject({ ok: true, outcome: "listed" });
     expect(listed.body?.accounts).toEqual(
       expect.arrayContaining([
-        { label: account?.label, audience: { kind: "bot", names: ["Soporte"], more: 0 } },
+        { label: account?.label, audience: { kind: "bot", names: ["Soporte"], more: 0 }, canUse: false },
       ]),
     );
     const anaList: Res = await f.connections(await anaTurn(), { action: "list", service: "Correo" });

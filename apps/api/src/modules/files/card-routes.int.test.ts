@@ -267,9 +267,13 @@ it("a per-member connector card shows the shared account a viewer without an own
       organizationAccount: true,
     });
     expect(JSON.stringify(alexCard)).not.toMatch(/Not Sam|Work/);
-    // Sam's own account still answers his card.
+    // Sam's own account still answers his card, with the shared one he may name beside it (ADR-0191).
     expect(await card("connector", serviceId)).toMatchObject({
-      accounts: [{ label: "Work", isDefault: true }],
+      status: "2 accounts",
+      accounts: [
+        { label: "Work", isDefault: true },
+        { label: "team-key (shared)", isDefault: false },
+      ],
       organizationAccount: false,
     });
   } finally {
