@@ -62,6 +62,7 @@ describe("07.26 platform cards (D-34, D-55)", () => {
     "task",
     "hr",
     "question",
+    "computer",
     "profile",
     "connector_offer",
     "connector_setup",
