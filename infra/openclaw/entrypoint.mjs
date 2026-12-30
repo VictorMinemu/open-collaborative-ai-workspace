@@ -18,6 +18,7 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { waitForOwnerLease } from "./owner-lease.mjs";
 import { BUNDLED_PLUGINS_DIR, renderConfig } from "./render-config.mjs";
 
 function fail(message) {
@@ -60,6 +61,7 @@ const stateDir = process.env.OPENCLAW_STATE_DIR ?? "/home/node/.openclaw";
 const configPath = process.env.OPENCLAW_CONFIG_PATH ?? path.join(stateDir, "openclaw.json");
 process.env.OPENCLAW_STATE_DIR = stateDir;
 process.env.OPENCLAW_CONFIG_PATH = configPath;
+await waitForOwnerLease(stateDir);
 
 /** The cell token, as the plugin reads it (file first). */
 function cellToken() {

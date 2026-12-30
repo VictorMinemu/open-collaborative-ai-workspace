@@ -456,6 +456,8 @@ export function createBridge(opts: BridgeOptions) {
   const waitingOnHeal = new Set<symbol>();
   let paused: { promise: Promise<void>; resume: () => void } | null = null;
   let onTurnLeft: (() => void) | null = null;
+  /** ADR-0192: the cell was asked to stop. Nothing starts here any more; what arrives is left for the successor. */
+  let holding = false;
   /**
    * 07.23 (D-09, D-17): each running turn's own abort, keyed by its event id, with its bot. The turn's OpenClaw dispatch
    * runs on `AbortSignal.any([account, turn])`, so `abortTurn` (the stop frame) ends exactly that run and the account
@@ -469,8 +471,8 @@ export function createBridge(opts: BridgeOptions) {
     { agentId: string; ctl: AbortController; steers: Map<string, Promise<void>>; closing: boolean }
   >();
 
-  /** Waits while the gate is paused, then joins the turns in flight (synchronously, so a drain always sees it). */
-  async function enterGate(token: symbol): Promise<void> {
+  /** Resolves once the gate is open; rejects when the account stops first. */
+  async function gateOpen(): Promise<void> {
     while (paused) {
       const gate = paused.promise;
       await new Promise<void>((resolve, reject) => {
@@ -486,6 +488,11 @@ export function createBridge(opts: BridgeOptions) {
         });
       });
     }
+  }
+
+  /** Waits while the gate is paused, then joins the turns in flight (synchronously, so a drain always sees it). */
+  async function enterGate(token: symbol): Promise<void> {
+    while (paused) await gateOpen();
     inFlight.add(token);
   }
 
@@ -495,7 +502,26 @@ export function createBridge(opts: BridgeOptions) {
     onTurnLeft?.();
   }
 
+  function pauseGate(): void {
+    if (paused) return;
+    let resume: () => void = () => undefined;
+    const promise = new Promise<void>((r) => {
+      resume = r;
+    });
+    paused = { promise, resume };
+  }
+
+  /**
+   * ADR-0192: from now on no turn starts and no new frame is handled. Each one waits, unacknowledged, until the account
+   * stops and rejects it, so the next cell gets it again. The turns already running go on.
+   */
+  function hold(): void {
+    holding = true;
+    pauseGate();
+  }
+
   function resumeGate(): void {
+    if (holding) return; // the cell is stopping: a heal that gives up does not reopen it
     const gate = paused;
     paused = null;
     gate?.resume();
@@ -507,13 +533,7 @@ export function createBridge(opts: BridgeOptions) {
    * caller resumes it).
    */
   function drain(ms: number): Promise<void> {
-    if (!paused) {
-      let resume: () => void = () => undefined;
-      const promise = new Promise<void>((r) => {
-        resume = r;
-      });
-      paused = { promise, resume };
-    }
+    pauseGate();
     return new Promise<void>((resolve, reject) => {
       const finish = (ok: boolean) => {
         clearTimeout(timer);
@@ -1457,6 +1477,7 @@ export function createBridge(opts: BridgeOptions) {
 
   /** The stream's entry: a turn event already re-run after the restart is skipped. */
   async function handleFrame(frame: DurableFrame): Promise<void> {
+    if (holding) await gateOpen();
     if (replayedEventIds.size > 0 && TURN_EVENT_TYPES.has(frame.type)) {
       const id = (frame.data as { eventId?: unknown } | null)?.eventId;
       if (readableId(id) && replayedEventIds.has(id)) {
@@ -1791,6 +1812,7 @@ export function createBridge(opts: BridgeOptions) {
     handleWorkSession,
     handleTask,
     abortTurn,
+    hold,
     /** How many turns are running (each with its controller); for tests and diagnostics. */
     runningTurns: () => turnAborts.size + externalRuns.size,
     agents,

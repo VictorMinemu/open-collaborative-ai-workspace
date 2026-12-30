@@ -38,7 +38,7 @@ COPY --from=build --chown=root:root /out /opt/ocw/openclaw-channel
 COPY --from=build --chown=root:root /out-plugins /opt/ocw/plugins
 # install-policy.mjs is OpenClaw's `security.installPolicy` exec (D-14): OpenClaw refuses a policy script that is
 # not root- or gateway-owned, is group/world-writable or sits outside trustedDirs, so it must stay root:root 0644.
-COPY --chown=root:root --chmod=0644 infra/openclaw/entrypoint.mjs infra/openclaw/render-config.mjs infra/openclaw/install-policy.mjs /opt/ocw/
+COPY --chown=root:root --chmod=0644 infra/openclaw/entrypoint.mjs infra/openclaw/render-config.mjs infra/openclaw/owner-lease.mjs infra/openclaw/install-policy.mjs /opt/ocw/
 ENV OPENCLAW_STATE_DIR=/home/node/.openclaw \
     OPENCLAW_NO_AUTO_UPDATE=1 \
     OPENCLAW_DISABLE_BONJOUR=1 \

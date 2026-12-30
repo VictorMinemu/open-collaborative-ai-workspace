@@ -17,6 +17,7 @@ import { createOpenClawOAuthHealth } from "./oauth-health.js";
 import { createOpenClawAuthDriver } from "./openclaw-auth.js";
 import { createOpenClawPort, type PluginRuntimeLike, runDetached } from "./openclaw-port.js";
 import { createPluginInstaller, reportPluginViaChild } from "./plugin-installer.js";
+import { onCellShutdown } from "./shutdown-drain.js";
 import { verifiedPrivateTurns } from "./subagent-lane.js";
 import { createSubscriptionAuth } from "./subscription-auth.js";
 import { setToolGuardClient, toolGuard } from "./tool-guard.js";
@@ -178,6 +179,12 @@ async function startOcwAccount(ctx: ChannelGatewayContext<ResolvedOcwAccount>): 
     ...(privateTurns ? { privateTurns } : {}),
   });
   bridgeRef = bridge;
+  const offShutdown = onCellShutdown({
+    hold: bridge.hold,
+    cut: () => active.abort(new Error("the cell is stopping")),
+    running: bridge.runningTurns,
+    log,
+  });
   const cursorFile = path.join(resolveStateDir(runtime), "ocw-channel", `cursor-${account.accountId}.json`);
 
   ctx.setStatus({
@@ -201,6 +208,7 @@ async function startOcwAccount(ctx: ChannelGatewayContext<ResolvedOcwAccount>): 
     }
   }
   if (!startup) {
+    offShutdown();
     releaseActiveAccount(active);
     return;
   }
@@ -243,6 +251,7 @@ async function startOcwAccount(ctx: ChannelGatewayContext<ResolvedOcwAccount>): 
         }),
     });
   } finally {
+    offShutdown();
     releaseActiveAccount(active);
     if (signal.aborted && !ctx.abortSignal.aborted)
       log.info("superseded by a newer plugin instance; stopped");

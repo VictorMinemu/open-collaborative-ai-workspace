@@ -721,6 +721,8 @@ function deltas(text) {
 }
 
 const SLOW_RE = /\[\[slow\]\]/u;
+/** `[[hold:N]]`: N seconds (at most 120) of silence before the first word, as a model that thinks for long. */
+const HOLD_RE = /\[\[hold:(\d{1,3})\]\]/u;
 const CACHE_RE = /\[\[cache:(\d{1,9})\]\]/u;
 const HTTP_RE = /\[\[http:([45]\d\d)\]\]/u;
 const ECHO_MODEL_RE = /\[\[echo-model\]\]/u;
@@ -760,6 +762,7 @@ export function turnFlags(messages) {
   const text = contentText((bodyIdx === -1 ? lastUser : messages[bodyIdx])?.content);
   return {
     slow: SLOW_RE.test(text),
+    holdMs: Math.min(120, Number(HOLD_RE.exec(text)?.[1] ?? 0)) * 1000,
     cacheRead: Number(CACHE_RE.exec(text)?.[1] ?? 0),
     httpStatus: Number(HTTP_RE.exec(text)?.[1] ?? 0),
     echoModel: ECHO_MODEL_RE.test(text),
@@ -843,6 +846,7 @@ async function openAIChat(res, body, meeting, growthProbe, override) {
   chunk({ role: "assistant", content: "" });
   if (!title && flags.activityLabel) chunk({ reasoning_content: "Checking available project locations." });
   if (title && flags.slow) await sleep(4_000);
+  if (!title && flags.holdMs) await sleep(flags.holdMs);
   const slowNow = flags.slow && !title;
   for (const piece of slowNow ? slowPieces(reply) : deltas(reply)) {
     chunk({ content: piece });
