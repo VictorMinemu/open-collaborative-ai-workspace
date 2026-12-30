@@ -173,6 +173,39 @@ export async function loadApiDraft(tx: Tx, id: string) {
   return row ? previewOfRow(row) : null;
 }
 
+/** The edit of this connection its person has not answered yet, in this chat: what is added next goes with it. */
+export async function pendingApiEdit(
+  tx: Tx,
+  {
+    serverId,
+    baseVersionId,
+    conversationId,
+  }: { serverId: string; baseVersionId: string; conversationId: string },
+) {
+  const { userId } = tenantOf(tx);
+  if (!userId) return null;
+  const [row] = await tx
+    .select({ draft: drafts })
+    .from(drafts)
+    .innerJoin(connectRequests, eq(connectRequests.id, drafts.connectRequestId))
+    .where(
+      and(
+        eq(drafts.ownerUserId, userId),
+        eq(drafts.serverId, serverId),
+        eq(drafts.baseVersionId, baseVersionId),
+        eq(drafts.conversationId, conversationId),
+        eq(drafts.state, "staged"),
+        gt(drafts.expiresAt, sql`now()`),
+        eq(connectRequests.state, "idle"),
+        gt(connectRequests.expiresAt, sql`now()`),
+        sql`${connectRequests.candidate}->>'apiDraftId' = ${drafts.id}::text`,
+      ),
+    )
+    .orderBy(desc(drafts.createdAt))
+    .limit(1);
+  return row ? previewOfRow(row.draft) : null;
+}
+
 export async function closeApiDraft(tx: Tx, id: string, state: "saved" | "superseded") {
   const [closed] = await tx
     .update(drafts)
@@ -270,7 +303,14 @@ export async function apiEditPreviewOf(
     ...(addressesBefore.length > 0 ? { addressesBefore: addressesBefore.slice(0, 20) } : {}),
     ...(keyMoves ? { keyMoves: true as const } : {}),
   };
-  return ConnectApiPreview.parse({ ...draft.preview, changes, accounts: { own: own.length, managed } });
+  // The card starts with what this version brings, among everything the connection will have.
+  const actions = draft.preview.actions.map((action, at) => {
+    const name = draft.payload.tools[at]?.name ?? "";
+    const change = changes.added.includes(name) ? "added" : changes.changed.includes(name) ? "changed" : null;
+    return change ? { ...action, change } : action;
+  });
+  const accounts = { own: own.length, managed };
+  return ConnectApiPreview.parse({ ...draft.preview, actions, changes, accounts });
 }
 
 export function apiToolChanges(base: ApiConnectorDefinition, next: ApiConnectorDefinition) {
@@ -330,10 +370,11 @@ export async function stageApiDraft(
           .where(and(eq(drafts.connectRequestId, requestId), eq(drafts.ownerUserId, ctx.userId)))
           .orderBy(desc(drafts.createdAt))
           .limit(1);
-        return { name: request.name, total: earlier?.source.total };
+        return { name: request.name, total: earlier?.source.total, read: earlier?.source.read };
       })
     : null;
   const total = input.source.total ?? named?.total;
+  const read = input.source.read ?? named?.read;
   const { definition, scan } = await verifyApiDefinition(
     core,
     named ? { ...Object(input.definition), name: named.name } : input.definition,
@@ -391,6 +432,7 @@ export async function stageApiDraft(
           kind: input.source.kind,
           host: input.source.host,
           ...(total !== undefined ? { total } : {}),
+          ...(read !== undefined ? { read } : {}),
         },
         outsideContent: input.outsideContent,
         scan,

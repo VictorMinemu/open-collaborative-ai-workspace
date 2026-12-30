@@ -282,6 +282,8 @@ export const ConnectApiPreview = z.strictObject({
         method: ApiMethod,
         path: sentPath,
         headers: sentHeaders,
+        /** In an edit: what this version brings. The rest was there and stays as it is. */
+        change: z.enum(["added", "changed"]).optional(),
         /** What a call may add to the address: a name, with its values when they are few ("status: open | closed"). */
         inputs: z.array(draftText(260)).min(1).max(API_CONNECTOR_LIMITS.properties).optional(),
       }),

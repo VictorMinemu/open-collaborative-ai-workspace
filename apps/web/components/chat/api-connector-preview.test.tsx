@@ -76,6 +76,26 @@ describe("declarative actions preview", () => {
     );
     expect(confirm({ host: api.host })).toContain("items.example.org is the right address");
   });
+  it("starts an update with what is new, marked, and says how many actions there will be", () => {
+    const old = Array.from({ length: 6 }, (_, i) => ({ ...action, title: `Old ${i}`, path: `/old/${i}` }));
+    const actions = [
+      ...old,
+      { ...action, title: "Edited", path: "/edited", change: "changed" },
+      { ...action, title: "Fresh", path: "/fresh", method: "DELETE", changesData: true, change: "added" },
+    ];
+    const changes = { added: ["fresh"], removed: ["gone"], changed: ["edited"] };
+    const out = words(render({ actions, changes }));
+    expect(out).toContain("With this update the connection has 8 actions:");
+    expect(out).toMatch(/Fresh\s*New\s*Changes data.*Edited\s*Changed.*Old 0.*Old 2/u);
+    expect(out).not.toContain("Old 3");
+    expect(out).toContain("Removed gone");
+    // They are marked in the list: their names are not written twice.
+    expect(out).not.toContain("Added fresh");
+    expect(words(render({ actions, changes }, "es"))).toContain(
+      "Con este cambio la conexión tiene 8 acciones:",
+    );
+    expect(words(render())).not.toContain("With this update");
+  });
   it("says when an update sends the saved keys somewhere else, or in another way", () => {
     const changes = { added: [], removed: [], changed: ["List orders"] };
     const moved = words(

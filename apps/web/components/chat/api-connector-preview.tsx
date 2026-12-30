@@ -72,7 +72,12 @@ export function ApiConnectorPreview({
   const id = useId();
   const [all, setAll] = useState(false);
   const [details, setDetails] = useState(false);
-  const { actions, accounts, changes } = api;
+  const { accounts, changes } = api;
+  // An update starts with what it brings; the rest is there already and stays as it is.
+  const marked = api.actions.some((a) => a.change);
+  const actions = marked
+    ? (["added", "changed", undefined] as const).flatMap((c) => api.actions.filter((a) => a.change === c))
+    : api.actions;
   const n = actions.length;
   const w = actions.filter((a) => a.changesData).length;
   const [prefix, suffix] =
@@ -97,6 +102,9 @@ export function ApiConnectorPreview({
           <UntrustedText mono text={sentAs("GET", api.keyCheck)} />
         </p>
       ) : null}
+      {changes ? (
+        <p data-testid="api-update-total">{copyNodes(language, "api_update_total", { n })}</p>
+      ) : null}
       <p data-testid="api-counts" className="flex flex-wrap gap-x-4 gap-y-1">
         <span>{copyNodes(language, "api_reads", { n: n - w })}</span>
         <span>{copyNodes(language, "api_writes", { n: w })}</span>
@@ -111,6 +119,9 @@ export function ApiConnectorPreview({
             className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"
           >
             <UntrustedText text={action.title} className="min-w-0" />
+            {action.change ? (
+              <Badge variant="secondary">{connectText(language, `api_badge_${action.change}`)}</Badge>
+            ) : null}
             {action.changesData ? (
               <Badge variant="warning">{connectText(language, "api_badge")}</Badge>
             ) : null}
@@ -181,7 +192,7 @@ export function ApiConnectorPreview({
       {changes?.keyMoves ? <p className="font-medium">{connectText(language, "api_key_moves")}</p> : null}
       {changes
         ? (["added", "removed", "changed"] as const).map((kind) =>
-            changes[kind].length ? (
+            changes[kind].length && (kind === "removed" || !marked) ? (
               <p key={kind}>
                 <span className="font-medium">{connectText(language, `api_${kind}`)}</span>{" "}
                 <UntrustedText text={changes[kind].join(", ")} />
