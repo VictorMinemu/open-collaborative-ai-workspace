@@ -303,7 +303,9 @@ describe("list: who can use a connection, by name only", () => {
       ok: true,
       outcome: "listed",
       service: "Zendesk",
-      accounts: [{ label: "soporte@", audience: { kind: "teams", names: ["Soporte"], more: 0 } }],
+      accounts: [
+        { label: "soporte@", audience: { kind: "teams", names: ["Soporte"], more: 0 }, canUse: false },
+      ],
     });
     assertNothingTechnical(res.body, [zendesk.id, soporteAt.id, unit.soporte]);
     expect(await world()).toEqual(before);
@@ -318,14 +320,15 @@ describe("list: who can use a connection, by name only", () => {
     expect(JSON.stringify(audit)).not.toMatch(/Zendesk|soporte@|Soporte/u);
   });
 
-  it("Ben (in Soporte, who may not manage it) reads the label and the kind, never the names", async () => {
+  it("in a channel whose readers may not all use it, Ben's list names no account and never says there is one", async () => {
     const ev = await benTurn();
     const res = await f.connections(ev, { action: "list", service: "Zendesk" });
     expect(res.body).toEqual({
       ok: true,
       outcome: "listed",
       service: "Zendesk",
-      accounts: [{ label: "soporte@", audience: { kind: "teams", names: [], more: 0 } }],
+      accounts: [],
+      onlyShared: true,
     });
   });
 
@@ -769,8 +772,12 @@ describe("grant, revoke and disconnect post one confirm card; nothing changes be
         outcome: "listed",
         service: "Zendesk",
         accounts: [
-          { label: "info@", audience: { kind: "teams", names: ["Soporte", "Ventas"], more: 0 } },
-          { label: "soporte@", audience: { kind: "teams", names: ["Soporte"], more: 0 } },
+          {
+            label: "info@",
+            audience: { kind: "teams", names: ["Soporte", "Ventas"], more: 0 },
+            canUse: false,
+          },
+          { label: "soporte@", audience: { kind: "teams", names: ["Soporte"], more: 0 }, canUse: false },
         ],
       });
     });

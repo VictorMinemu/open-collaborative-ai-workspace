@@ -26,6 +26,7 @@ import {
 import {
   type AccountCandidate,
   type AccountFilter,
+  accountCallNames,
   accountCovers,
   type ConnectorCallService,
   type WorkPromptPrincipal,
@@ -279,12 +280,12 @@ export function offeredTools(
   }));
 }
 
-/** The labels that tell `accounts` apart, the most specific first; none when there is nothing to choose. */
+/** The names that tell `accounts` apart, the most specific first; none when there is nothing to choose. */
 function choicesOf(accounts: readonly AccountCandidate[]): string[] {
   const byKey = new Map<string, string>();
-  for (const { label } of accounts) {
-    const key = connectorLabelKey(label);
-    if (!byKey.has(key)) byKey.set(key, label);
+  for (const name of accountCallNames(accounts).values()) {
+    const key = connectorLabelKey(name);
+    if (!byKey.has(key)) byKey.set(key, name);
   }
   return byKey.size > 1 ? [...byKey.values()] : [];
 }

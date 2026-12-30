@@ -1,9 +1,11 @@
 import {
   type CardFile,
   type CardListEntry,
+  CONNECTOR_CARD_ACCOUNTS_MAX,
   type ConnectorAuthMode,
   isOrgCredentialMode,
   isPerMemberMode,
+  isProviderHostedMode,
 } from "@ocw/contracts";
 import { mcpServers, mcpServerTools } from "@ocw/db";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
@@ -19,7 +21,7 @@ import {
 } from "../bot-capabilities";
 import { agentResource, loadPrincipalFacts } from "../organization";
 import { loadToolApprovalPolicies, resolveToolApproval } from "../tool-approval";
-import { ACCOUNT_CHOICE_LABELS_MAX, type AccountCandidate, pickAccount } from "./account-choice";
+import { type AccountCandidate, accountCallNames, pickAccount } from "./account-choice";
 import { accountCandidates } from "./account-store";
 
 /** A private turn's tool set, intersected with current audience and bot grants. Never project credential rows. */
@@ -87,21 +89,29 @@ interface ServerAccounts {
 
 /**
  * What one server's card says about the accounts that would answer for this viewer (07.40 D-03, D-04), from their
- * candidates only: the agent's own connected account first, then (member servers) the viewer's own accounts as before,
- * else (organization-credential servers) the most specific shared account, every tied one when a person has to choose.
+ * candidates only: the agent's own connected account first, then (member servers) every account the viewer may use, their
+ * own first and the shared ones after them (ADR-0191), else (organization-credential servers) the most specific shared
+ * account, every tied one when a person has to choose. More than the card holds: the status keeps the whole count.
  * Never another member's own account: the candidates never hold one. Servers without accounts (cell headers, public
  * inventory) keep answering as the organization's.
  */
 function accountsOf(mode: ConnectorAuthMode, candidates: readonly AccountCandidate[]): ServerAccounts {
   if (candidates.some((c) => c.custody === "bot" && c.status === "connected"))
     return { status: "Agent account", accounts: [], organizationAccount: false };
-  const labelOf = (c: AccountCandidate) => ({ label: cardTitle(c.label), isDefault: c.isDefault });
-  if (isPerMemberMode(mode)) {
-    const rows = candidates.filter((c) => c.audienceKind === "owner").slice(0, ACCOUNT_CHOICE_LABELS_MAX);
+  if (isPerMemberMode(mode) || isProviderHostedMode(mode)) {
+    const own = candidates.filter((c) => c.audienceKind === "owner");
     // 07.40 review MD-05: without an own account, the shared organization-held account the viewer's calls use there
     // (company, team or named people in their audience; the same pick as on an organization server).
     const shared = candidates.filter((c) => c.custody === "org");
-    if (!rows.length && shared.length > 0) return sharedAccountsOf(shared);
+    if (!own.length && shared.length > 0) return sharedAccountsOf(shared);
+    const rows = [...own, ...shared];
+    const names = accountCallNames(rows);
+    const ownIds = new Set(own.map((c) => c.accountId));
+    const labelOf = (c: AccountCandidate) => {
+      const label = cardTitle(names.get(c.accountId) ?? c.label);
+      const told = ownIds.has(c.accountId) || label.endsWith(" (shared)");
+      return { label: told ? label : `${label} (shared)`, isDefault: c.isDefault };
+    };
     const status = !rows.length
       ? "Not connected"
       : rows.some((r) => r.status === "needs_reconnect")
@@ -109,21 +119,27 @@ function accountsOf(mode: ConnectorAuthMode, candidates: readonly AccountCandida
         : rows.length > 1
           ? rows.length + " accounts"
           : "Connected";
-    return { status, accounts: rows.map(labelOf), organizationAccount: false };
+    return { status, accounts: shownOf(rows.map(labelOf)), organizationAccount: false };
   }
   if (!isOrgCredentialMode(mode)) return { status: "Connected", accounts: [], organizationAccount: true };
   return sharedAccountsOf(candidates);
 }
 
+/** What fits on the card; the last line says how many do not. */
+function shownOf(accounts: ServerAccounts["accounts"]): ServerAccounts["accounts"] {
+  if (accounts.length <= CONNECTOR_CARD_ACCOUNTS_MAX) return accounts;
+  const shown = accounts.slice(0, CONNECTOR_CARD_ACCOUNTS_MAX - 1);
+  return [...shown, { label: `and ${accounts.length - shown.length} more`, isDefault: false }];
+}
+
 /** The most specific shared account that answers for the viewer, or every tied one when a person has to choose. */
 function sharedAccountsOf(candidates: readonly AccountCandidate[]): ServerAccounts {
-  const labelOf = (c: AccountCandidate) => ({ label: cardTitle(c.label), isDefault: c.isDefault });
   const pick = pickAccount(candidates);
   if ("none" in pick) return { status: "Not connected", accounts: [], organizationAccount: false };
   if ("refused" in pick)
     return {
       status: pick.accounts.length + " accounts",
-      accounts: pick.accounts.map((label) => ({ label: cardTitle(label), isDefault: false })),
+      accounts: shownOf(pick.accounts.map((label) => ({ label: cardTitle(label), isDefault: false }))),
       organizationAccount: true,
     };
   return {

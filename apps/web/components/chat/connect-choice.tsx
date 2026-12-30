@@ -101,6 +101,8 @@ export const CHIP =
 export const SELECTED =
   "border-primary bg-primary/5 text-primary-text disabled:opacity-100 data-disabled:opacity-100";
 
+const ACCOUNT_QUESTIONS: ReadonlySet<ChoiceView["question"]> = new Set(["which_mailbox", "which_account"]);
+
 /** Single choice: one chip tap is one audited call. */
 function SingleChoice({
   host,
@@ -174,6 +176,11 @@ function SingleChoice({
             );
           })}
         </div>
+      ) : null}
+      {canRetry && view.total > view.options.length && ACCOUNT_QUESTIONS.has(view.question) ? (
+        <p data-testid="connect-accounts-more" className={HINT}>
+          {connectText(language, "accounts_more", { n: view.options.length, total: view.total })}
+        </p>
       ) : null}
     </div>
   );

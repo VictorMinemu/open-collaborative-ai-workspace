@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { CheckedReference, RoutineTemplate } from "./background";
 import { PrivateTurns } from "./background-tasks";
+import { ACCOUNT_LIST_LIMITS, AgentChannelUsableAccount } from "./connector-accounts";
 import { CoordinationBrief } from "./coordination";
 
 export { AgentBackgroundEvent, AgentHelperEvent } from "./background-tasks";
@@ -2133,27 +2134,12 @@ export const AgentChannelConnectorTool = z.object({
 });
 export type AgentChannelConnectorTool = z.infer<typeof AgentChannelConnectorTool>;
 
-/**
- * ADR-0166: one account as the agent tells it apart. `name` is what `account` takes. `address` is what the provider
- * calls the person's own account (a mailbox), only when it says more than the name.
- */
-export const AgentChannelAccount = z.object({
-  name: z.string().min(1).max(60),
-  address: z.string().min(1).max(200).optional(),
-});
-export type AgentChannelAccount = z.infer<typeof AgentChannelAccount>;
+const ListedConnectorAccount = AgentChannelUsableAccount.extend({ default: z.boolean() });
 
 export const AgentChannelConnectorEntry = z.object({
-  accounts: z
-    .array(
-      AgentChannelAccount.extend({
-        default: z.boolean(),
-        /** This account must sign in again before it can answer; the others keep working. */
-        needsReconnect: z.literal(true).optional(),
-      }),
-    )
-    .max(5)
-    .optional(),
+  accounts: z.array(ListedConnectorAccount).max(ACCOUNT_LIST_LIMITS.accounts).optional(),
+  moreAccounts: z.array(ListedConnectorAccount).max(ACCOUNT_LIST_LIMITS.more).optional(),
+  accountsNotShown: z.number().int().positive().optional(),
   /** The safe name `ocw_connector_call` takes. */
   connector: ConnectorSafeName,
   name: z.string(),
@@ -2223,7 +2209,7 @@ export const AgentChannelConnectorCallResponse = z.object({
   /** ADR-0183: where the whole text is in the bot's own sandbox. */
   savedAs: SandboxFilePath.optional(),
   /** ADR-0166: the account that answered, when the person has several or its address is known. */
-  account: AgentChannelAccount.optional(),
+  account: AgentChannelUsableAccount.optional(),
 });
 export type AgentChannelConnectorCallResponse = z.infer<typeof AgentChannelConnectorCallResponse>;
 

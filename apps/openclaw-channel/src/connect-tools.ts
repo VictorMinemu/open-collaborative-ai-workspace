@@ -22,6 +22,7 @@ import {
   type ConnectWidget,
 } from "./agent-channel-protocol.js";
 import { type AgentChannelClient, AgentChannelHttpError } from "./api-client.js";
+import { notShown, whoseText } from "./connector-tools.js";
 // tool-guard.ts never imports this module (it reads the names from turn-scoped-tools.ts), so this import is one-way.
 import { approvalLabel, type ToolGuard } from "./tool-guard.js";
 import { CONNECT_TOOL_NAME, CONNECTIONS_TOOL_NAME } from "./turn-scoped-tools.js";
@@ -100,6 +101,19 @@ export const CONNECT_TOOL_SENTENCES = {
     },
   } satisfies Record<ConnectLanguage, Record<ConnectWidget, string>>,
   account: { en: "Account: {label}.", es: "Cuenta: {label}." } satisfies Record<ConnectLanguage, string>,
+  /** ADR-0191: what a list of accounts leaves out, and what the person cannot use, are said. */
+  cannot_use: {
+    en: "the person manages it but can't use it",
+    es: "la persona la gestiona, pero no puede usarla",
+  } satisfies Record<ConnectLanguage, string>,
+  only_shared: {
+    en: "Other people read this conversation, so only the accounts all of them may use are named here.",
+    es: "Más personas leen esta conversación, así que aquí solo se nombran las cuentas que todas pueden usar.",
+  } satisfies Record<ConnectLanguage, string>,
+  more_accounts: {
+    en: "{n} more are not shown. Call ocw_connections again with account to check one by its name.",
+    es: "Hay {n} más que no se muestran. Llama otra vez a ocw_connections con account para mirar una por su nombre.",
+  } satisfies Record<ConnectLanguage, string>,
   no_accounts: {
     en: "No account is connected yet.",
     es: "Todavía no hay ninguna cuenta conectada.",
@@ -208,6 +222,24 @@ function audienceText(
   return more > 0 ? fill(words.and_more, { names: joined, n: String(more) }) : joined;
 }
 
+/** The accounts `already_connected` stands for (ADR-0191), so the model uses one instead of asking for another. */
+function usableAccounts(r: AgentChannelConnectResponse, language: ConnectLanguage): string[] {
+  if (r.ok !== true || r.outcome !== "already_connected" || !Array.isArray(r.accounts)) return [];
+  const rows = r.accounts.flatMap((a) => {
+    const name = line(a?.name, CONNECT_LIMITS.labelMax);
+    if (!name) return [];
+    const address = line(a.address, 200);
+    const facts = [
+      whoseText(a),
+      a.needsReconnect ? "must sign in again" : "",
+      a.canUse === false ? CONNECT_TOOL_SENTENCES.cannot_use[language] : "",
+    ].filter(Boolean);
+    return [`- ${name}${address ? ` <${address}>` : ""}${facts.length ? ` · ${facts.join(" · ")}` : ""}`];
+  });
+  const left = notShown(r.accountsNotShown).trim();
+  return rows.length > 0 && left ? [...rows, left] : rows;
+}
+
 /** The ok half of both answers: the outcome's fixed sentence, the account label and the widget's line. */
 function renderOutcome(
   r: { outcome: unknown; service?: unknown; label?: unknown; card?: unknown },
@@ -252,7 +284,7 @@ export function renderConnectAnswer(
   }
   const done = renderOutcome(r, language, modelService);
   if (!done) return unreadable();
-  return answer(done.lines.join("\n"), {
+  return answer([...done.lines, ...usableAccounts(r, language)].join("\n"), {
     ok: true,
     outcome: done.outcome,
     ...(done.card ? { card: done.card } : {}),
@@ -274,10 +306,15 @@ export function renderConnectionsAnswer(
     const accounts = Array.isArray(r.accounts) ? r.accounts.slice(0, CONNECT_LIMITS.listAccountsMax) : [];
     const rows = accounts.flatMap((a) => {
       const label = line(a?.label, CONNECT_LIMITS.labelMax);
-      return label ? [`- ${label} · ${audienceText(a.audience, language)}`] : [];
+      const cannot = a.canUse === false ? ` · ${CONNECT_TOOL_SENTENCES.cannot_use[language]}` : "";
+      return label ? [`- ${label} · ${audienceText(a.audience, language)}${cannot}`] : [];
     });
     count = rows.length;
-    lines.push(...(rows.length > 0 ? rows : [CONNECT_TOOL_SENTENCES.no_accounts[language]]));
+    if (r.onlyShared) lines.push(CONNECT_TOOL_SENTENCES.only_shared[language]);
+    if (rows.length > 0 || !r.onlyShared)
+      lines.push(...(rows.length > 0 ? rows : [CONNECT_TOOL_SENTENCES.no_accounts[language]]));
+    if (r.accountsNotShown)
+      lines.push(fill(CONNECT_TOOL_SENTENCES.more_accounts[language], { n: String(r.accountsNotShown) }));
   }
   return answer(lines.join("\n"), {
     ok: true,

@@ -17,6 +17,7 @@ import {
   type ConnectRefusal,
   type ConnectWidget,
   connectModelSentence,
+  connectorLabelKey,
   connectText,
 } from "@ocw/contracts";
 import { agentTurns, connectorAccounts, mcpServers, type Tx } from "@ocw/db";
@@ -25,7 +26,7 @@ import { z } from "zod";
 import type { App, Core } from "../../core";
 import { canonicalHash } from "../../lib/canonical-json";
 import { HttpError } from "../../lib/errors";
-import { mayConfigureBotAccount, whoCanUse } from "../connectors";
+import { accountCandidates, mayConfigureBotAccount, whoCanUse } from "../connectors";
 // 07.40's manage decisions and audience reader are not on the connectors module's public index yet (plan 11 owns that
 // file in this wave); they are the same functions its manage routes use, imported read-only from their own files.
 import {
@@ -36,6 +37,7 @@ import {
 import { accountAudienceOf, isSharedAccount } from "../connectors/account-store";
 import { usableMcpServerSql } from "../mcp";
 import { orgResource, type PermissionService } from "../organization";
+import { accountsForRequest } from "./accounts-here";
 import { cellOf } from "./auth";
 import {
   type AgentTurnRow,
@@ -106,8 +108,9 @@ import { postRequestCard, updateConnectCard } from "./connect-view";
  * - then the card (its own transaction, `postConnectCard`), `finishToolCall` (counts only) and
  *   `connector.connections_requested` (ids and codes only).
  *
- * `list` answers inline: up to 20 accounts as `{label, audience: {kind, names ≤ 3, more}}`, never an id, a URL or an
- * email beyond the account's own label. A viewer who may not manage an account reads its audience's kind alone.
+ * `list` answers inline: up to 20 accounts as `{label, audience: {kind, names ≤ 3, more}}` and how many more there
+ * are, never an id, a URL or an email beyond the account's own label. A viewer who may not manage an account reads its
+ * audience's kind alone; one they manage and may not use says so (ADR-0191, `accountsToList`).
  *
  * 07.42-14 (ADR-0117 §6): `startConnections` answers a Work Zone prompt the same way, as its author, after the checks of
  * `enterWorkCall`.
@@ -144,6 +147,13 @@ const StoredConnectionsChoice = z.object({
 /** The value of one option of a connections choice card (server-held; the viewer sees the label only). */
 export type ConnectionsOptionValue = { accountId: string } | { kind: "unit" | "user" | "bot"; id: string };
 
+/** What a `list` answers (`AgentChannelConnectionsResponse`). */
+export interface ConnectionsListed {
+  accounts: ConnectListedAccount[];
+  accountsNotShown?: number;
+  onlyShared?: true;
+}
+
 /** What one call ended with. */
 export type ConnectionsStep =
   | {
@@ -156,7 +166,7 @@ export type ConnectionsStep =
       service: string;
       label: string | null;
     }
-  | { kind: "listed"; serverId: string; service: string; accounts: ConnectListedAccount[] }
+  | ({ kind: "listed"; serverId: string; service: string } & ConnectionsListed)
   | {
       kind: "outcome";
       outcome: ConnectOutcome;
@@ -396,11 +406,40 @@ function choiceOf(
   };
 }
 
+/**
+ * What a `list` may name (ADR-0191), and which of it the person may use from here. Where other people read the
+ * conversation, only the accounts every one of them may use; the answer then always says so (`onlyShared`), so it
+ * never tells whether there are more.
+ */
+async function accountsToList(
+  tx: Tx,
+  perms: PermissionService,
+  p: { asker: string; server: ServerRow; origin?: ConnectOrigin },
+  seen: Awaited<ReturnType<typeof whoCanUse>>["accounts"],
+) {
+  const { origin } = p;
+  if (origin?.kind === "bot_turn") {
+    const { accounts, named } = await accountsForRequest(tx, perms, origin, p.server);
+    if (!named) {
+      const here = new Set(accounts.map((a) => a.accountId));
+      return { shown: seen.filter((a) => here.has(a.id)), canUse: () => true, onlyShared: true as const };
+    }
+  }
+  const usable = await accountCandidates(tx, {
+    serverId: p.server.id,
+    userId: p.asker,
+    agentId: origin?.kind === "bot_turn" ? origin.turn.agentId : null,
+  });
+  const ids = new Set(usable.map((a) => a.accountId));
+  return { shown: seen, canUse: (id: string) => ids.has(id), onlyShared: undefined };
+}
+
 async function decide(
   tx: Tx,
   perms: PermissionService,
   p: {
     asker: string;
+    origin: ConnectOrigin;
     input: ConnectionsInput;
     serviceKey: string;
     service: string;
@@ -415,6 +454,7 @@ async function decide(
     };
   return decideOn(tx, perms, {
     asker: p.asker,
+    origin: p.origin,
     server,
     service: p.service,
     action: p.input.action,
@@ -434,6 +474,8 @@ async function decideOn(
   perms: PermissionService,
   p: {
     asker: string;
+    /** Where the call came from: it decides what a `list` may name. */
+    origin?: ConnectOrigin;
     server: ServerRow;
     service: string;
     action: ConnectionsAction;
@@ -457,15 +499,38 @@ async function decideOn(
 
   const { action } = p;
   if (action === "list") {
-    const accounts = visible.who.accounts.slice(0, CONNECT_LIMITS.listAccountsMax).map((a) => {
-      const line = lineOfAccountView(a.audience, p.language);
-      return {
-        label: a.label.slice(0, CONNECT_LIMITS.labelMax),
-        audience: { kind: line.kind, names: line.names, more: line.more },
-      };
-    });
-    if (accounts.length === 0) return nothing();
-    return { step: { kind: "listed", serverId: server.id, service, accounts } };
+    const { shown, canUse, onlyShared } = await accountsToList(tx, perms, p, visible.who.accounts);
+    if (shown.length === 0 && !onlyShared) return nothing();
+    // Never cut in silence (ADR-0191): the one asked for by name, then what the person may use, come before the rest.
+    const first = (a: (typeof shown)[number]) =>
+      p.labelKey !== null && connectorLabelKey(a.label) === p.labelKey ? 0 : canUse(a.id) ? 1 : 2;
+    const kept = new Set(
+      [...shown]
+        .sort((a, b) => first(a) - first(b))
+        .slice(0, CONNECT_LIMITS.listAccountsMax)
+        .map((a) => a.id),
+    );
+    const accounts = shown
+      .filter((a) => kept.has(a.id))
+      .map((a): ConnectListedAccount => {
+        const line = lineOfAccountView(a.audience, p.language);
+        return {
+          label: a.label.slice(0, CONNECT_LIMITS.labelMax),
+          audience: { kind: line.kind, names: line.names, more: line.more },
+          ...(canUse(a.id) ? {} : { canUse: false as const }),
+        };
+      });
+    const left = shown.length - accounts.length;
+    return {
+      step: {
+        kind: "listed",
+        serverId: server.id,
+        service,
+        accounts,
+        ...(left > 0 ? { accountsNotShown: left } : {}),
+        ...(onlyShared ? { onlyShared } : {}),
+      },
+    };
   }
 
   // 07.41-25 (gap A): "remove the Soporte bot" names one bot's fixed account by the bot, among the accounts the asker
@@ -829,7 +894,7 @@ export type ConnectionsInput = Pick<AgentChannelConnections, "action" | "service
 /** What a call ended with. `language` is the one its card and its sentences are in. */
 export type ConnectionsAnswer = { language: ConnectLanguage } & (
   | ConnectRefused
-  | { kind: "listed"; service: string; accounts: ConnectListedAccount[] }
+  | ({ kind: "listed"; service: string } & ConnectionsListed)
   | {
       kind: "card";
       /** Null only when a bot's retry met the card its first call posted. */
@@ -1087,6 +1152,7 @@ async function runCall(
   const decided = await core.db.withTenant({ organizationId, userId: asker }, (tx) =>
     decide(tx, perms, {
       asker,
+      origin,
       input,
       serviceKey: understood.serviceKey,
       service: understood.service.slice(0, CONNECT_LIMITS.serviceMax),
@@ -1138,8 +1204,10 @@ export async function startConnections(
   switch (step.kind) {
     case "refused":
       return refusedAnswer(understood, step.code, step.sentence);
-    case "listed":
-      return { kind: "listed", service: step.service, accounts: step.accounts, language };
+    case "listed": {
+      const { serverId: _serverId, ...listed } = step;
+      return { ...listed, language };
+    }
     case "card": {
       const { requestId, service, label, widget } = step;
       return { kind: "card", requestId, service, label, widget, language };
@@ -1180,8 +1248,10 @@ export function registerConnectionsRoutes(scope: App, core: Core, deps: { perms:
       );
       if (answer.kind === "refused") return { ok: false, code: answer.code, sentence: answer.sentence };
       const { service } = answer;
-      if (answer.kind === "listed")
-        return { ok: true, outcome: "listed", service, accounts: answer.accounts };
+      if (answer.kind === "listed") {
+        const { kind: _kind, language: _language, ...listed } = answer;
+        return { ok: true, outcome: "listed", ...listed };
+      }
       const label = answer.label ? { label: answer.label } : {};
       return answer.kind === "card"
         ? { ok: true, outcome: "card_posted", service, ...label, card: answer.widget }

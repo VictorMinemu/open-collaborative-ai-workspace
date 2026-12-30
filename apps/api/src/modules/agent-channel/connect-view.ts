@@ -794,6 +794,7 @@ const ERROR_RETRYABLE: Readonly<Record<ConnectErrorCode, boolean>> = {
   key_rejected: true,
   not_allowed: false,
   account_label_taken: false,
+  connector_account_cap: true,
   insecure_install: false,
   not_available_here: false,
   advanced_not_yet: false,

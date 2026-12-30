@@ -154,12 +154,15 @@ export function companyCellTools(
  *
  * ADR-0166: each account counts on its own. `accounts` names, per default tool, the only accounts it may run with: the
  * ones this assistant's owner connected through it (for themselves, or for others and still usable by them) or, with a
- * single assistant, in Settings. An account of another assistant, or one somebody else shares, neither takes the
- * service away nor is ever used beside a default of their own. The turn's offer and the call both apply `accounts`.
+ * single assistant, in Settings. An account of another assistant neither takes the service away nor is ever used beside a
+ * default of their own. The turn's offer and the call both apply `accounts`.
  *
  * ADR-0182: with `company`, a service whose access the company holds is a default too: the organization's own account,
- * its headers, and, on a per-person service where the owner has no default account, the accounts
- * shared with them. `app.mcp_server_usable` decides for the person, and every change is in `writes` (it always asks).
+ * its headers, and, on a per-person service, the accounts shared with them. `app.mcp_server_usable` decides for the
+ * person, and every change is in `writes` (it always asks).
+ *
+ * ADR-0191: the shared accounts are there beside the owner's own too. `writes` then follows the own account, and
+ * `sharedWrites` says for each tool which accounts carry the company's rule instead, so neither changes the other's.
  */
 export async function connectedTools(
   tx: Tx,
@@ -175,6 +178,8 @@ export async function connectedTools(
   enabled: ToolGrant[];
   writes: ReadonlySet<string>;
   accounts: ReadonlyMap<string, ReadonlySet<string>>;
+  /** ADR-0191: per tool that changes something, the shared accounts offered beside an own one: they always ask. */
+  sharedWrites: ReadonlyMap<string, ReadonlySet<string>>;
   /** ADR-0182: the sources offered because the company holds the access. */
   company: ReadonlySet<string>;
 }> {
@@ -182,8 +187,9 @@ export async function connectedTools(
   const enabled: ToolGrant[] = [];
   const writes = new Set<string>();
   const accounts = new Map<string, ReadonlySet<string>>();
+  const sharedWrites = new Map<string, ReadonlySet<string>>();
   const fromCompany = new Set<string>();
-  const result = { available, enabled, writes, accounts, company: fromCompany };
+  const result = { available, enabled, writes, accounts, sharedWrites, company: fromCompany };
   if (bot.scope !== "personal" || bot.ownerUserId !== userId || tenantOf(tx).userId !== userId) return result;
   const existing = new Set(explicit.map(grantKey));
   const own = await ownAccounts(tx, bot, userId, catalog, explicit, wake);
@@ -215,6 +221,7 @@ export async function connectedTools(
   };
 
   const served = new Set<string>();
+  const withShared = new Set(shared.map(({ source }) => source.sourceId));
   for (const { source, allows } of own.sources) {
     const live = offers.get(source.sourceId) ?? [];
     // A bot's fixed account answers alone (07.26 D-31), and a default never runs with it.
@@ -223,6 +230,12 @@ export async function connectedTools(
     const usable = new Set(live.filter((a) => own.connected.has(a.accountId)).map((a) => a.accountId));
     if (!usable.size) continue;
     served.add(source.sourceId);
+    if (withShared.has(source.sourceId)) {
+      const held = new Set(live.filter((a) => a.custody === "org").map((a) => a.accountId));
+      for (const id of held) usable.add(id);
+      if (held.size)
+        for (const tool of source.tools) if (companyChanges(tool)) sharedWrites.set(tool.name, held);
+    }
     offer(source, allows, usable, changes, own.scope);
   }
   for (const { source, allows } of shared) {

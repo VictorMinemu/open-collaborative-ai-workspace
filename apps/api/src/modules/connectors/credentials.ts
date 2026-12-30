@@ -1114,10 +1114,28 @@ export function checkAccountLabel(
   const key = connectorLabelKey(label);
   if (rows.some((row) => row.id !== exceptId && connectorLabelKey(row.label) === key))
     throw conflict("That account name is taken", "account_label_taken");
-  if (!exceptId && rows.length >= CONNECTOR_ACCOUNTS_MAX)
-    throw conflict("Remove an account before adding another", "connector_account_cap");
+  if (!exceptId && rows.length >= CONNECTOR_ACCOUNTS_MAX) throw accountCapReached();
   return key;
 }
+/**
+ * Whether one more sign-in of the person's own can be saved (ADR-0191): asked before they are sent to a provider, so
+ * nobody signs in for nothing. `checkAccountLabel` still decides when it is saved. At the cap only a sign-in that can
+ * take the place of an account goes on: at a hosted provider, one that stopped working (which mailbox comes back is
+ * known only afterwards); elsewhere the default when no name was given, or the named one that stopped working.
+ */
+export function roomForOwnAccount(
+  rows: ReadonlyArray<Pick<MemberAccountRow, "method" | "status" | "labelKey" | "isDefault">>,
+  p: { label: string | null; hosted: boolean },
+): boolean {
+  if (rows.length < CONNECTOR_ACCOUNTS_MAX) return true;
+  const stopped = rows.filter((row) => row.status === "needs_reconnect");
+  if (p.hosted) return stopped.some((row) => row.method === "provider");
+  if (p.label === null) return rows.some((row) => row.isDefault);
+  const key = connectorLabelKey(p.label);
+  return stopped.some((row) => row.labelKey === key);
+}
+export const accountCapReached = () =>
+  conflict("Remove an account before adding another", "connector_account_cap");
 /**
  * Seals the bundle and upserts the member's own account (07.40 D-05: custody `member`, audience `owner`, AAD form 2,
  * written to `connector_accounts` only): `connected`, `last_error` null, re-sealing in place. A new account takes the

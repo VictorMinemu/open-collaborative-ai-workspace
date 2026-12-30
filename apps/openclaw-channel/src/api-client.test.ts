@@ -1716,3 +1716,34 @@ describe("choiceAskedOf: the API posted the account choice card (07.41-22 follow
     expect(choiceAskedOf("not json")).toBe(false);
   });
 });
+
+describe("the accounts a refusal names (ADR-0191)", () => {
+  const refusedWith = async (details: unknown) => {
+    const { fetchImpl } = scriptedFetch([
+      { status: 409, body: { error: { code: "account_choice_required", message: "x", details } } },
+    ]);
+    const client = createAgentChannelClient({
+      apiUrl: "http://api",
+      token: () => "synthetic",
+      fetch: fetchImpl,
+    });
+    return client
+      .callConnector({ eventId: "e", agentId: "a", connector: "m1a2b3c4d", tool: "t", arguments: {} })
+      .then(
+        () => undefined,
+        (error: unknown) => error as { accounts?: string[]; accountsNotShown?: number },
+      );
+  };
+
+  it("joins both lists and keeps the count; an API from before sends only the first", async () => {
+    expect(
+      await refusedWith({
+        accounts: ["1", "2", "3", "4", "5"],
+        moreAccounts: ["6", "7"],
+        accountsNotShown: 3,
+      }),
+    ).toMatchObject({ accounts: ["1", "2", "3", "4", "5", "6", "7"], accountsNotShown: 3 });
+    expect(await refusedWith({ accounts: ["1", "2"] })).toMatchObject({ accounts: ["1", "2"] });
+    expect((await refusedWith({ accounts: [{ name: "1" }] }))?.accounts).toBeUndefined();
+  });
+});

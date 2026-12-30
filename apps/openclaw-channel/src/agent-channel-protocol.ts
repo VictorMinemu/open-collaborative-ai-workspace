@@ -3791,6 +3791,30 @@ export type ConnectWidget = z.infer<typeof ConnectWidget>;
 export const ConnectAudienceLineKind = z.enum(["me", "company", "teams", "people", "bot"]);
 export type ConnectAudienceLineKind = z.infer<typeof ConnectAudienceLineKind>;
 
+/** ADR-0166: one account as the model tells it apart (`address` only when it says more than `name`). */
+export const AgentChannelAccount = z.object({
+  name: z.string().min(1).max(60),
+  address: z.string().min(1).max(200).optional().catch(undefined),
+});
+export type AgentChannelAccount = z.infer<typeof AgentChannelAccount>;
+
+/** Contracts `ACCOUNT_LIST_LIMITS` (ADR-0191): `accounts` keeps the bound older plugins read, the rest goes beside it. */
+export const ACCOUNT_LIST_LIMITS = { accounts: 5, more: 45, teams: 5, refusalChars: 2500 } as const;
+
+/**
+ * Contracts `AgentChannelUsableAccount` (ADR-0191): an account the person may use and whose it is, their own, their
+ * teams' (named only in a private chat), the company's or shared with them by name.
+ */
+export const AgentChannelUsableAccount = AgentChannelAccount.extend({
+  whose: z.enum(["own", "company", "teams", "people"]).optional().catch(undefined),
+  teams: z.array(z.string().min(1).max(80)).max(ACCOUNT_LIST_LIMITS.teams).optional().catch(undefined),
+  needsReconnect: z.literal(true).optional().catch(undefined),
+});
+export type AgentChannelUsableAccount = z.infer<typeof AgentChannelUsableAccount>;
+
+/** How many accounts an answer has no room for. */
+const accountsNotShown = z.number().int().positive().optional().catch(undefined);
+
 /** Contracts `ConnectListedAccount`: one account in a list answer, its label and who uses it by name (never ids). */
 export const ConnectListedAccount = z.object({
   label: z.string().min(1).max(CONNECT_LIMITS.labelMax),
@@ -3799,6 +3823,8 @@ export const ConnectListedAccount = z.object({
     names: z.array(z.string().min(1).max(200)).max(CONNECT_LIMITS.lineNamesMax),
     more: z.number().int().nonnegative(),
   }),
+  /** ADR-0191: the person manages it and may not use it. */
+  canUse: z.literal(false).optional().catch(undefined),
 });
 export type ConnectListedAccount = z.infer<typeof ConnectListedAccount>;
 
@@ -3827,6 +3853,13 @@ export const AgentChannelConnectResponse = z.union([
     service: connectAnswerService,
     label: connectAnswerLabel,
     card: ConnectWidget.optional(),
+    /** ADR-0191, with `already_connected`: the accounts this request may use. */
+    accounts: z
+      .array(AgentChannelUsableAccount.extend({ canUse: z.literal(false).optional().catch(undefined) }))
+      .max(ACCOUNT_LIST_LIMITS.accounts + ACCOUNT_LIST_LIMITS.more)
+      .optional()
+      .catch(undefined),
+    accountsNotShown,
   }),
   connectRefusalAnswer,
 ]);
@@ -3841,6 +3874,9 @@ export const AgentChannelConnectionsResponse = z.discriminatedUnion("ok", [
     label: connectAnswerLabel,
     card: ConnectWidget.optional(),
     accounts: z.array(ConnectListedAccount).max(CONNECT_LIMITS.listAccountsMax).optional(),
+    accountsNotShown,
+    /** Others read this conversation: only accounts all of them may use are named, whether or not there are more. */
+    onlyShared: z.literal(true).optional().catch(undefined),
   }),
   connectRefusalAnswer,
 ]);
@@ -3856,7 +3892,7 @@ export const CONNECT_MODEL_SENTENCES: Readonly<
   en: {
     card_posted: "A card to connect {service} is now in the chat. Ask the person to use it.",
     already_connected:
-      "{service} is already connected. To add another account, call ocw_connect again with account: its address or a short name.",
+      "{service} is already connected: use the account that fits the request. Only to add one that is not connected yet, call ocw_connect again with account: its address or a short name.",
     not_found: "I couldn't find a service called {service}.",
     has_api:
       "Check ocw_connector_find for an official connection. If it has a different name, retry ocw_connect with that name. Only use ocw_api_draft with this request id if the documentation covers the requested task.",
@@ -3882,7 +3918,7 @@ export const CONNECT_MODEL_SENTENCES: Readonly<
   es: {
     card_posted: "Hay una tarjeta en el chat para conectar {service}. Pide a la persona que la use.",
     already_connected:
-      "{service} ya está conectado. Para añadir otra cuenta, llama otra vez a ocw_connect con account: su dirección o un nombre corto.",
+      "{service} ya está conectado: usa la cuenta que encaje con lo que se pide. Solo para añadir una que aún no está conectada, llama otra vez a ocw_connect con account: su dirección o un nombre corto.",
     not_found: "No encontré ningún servicio llamado {service}.",
     has_api:
       "Busca una conexión oficial con ocw_connector_find. Si tiene otro nombre, reintenta ocw_connect con ese nombre. Usa ocw_api_draft con este id solo si la documentación permite la tarea solicitada.",
@@ -3914,7 +3950,7 @@ export const CONNECTIONS_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEf
 
 /** Plugin-local: what the model is told about `ocw_connect` (D-01, D-05; no URL, key or technical step). */
 export const CONNECT_TOOL_DESCRIPTION =
-  "Use this whenever the person wants to connect or sign in to a service (an app they use, such as Notion or Outlook). It posts a card the person taps to sign in or paste their key; never ask for links, keys or passwords in the chat. Give the service's name as they said it, and an account name (like info@) only when they named one. Leave `for` out when the person did not say who it is for: it is then only for them, and the card says so, so never ask them. Pass it when they said who (the whole company, teams or people by name, or one bot by its name, for that bot's own account), and kind ask only when they said it is for other people without saying which. Pass `language` as the language of this conversation (es or en). Use ocw_connector_find only to look up what exists, and ocw_connections to say who can use a service or to give, remove or disconnect access.";
+  "Use this whenever the person wants to connect or sign in to a service (an app they use, such as Notion or Outlook). It posts a card the person taps to sign in or paste their key; never ask for links, keys or passwords in the chat. Check ocw_connector_list first: an account of theirs, of their team or of the company that serves is used, not connected again. Give the service's name as they said it, and an account name (like info@) only when they named one. Leave `for` out when the person did not say who it is for: it is then only for them, and the card says so, so never ask them. Pass it when they said who (the whole company, teams or people by name, or one bot by its name, for that bot's own account), and kind ask only when they said it is for other people without saying which. Pass `language` as the language of this conversation (es or en). Use ocw_connector_find only to look up what exists, and ocw_connections to say who can use a service or to give, remove or disconnect access.";
 /** Plugin-local: what the model is told about `ocw_connections` (D-01, D-05, R-05). */
 export const CONNECTIONS_TOOL_DESCRIPTION =
   "Use this to say who can use a connected service (action list), or to give, remove or disconnect access (grant, revoke, disconnect). A change posts a card the person confirms; nothing changes until they do. Give the service's name, the account name when there is more than one, and `for` only when the person said who (teams, people or one bot by name). Pass `language` as the language of this conversation (es or en). Use ocw_connect to connect a new account; never ask for links, keys or passwords in the chat.";
@@ -5619,23 +5655,13 @@ export const AgentChannelConnectorTool = z.object({
 });
 export type AgentChannelConnectorTool = z.infer<typeof AgentChannelConnectorTool>;
 
-/** ADR-0166: one account as the model tells it apart (`address` only when it says more than `name`). */
-export const AgentChannelAccount = z.object({
-  name: z.string().min(1).max(60),
-  address: z.string().min(1).max(200).optional().catch(undefined),
-});
-export type AgentChannelAccount = z.infer<typeof AgentChannelAccount>;
+const ListedConnectorAccount = AgentChannelUsableAccount.extend({ default: z.boolean() });
 
 export const AgentChannelConnectorEntry = z.object({
-  accounts: z
-    .array(
-      AgentChannelAccount.extend({
-        default: z.boolean(),
-        needsReconnect: z.literal(true).optional().catch(undefined),
-      }),
-    )
-    .max(5)
-    .optional(),
+  accounts: z.array(ListedConnectorAccount).max(ACCOUNT_LIST_LIMITS.accounts).optional(),
+  /** ADR-0191: the accounts after the first five, and how many are in neither list. */
+  moreAccounts: z.array(ListedConnectorAccount).max(ACCOUNT_LIST_LIMITS.more).optional().catch(undefined),
+  accountsNotShown,
   connector: z.string().regex(CONNECTOR_SAFE_NAME),
   name: z.string(),
   /** The asker's connection: `connected`, `not_connected` or `needs_reconnect` (a newer status stays a string). */
@@ -5700,7 +5726,7 @@ export const AgentChannelConnectorCallResponse = z.object({
     .optional()
     .catch(undefined),
   /** The account that answered, when the person has several or its address is known. */
-  account: AgentChannelAccount.optional().catch(undefined),
+  account: AgentChannelUsableAccount.optional().catch(undefined),
 });
 export type AgentChannelConnectorCallResponse = z.infer<typeof AgentChannelConnectorCallResponse>;
 
