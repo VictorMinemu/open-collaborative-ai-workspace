@@ -69,7 +69,7 @@ export function TerminalPage({ id }: { id: string }) {
       </div>
     );
 
-  const beside = [...new Set(search.getAll("with"))]
+  const beside = [...new Set((search.get("with") ?? "").split(","))]
     .filter((other) => other !== id && terminals.some((t) => t.id === other))
     .slice(0, MAX_PANES - 1);
   const panes = [terminal, ...(wide ? terminals.filter((t) => beside.includes(t.id)) : [])];

@@ -41,7 +41,8 @@ export const toTerminal = (r: TerminalRow): WorkTerminal => ({
   createdAt: new Date(r.createdAt).toISOString(),
 });
 
-export const announce = (core: Core, tx: Tx, userId: string, terminalId: string) =>
+/** `null`: no terminal changed, but where one can be opened did. */
+export const announce = (core: Core, tx: Tx, userId: string, terminalId: string | null) =>
   core.realtime.appendEvent(tx, `user:${userId}`, EventTypes.workTerminalChanged, { terminalId });
 
 /** Forgets one terminal and writes that it ended. The process on the computer is the caller's to stop. */

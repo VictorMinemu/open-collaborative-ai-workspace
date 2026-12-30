@@ -237,8 +237,16 @@ describe("off until both switches are on", () => {
       result: "denied",
       metadata: { reason: "off_policy" },
     });
+    // A page already open hears that the answer changed, without a terminal to speak of (ADR-0203).
+    const told = async () =>
+      (
+        await su.query("select stream_id from app.stream_events where type = 'work_terminal.changed'")
+      ).rows.map((r: { stream_id: string }) => r.stream_id);
+    const before = await told();
     await policy(true);
     await nextOp(mac, "policy", (o) => o.allowed === true);
+    await eventually(async () => (await told()).length === before.length + 1);
+    expect((await told()).every((stream) => stream.includes(owenId))).toBe(true);
   });
 
   it("only an admin changes the organization's rule", async () => {

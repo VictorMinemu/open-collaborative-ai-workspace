@@ -190,7 +190,7 @@ function option(pathname: string, name: string, value: string) {
     if (name === "proposals") return value === "1";
     if (["connector", "share", "account", "key"].includes(name)) return validId(value);
   }
-  if (pathname.startsWith("/work-zone/terminal/") && name === "with") return validId(value);
+  if (pathname.startsWith("/work-zone/terminal/") && name === "with") return value.split(",").every(validId);
   if (pathname === "/settings/devices" && name === "add") return value === "1";
   return (
     ["tab", "person", "device", "project", "prompt", "view", "box", "kind", "filter"].includes(name) &&

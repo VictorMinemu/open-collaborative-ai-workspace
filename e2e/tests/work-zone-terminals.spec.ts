@@ -39,6 +39,7 @@ test("the owner works in a terminal of their own computer, and nobody else sees 
   const sam = await apiAs(SAM);
   let device: FakeDeviceHandle | undefined;
   const { page, context } = await openAs(browser, ADMIN, info.project.name);
+  page.setDefaultTimeout(20_000);
   try {
     await allow(owner, false);
     device = await startFakeDevice(owner, {
@@ -59,7 +60,7 @@ test("the owner works in a terminal of their own computer, and nobody else sees 
 
     // ---- off for the organization: the menu says nothing of terminals
     await page.goto("/work-zone");
-    let list = await sidebar(page, mobile);
+    const list = await sidebar(page, mobile);
     const repo = list.getByTestId(`repo-row-${device.projectId}`);
     await repo.hover();
     await repo.getByTestId("repo-actions").click();
@@ -67,10 +68,8 @@ test("the owner works in a terminal of their own computer, and nobody else sees 
     await expect(page.getByTestId("new-terminal")).toHaveCount(0);
     await page.keyboard.press("Escape");
 
-    // ---- on: a terminal in the project's folder
+    // ---- on: the open page hears it, and a terminal opens in the project's folder
     await allow(owner, true);
-    await page.goto("/work-zone");
-    list = await sidebar(page, mobile);
     await repo.hover();
     await repo.getByTestId("repo-actions").click();
     await page.getByTestId("new-terminal").click();
@@ -86,6 +85,7 @@ test("the owner works in a terminal of their own computer, and nobody else sees 
     await page.keyboard.type("cat\n");
     await expect(page.getByTestId("terminal-state")).toHaveText("Running");
     await page.keyboard.type("typed into cat\n");
+    await expect(output(page)).toContainText(/typed into cat.*typed into cat/);
     if (mobile) {
       const keys = page.getByTestId("terminal-keys");
       await expect(keys).toBeVisible();
@@ -116,7 +116,7 @@ test("the owner works in a terminal of their own computer, and nobody else sees 
     await expect(output(page)).toContainText("back 23");
 
     // ---- its row: beside the project's sessions, with a name of its own
-    list = await sidebar(page, mobile);
+    await sidebar(page, mobile);
     await expect(rows(page)).toHaveCount(1);
     await expect(rows(page)).toHaveAttribute("aria-current", "page");
     if (mobile) await page.keyboard.press("Escape");
@@ -132,6 +132,7 @@ test("the owner works in a terminal of their own computer, and nobody else sees 
       await expect.poll(async () => (await listed(owner))?.terminals.length).toBe(2);
       await sidebar(page, mobile);
       await expect(rows(page)).toHaveCount(2);
+      await rows(page).last().scrollIntoViewIfNeeded();
       await captureReview(page, "terminal-phone-list");
       await rows(page).filter({ hasText: "Dev server" }).click();
       await expect(page.getByRole("heading", { name: "Dev server" })).toBeVisible();
@@ -185,6 +186,26 @@ test("the owner works in a terminal of their own computer, and nobody else sees 
     await expect(page.getByTestId("close-terminal-dialog")).toBeVisible();
     await page.getByTestId("close-terminal-confirm").click();
     await expect.poll(async () => (await listed(owner))?.terminals.length).toBe(1);
+    await expect(page.getByTestId("terminal-pane")).toHaveCount(1);
+
+    // ---- from a session, and its output into a message the person still has to send
+    const { id: sessionId } = (await created.json()) as { id: string };
+    await page.goto(`/work-zone/${sessionId}`);
+    await page.getByRole("button", { name: "Session actions", exact: true }).click();
+    await page.getByTestId("new-terminal").click();
+    await page.waitForURL(/\/work-zone\/terminal\//);
+    await expect(page.getByTestId("terminal-pane")).toHaveAttribute("data-connection", "open", {
+      timeout: 30_000,
+    });
+    await page.getByTestId("terminal-screen").click();
+    await page.keyboard.type("echo from the shell $((6*7))\n");
+    await expect(output(page)).toContainText("from the shell 42");
+    await page.getByTestId("terminal-menu").click();
+    await page.getByRole("menuitem", { name: "Select all" }).click();
+    await page.getByTestId("terminal-selection").getByRole("button", { name: "Add to message" }).click();
+    await page.waitForURL(new RegExp(sessionId));
+    await expect(page.getByTestId("composer")).toHaveValue(/```[\s\S]*from the shell 42[\s\S]*```/);
+    await page.goBack();
     await expect(page.getByTestId("terminal-pane")).toHaveCount(1);
 
     // ---- the organization's switch ends the rest at once

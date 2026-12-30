@@ -70,6 +70,8 @@ describe("installed project navigation", () => {
         "/work-zone/people",
         `/work-zone/projects/${randomUUID()}`,
         `/work-zone/${randomUUID()}`,
+        `/work-zone/terminal/${randomUUID()}`,
+        `/work-zone/terminal/${randomUUID()}?with=${randomUUID()},${randomUUID()}`,
       ])
         expect(markup(localRoute(path)!)).toBe("<span>Denied</span>");
     } finally {
@@ -83,6 +85,9 @@ describe("installed project navigation", () => {
       "//other.invalid",
       "file:///login",
       "/work-zone/other",
+      "/work-zone/terminal/other",
+      `/work-zone/terminal/${randomUUID()}?with=other`,
+      `/work-zone/${randomUUID()}?with=${randomUUID()}`,
       "/work-zone/%2e%2e/chat",
       "/work-zone/../chat",
       "/work-zone//people",

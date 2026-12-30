@@ -182,7 +182,7 @@ export function terminalStateText(
 export const terminalHref = (id: string) => `/work-zone/terminal/${id}`;
 /** The page of `id` with others beside it. */
 export const besideHref = (id: string, beside: readonly string[]) =>
-  beside.length ? `${terminalHref(id)}?${beside.map((b) => `with=${b}`).join("&")}` : terminalHref(id);
+  beside.length ? `${terminalHref(id)}?with=${beside.join(",")}` : terminalHref(id);
 const TERMINAL_PAGE = /^\/work-zone\/terminal\/([^/]+)$/u;
 export const openTerminalOf = (pathname: string): string | null => TERMINAL_PAGE.exec(pathname)?.[1] ?? null;
 

@@ -45,6 +45,8 @@ export function createWorkTerminalModule(
   const deciding = new Map<string, Promise<void>>();
   /** Computers connected here that hold terminals: re-decided on a timer too, for the changes nobody announces. */
   const holding = new Map<string, VerifiedDeviceSocket>();
+  /** What each computer was last told, so that its owner's open pages hear a change of the answer, and only that. */
+  const told = new WeakMap<VerifiedDeviceSocket, boolean>();
   let timer: NodeJS.Timeout | null = null;
   const send = (deviceId: string, op: TerminalOp) =>
     hub.sendTerminalFrame(deviceId, { type: "terminal", do: op });
@@ -69,6 +71,8 @@ export function createWorkTerminalModule(
       if (reason)
         for (const row of await ownTerminals(tx, d.ownerUserId, d.deviceId))
           if (await endTerminal(core, tx, row, reason, "system")) ended.push(row);
+      const flipped = told.has(d) && told.get(d) !== !reason;
+      if (flipped && !ended.length) await announce(core, tx, d.ownerUserId, null);
       const left = reason ? 0 : (await ownTerminals(tx, d.ownerUserId, d.deviceId)).length;
       return { allowed: !reason, ended, left };
     });
@@ -76,6 +80,7 @@ export function createWorkTerminalModule(
     else holding.delete(d.deviceId);
     // `allowed` is the whole decision, not only the organization's switch: the device holds nothing that lost any part.
     await send(d.deviceId, { op: "policy", allowed });
+    told.set(d, allowed);
     if (ended.length)
       await changed(
         ended.map((r) => r.id),
