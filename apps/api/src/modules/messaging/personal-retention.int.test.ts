@@ -337,10 +337,17 @@ describe("deactivation", () => {
       return r.rows[0]?.status === "connected" && !!r.rows[0]?.fingerprint;
     });
     const agent = await agentOf(s.org, leaver.userId);
+    // ADR-0190: the chat's sealed newest-message key goes with it.
+    const anchor = (
+      await s.su.query(
+        "insert into app.secrets(organization_id,name,kind,ciphertext,iv,tag) values ($1,$2,'messaging_credential','x','x','x') returning id",
+        [s.org, randomUUID()],
+      )
+    ).rows[0].id as string;
     const chat = (
       await s.su.query(
-        "insert into app.messaging_personal_chats(organization_id,link_id,owner_user_id,handle,name,allowed,allowed_at) values ($1,$2,$3,$4,'Work',true,now()) returning id",
-        [s.org, lease.linkId, leaver.userId, hex()],
+        "insert into app.messaging_personal_chats(organization_id,link_id,owner_user_id,handle,name,allowed,allowed_at,anchor_id) values ($1,$2,$3,$4,'Work',true,now(),$5) returning id",
+        [s.org, lease.linkId, leaver.userId, hex(), anchor],
       )
     ).rows[0].id as string;
     await s.su.query(
@@ -399,6 +406,7 @@ describe("deactivation", () => {
       aliases: 0,
     });
     expect(await personalCounts(s.admin.userId)).toEqual(others);
+    expect((await s.su.query("select 1 from app.secrets where id = $1", [anchor])).rowCount).toBe(0);
     const link = (
       await s.su.query(
         `select status, fingerprint, masked, claimed, writer, key_revision,

@@ -13266,8 +13266,10 @@ BEGIN
     IF v_link IS NULL THEN RETURN; END IF;
     WITH chats AS (
       DELETE FROM app.messaging_personal_chats c WHERE c.organization_id = p_org AND c.owner_user_id = p_user
-      RETURNING c.address_id)
-    DELETE FROM app.secrets s WHERE s.organization_id = p_org AND s.id IN (SELECT address_id FROM chats);
+      RETURNING c.address_id, c.anchor_id)
+    -- ADR-0190: each chat's sealed newest-message key goes with its sealed address.
+    DELETE FROM app.secrets s WHERE s.organization_id = p_org
+       AND s.id IN (SELECT address_id FROM chats UNION ALL SELECT anchor_id FROM chats);
     DELETE FROM app.messaging_personal_aliases a WHERE a.organization_id = p_org AND a.owner_user_id = p_user;
     -- Phase 34 review WR-04: sending after approval is off again (ADR-0145 §8), so the next number never inherits it.
     UPDATE app.messaging_personal p SET suggested = NULL, history_state = 'idle', last_sync_at = NULL,
