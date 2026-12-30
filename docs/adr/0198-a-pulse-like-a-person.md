@@ -62,11 +62,13 @@ agent may report again without it. What surrounds a message loses its secrets wh
 never skipped because of what somebody once wrote.
 
 **One chat, and answers work.** All of it happens in one private chat. The person's reply is an ordinary turn. An action
-follows ADR-0150, unchanged: the exact thing was shown and the person said yes, else a card. An answer inside a mail
+follows ADR-0150: the exact thing was shown and the person said yes, else a card. An answer inside a mail
 thread carries an id nobody can read, so it asks for one tap. A yes covers only what the person could read, so a draft
 carries its recipient, its subject and the account it leaves from. What only the person can decide stays in it as a gap that
-the agent names in its report. The platform shows such a draft as unfinished, so no yes covers it: the agent fills it with
-them and shows it whole. Less of Pulse applies at once, always, because it can only
+the agent names in its report, and that includes their yes or no to what somebody asks. The platform shows such a draft as
+unfinished, so no yes covers it: the agent fills it with them and shows it whole. The server keeps the gaps of what it
+posted, so this holds also where ADR-0150 compares no text: after such a draft, what goes out from this chat to other
+people was written by the person or shown to them whole, else a card. Less of Pulse applies at once, always, because it can only
 reduce. More of Pulse is a card, or the person's own words while the chat holds nothing from outside. Text from outside is
 never a yes.
 
@@ -115,6 +117,7 @@ the switch and no totals: in a small company a total points at one person.
   nobody else is asked first.
 - ADR-0068: its Pulse, with a zero daily allowance and a cost bound per call, gives way to this one, limited by turns. Its
   follow-ups, evidence and missions stay.
+- ADR-0150: one more case for a card, in the chat of Pulse alone: the agent left there a draft with gaps.
 - ADR-0161: `ocw_settings` stays in the marked chat of Pulse for `me.pulse` alone, under the four rules above.
 - ADR-0157: there, what one mail said never reaches the next check. Here the open matters and the last messages do. What
   came from outside keeps its mark, set by the server, and marks every wake or chat that reads it. Watches do not change.
