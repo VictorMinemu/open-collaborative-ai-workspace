@@ -678,7 +678,7 @@ describe("07.17.1-09 Task 3: a prompt held while the device restarts runs after 
     expect(await promptStatuses(sessionId, promptId)).not.toContain("failed");
   });
 
-  it("a prompt that was running when the device restarted still fails (07.11/07.12 behaviour)", async () => {
+  it("a prompt that was running when the device restarted goes on, and is never sent again (ADR-0200)", async () => {
     // The previous survivor retains its own checkout.
     const sessionId = await startSession(owen, wz, projectId, { worktree: true }, { checkout: true });
     await owen.request("POST", `/api/v1/work-sessions/${sessionId}/prompts`, { body: "was running" });
@@ -693,8 +693,17 @@ describe("07.17.1-09 Task 3: a prompt held while the device restarts runs after 
     open.push(wz);
     const start = await wz.command("session.start", sessionId);
     expect(start.payload).toMatchObject({ resumeRuntimeSessionId: `rt-${sessionId}` });
-    expect((await promptOf(sessionId, promptId))?.status).toBe("failed");
+    expect((await promptOf(sessionId, promptId))?.status).toBe("queued");
     wz.ack(start.id);
+    const on = await wz.command("prompt", sessionId);
+    expect(on.payload).toMatchObject({
+      promptId,
+      text: expect.stringMatching(/^Go on with the request above/),
+    });
+    expect(on.payload.text).not.toContain("was running");
+    wz.ack(on.id);
+    wz.emitTurn(sessionId, { promptId, text: "done after the restart" });
+    await eventually(async () => (await promptOf(sessionId, promptId))?.status === "completed");
     await sleep(200);
     expect(wz.pending("prompt")).toEqual([]);
   });

@@ -1,0 +1,712 @@
+import { randomUUID } from "node:crypto";
+import {
+  CHECKOUT_GONE,
+  CHECKOUT_GONE_MESSAGE,
+  WORK_SESSION_GRAINS as G,
+  MeResponse,
+  PROJECT_FOLDER_UNAVAILABLE,
+  type WorkPrompt,
+  WorkSessionDetail,
+} from "@ocw/contracts";
+import { sql } from "drizzle-orm";
+import pg from "pg";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { startTestStack, type TestClient, type TestStack } from "../../testing";
+import { eventually, FakeDevice } from "../../testing-device";
+import { moveToNewOrganization, setupAdmin } from "../../testing-dictation";
+import { deviceBarrier, grantSessionActions } from "../../testing-work-session-core";
+import { connectWithProject, errorCode, invite, pairDevice, startSession } from "../../testing-workzone";
+import { WorkSessionService } from "./service";
+
+/**
+ * ADR-0200 on a real PostgreSQL + Redis, the full API and a contracts-level fake device: a session whose process was lost
+ * comes back by itself, its cut turn goes on once in the same conversation, and a restart never brings back a right.
+ */
+
+// biome-ignore lint/suspicious/noExplicitAny: loose JSON access keeps the assertions readable
+type Json = Record<string, any>;
+type Connect = NonNullable<Parameters<typeof FakeDevice.connect>[3]>;
+type Command = { id: string; payload: Json };
+interface Computer {
+  device: FakeDevice;
+  readonly deviceId: string;
+  readonly projectId: string;
+  readonly token: string;
+  readonly options: Connect;
+}
+
+const GO_ON = /^Go on with the request above/;
+const root = "/api/v1/work-sessions";
+let stack: TestStack;
+let su: pg.Client;
+let admin: TestClient;
+let owner: TestClient;
+let ownerId: string;
+let org: string;
+const computers: Computer[] = [];
+
+beforeAll(async () => {
+  vi.stubEnv("OCW_DEVICE_OFFLINE_GRACE_MS", "300");
+  stack = await startTestStack();
+  su = new pg.Client({ connectionString: stack.db.superuserUrl });
+  await su.connect();
+  admin = (await setupAdmin(stack)).client;
+  ({ client: owner, userId: ownerId } = await invite(
+    stack,
+    admin,
+    "dev@restart.example.test",
+    "Developer",
+    "developer",
+  ));
+  org = MeResponse.parse((await owner.request("GET", "/api/v1/me")).body).organization.id;
+  await grantSessionActions(admin, ownerId, [G.QUEUE]);
+}, 180_000);
+afterEach(async () => {
+  await Promise.all(computers.splice(0).map((c) => c.device.close()));
+});
+afterAll(async () => {
+  await su?.end();
+  await stack?.stop();
+  vi.unstubAllEnvs();
+});
+
+let n = 0;
+async function computer(options: Connect = {}): Promise<Computer> {
+  n += 1;
+  const { token, deviceId } = await pairDevice(stack, owner, `Computer ${n}`);
+  const all = { recovery: true, ...options };
+  const linked = await connectWithProject(
+    stack,
+    owner,
+    token,
+    { localId: `lp_restart_${n}`, name: `Restart ${n}` },
+    all,
+  );
+  const c = { ...linked, token, deviceId, options: all };
+  computers.push(c);
+  return c;
+}
+/** Every session has its own copy, so the one-writer rule never decides who comes back. */
+const open = (c: Computer, body: Json = {}) =>
+  startSession(owner, c.device, c.projectId, { worktree: true, ...body }, { checkout: true });
+async function ask(id: string, body: string) {
+  const res = await owner.request("POST", `${root}/${id}/prompts`, { operationId: randomUUID(), body });
+  expect(res.status, JSON.stringify(res.body)).toBe(200);
+  return String(res.body!.id);
+}
+const detail = async (id: string) =>
+  WorkSessionDetail.parse((await owner.request("GET", `${root}/${id}`)).body);
+const session = async (id: string) => (await detail(id)).session;
+const prompt = async (id: string, promptId: string): Promise<WorkPrompt> => {
+  const found = (await detail(id)).prompts.find((p) => p.id === promptId);
+  if (!found) throw new Error("no prompt");
+  return found;
+};
+const promptRow = async (id: string) =>
+  (await su.query("select * from app.work_prompts where id=$1", [id])).rows[0] as Json;
+const sessionRow = async (id: string) =>
+  (await su.query("select * from app.work_sessions where id=$1", [id])).rows[0] as Json;
+
+/** The device takes the session's next prompt and says that it began. */
+async function take(c: Computer, id: string) {
+  const cmd = (await c.device.command("prompt", id)) as Command;
+  c.device.ack(cmd.id);
+  c.device.event(id, { type: "prompt.started", promptId: cmd.payload.promptId });
+  await deviceBarrier(c.device);
+  return { promptId: String(cmd.payload.promptId), text: String(cmd.payload.text) };
+}
+async function working(c: Computer, body = "Rename the parser", options: Json = {}) {
+  const id = await open(c, options);
+  const promptId = await ask(id, body);
+  expect(await take(c, id)).toEqual({ promptId, text: body });
+  expect((await prompt(id, promptId)).status).toBe("running");
+  return { id, promptId };
+}
+async function finish(c: Computer, id: string, promptId: string, extra: Json = {}) {
+  c.device.event(id, {
+    type: "prompt.completed",
+    promptId,
+    usage: { inputTokens: 1, outputTokens: 1 },
+    ...extra,
+  });
+  await deviceBarrier(c.device);
+}
+/** The computer restarts: the link drops and the new process has none of the sessions (or the ones listed). */
+async function restart(c: Computer, alive: string[] = [], options: Connect = {}) {
+  await c.device.close();
+  c.device = await FakeDevice.connect(stack.baseUrl, c.token, alive, { ...c.options, ...options });
+  await deviceBarrier(c.device);
+}
+const starting = async (c: Computer, id: string) => (await c.device.command("session.start", id)) as Command;
+/** The new process runs the session, with the evidence that a later restart asks for. */
+async function up(c: Computer, id: string) {
+  const cmd = await starting(c, id);
+  c.device.ack(cmd.id);
+  c.device.event(id, {
+    type: "session.started",
+    runtime: "claude-code",
+    runtimeSessionId: `rt-${id}`,
+    startCommandId: cmd.id,
+    checkout: { kind: "commit", baseSha: "a".repeat(40) },
+  });
+  await deviceBarrier(c.device);
+  return cmd.payload;
+}
+/** What the API does every minute, also after its own restart: nothing of it lives in memory. */
+async function sweep() {
+  const { db, jobs } = stack.built.core;
+  await db.withTenant({ organizationId: org, userId: null }, (tx) =>
+    jobs.sendInTx(tx, "work_session.pause_scan", {}),
+  );
+  expect(await jobs.drain("work_session.pause_scan")).toBeGreaterThan(0);
+}
+/** Nothing more is on its way to the device. */
+async function quiet(c: Computer, kind: string) {
+  await sweep();
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  await deviceBarrier(c.device);
+  expect(c.device.pending(kind)).toEqual([]);
+}
+const setPolicy = async (continueAfterRestart: boolean) => {
+  const res = await admin.request("PUT", "/api/v1/work-zone-policy", { continueAfterRestart });
+  expect(res.status, JSON.stringify(res.body)).toBe(200);
+};
+
+describe("a turn that a restart cut", () => {
+  it("goes on once in the same conversation, with the queue behind it and no code on screen", async () => {
+    const c = await computer();
+    const { id, promptId } = await working(c);
+    const next = await ask(id, "Then the docs");
+    await restart(c);
+
+    const start = await starting(c, id);
+    expect(start.payload.resumeRuntimeSessionId).toBe(`rt-${id}`);
+    const back = await detail(id);
+    expect(back.session).toMatchObject({
+      status: "provisioning",
+      lastError: null,
+      resuming: { state: "continuing", promptId, detail: null },
+    });
+    expect(back.session.waiting ?? null).toBeNull();
+    expect(back.prompts.map((p) => [p.id, p.status])).toEqual([
+      [promptId, "queued"],
+      [next, "queued"],
+    ]);
+    c.device.ack(start.id);
+
+    const on = await take(c, id);
+    expect(on.promptId).toBe(promptId);
+    expect(on.text).toMatch(GO_ON);
+    // The conversation has the request, so it is never sent twice.
+    expect(on.text).not.toContain("Rename the parser");
+    expect((await session(id)).resuming).toMatchObject({ state: "continuing", promptId });
+    await finish(c, id, promptId);
+    expect(await take(c, id)).toEqual({ promptId: next, text: "Then the docs" });
+    expect((await session(id)).resuming).toBeNull();
+    await finish(c, id, next);
+    await quiet(c, "prompt");
+    expect((await detail(id)).prompts.map((p) => p.status)).toEqual(["completed", "completed"]);
+  });
+
+  it("goes on once when the computer restarts again before and after the new process is there", async () => {
+    const c = await computer();
+    const { id, promptId } = await working(c);
+    await restart(c);
+    await starting(c, id);
+    await restart(c);
+    await up(c, id);
+    const sent = (await c.device.command("prompt", id)) as Command;
+    expect(sent.payload.promptId).toBe(promptId);
+    // The link is lost with the continuation unanswered. It only asks to look and go on, so it can be sent again.
+    await restart(c);
+    await up(c, id);
+    const on = await take(c, id);
+    expect(on).toMatchObject({ promptId, text: expect.stringMatching(GO_ON) });
+    await quiet(c, "prompt");
+    await finish(c, id, promptId);
+    expect((await promptRow(promptId)).status).toBe("completed");
+  });
+
+  it("stops at the third cut within an hour; a person's Continue starts the count again", async () => {
+    const c = await computer();
+    const { id, promptId } = await working(c);
+    await restart(c);
+    await up(c, id);
+    await take(c, id);
+    await restart(c);
+    await up(c, id);
+    await take(c, id);
+    await restart(c);
+    await up(c, id);
+    await quiet(c, "prompt");
+    expect((await prompt(id, promptId)).status).toBe("failed");
+    expect(await session(id)).toMatchObject({
+      status: "idle",
+      resuming: null,
+      lastError: expect.stringMatching(/cut three times within an hour/),
+    });
+
+    const again = await working(c, "Another request");
+    await restart(c);
+    await up(c, again.id);
+    await take(c, again.id);
+    await restart(c);
+    const held = await starting(c, again.id);
+    expect((await promptRow(again.promptId)).pause.cuts).toHaveLength(2);
+    expect((await owner.request("POST", `${root}/${again.id}/continue`)).status).toBe(200);
+    expect((await promptRow(again.promptId)).pause.cuts).toEqual([]);
+    c.device.ack(held.id);
+    expect((await take(c, again.id)).promptId).toBe(again.promptId);
+  });
+
+  it("does nothing on a short network drop: the sessions are alive", async () => {
+    const c = await computer();
+    const { id, promptId } = await working(c);
+    const asking = await working(c, "Ask first");
+    const approvalId = randomUUID();
+    c.device.emitApproval(asking.id, { approvalId, tool: "Edit", paths: ["src/a.ts"] });
+    await deviceBarrier(c.device);
+    const alive = [id, asking.id];
+    await restart(c, alive);
+    await quiet(c, "prompt");
+    // And past the grace period, when the session reads as offline.
+    await c.device.close();
+    await eventually(async () => (await session(id)).status === "host_offline");
+    await restart(c, alive);
+    await quiet(c, "prompt");
+    expect(c.device.pending("session.start")).toEqual([]);
+    expect(await session(id)).toMatchObject({ status: "running", resuming: null });
+    expect((await prompt(id, promptId)).status).toBe("running");
+    expect((await promptRow(promptId)).pause).toBeNull();
+    const kept = await detail(asking.id);
+    expect(kept.session.status).toBe("waiting_approval");
+    expect(kept.approvals).toMatchObject([{ id: approvalId, status: "pending" }]);
+    await finish(c, id, promptId);
+    expect((await prompt(id, promptId)).status).toBe("completed");
+  });
+
+  it("goes on without the approval of before: that card is over and approves nothing", async () => {
+    const c = await computer();
+    const { id, promptId } = await working(c);
+    const approvalId = randomUUID();
+    c.device.emitApproval(id, { approvalId, tool: "Bash", paths: [] });
+    await deviceBarrier(c.device);
+    expect((await session(id)).status).toBe("waiting_approval");
+    await restart(c);
+    const late = await owner.request("POST", `${root}/${id}/approvals/${approvalId}`, { decision: "once" });
+    expect([late.status, errorCode(late)]).toEqual([409, "approval_already_decided"]);
+    await up(c, id);
+    const on = await take(c, id);
+    expect(on.promptId).toBe(promptId);
+    expect(on.text).toContain("got no answer and has expired: ask again");
+    expect((await detail(id)).approvals).toMatchObject([{ id: approvalId, status: "expired" }]);
+    expect(c.device.pending("approval.resolve")).toEqual([]);
+    const later = await owner.request("POST", `${root}/${id}/approvals/${approvalId}`, { decision: "once" });
+    expect(later.status).toBe(409);
+  });
+
+  it("asks a person about a message that the device never confirmed, and the queue goes on", async () => {
+    const c = await computer();
+    const id = await open(c);
+    const unsure = await ask(id, "Publish it");
+    const cmd = await c.device.command("prompt", id);
+    c.device.ack(cmd.id);
+    await deviceBarrier(c.device);
+    const next = await ask(id, "Then this");
+    await restart(c);
+    await up(c, id);
+    expect((await take(c, id)).promptId).toBe(next);
+    expect((await prompt(id, unsure)).status).toBe("failed");
+    expect((await session(id)).lastError).toMatch(/before it confirmed the last message/);
+  });
+
+  it("carries the request, and what had joined it, only when the conversation cannot be kept", async () => {
+    const c = await computer({ steer: 1 });
+    const { id, promptId } = await working(c, "Fix the build");
+    const joined = await ask(id, "And the tests");
+    await su.query(
+      "update app.work_prompts set status='running', steered_into=$2, dispatched_at=now() where id=$1",
+      [joined, promptId],
+    );
+    // The CLI's own conversation cannot be proven on this computer any more.
+    await su.query("update app.work_sessions set runtime_session_id=null where id=$1", [id]);
+    await restart(c);
+    const start = await starting(c, id);
+    expect(start.payload).not.toHaveProperty("resumeRuntimeSessionId");
+    c.device.ack(start.id);
+    c.device.event(id, { type: "session.started", runtime: "claude-code", runtimeSessionId: `new-${id}` });
+    const on = await take(c, id);
+    expect(on.text).toMatch(GO_ON);
+    expect(on.text).toContain("The request was:\n\nFix the build");
+    expect(on.text).toContain("Added while it ran:\n\nAnd the tests");
+    expect((await promptRow(joined)).status).toBe("completed");
+    await finish(c, id, promptId);
+    await quiet(c, "prompt");
+  });
+});
+
+describe("a turn that must not go on", () => {
+  it("stays ended when a person had stopped it", async () => {
+    const c = await computer();
+    const { id, promptId } = await working(c);
+    const next = await ask(id, "Later");
+    expect((await owner.request("POST", `${root}/${id}/interrupt`)).status).toBe(200);
+    await c.device.command("interrupt", id);
+    await restart(c);
+    await up(c, id);
+    expect((await take(c, id)).promptId).toBe(next);
+    expect((await prompt(id, promptId)).status).not.toBe("queued");
+    expect((await session(id)).lastError).toBeNull();
+  });
+
+  it("stays ended for another owner, a waiting change of agent and outside content", async () => {
+    const c = await computer();
+    const other = await working(c, "Owner");
+    const agent = await working(c, "Agent");
+    const outside = await working(c, "Outside");
+    await su.query(
+      `update app.work_prompts set execution_grant=jsonb_set(execution_grant,'{ownerId}',to_jsonb($2::text)) where id=$1`,
+      [other.promptId, randomUUID()],
+    );
+    await su.query(
+      `update app.work_sessions set pending_runtime='{"runtime":"codex","model":null}' where id=$1`,
+      [agent.id],
+    );
+    // The mark that a launch from outside content leaves: its prompt runs once (ADR-0181).
+    await su.query("update app.work_sessions set tainted_at=now() where id=$1", [outside.id]);
+    await su.query(
+      `update app.device_commands set payload=payload||jsonb_build_object('launchContext',jsonb_build_object('promptId',$2::text))
+        where work_session_id=$1 and kind='session.start'`,
+      [outside.id, outside.promptId],
+    );
+    await restart(c);
+    for (const [s, why] of [
+      [other, /has another owner now/],
+      [agent, /change of agent was waiting/],
+      [outside, /came from outside content, so it runs only once/],
+    ] as const) {
+      expect((await prompt(s.id, s.promptId)).status, String(why)).toBe("failed");
+      expect((await session(s.id)).lastError).toMatch(why);
+    }
+  });
+
+  it("waits for a person's message, as before, when the company turned it off", async () => {
+    const plain = await computer();
+    const cut = await working(plain, "Rule");
+    await setPolicy(false);
+    try {
+      await restart(plain);
+      // The session comes back; its turn waits for a person's message, as before.
+      await up(plain, cut.id);
+      expect((await prompt(cut.id, cut.promptId)).status).toBe("failed");
+      expect((await session(cut.id)).lastError).toMatch(/Send a message to continue/);
+      await quiet(plain, "prompt");
+    } finally {
+      await setPolicy(true);
+    }
+  });
+
+  it("decides every right again: one that was lost while the computer was off starts nothing", async () => {
+    const c = await computer();
+    const { id, promptId } = await working(c);
+    await c.device.close();
+    const denied = await admin.request("POST", "/api/v1/permission-rules", {
+      subjectKind: "user",
+      subjectId: ownerId,
+      permission: "work_session.prompt",
+      effect: "deny",
+    });
+    expect(denied.status, JSON.stringify(denied.body)).toBe(200);
+    try {
+      await restart(c);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      for (const cmd of c.device.pending("session.start")) c.device.ack(String(cmd.id));
+      await quiet(c, "prompt");
+      expect((await promptRow(promptId)).status).not.toBe("running");
+    } finally {
+      const removed = await admin.request("DELETE", `/api/v1/permission-rules/${denied.body!.id}`);
+      expect(removed.status).toBeLessThan(300);
+    }
+    expect((await promptRow(promptId)).status).not.toBe("completed");
+    expect((await sessionRow(id)).status).not.toBe("running");
+  });
+
+  it("never comes back once it was archived, or on a computer that was removed", async () => {
+    const c = await computer();
+    const archived = await working(c, "Archived");
+    await c.device.close();
+    expect((await owner.request("POST", `${root}/${archived.id}/archive`)).status).toBe(200);
+    await restart(c);
+    await quiet(c, "session.start");
+    expect((await sessionRow(archived.id)).status).toBe("archived");
+
+    const gone = await computer();
+    const s = await working(gone, "Removed");
+    await gone.device.close();
+    expect((await owner.request("DELETE", `/api/v1/devices/${gone.deviceId}`)).status).toBe(200);
+    await eventually(async () => (await sessionRow(s.id)).status === "failed");
+    expect((await promptRow(s.promptId)).status).toBe("failed");
+    await sweep();
+    expect((await sessionRow(s.id)).status).toBe("failed");
+  });
+});
+
+describe("sessions come back a few at a time", () => {
+  /** Runs a computer's whole return, and answers how many turns were at work at once and in which order they went. */
+  async function comeBack(c: Computer, sessions: { id: string; promptId: string }[]) {
+    const left = new Map(sessions.map((s) => [s.id, s.promptId]));
+    const order: string[] = [];
+    const atWork: string[] = [];
+    let most = 0;
+    let mostStarts = 0;
+    while (left.size) {
+      const starts = c.device.pending("session.start");
+      mostStarts = Math.max(mostStarts, starts.length);
+      for (const f of starts) await up(c, String(f.sessionId));
+      for (const f of c.device.pending("prompt")) {
+        const id = String(f.sessionId);
+        expect(await take(c, id)).toEqual({ promptId: left.get(id), text: expect.stringMatching(GO_ON) });
+        atWork.push(id);
+        order.push(id);
+      }
+      // A turn ends only when nothing else joins it, so the count is the real one.
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      await deviceBarrier(c.device);
+      if (c.device.pending("prompt").length || c.device.pending("session.start").length) continue;
+      const { rows } = await su.query(
+        "select count(*)::int as n from app.work_sessions where device_id=$1 and status='running'",
+        [c.deviceId],
+      );
+      most = Math.max(most, rows[0].n);
+      const done = atWork.shift();
+      if (!done) continue;
+      await finish(c, done, left.get(done)!);
+      left.delete(done);
+    }
+    return { order, most, mostStarts };
+  }
+
+  it("takes back 14 sessions with never more than three at work, people first, and all of them finish", async () => {
+    const c = await computer();
+    const sessions: { id: string; promptId: string }[] = [];
+    for (let i = 0; i < 14; i += 1) sessions.push(await working(c, `Task ${i}`));
+    // The two oldest are the work of another session's agent.
+    const agents = sessions.slice(0, 2);
+    for (const a of agents)
+      await su.query("update app.work_prompts set source_session_id=$2 where id=$1", [
+        a.promptId,
+        sessions[13]!.id,
+      ]);
+    await restart(c);
+    const states = await Promise.all(sessions.map((s) => session(s.id)));
+    expect(states.every((s) => s.status === "provisioning" && s.lastError === null)).toBe(true);
+    expect(states.filter((s) => s.resuming?.state === "queued").length).toBeGreaterThanOrEqual(11);
+
+    const { order, most, mostStarts } = await comeBack(c, sessions);
+    expect(most).toBe(3);
+    expect(mostStarts).toBeLessThanOrEqual(3);
+    expect(new Set(order).size).toBe(14);
+    expect(order).toHaveLength(14);
+    expect(order.slice(-2).sort()).toEqual(agents.map((a) => a.id).sort());
+    for (const s of sessions) expect((await promptRow(s.promptId)).status).toBe("completed");
+    await quiet(c, "prompt");
+  }, 240_000);
+
+  it("allows a server six at once", async () => {
+    const c = await computer({ host: "service" });
+    const sessions: { id: string; promptId: string }[] = [];
+    for (let i = 0; i < 8; i += 1) sessions.push(await working(c, `Task ${i}`));
+    await restart(c);
+    const { most, order } = await comeBack(c, sessions);
+    expect(most).toBe(6);
+    expect(order).toHaveLength(8);
+  }, 180_000);
+
+  it("lets a person's message and Continue now pass the limit", async () => {
+    const c = await computer();
+    const sessions: { id: string; promptId: string }[] = [];
+    for (let i = 0; i < 6; i += 1) sessions.push(await working(c, `Task ${i}`));
+    await restart(c);
+    await eventually(async () => c.device.pending("session.start").length === 3);
+    const waiting: string[] = [];
+    for (const s of sessions) if ((await session(s.id)).resuming?.state === "queued") waiting.push(s.id);
+    expect(waiting).toHaveLength(3);
+    const [first, second, third] = waiting as [string, string, string];
+    expect((await owner.request("POST", `${root}/${first}/continue`)).status).toBe(200);
+    await starting(c, first);
+    const mine = await ask(second, "Hurry, please");
+    const start = await starting(c, second);
+    c.device.ack(start.id);
+    // The cut turn stays ahead of the message that woke it.
+    expect((await take(c, second)).text).toMatch(GO_ON);
+    expect((await prompt(second, mine)).status).toBe("queued");
+    expect((await session(third)).resuming?.state).toBe("queued");
+
+    // Stop on one that waits: it does not come back to work, and its session still starts.
+    const stopped = sessions.find((s) => s.id === third)!;
+    expect((await owner.request("POST", `${root}/${third}/interrupt`)).status).toBe(200);
+    expect((await prompt(third, stopped.promptId)).status).toBe("cancelled");
+    expect((await session(third)).resuming).toMatchObject({ state: "queued", promptId: null });
+  }, 120_000);
+
+  it("loses nothing when the API restarts too: the minute's scan offers what still waits", async () => {
+    const c = await computer();
+    const { id, promptId } = await working(c);
+    // The API ends before its background work ran.
+    const lost = vi.spyOn(WorkSessionService.prototype, "queueReturns").mockImplementation(() => {});
+    await restart(c);
+    expect(lost).toHaveBeenCalled();
+    expect(await session(id)).toMatchObject({
+      status: "provisioning",
+      resuming: { state: "queued", promptId },
+    });
+    expect(c.device.pending("session.start")).toEqual([]);
+    lost.mockRestore();
+    await sweep();
+    await up(c, id);
+    expect((await take(c, id)).promptId).toBe(promptId);
+    await finish(c, id, promptId);
+  });
+});
+
+describe("a start that fails for a moment", () => {
+  it.each(["checkout_unavailable", PROJECT_FOLDER_UNAVAILABLE])(
+    "waits on %s with a sentence, keeps the queue and goes on when the folder is back",
+    async (code) => {
+      const c = await computer();
+      const { id, promptId } = await working(c);
+      const next = await ask(id, "Afterwards");
+      await restart(c);
+      const start = await starting(c, id);
+      c.device.ack(start.id, false, code);
+      // What the runtime also reports after a refused start does not end the wait.
+      c.device.event(id, { type: "session.error", message: code });
+      c.device.event(id, { type: "session.state", status: "failed" });
+      await deviceBarrier(c.device);
+      const s = await session(id);
+      expect(s).toMatchObject({
+        status: "provisioning",
+        queuedCount: 2,
+        resuming: {
+          state: "retrying",
+          promptId,
+          detail: expect.stringMatching(/isn’t available on the computer yet/),
+        },
+      });
+      expect(JSON.stringify(s)).not.toContain(code);
+      expect(Date.parse(s.resuming!.until!) - Date.now()).toBeGreaterThan(30_000);
+      await quiet(c, "session.start");
+
+      await su.query(
+        `update app.work_sessions set start_wait=jsonb_set(start_wait,'{at}',to_jsonb((now()-interval '1 second')::text)) where id=$1`,
+        [id],
+      );
+      await sweep();
+      await up(c, id);
+      expect((await take(c, id)).promptId).toBe(promptId);
+      await finish(c, id, promptId);
+      expect((await take(c, id)).promptId).toBe(next);
+      expect((await sessionRow(id)).start_wait).toBeNull();
+    },
+  );
+
+  it("does not wait for ever: after eight tries it fails with a sentence, and Try again takes the turn up", async () => {
+    const c = await computer();
+    const { id, promptId } = await working(c);
+    await restart(c);
+    const waits: number[] = [];
+    for (let i = 1; i <= 8; i += 1) {
+      const cmd = await starting(c, id);
+      c.device.ack(cmd.id, false, "checkout_unavailable");
+      await deviceBarrier(c.device);
+      const row = await sessionRow(id);
+      if (i === 8) break;
+      expect(row).toMatchObject({ status: "provisioning", start_wait: { count: i } });
+      waits.push(Math.round((Date.parse(row.start_wait.at) - Date.now()) / 60_000));
+      expect((await promptRow(promptId)).status).toBe("queued");
+      await su.query(
+        `update app.work_sessions set start_wait=jsonb_set(start_wait,'{at}',to_jsonb((now()-interval '1 second')::text)) where id=$1`,
+        [id],
+      );
+      await sweep();
+    }
+    expect(waits).toEqual([1, 2, 5, 10, 20, 30, 30]);
+    expect(await session(id)).toMatchObject({
+      status: "failed",
+      resuming: null,
+      lastError: expect.stringMatching(/folder could not be opened on the computer/),
+    });
+    expect((await promptRow(promptId)).status).toBe("queued");
+
+    expect((await owner.request("POST", `${root}/${id}/continue`)).status).toBe(200);
+    await up(c, id);
+    expect(await take(c, id)).toMatchObject({ promptId, text: expect.stringMatching(GO_ON) });
+    expect((await session(id)).lastError).toBeNull();
+  }, 120_000);
+
+  it("fails at once when the folder is gone, and for the first start of a new session", async () => {
+    const c = await computer();
+    const { id } = await working(c);
+    await restart(c);
+    c.device.ack((await starting(c, id)).id, false, CHECKOUT_GONE);
+    await deviceBarrier(c.device);
+    expect(await session(id)).toMatchObject({ status: "failed", lastError: CHECKOUT_GONE_MESSAGE });
+    await quiet(c, "session.start");
+
+    const created = await owner.request("POST", root, { projectId: c.projectId, worktree: true });
+    expect(created.status, JSON.stringify(created.body)).toBe(200);
+    const fresh = String(created.body!.id);
+    c.device.ack((await starting(c, fresh)).id, false, "checkout_unavailable");
+    await deviceBarrier(c.device);
+    const failed = await session(fresh);
+    expect(failed.status).toBe("failed");
+    expect(failed.lastError).not.toContain("checkout_unavailable");
+  });
+});
+
+describe("a CLI that ends by itself", () => {
+  it("starts again and its turn goes on, with the next prompt still behind it", async () => {
+    const c = await computer();
+    const { id, promptId } = await working(c);
+    const next = await ask(id, "Afterwards");
+    await finish(c, id, promptId, { isError: true });
+    c.device.event(id, { type: "session.state", status: "failed" });
+    await deviceBarrier(c.device);
+    await up(c, id);
+    const queued = c.device.pending("prompt").filter((f) => f.sessionId === id);
+    for (const f of queued.slice(0, -1)) await c.device.next((x) => x === f);
+    const on = await take(c, id);
+    expect(on).toMatchObject({ promptId, text: expect.stringMatching(GO_ON) });
+    await finish(c, id, promptId);
+    expect((await take(c, id)).promptId).toBe(next);
+  });
+
+  it("stays failed when nothing was running", async () => {
+    const c = await computer();
+    const { id, promptId } = await working(c);
+    await finish(c, id, promptId);
+    c.device.event(id, { type: "session.state", status: "failed" });
+    await deviceBarrier(c.device);
+    expect((await session(id)).status).toBe("failed");
+    await quiet(c, "session.start");
+  });
+});
+
+it("keeps one organization's waits out of another's", async () => {
+  const c = await computer();
+  const { id } = await working(c);
+  await restart(c);
+  c.device.ack((await starting(c, id)).id, false, "checkout_unavailable");
+  await deviceBarrier(c.device);
+  const before = await sessionRow(id);
+  const { client, userId } = await invite(stack, admin, "other@restart.example.test", "Other", "developer");
+  const elsewhere = await moveToNewOrganization(su, userId, "admin");
+  expect((await client.request("POST", `${root}/${id}/continue`)).status).toBe(404);
+  const touched = await stack.built.core.db.withTenant(
+    { organizationId: elsewhere, userId: null },
+    async (tx) =>
+      (await tx.execute(sql`update app.work_sessions set start_wait=null where id=${id} returning id`)).rows,
+  );
+  expect(touched).toEqual([]);
+  expect(await sessionRow(id)).toEqual(before);
+});

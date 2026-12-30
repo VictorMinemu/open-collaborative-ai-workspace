@@ -364,6 +364,31 @@ describe("child sessions (ADR-0158)", () => {
     await finish(parent.id, parent.promptId);
   });
 
+  it("tells the parent only how it ended, never that its process was lost on the way (ADR-0200)", async () => {
+    const parent = await working();
+    const child = one(await start(parent, { title: "Cut" }));
+    const first = await run(child.id);
+    device.event(child.id, {
+      type: "prompt.completed",
+      promptId: first.promptId,
+      usage: { inputTokens: 1, outputTokens: 1 },
+      isError: true,
+    });
+    device.event(child.id, { type: "session.state", status: "failed" });
+    await barrier();
+    const answers = async () => (await prompts(parent.id)).filter((p) => p.source_session_id === child.id);
+    await drain();
+    expect(await answers()).toEqual([]);
+    const again = await run(child.id);
+    expect(again.promptId).toBe(first.promptId);
+    expect(again.text).toMatch(/^Go on with the request above/);
+    await finish(child.id, again.promptId, "The parser is right.");
+    await drain();
+    expect(await answers()).toHaveLength(1);
+    expect((await answers())[0].body).toContain("The parser is right.");
+    await finish(parent.id, parent.promptId);
+  });
+
   it("waits for a busy parent when its person may not queue", async () => {
     const parent = await working();
     const child = one(await start(parent, { title: "Patient" }));

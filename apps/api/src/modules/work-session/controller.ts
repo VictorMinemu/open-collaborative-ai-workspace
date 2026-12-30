@@ -2,7 +2,7 @@ import type { PromptReferencePayload, RuntimeId, WorkLearningInput, WorkPrompt }
 import { type Tx, workPrompts } from "@ocw/db";
 import { and, eq, sql } from "drizzle-orm";
 import type { Core } from "../../core";
-import { conflict, forbidden, HttpError, notFound } from "../../lib/errors";
+import { conflict, HttpError, notFound } from "../../lib/errors";
 import { noAccountSentence } from "../account-pool";
 import { sessionAdmission } from "./admission";
 import { continueNow, waitingState } from "./continuity";
@@ -182,14 +182,7 @@ export async function submitWorkPrompt(
   // QUEUE independently requires PROMPT. A bot and its sponsor each need the exact action.
   await authorize(waiting ? "work_session.queue" : "work_session.prompt");
   // This message would start the session again. Ask what that start asks (`restart`), or it would wait for ever.
-  if (
-    (s.status === "failed" || s.status === "completed") &&
-    (await sessionAdmission(tx, startDeps.perms, s, s.createdBy, s.permissionMode, true)) !== "allowed"
-  )
-    throw forbidden(
-      "This session cannot start again. The person who created it can no longer use its computer or project.",
-      "host_admission_required",
-    );
+  if (s.status === "failed" || s.status === "completed") await svc.assertMayStart(tx, s);
   // ADR-0045 (supersedes 06.1's `images_not_supported` at submit): an image the model cannot read is copied into the
   // working tree like any other file; `queueWorkPrompt` decides every attachment (`decidePromptAttachments`).
   await joinConversation(tx, actor, s);
@@ -238,7 +231,9 @@ export async function submitWorkPrompt(
   if (s.status === "failed" || s.status === "completed") await svc.restart(tx, s, "reopen");
   else {
     // ADR-0178: a person's message also continues a turn that waits; it does not sit out the time to the next attempt.
-    if (waiting && !opts.authorAgentId) await continueNow(tx, s);
+    // The answer of a child session (ADR-0158) is not a person's message.
+    if (waiting && !opts.authorAgentId && !opts.sourceSessionId && (await continueNow(tx, s)))
+      await svc.startHeld(tx, s);
     await svc.tryDispatch(tx, s, waiting ? undefined : p.id, opts.hostFileProof);
   }
   await svc.emitSession(tx, s.id);
