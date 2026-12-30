@@ -159,7 +159,7 @@ class FakeQuery implements QueryHandle {
       ? Promise.reject(this.managedOnly)
       : Promise.resolve({ state: { managedOnly: this.managedOnly, rules: [] } });
   }
-  /** ADR-0201: tool uses the CLI cannot move yet (`false`), and an Error for a session without background tasks. */
+  /** ADR-0202: tool uses the CLI cannot move yet (`false`), and an Error for a session without background tasks. */
   readonly immovable = new Set<string>();
   backgroundError: Error | null = null;
   backgroundTasks(toolUseId?: string): Promise<boolean> {
@@ -4089,8 +4089,8 @@ describe("ClaudeCodeRuntime — steer receipt at the fold (07.13.1.1.6, D-05)", 
   });
 });
 
-// ADR-0201: what a real Claude Code 2.1.358 says when it reads a steer, and a steer behind a long tool call.
-describe("ClaudeCodeRuntime — a steer is read soon and shown at once (ADR-0201)", () => {
+// ADR-0202: what a real Claude Code 2.1.358 says when it reads a steer, and a steer behind a long tool call.
+describe("ClaudeCodeRuntime — a steer is read soon and shown at once (ADR-0202)", () => {
   const steered = { type: "prompt.steered", promptId: STEER, intoPromptId: MAIN };
   const cli = (command_uuid: string, state: string) => ({ type: "command_lifecycle", command_uuid, state });
   const call = (id: string, batch = "m1", name = "Bash", more: Record<string, unknown> = {}) => ({

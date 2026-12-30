@@ -53,7 +53,7 @@ const IGNORED: ReadonlySet<string> = new Set([
   "system/hook_response",
   "system/commands_changed",
   "system/files_persisted",
-  // The CLI's own message queue: the adapter reads it for a steer (ADR-0201).
+  // The CLI's own message queue: the adapter reads it for a steer (ADR-0202).
   "command_lifecycle",
 ]);
 

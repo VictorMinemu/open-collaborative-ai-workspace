@@ -169,7 +169,7 @@ export interface QueryHandle extends AsyncIterable<SDKMessage> {
    */
   cancelAsyncMessage?(uuid: string): Promise<boolean>;
   /**
-   * ADR-0201: moves one running foreground command or helper to the background (sdk.d.ts:3206-3225). It keeps running
+   * ADR-0202: moves one running foreground command or helper to the background (sdk.d.ts:3206-3225). It keeps running
    * and its call returns at once. false = the CLI knows no such task (yet); rejects when background tasks are off.
    */
   backgroundTasks?(toolUseId?: string): Promise<boolean>;
@@ -209,11 +209,11 @@ export interface ClaudeCodeRuntimeOptions extends FullAccessGateOptions {
   catalogCwd?: string;
   /** 07.13.1.1.4 review WR-04: how long a steer the CLI kept may take to start its own turn (default 30 s). */
   ownTurnStartMs?: number;
-  /** ADR-0201: how long a steer waits behind a running command before that command goes to the background (default 5 s). */
+  /** ADR-0202: how long a steer waits behind a running command before that command goes to the background (default 5 s). */
   steerMoveMs?: number;
 }
 
-/** ADR-0201: most calls end by themselves in this time, so only a long one is moved for a steer. */
+/** ADR-0202: most calls end by themselves in this time, so only a long one is moved for a steer. */
 export const STEER_MOVE_MS = 5_000;
 /** The CLI registers a command as movable seconds after it starts, and answers false until then. */
 const STEER_MOVE_RETRY_MS = 1_000;
@@ -255,7 +255,7 @@ interface SteerItem {
   afterStep: boolean;
   /**
    * How it joined: a listed uuid on a frame the SDK documents (`echo`), the CLI's word that it started the message
-   * (`started`, ADR-0201), or the fold replay (`replay`).
+   * (`started`, ADR-0202), or the fold replay (`replay`).
    */
   joinedBy?: "echo" | "started" | "replay";
   /** Stop was pressed before the CLI ran it: ended cancelled, or its own turn interrupted as it starts (WR-04). */
@@ -324,7 +324,7 @@ interface Session {
    * without it and the CLI still holds it, so it runs as its own next turn.
    */
   steering: SteerItem[];
-  /** ADR-0201: the main agent's calls without a result yet, in order: tool use id → its message and whether it can move. */
+  /** ADR-0202: the main agent's calls without a result yet, in order: tool use id → its message and whether it can move. */
   calls: Map<string, { message: unknown; movable: boolean }>;
   /** The main agent's message still being written; its calls are not moved, since a later one may wait for them. */
   writing: unknown;
@@ -1162,7 +1162,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
   }
 
   /**
-   * ADR-0201: Claude Code reads a steer only between tool calls, so one long command or helper would hold it back until
+   * ADR-0202: Claude Code reads a steer only between tool calls, so one long command or helper would hold it back until
    * it ends. A steer still unread after `steerMoveMs` moves what the main agent waits for to the background: nothing
    * is cancelled or run again, the agent gets control back and reads the steer. Looks again until it is read.
    */
@@ -1211,7 +1211,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     this.moveLater(s, Math.min(this.steerMoveMs, STEER_MOVE_RETRY_MS));
   }
 
-  /** ADR-0201: which calls the main agent waits for, from the CLI's own frames. */
+  /** ADR-0202: which calls the main agent waits for, from the CLI's own frames. */
   private noteCalls(s: Session, message: SDKMessage): void {
     const m = message as unknown as Record<string, unknown>;
     if (m.type === "system" && typeof m.tool_use_id === "string") {
@@ -1351,7 +1351,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     } catch (err) {
       this.log.warn("interrupt failed", { sessionId, error: errorMessage(err) });
     }
-    // ADR-0201: Stop would have ended these calls had no steer moved them.
+    // ADR-0202: Stop would have ended these calls had no steer moved them.
     for (const id of s.moved) {
       const task = s.tasks.get(id);
       if (!task) continue;
@@ -1748,7 +1748,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
         this.noteCalls(s, message);
         // Review CR-03: the first message after a result while a kept steer waits is that steer's own turn starting.
         // 07.13.1.1.6 (D-05): a replay of another send is not (the CLI replays every user message it takes), nor is
-        // what the CLI says about its queue, except that it started this very steer (ADR-0201).
+        // what the CLI says about its queue, except that it started this very steer (ADR-0202).
         if (s.ownWait && !aboutOther(message, s.ownWait.item.prompt.promptId)) this.startOwnTurn(s);
         if (isInit(message)) {
           s.accountSwitching = false;
@@ -1873,7 +1873,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
    * 07.13.1.1.6 (D-05, ADR-0053; review CR-02): an echo is a listed `user_message_uuid(s)` on a frame the SDK documents
    * it on (`echoedUuids`), or the fold replay: the CLI's replay of the steer after its receipt replay and a top-level
    * tool result written after that receipt (pushed → receipt → step → fold). The receipt replay alone never joins.
-   * ADR-0201: a recent CLI replays a steer once, at the fold, and says `command_lifecycle` `started` for its uuid as
+   * ADR-0202: a recent CLI replays a steer once, at the fold, and says `command_lifecycle` `started` for its uuid as
    * the model gets it. That is the join; the replay order stays for a CLI without that frame.
    */
   private noteSteerEcho(s: Session, message: SDKMessage): void {
@@ -2670,7 +2670,7 @@ function catalogCredentialEnv(cred: ProxyCredential): {
 }
 
 /**
- * A turn in flight: running, waiting on an approval, a call moved for a steer still working (ADR-0201), with prompts
+ * A turn in flight: running, waiting on an approval, a call moved for a steer still working (ADR-0202), with prompts
  * queued in the adapter (07.11 D-03) or a steer not
  * yet ended (07.13.1.1.4).
  */
@@ -2724,7 +2724,7 @@ function replayedUuid(message: SDKMessage): string | null {
 }
 
 /**
- * ADR-0201: the send the CLI says it started (`command_lifecycle`, state `started`): a queued message leaves the queue
+ * ADR-0202: the send the CLI says it started (`command_lifecycle`, state `started`): a queued message leaves the queue
  * and the model gets it, inside the running turn or as its own. Untyped in the SDK 0.3.282; an older CLI never says it.
  */
 function startedUuid(message: SDKMessage): string | null {
@@ -2734,7 +2734,7 @@ function startedUuid(message: SDKMessage): string | null {
 }
 
 /**
- * 07.13.1.1.6 (D-05), ADR-0201: a replay of another send than `promptId`, or word of the CLI's queue other than the
+ * 07.13.1.1.6 (D-05), ADR-0202: a replay of another send than `promptId`, or word of the CLI's queue other than the
  * start of `promptId`: neither starts that steer's own turn.
  */
 function aboutOther(message: SDKMessage, promptId: string): boolean {
