@@ -1,0 +1,103 @@
+# ADR-0198 · A Pulse like a person
+
+**Status** Proposed. When accepted it supersedes, only where they conflict, parts of
+[ADR-0068](0068-background-work.md), [ADR-0146](0146-proactive-onboarding.md) and [ADR-0184](0184-pulse-from-the-chat.md)
+(see "What changes"). Extends [ADR-0157](0157-a-watch-tells-only-what-matters.md).
+
+**Date** 2026-12-30
+
+## Context
+
+People asked for an agent that speaks first, as a colleague would: "you have this mail from so-and-so", what matters this
+morning, "did you agree on a date?". Pulse does not do that. It looks only at follow-ups, uses no model, starts off and
+sends one fixed sentence that leads nowhere. Watches read accounts and stay silent well, but each one is asked for,
+speaks in its own chat, writes a list, and answering there does little.
+
+Research on products and studies of 2026 points the same way. One conversation works better than a page of cards. Too many
+messages at a bad time is the main complaint. Models speak more than they should when asked "is there anything to say?".
+Many wrong messages are wrong in fact: the matter was already answered or belonged to somebody else. No study measured how
+many messages a day people accept from a personal agent at work.
+
+## Decision
+
+**The agent judges and the server proves.** The agent decides what matters, when to come back and what to write, with the
+context of its person. The server decides who may, what may be read, hours, limits, duplicates, cost and whether what the
+message says still holds. No topic, phrase or service has a rule of its own. The check that costs nothing may say only
+"nothing new happened", never "this does not matter".
+
+**On, and introduced.** Where the company switched it on, every member with a personal agent gets Pulse. Its first message
+says what it looks at, when it writes and how to stop it. The company switch starts off on every installation and an
+administrator turns it on. A person who stops it is never signed up again.
+
+**What it reads.** From the first day, what its owner can already see in Tandem and the owner's own private chats with that
+agent, to remember what they left open. Chats that are shared, incognito, archived or marked by outside content are left
+out. The list of what it has on its mind is visible, and one sentence corrects it. Connected accounts are read only after
+a yes that names them. An account connected later needs its own. Company services stay out, as ADR-0182 says.
+
+**A wake reads and reports.** The server looks every few minutes without a model. When something is new, a small model
+answers one closed question: now, or at the next planned moment. Then the agent wakes, with tools that read and one way
+to speak, `ocw_pulse_report`. Everything else it writes is dropped. A report with no message is a success. The turn cannot
+send, open a link, save memory, propose or change anything.
+
+**Two looks before it interrupts.** A separate call, without tools and without the agent's reasons, answers whether a
+sensible colleague would send this now. A no keeps it for the next wake. Then the server checks again the switch, the
+hours, the limit, what was already told and that the item is still open. With no small model available the agent's
+judgement stands and the record says so.
+
+**One chat, and answers work.** All of it happens in one private chat. The person's reply is an ordinary turn. An action
+follows ADR-0150, unchanged: the exact thing was shown and the person said yes, else a card. An answer inside a mail
+thread carries an id nobody can read, so it asks for one tap. Less of Pulse applies at once, always, because it can only
+reduce. More of Pulse is a card, or the person's own words while the chat holds nothing from outside. Text from outside is
+never a yes.
+
+**Limits.** By default 5 messages and 8 wakes a day, Monday to Friday, in the person's hours and zone. Days off are
+respected. Something urgent at night waits, unless the person asked otherwise. A company may set lower limits, never force
+Pulse on a person.
+
+**Who pays.** The agent's own model, with an allowance of turns apart from the person's. Pulse stops before their work
+does. The small questions use the person's small model or, without one, the organization's subscription pool. This is the
+decision ADR-0114 and ADR-0115 ask for each new use of that pool.
+
+**Its own rows.** Pulse is not an automation: it would use one of a person's ten, show in lists, be edited as a schedule
+and disappear with its agent, and the person's no with it. It keeps the clock of `background` and a turn origin of its own.
+Its wakes do not count against the agent's daily turns, so a company that turns it on allows up to its wakes on top.
+
+**Checking an account without a model.** The agent may ask the server to repeat a call it made in that wake. The server
+repeats only that call, only with a tool declared read-only, and compares a keyed hash. So there is no code for one mail
+service or another. The arguments of those calls are kept sealed, for that alone, and deleted with the yes. What changed
+goes once to the small model and is not stored.
+
+**What others can see.** Audit and administrators get ids, counts and cost. Never messages, matters, topics or silences.
+
+## What changes
+
+- ADR-0184: "Nobody gets Pulse without asking for it" and "it is offered once" no longer hold where the company switched
+  it on. `me.pulse` stays and drives this Pulse.
+- ADR-0146: proactivity invited by a stated answer. Now the answer in the interview sets it, "never" leaves it off, and
+  nobody else is asked first.
+- ADR-0068: its Pulse, with a zero daily allowance and a cost bound per call, gives way to this one, limited by turns. Its
+  follow-ups, evidence and missions stay.
+- ADR-0157: there, what one mail said never reaches the next check. Here the open matters and the last messages do. What
+  came from outside keeps its mark, set by the server, and marks every wake or chat that reads it. Watches do not change.
+- ADR-0065: reviewing the person's own chats with their agent, to know what they left open, needs no separate consent
+  inside this Pulse. Learning from them still does.
+
+## Alternatives
+
+- **OpenClaw's heartbeat.** It would bypass the Control Plane's permission, delivery and audit. It stays off.
+- **More on top of watches.** A watch answers a request and keeps its place. Making it carry this would give two meanings
+  to one thing.
+- **Fixed weights and kinds of notice.** Easier to test, and it fails at the first case nobody wrote.
+- **A silent trial week.** Rejected by the owner. A set of cases on the real model comes before the release instead.
+
+## Consequences
+
+- An installation that never turns the switch on sees no change.
+- Cost is estimated at 0.58 to 1.08 USD per person and working day at list prices for 4 to 8 wakes. Measured tokens
+  replace it before release. A subscription pays in allowance, not per call.
+- A mail can still make the agent write something false and believable. It cannot make it act. Payment changes are always
+  told as something to verify.
+- Google's own limits allow about 25 people for each Google project at one check every 30 minutes. A larger company needs
+  its own project or fewer checks.
+- Right to disconnect and information to employees need legal review before a client company turns it on.
+- The limits of 5 and 8 are ours, untested with people.

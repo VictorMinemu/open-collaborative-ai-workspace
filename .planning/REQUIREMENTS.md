@@ -760,6 +760,21 @@ Deferred to later milestones. Tracked but not in the current roadmap.
 - [x] **APP-10** Tandem writes the state of the work beside the row. The app shows it and cannot set it.
 - [x] **APP-11** An app reaches an outside service only through a connector account of the person using it, without seeing a secret.
 
+### A Pulse like a person (Phase 37)
+
+- [ ] **PULSE-01** A company switch, off by default, and a person's own switch. Either one stops everything at the next step.
+- [ ] **PULSE-02** Looking and finding nothing new costs no turn, no model call and no record.
+- [ ] **PULSE-03** The agent decides what matters, when to write and in which words, with its person's context.
+- [ ] **PULSE-04** The turn that looks can only read and report.
+- [ ] **PULSE-05** Hours, limits, duplicates and whether the matter is still open are checked by the server before sending.
+- [ ] **PULSE-06** Answering in its chat works, under the rules of permission given in the chat.
+- [ ] **PULSE-07** What the agent has on its mind is visible to its owner alone and corrected by talking.
+- [ ] **PULSE-08** Connected accounts are read only after a yes that names them.
+- [ ] **PULSE-09** Checking an account for news needs no model and no code for a named service.
+- [ ] **PULSE-10** It introduces itself in one message and stops with one tap or one sentence.
+- [ ] **PULSE-11** Its messages pop up, and do not disturb and mute still win.
+- [ ] **PULSE-12** Extra, missing, repeated and invented messages are measured on the real model before release.
+
 ### Acting on behalf of a member and sharing (phase 07.38, wave 5 group 2)
 
 - [ ] **DELG-01** (H6) Approve a concrete delegated action, including bot creation or configuration by someone authorized. Intersect the actor's and agent's current rights with higher-level restrictions, attribute both in UI and audit, and prevent a delegated action from granting itself broader access.

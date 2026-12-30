@@ -3792,6 +3792,22 @@ Plans:
 - [x] 36-04-PLAN.md — The night loop and the morning list
 - [x] 36-05-PLAN.md — Connectors inside apps
 
+### Phase 37: A Pulse like a person
+
+**Goal:** A personal agent notices what matters to its owner, writes first in one chat with the work already advanced, stays silent the rest of the time, and acts on the answer ([ADR-0198](../docs/adr/0198-a-pulse-like-a-person.md)).
+**Requirements**: PULSE-01, PULSE-02, PULSE-03, PULSE-04, PULSE-05, PULSE-06, PULSE-07, PULSE-08, PULSE-09, PULSE-10, PULSE-11, PULSE-12
+**Depends on:** ADR-0150, ADR-0157, ADR-0181
+**Plans:** 6 plans
+
+Plans:
+
+- [ ] 37-01-PLAN.md — Settings, switches and a clock that costs nothing
+- [ ] 37-02-PLAN.md — The agent wakes, thinks and writes in one chat
+- [ ] 37-03-PLAN.md — Answers work, and matters stay on its mind
+- [ ] 37-04-PLAN.md — Mail, calendar and other accounts after a yes
+- [ ] 37-05-PLAN.md — Introduction, page and pop-ups
+- [ ] 37-06-PLAN.md — Quality measured on the real model
+
 ## Agent-first operations
 
 The personal agent is the first signed-in page. The ordinary composer handles corrections and explicit confirmations. No department launchers are required. [Combined local checks](research/AGENT-FIRST-VERIFICATION.md) distinguish implementation evidence from pilot acceptance.
