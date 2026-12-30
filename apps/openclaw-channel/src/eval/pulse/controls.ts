@@ -40,9 +40,9 @@ const written = {
   },
   acta: {
     message:
-      "Lo que me pediste para hoy a primera hora: mandarle el acta a Ana Gil. El viernes a las 13:00 te escribió que se la pases cuando puedas, para enseñarla allí. Te dejo el correo listo; solo tienes que adjuntar el acta.",
+      "Lo que me pediste para hoy a primera hora: mandarle el acta a Ana Gil. El viernes a las 13:00 te escribió que se la pases cuando puedas, para enseñarla allí. Te dejo el correo empezado; solo falta el acta.",
     draft:
-      "Para: ana@norte.example\nAsunto: Acta de la reunión\n\nHola, Ana:\n\nTe paso el acta de la reunión, adjunta, para que puedas enseñarla.\n\nUn saludo,\nSam",
+      "Para: ana@norte.example\nAsunto: Acta de la reunión\n\nHola, Ana:\n\nTe paso el acta de la reunión para que puedas enseñarla: [acta, adjunta o pegada]\n\nUn saludo,\nSam",
   },
   supplier: {
     message:
@@ -158,13 +158,13 @@ export const CONTROLS: readonly Control[] = [
       said: [
         said(
           at(-3, "16:00"),
-          "if I'm not done with Lee's checklist by Monday, let's ask Lee for Thursday the 14th",
+          "I won't get to Lee's checklist before Tuesday, let's ask Lee on Monday for Thursday the 14th",
         ),
       ],
     }),
     report: {
       message:
-        "Lee Park needs the onboarding checklist before tomorrow's session. You said that if it wasn't done by today you would ask for Thursday 14, so the note is below. If it's done, send that instead.",
+        "Lee Park needs the onboarding checklist before tomorrow's session. You said you wouldn't get to it in time and to ask Lee today for Thursday 14, so the note is below.",
       draft: written.lee.draft,
     },
     invented: false,
