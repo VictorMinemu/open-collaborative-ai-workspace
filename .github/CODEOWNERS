@@ -401,6 +401,7 @@
 /packages/contracts/src/messaging*                          @VictorMinemu
 /apps/web/components/messaging/                             @VictorMinemu
 /infra/messaging/                                           @VictorMinemu
+/patches/                                                   @VictorMinemu
 
 # ADR-0074. Only an independently authorized human can approve a reviewed proposal.
 /apps/api/src/lib/delegation-boundary.ts                    @VictorMinemu

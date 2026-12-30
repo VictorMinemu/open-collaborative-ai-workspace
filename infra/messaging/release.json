@@ -1,6 +1,12 @@
 {
   "reviewedAt": "2026-12-14T02:25:00.000Z",
-  "closureSha256": "0f7346c717202fbd079360f63a8e2ee20fd0bd9ea74ab7f5b85a7035a7ab7035",
+  "closureSha256": "c5dded37a7fbad92de855e346758e651876d15fbd4007ee7f0215346b72d7aef",
+  "patch": {
+    "file": "patches/@whiskeysockets__baileys@7.1.0.patch",
+    "sha256": "6b60b035cfbe0f40a64455246b495c86d2e5281265605dc935e371d5458ee393",
+    "reviewedAt": "2026-12-30T19:00:00.000Z",
+    "reasons": ["inflated-history-cap"]
+  },
   "packages": [
     {
       "name": "@whiskeysockets/baileys",

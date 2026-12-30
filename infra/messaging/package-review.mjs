@@ -54,11 +54,24 @@ export function permitsInstall(receipt, approval) {
 // archive. Changing this receipt, including a script or approval, requires a
 // fresh review. It covers the reachable subgraph, so another workspace can
 // change its lockfile without silently changing this production image.
-const recordsSha256 = "71b7c0e9020c823b97fc5e51d737472683a5372470af0d2127fc763151db7d20";
+const recordsSha256 = "5c88fba62d1e44f5f6a248d2fd8a034684f57f668df5fe90b06cfcdfebd17207";
 const sha = (object) => createHash("sha256").update(JSON.stringify(object)).digest("hex");
 const read = (file) => readFileSync(new URL(file, import.meta.url), "utf8");
 function requireReview(ok) {
   if (!ok) throw new Error("Messaging dependency review required");
+}
+// ADR-0197: the release runs with exactly one reviewed patch. The receipt names its file and sha256; the lock must
+// record that hash and no other patch, and the file must hash to it. Changing the patch requires a fresh review.
+const patchFile = "patches/" + candidate.name.replace("/", "__") + "@" + candidate.version + ".patch";
+function reviewedPatch(receipt) {
+  const sha256 = receipt.patch?.sha256;
+  requireReview(
+    receipt.patch?.file === patchFile && typeof sha256 === "string" && /^[0-9a-f]{64}$/.test(sha256),
+  );
+  return sha256;
+}
+export function verifyPatch(receipt, bytes) {
+  requireReview(createHash("sha256").update(bytes).digest("hex") === reviewedPatch(receipt));
 }
 // Read only pnpm 12's pinned lock format with no package manager or YAML
 // dependency. The digest covers every complete entry including peer variants
@@ -109,11 +122,14 @@ export function verifyClosure(lock, receipt) {
   requireReview(sha(receipt) === recordsSha256);
   const doc = lock.replaceAll("\r\n", "\n").split("\n---\n").at(-1);
   const [importers, rest] = doc.split("\npackages:\n");
+  const patch = reviewedPatch(receipt);
+  const patched = /\npatchedDependencies:\n((?: {2}[^\n]*\n)*)/.exec(importers)?.[1];
+  requireReview(patched === `  '${candidate.name}@${candidate.version}': ${patch}\n`);
   const worker = importers.split("\n  apps/messaging-whatsapp:\n")[1]?.split("\n\n")[0];
   const ref = /^ {6}'@whiskeysockets\/baileys':\n {8}specifier: 7\.1\.0\n {8}version: (\S+)/m.exec(
     worker,
   )?.[1];
-  requireReview(ref?.startsWith(candidate.version + "(") && rest);
+  requireReview(ref?.startsWith(`${candidate.version}(patch_hash=${patch})(`) && rest);
   // pnpm serializes this workspace's single optional canvas exclusion
   // between packages and snapshots, outside the archive table.
   const sections = rest.split("\nsnapshots:\n");
@@ -153,7 +169,9 @@ export function verifyClosure(lock, receipt) {
   return { archives: used.size, fresh: packages.length, platform, flagged };
 }
 export function verifyPinnedRelease() {
-  return verifyClosure(read("../../pnpm-lock.yaml"), JSON.parse(read("./release.json")));
+  const receipt = JSON.parse(read("./release.json"));
+  verifyPatch(receipt, readFileSync(new URL("../../" + patchFile, import.meta.url)));
+  return verifyClosure(read("../../pnpm-lock.yaml"), receipt);
 }
 export function verifyPublication(row, meta, publishedAt, digest) {
   requireReview(meta && !meta.deprecated && meta.name === row.name && meta.version === row.version);
