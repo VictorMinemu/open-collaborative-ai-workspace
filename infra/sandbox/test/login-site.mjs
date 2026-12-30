@@ -376,7 +376,8 @@ document.getElementById("next").onclick = () => { const user = document.getEleme
         ),
       );
     if (!step && url.pathname !== "/captcha/anchor") return go("/login");
-    if (route === "GET /verify") return html(codeForm(null));
+    // As sites do: somebody who is in already is not asked for a code again.
+    if (route === "GET /verify") return sessions.has(jar.sid) ? go(`https://${APP}/`) : html(codeForm(null));
     if (route === "POST /verify") {
       const b = await bodyOf(req);
       state.posts.push(b);

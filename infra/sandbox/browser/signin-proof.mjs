@@ -4,8 +4,8 @@
 // The proof is a comparison: an address of the site is opened in the person's browser and, at the same time, in a clean
 // one that belongs to nobody. A site that asks the stranger to sign in and not the person knows the person. So does one
 // whose sign-in page keeps the stranger and sends the person on, unless it sends them to a page of this same sign-in
-// (`asked`). One address where the person is still asked outweighs any other. Anything else is "unconfirmed", which is not
-// a no: it is said as it is. Nothing is typed, pressed or kept; both pages close at once.
+// (`asked`). One address where the person is still asked outweighs any other, unless it asks everybody the very same: a
+// form that is shown to members too says nothing. Anything else is "unconfirmed", which is not a no: it is said as it is. Nothing is typed, pressed or kept; both pages close at once.
 import { createSignInDriver } from "./signin-form.mjs";
 import { hostInSite } from "./site.mjs";
 import { createWorld } from "./world.mjs";
@@ -40,6 +40,7 @@ async function visit(context, url, { site, door, placeOf, until }) {
       place: placeOf(at),
       inSite: hostInSite(site, true, new URL(at).host),
       asks: await driver.asks(door),
+      looks: await driver.shape(true),
       drawn: await driver.drawn(DRAWN),
     };
   } catch {
@@ -70,7 +71,7 @@ export async function proveSignIn({ person, stranger, site, door, asked, address
   try {
     const looks = tried.slice(0, ADDRESSES).map(async (url) => {
       const [mine, theirs] = await Promise.all([visit(person, url, how), visit(nobody, url, how)]);
-      if (mine?.inSite && mine.asks) refused = true;
+      if (mine?.inSite && mine.asks && !(theirs?.asks && theirs.looks === mine.looks)) refused = true;
       if (!mine?.drawn || !theirs || !mine.inSite || mine.asks || asked.has(mine.place)) return;
       const start = placeOf(url);
       if (theirs.asks || (theirs.drawn && theirs.place === start && mine.place !== start)) proved = true;

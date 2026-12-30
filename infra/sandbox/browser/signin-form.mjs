@@ -355,10 +355,11 @@ export function installSignInWorld() {
           (!surely && (el.type === "email" || /\bemail\b/.test(autocomplete(el))))),
     );
   /** What the page looks like, to tell when it changed: never read for a meaning, never leaves the browser as text. */
-  const shape = () => {
+  /** A mark of what the page looks like. `anyone`: the same for two visitors who see the same page. */
+  const shape = (anyone = false) => {
     const nodes = all();
     const seen = nodes.filter((el) => /^(input|button|a|iframe|select)$/.test(el.localName) && visible(el));
-    const text = `${doc} ${location.pathname} ${clip(document.body?.innerText, 6000).replace(/\d+/g, "")} ${seen.map((el) => el.localName + (el.disabled ? "-" : "+")).join("")}`;
+    const text = `${anyone ? location.host : doc} ${location.pathname} ${clip(document.body?.innerText, 6000).replace(/\d+/g, "")} ${seen.map((el) => el.localName + (el.disabled ? "-" : "+")).join("")}`;
     let h = 0xcbf29ce484222325n;
     for (const c of text) h = BigInt.asUintN(64, (h ^ BigInt(c.codePointAt(0))) * 0x100000001b3n);
     return h.toString(36);
@@ -645,7 +646,7 @@ export function createSignInDriver({ cdp, world, click, enter, loading }) {
       }
       return false;
     },
-    shape: () => steady("shape"),
+    shape: (anyone = false) => steady("shape", [anyone]),
     drawn: (min) => call("drawn", [min]),
   };
 }

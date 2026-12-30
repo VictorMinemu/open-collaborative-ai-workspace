@@ -178,7 +178,8 @@ describe("sign-in forms", { concurrency: 6 }, () => {
     await fill(c, { code: "000000" });
     await shows(c, "That code is not valid");
     await fill(c, { code: "481 516" });
-    assert.equal((await prove(c)).state, "proved");
+    // The sign-in page of this site shows its form to members too: asked like anybody says nothing.
+    assert.equal((await prove(c, { site: "acme-login.test" })).state, "proved");
     assert.ok(
       site.state.posts.some((p) => p.trust === "on"),
       "asked to be remembered on this device",
