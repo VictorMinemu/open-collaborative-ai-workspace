@@ -51,8 +51,15 @@ describe("the API drafting boundary", () => {
       include: 200,
       callsPerTurn: 12,
       droppedListed: 40,
-      specBytes: 4194304,
+      specBytes: 16777216,
       specMs: 20000,
+      files: 120,
+      fileBytes: 2097152,
+      fileHosts: 3,
+      fileRounds: 5,
+      filesAtOnce: 4,
+      filesMs: 15000,
+      documentsAtOnce: 3,
       draftTtlDays: 14,
     });
     for (const source of [index, include, { kind: "definition", definition: { unknown: true } }]) {

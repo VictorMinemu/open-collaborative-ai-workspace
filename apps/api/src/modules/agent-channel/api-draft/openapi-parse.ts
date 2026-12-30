@@ -30,6 +30,8 @@ export const OPENAPI_PARSE_CAPS = {
 const reader = createBoundedReader({ ...OPENAPI_PARSE_CAPS, library: "yaml", guard: null });
 const limits = API_DRAFT_LIMITS;
 const dropped = z.array(ApiDropped).max(limits.include);
+/** The files the chosen actions refer to and the child does not have: the parent decides which ones it fetches. */
+const needs = z.array(z.string().max(2048)).max(500);
 const answer = z.discriminatedUnion("status", [
   z.strictObject({
     status: z.literal("refused"),
@@ -61,8 +63,9 @@ const answer = z.discriminatedUnion("status", [
       .max(limits.include),
     dropped,
     total: z.int().min(1),
+    needs,
   }),
-  z.strictObject({ status: z.literal("nothing"), dropped }),
+  z.strictObject({ status: z.literal("nothing"), dropped, needs }),
 ]);
 type Refusal = Extract<AgentChannelApiDraftResponse, { status: "refused" }>;
 export const draftRefusal = (code: ApiDraftRefusal): Refusal => ({
@@ -73,15 +76,25 @@ export const draftRefusal = (code: ApiDraftRefusal): Refusal => ({
 type Selection = Omit<Extract<ApiDraftSource, { mode: "include" }>, "mode" | "kind" | "url"> & {
   specUrl: string;
 };
-async function read(bytes: Uint8Array, selection: Record<string, unknown> & { specUrl: string }) {
-  if (bytes.byteLength > limits.specBytes) return draftRefusal("spec_too_large");
+/** Fetches files the document refers to. What cannot be had is not in the answer. */
+export type MoreFiles = (urls: string[]) => Promise<ReadonlyMap<string, Uint8Array>>;
+type Files = Map<string, Uint8Array>;
+
+async function readOnce(
+  bytes: Uint8Array,
+  selection: Record<string, unknown> & { specUrl: string },
+  files: Files = new Map(),
+) {
+  const input = files.size > 0 ? Buffer.concat([bytes, ...files.values()]) : bytes;
+  if (input.byteLength > limits.specBytes) return draftRefusal("spec_too_large");
   const result = await reader({
     script: new URL("./openapi-worker.mjs", import.meta.url),
-    input: bytes,
+    input,
     answer,
     args: [
       JSON.stringify({
         ...selection,
+        files: [...files].map(([url, file]) => ({ url, size: file.byteLength })),
         maxBytes: limits.specBytes,
         indexRows: limits.indexRows,
         indexBytes: limits.indexBytes,
@@ -90,14 +103,45 @@ async function read(bytes: Uint8Array, selection: Record<string, unknown> & { sp
       }),
     ],
   });
-  if (!result.ok) return draftRefusal(result.code === "busy" ? "parser_busy" : "spec_invalid");
+  // The child stopped at its memory or its time: the document is not wrong, it is too much for one reading.
+  if (!result.ok)
+    return draftRefusal(
+      result.code === "busy" ? "parser_busy" : result.code === "failed" ? "spec_invalid" : "spec_too_large",
+    );
   return result.value.status === "refused" ? draftRefusal(result.value.code) : result.value;
+}
+
+/** A split document is read again with the files its chosen actions named, a bounded number of times. */
+async function readWithFiles(
+  bytes: Uint8Array,
+  selection: Record<string, unknown> & { specUrl: string },
+  more: MoreFiles | undefined,
+) {
+  const files: Files = new Map();
+  const asked = new Set<string>();
+  let room = limits.specBytes - bytes.byteLength;
+  for (let round = 0; ; round++) {
+    const result = await readOnce(bytes, selection, files);
+    if (!more || round === limits.fileRounds || !("needs" in result)) return result;
+    // Half of what is left each time: a file that holds actions asks for others in its turn.
+    const left = Math.ceil((limits.files - asked.size) / 2);
+    const urls = result.needs.filter((url) => !asked.has(url)).slice(0, left);
+    if (urls.length === 0) return result;
+    for (const url of urls) asked.add(url);
+    const before = files.size;
+    for (const [url, file] of await more(urls)) {
+      if (file.byteLength > room) continue;
+      room -= file.byteLength;
+      files.set(url, file);
+    }
+    if (files.size === before) return result;
+  }
 }
 export async function openApiIndex(
   bytes: Uint8Array,
   { specUrl, filter }: { specUrl: string; filter?: string | undefined },
 ) {
-  const result = await read(bytes, { specUrl, filter });
+  const result = await readOnce(bytes, { specUrl, filter });
   if (result.status === "refused") return result;
   return result.status === "index" && AgentChannelApiDraftResponse.safeParse(result).success
     ? result
@@ -108,18 +152,18 @@ const issuesOf = (error: z.ZodError, at = "") =>
     .slice(0, 32)
     .map((e) => ({ path: [at, ...e.path].filter(String).join(".").slice(0, 512), code: e.message }));
 
-/** The checks the service makes itself: without them an action still works, so they never cost the action. */
-function relaxed(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(relaxed);
+/**
+ * Without the checks the service makes itself, and with shorter wording: the action still works, so neither costs it.
+ */
+function relaxed(value: unknown, words = 160): unknown {
+  if (Array.isArray(value)) return value.map((item) => relaxed(item, words));
   if (!value || typeof value !== "object") return value;
   return Object.fromEntries(
-    Object.entries(value).flatMap(([key, item]) =>
-      (key === "pattern" && typeof item === "string") || (key === "description" && typeof item === "string")
-        ? key === "pattern"
-          ? []
-          : [[key, item.slice(0, 160)]]
-        : [[key, relaxed(item)]],
-    ),
+    Object.entries(value).flatMap(([key, item]) => {
+      if (typeof item !== "string") return [[key, relaxed(item, words)]];
+      if (key === "pattern" || (key === "description" && words === 0)) return [];
+      return [[key, key === "description" ? item.slice(0, words) : item]];
+    }),
   );
 }
 
@@ -146,19 +190,20 @@ const isUnsafe = (auth: ApiAuth, baseUrl: string, tool: ApiTool) => {
  * The connection a document gives (ADR-0194). Each operation stands or falls alone: what this workspace cannot run is
  * left out and named, so the agent and the person know the connection is not the whole service.
  */
-export async function openApiCandidate(bytes: Uint8Array, options: Selection) {
+export async function openApiCandidate(bytes: Uint8Array, options: Selection, more?: MoreFiles) {
   const { include, exclude, specUrl, names, descriptions, keyCheck, title, baseUrl, headers } = options;
   const given = options.auth === undefined ? null : ApiAuth.safeParse(options.auth);
   if (given && !given.success)
     return { ...draftRefusal("api_definition_invalid"), issues: issuesOf(given.error, "auth") };
-  const result = await read(bytes, {
+  const asked = {
     specUrl,
     include,
     exclude,
     baseUrl,
     headers: Object.fromEntries(Object.entries(headers ?? {}).map(([k, v]) => [k.toLowerCase(), v])),
     authHeader: given?.data.kind === "api_key_header" ? given.data.header.toLowerCase() : undefined,
-  });
+  };
+  const result = await readWithFiles(bytes, asked, more);
   if (result.status === "refused") return result;
   if (result.status === "nothing")
     return { ...draftRefusal("spec_invalid"), dropped: result.dropped.slice(0, limits.droppedListed) };
@@ -207,7 +252,12 @@ export async function openApiCandidate(bytes: Uint8Array, options: Selection) {
   if (!tools.length) return { ...draftRefusal("spec_invalid"), dropped: left.slice(0, limits.droppedListed) };
   // The whole must fit the stored version (jsonb adds spaces): first shorter wording, then fewer actions, each named.
   const room = API_CONNECTOR_LIMITS.definitionBytes * 0.85;
-  if (jsonBytes(tools) > room) tools = tools.map((tool) => ApiTool.safeParse(relaxed(tool)).data ?? tool);
+  for (const words of [160, 60, 0])
+    if (jsonBytes(tools) > room)
+      tools = tools.map((tool) => {
+        const short = { ...Object(relaxed(tool, words)), description: tool.description.slice(0, 160) };
+        return ApiTool.safeParse(short).data ?? tool;
+      });
   while (tools.length > 1 && jsonBytes(tools) > room) {
     tools.pop();
     drop(keys.pop() ?? "", "too_large");

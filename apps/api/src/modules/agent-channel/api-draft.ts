@@ -15,7 +15,7 @@ import { and, eq, sql } from "drizzle-orm";
 import type { App, Core } from "../../core";
 import { HttpError, notFound } from "../../lib/errors";
 import { latestApiVersion, loadApiDraft, mayEditApiConnector, stageApiDraft } from "../connectors";
-import { fetchOpenApiDocument } from "./api-draft/openapi-fetch";
+import { fetchOpenApiDocument, referredFiles, withDocumentRoom } from "./api-draft/openapi-fetch";
 import { draftRefusal, openApiCandidate, openApiIndex } from "./api-draft/openapi-parse";
 import { postApiDraftCard } from "./api-draft-card";
 import { type CellPrincipal, cellOf } from "./auth";
@@ -129,12 +129,16 @@ async function produce(
   let definition: unknown;
   let read: { total: number; dropped: ApiDropped[] } | null = null;
   if (source.kind === "openapi") {
-    const fetched = await fetchOpenApiDocument(core, source.url);
-    if (fetched.status === "refused") return fetched;
-    if (source.mode === "index")
-      return openApiIndex(fetched.bytes, { specUrl: source.url, filter: source.filter });
-    const parsed = await openApiCandidate(fetched.bytes, { ...source, specUrl: source.url });
-    if (parsed.status === "refused") return parsed;
+    const parsed = await withDocumentRoom(async () => {
+      const fetched = await fetchOpenApiDocument(core, source.url);
+      if (fetched.status === "refused") return fetched;
+      const { bytes } = fetched;
+      const specUrl = source.url;
+      if (source.mode === "index") return openApiIndex(bytes, { specUrl, filter: source.filter });
+      const more = referredFiles(core, specUrl, bytes.byteLength);
+      return openApiCandidate(bytes, { ...source, specUrl }, more);
+    });
+    if (parsed.status !== "candidate") return parsed;
     definition = parsed.definition;
     read = { total: parsed.total, dropped: parsed.dropped };
   } else definition = source.definition;

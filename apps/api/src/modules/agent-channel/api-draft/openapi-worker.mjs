@@ -1,4 +1,5 @@
-// One document per process. The parent passes the resolved YAML entry and a closed selection.
+// One document per process, with the files it refers to when the parent fetched them. This process has no network: it
+// names the files it lacks (`needs`). The parent passes the resolved YAML entry and a closed selection.
 for (const method of ["log", "info", "warn", "error", "debug", "trace", "dir"])
   console[method] = () => undefined;
 const [yaml, options] = process.argv.slice(2);
@@ -15,6 +16,7 @@ const {
   indexRows,
   indexBytes,
   maxTools,
+  files = [],
 } = JSON.parse(options);
 const MAX_FIELDS = 64;
 const MAX_DEPTH = 3;
@@ -22,16 +24,9 @@ class Refused extends Error {}
 function refuse(code = "schema_unsupported") {
   throw new Refused(code);
 }
-async function document() {
-  const chunks = [];
-  let size = 0;
-  for await (const chunk of process.stdin) {
-    size += chunk.length;
-    if (size > maxBytes) refuse("spec_too_large");
-    chunks.push(chunk);
-  }
-  const text = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks, size)).trimStart();
-  const data = text.startsWith("{")
+async function parse(bytes) {
+  const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes).trimStart();
+  return text.startsWith("{")
     ? JSON.parse(text)
     : (await import(yaml)).parse(text, {
         maxAliasCount: 50,
@@ -40,8 +35,83 @@ async function document() {
         merge: false,
         prettyErrors: false,
       });
-  if (!/^3\.[01]\.\d+$/u.test(data?.openapi)) refuse("unsupported_spec");
-  return data;
+}
+/** The document, then each file in the order and with the size the parent says. */
+async function documents() {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of process.stdin) {
+    size += chunk.length;
+    if (size > maxBytes) refuse("spec_too_large");
+    chunks.push(chunk);
+  }
+  const bytes = Buffer.concat(chunks, size);
+  let at = size - files.reduce((sum, file) => sum + file.size, 0);
+  const data = await parse(bytes.subarray(0, at));
+  const legacy = data?.swagger === "2.0";
+  if (!legacy && !/^3\.[012]\.\d+$/u.test(data?.openapi)) refuse("unsupported_spec");
+  const others = new Map();
+  for (const file of files) {
+    const part = bytes.subarray(at, at + file.size);
+    at += file.size;
+    try {
+      others.set(file.url, adopt(await parse(part), file.url));
+    } catch (error) {
+      // A file that cannot be read is one that is not there: what needs it is left out by name.
+      if (error instanceof Refused) throw error;
+    }
+  }
+  return { doc: legacy ? modern(data) : data, others };
+}
+const VERBS = ["get", "post", "put", "patch", "delete"];
+/** Swagger 2.0 says the address and the sign-ins in other words. Its operations are read by `legacyRequest`. */
+function modern(data) {
+  const { host, basePath = "", schemes, securityDefinitions = {} } = data;
+  const url = `https://${host ?? new URL(specUrl).host}/${String(basePath).replace(/^\/+/u, "")}`;
+  // A host that is more than a host has no address: an unknown variable says so.
+  const valid = host === undefined || (typeof host === "string" && /^[a-z0-9.-]+(?::\d+)?$/iu.test(host));
+  const secure = [{ url: valid ? url : "{host}" }];
+  const securitySchemes = {};
+  for (const [key, s] of Object.entries(securityDefinitions)) {
+    const flow = { accessCode: "authorizationCode", application: "clientCredentials" }[s?.flow];
+    if (s?.type === "basic") securitySchemes[key] = { type: "http", scheme: "basic" };
+    else if (s?.type === "oauth2")
+      securitySchemes[key] = { type: "oauth2", flows: flow ? { [flow]: s } : {} };
+    else securitySchemes[key] = s;
+  }
+  const https = !Array.isArray(schemes) || schemes.length === 0 || schemes.includes("https");
+  return { ...data, legacy: true, secure, servers: https ? secure : [], components: { securitySchemes } };
+}
+/** Swagger 2.0 keeps the body among the parameters. A list sent with commas is not one the executor can send. */
+function legacyRequest(params, consumes, shared) {
+  let body;
+  const form = {};
+  const isJson = (type) => /^application\/json(?:;|$)/iu.test(type);
+  for (const [key, p] of params) {
+    if (p.in === "body") body = p;
+    if (p.in === "formData") form[p.name] = p;
+    if (["body", "formData"].includes(p.in)) params.delete(key);
+    else {
+      const list = p.type === "array" && (p.collectionFormat ?? "csv");
+      const sent = !list || list === (p.in === "query" ? "multi" : "csv");
+      params.set(key, { name: p.name, in: p.in, required: p.required, schema: p, unsent: !sent });
+    }
+  }
+  if (body) {
+    const said = consumes ?? shared ?? [];
+    const types = said.length > 0 ? said : ["application/json"];
+    return { required: body.required, content: Object.fromEntries(types.map((t) => [t, body])) };
+  }
+  const fields = Object.values(form);
+  if (!fields.length) return undefined;
+  const schema = {
+    type: "object",
+    properties: form,
+    required: fields.filter((p) => p.required).map((p) => p.name),
+  };
+  // Form fields travel as JSON only where the operation itself says it takes JSON.
+  const types = consumes?.some(isJson) ? ["application/json"] : (consumes ?? ["form"]);
+  return { required: true, content: Object.fromEntries(types.map((t) => [t, { schema }])) };
 }
 const clean = (v, n) =>
   typeof v === "string"
@@ -50,27 +120,95 @@ const clean = (v, n) =>
         .trim()
         .slice(0, n)
     : "";
+/** What another file says about the address never counts: only the document itself does. */
+const foreign = new WeakSet();
+/** Names inside another file are relative to that file: they are made whole once, when it is read. */
+function adopt(data, url) {
+  const queue = [data];
+  const seen = new Set(queue);
+  for (const item of queue) {
+    if (!item || typeof item !== "object") continue;
+    if (Object.hasOwn(item, "servers")) foreign.add(item);
+    if (typeof item.$ref === "string" && URL.canParse(item.$ref, url))
+      item.$ref = new URL(item.$ref, url).href;
+    for (const child of Object.values(item)) {
+      if (!child || typeof child !== "object" || seen.has(child)) continue;
+      if (seen.size > 1000000) refuse("spec_too_large");
+      seen.add(child);
+      queue.push(child);
+    }
+  }
+  return data;
+}
+/** The files the chosen actions need and this process does not have. */
+const missing = new Set();
 let nodes = 0;
-function resolver(doc) {
+function resolver(doc, others) {
+  const root = new URL(specUrl).href;
+  const target = (ref) => {
+    const cut = typeof ref === "string" ? ref.indexOf("#") : 0;
+    if (ref?.startsWith?.("#/")) return { file: doc, name: root, pointer: ref.slice(1) };
+    if (typeof ref !== "string" || cut === 0 || !URL.canParse(ref, root)) refuse("external_ref");
+    const url = new URL(ref, root);
+    const pointer = url.hash.slice(1);
+    url.hash = "";
+    if (pointer && !pointer.startsWith("/")) refuse("external_ref");
+    if (url.href === root) return { file: doc, name: root, pointer };
+    if (!others.has(url.href)) {
+      if (url.protocol === "https:" && url.href.length <= 2048) missing.add(url.href);
+      refuse("external_ref");
+    }
+    return { file: others.get(url.href), name: url.href, pointer };
+  };
   return function resolve(input) {
     let item = input;
     const seen = new Set();
     while (item && typeof item === "object") {
       if (++nodes > 200000) refuse("spec_invalid");
       if (!Object.hasOwn(item, "$ref")) return item;
-      const ref = item.$ref;
-      if (typeof ref !== "string" || !ref.startsWith("#/")) refuse("external_ref");
-      if (seen.has(ref) || seen.size >= 16) refuse("ref_cycle");
-      seen.add(ref);
-      item = doc;
-      for (const raw of ref.slice(2).split("/")) {
-        const key = raw.replaceAll("~1", "/").replaceAll("~0", "~");
+      const { file, name, pointer } = target(item.$ref);
+      const id = `${name}#${pointer}`;
+      if (seen.has(id) || seen.size >= 16) refuse("ref_cycle");
+      seen.add(id);
+      item = file;
+      for (const raw of pointer.split("/").slice(1)) {
+        let key = raw.replaceAll("~1", "/").replaceAll("~0", "~");
+        if (item && !Object.hasOwn(item, key)) key = decoded(key);
         if (!item || !Object.hasOwn(item, key)) refuse();
         item = item[key];
       }
     }
     refuse();
   };
+}
+/** "%7Bid%7D" in a pointer is "{id}" in the file. */
+function decoded(key) {
+  try {
+    return decodeURIComponent(key).replaceAll("~1", "/").replaceAll("~0", "~");
+  } catch {
+    return key;
+  }
+}
+/** Adds to `missing` every file a request of this action leads to, so they are asked for together. */
+function need(input, resolve) {
+  const queue = [input];
+  const seen = new Set();
+  for (const item of queue) {
+    if (!item || typeof item !== "object" || seen.has(item)) continue;
+    if (seen.size > 5000) return;
+    seen.add(item);
+    if (typeof item.$ref === "string") {
+      try {
+        queue.push(resolve(item));
+      } catch (error) {
+        if (error.message === "spec_invalid") throw error;
+      }
+      continue;
+    }
+    // What the service answers is not part of a request.
+    for (const [key, child] of Object.entries(item))
+      if (!["responses", "example", "examples", "callbacks"].includes(key)) queue.push(child);
+  }
 }
 function server(doc) {
   const target = doc.servers?.[0];
@@ -86,6 +224,8 @@ function server(doc) {
     refuse("spec_invalid");
   return url.href.replace(/\/$/u, "");
 }
+const legacyServers = (doc, op) =>
+  Array.isArray(op.schemes) ? (op.schemes.includes("https") ? doc.secure : []) : doc.servers;
 function operations(doc, resolve) {
   const found = new Map();
   // Every operation the document has, also those that are not read: a part is never counted as the whole.
@@ -105,6 +245,7 @@ function operations(doc, resolve) {
         found.set(key, {
           op: {},
           broken: error.message,
+          raw: item,
           method: "ANY",
           key,
           path,
@@ -113,25 +254,31 @@ function operations(doc, resolve) {
         });
       continue;
     }
-    for (const verb of ["get", "post", "put", "patch", "delete"]) {
-      let op = methods[verb];
-      if (!op) continue;
+    // OpenAPI 3.2 names methods this workspace does not send: they count, and are left out by name.
+    const more = Object.entries(methods.additionalOperations ?? {});
+    const listed = [...VERBS, "query"].map((verb) => [verb.toUpperCase(), methods[verb]]);
+    for (const [method, raw] of [...listed, ...more]) {
+      if (!raw) continue;
       found.count++;
-      if (!readable || found.size === 2000) continue;
-      const method = verb.toUpperCase(),
-        key = `${method} ${path}`;
-      let broken = null;
+      if (!readable || found.size === 2000 || !/^[A-Z]{1,20}$/u.test(method)) continue;
+      const key = `${method} ${path}`;
+      let op = raw;
+      let broken = VERBS.includes(method.toLowerCase()) ? null : "schema_unsupported";
       try {
-        op = resolve(op);
+        op = resolve(raw);
       } catch (error) {
         if (error.message === "spec_invalid") throw error;
         broken = error.message;
       }
+      const said = op.servers ? op : methods.servers ? methods : null;
+      if (said && foreign.has(said)) broken ??= "other_address";
       const summary = clean(op.summary || op.description, 200);
       found.set(key, {
         op,
         broken,
-        servers: op.servers ?? methods.servers ?? doc.servers,
+        raw,
+        servers: doc.legacy ? legacyServers(doc, op) : (said ?? doc).servers,
+        legacy: doc.legacy ? { shared: doc.consumes } : null,
         method,
         key,
         path,
@@ -392,7 +539,7 @@ function headerOf(p, resolve) {
   if (p.required) refuse("header_parameter");
   return null;
 }
-function toolOf({ op, path, method, parameters, summary }, resolve, used) {
+function toolOf({ op, path, method, parameters, summary, legacy }, resolve, used) {
   const inputSchema = objectSchema(),
     query = [],
     body = [],
@@ -402,6 +549,7 @@ function toolOf({ op, path, method, parameters, summary }, resolve, used) {
     const p = resolve(item);
     params.set(`${p.in}:${p.name}`, p);
   }
+  const requestBody = legacy ? legacyRequest(params, op.consumes, legacy.shared) : op.requestBody;
   for (const p of params.values()) {
     if (!["path", "query"].includes(p.in)) {
       if (p.in === "header") {
@@ -414,17 +562,18 @@ function toolOf({ op, path, method, parameters, summary }, resolve, used) {
     try {
       const schema = field(p.schema, resolve, 1);
       if (!NAME.test(p.name)) refuse();
+      if (!schema.description && p.description) schema.description = clean(p.description, 1024);
       // The executor emits simple path segments and repeated query keys only.
       if (p.style !== undefined && p.style !== (p.in === "query" ? "form" : "simple")) refuse();
-      if (p.allowReserved || (schema.type === "array" && p.explode === false)) refuse();
+      if (p.unsent || p.allowReserved || (schema.type === "array" && p.explode === false)) refuse();
       put(inputSchema, p.name, schema, required);
       if (p.in === "query") query.push(p.name);
     } catch (error) {
       if (required || error.message !== "schema_unsupported") throw error;
     }
   }
-  if (op.requestBody) {
-    const request = resolve(op.requestBody);
+  if (requestBody) {
+    const request = resolve(requestBody);
     const content = request.content ?? {};
     const json = Object.keys(content).find((type) => /^application\/json(?:;|$)/iu.test(type));
     if (method === "GET") {
@@ -467,36 +616,59 @@ function toolOf({ op, path, method, parameters, summary }, resolve, used) {
     ...(fixedHeaders.length ? { headers: fixedHeaders } : {}),
   };
 }
-function convert(doc) {
-  const resolve = resolver(doc);
+function convert({ doc, others }) {
+  const resolve = resolver(doc, others);
   const found = operations(doc, resolve);
+  // From here on, only what the chosen actions lack.
+  missing.clear();
   if (!include) return index(found);
 
-  const all = include === "all" ? [...found.values()].filter(({ key }) => !exclude.includes(key)) : [];
-  // What cannot be read is named, and takes no action's place.
-  const wanted =
+  const rows = [...found.values()];
+  const all = include === "all" ? rows.filter(({ key }) => !exclude.includes(key)) : [];
+  // "ANY /path" is a path described in another file: once that is read, it is every action of the path.
+  const chosen =
     include === "all"
-      ? all
-          .filter((row) => !row.broken)
-          .slice(0, maxTools)
-          .map((row) => row.key)
-      : include;
+      ? all.filter((row) => !row.broken).map((row) => row.key)
+      : include.flatMap((key) => {
+          const path = key.slice(4);
+          if (!key.startsWith("ANY ") || found.has(key)) return [key];
+          const inside = rows.filter((row) => row.path === path && !exclude.includes(row.key));
+          return inside.length ? inside.map((row) => row.key) : [key];
+        });
+  const wanted = [...new Set(chosen)].slice(0, maxTools);
+  // What cannot be read is named, and takes no action's place.
   const dropped = all.filter((row) => row.broken).map((row) => ({ key: row.key, reason: row.broken })),
     used = new Set();
+  if (include !== "all")
+    for (const key of [...new Set(chosen)].slice(maxTools)) dropped.push({ key, reason: "too_large" });
+  const elsewhere = all.filter((row) => row.broken === "external_ref").slice(0, maxTools - wanted.length);
   let kept = [];
+  let room = answerBytes / 2;
   for (const key of wanted) {
+    const row = found.get(key) ?? found.get(`ANY ${key.slice(key.indexOf(" ") + 1)}`);
     try {
-      const row = found.get(key);
       if (!row) refuse("not_found");
       if (row.broken) refuse(row.broken);
-      kept.push({ key, row, tool: toolOf(row, resolve, used) });
+      const tool = toolOf(row, resolve, used);
+      // Far more than a connection holds: the parent shortens what is here, the rest is named.
+      const size = Buffer.byteLength(JSON.stringify(tool));
+      if (size > room) refuse("too_large");
+      room -= size;
+      kept.push({ key, row, tool });
     } catch (error) {
       // One bad operation is left out and named; it never takes the rest with it.
       if (error.message === "spec_invalid") throw error;
-      dropped.push({ key, reason: error instanceof Refused ? error.message : "schema_unsupported" });
+      const reason = error instanceof Refused ? error.message : "schema_unsupported";
+      dropped.push({ key, reason });
+      if (reason === "external_ref" && row.broken) elsewhere.push(row);
+      else if (reason === "external_ref")
+        need([row.parameters, row.op.parameters, row.op.requestBody], resolve);
     }
   }
-  if (!kept.length) return { status: "nothing", dropped: dropped.slice(0, 200) };
+  // First the files that finish an action already found, then those that hold more actions.
+  for (const row of elsewhere) need(row.raw, resolve);
+  const needs = [...missing].slice(0, 500);
+  if (!kept.length) return { status: "nothing", dropped: dropped.slice(0, 200), needs };
   // OpenAPI operations override their path's servers, which override the document. An account pins one address, so
   // the actions at another one are left out rather than sent somewhere else.
   let base = baseUrl;
@@ -530,11 +702,12 @@ function convert(doc) {
     selected: kept.map(({ key, tool }) => ({ key, tool })),
     dropped: dropped.slice(0, 200),
     total: found.count,
+    needs,
   };
 }
 let reply;
 try {
-  reply = JSON.stringify(convert(await document()));
+  reply = JSON.stringify(convert(await documents()));
 } catch (error) {
   reply = JSON.stringify({
     status: "refused",

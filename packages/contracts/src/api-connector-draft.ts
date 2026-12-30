@@ -15,8 +15,17 @@ export const API_DRAFT_LIMITS = {
   /** Refused attempts and index reads of one turn, together. */
   callsPerTurn: 12,
   droppedListed: 40,
-  specBytes: 4194304,
+  specBytes: 16777216,
   specMs: 20000,
+  /** A document split over files (ADR-0204): how many, from how many hosts, in how many rounds and how long in all. */
+  files: 120,
+  fileBytes: 2097152,
+  fileHosts: 3,
+  fileRounds: 5,
+  filesAtOnce: 4,
+  filesMs: 15000,
+  /** Documents held in memory at the same time, in the whole installation. */
+  documentsAtOnce: 3,
   draftTtlDays: 14,
 } as const;
 const draftText = (max: number, min = 1) =>
@@ -127,8 +136,9 @@ export const API_DRAFT_REFUSAL_SENTENCES = {
   api_definition_invalid: "Correct the listed fields, then draft again in this turn.",
   api_definition_refused: "The draft failed a safety check. Remove secrets and check the service address.",
   spec_unreachable: "The document was unreachable. Ask for its final public address.",
-  spec_too_large: "Ask for a smaller document.",
-  unsupported_spec: "Ask for an OpenAPI 3 document or read the service documentation.",
+  spec_too_large:
+    "The document is too large to read. Look for one per area, or read the service documentation.",
+  unsupported_spec: "Ask for an OpenAPI 3 or Swagger 2.0 document, or read the service documentation.",
   unsupported_auth:
     "The document does not say a sign-in this workspace can use. Read how the key is sent in the documentation and pass it as auth.",
   address_unknown:
