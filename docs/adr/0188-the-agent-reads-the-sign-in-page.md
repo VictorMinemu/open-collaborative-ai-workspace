@@ -55,7 +55,13 @@ of page to *understand* a sign-in any more.
 - **A form with a robot check nobody answered is not sent** (ADR-0152's rule, kept). The check is known by its shape: a
   visible frame, or a box nobody ticked, with an empty hidden answer next to it. Such a box is never ticked as "stay signed
   in" either. A mark that floats over the page asks nothing. A check that answers itself within two seconds lets the form
-  go. Otherwise it is the person's, in the live view.
+  go. Otherwise it is the person's, in the live view. So is a button that sleeps until the check is answered: it was not
+  pressed, and the card says so. A check drawn as a plain button, with an empty hidden answer of its own, is never pressed.
+- **An answer that was not sent is neither accepted nor refused.** The same question again says nothing about it. When the
+  person sends it themselves and the agent reads that the site refused it, that is a refusal like any other. The next
+  password they type replaces it, so the one that is saved is the one that worked.
+- **A choice sends nothing to another site either.** When it sends a form that an earlier card filled, the address is
+  checked as when the answer went in.
 - **The strictest reading of a field wins.** A field the page masks, or marks as a password or a code, is secret whatever
   the model called it. A text field called a password by the model is one too. Codes are never saved.
 - **Three voices, never mixed.** The site's address is the platform's own line. What the page calls a field or a button is
@@ -66,8 +72,10 @@ of page to *understand* a sign-in any more.
 - **The user name is the only answer the agent may read back.** Any other one is hidden if the page repeats it, and so is
   a user name that is a card's number by its own arithmetic (length and check digit). That one is not saved either.
 - **At another company's address the agent reads only a page that asks for a sign-in now**, before and after an answer went
-  in, the first time too. Its own site is the one it was locked to, or else the one the person was first asked on and the
-  pages it had opened. A provider's step that asks nothing (a number to tap on the phone, a list of accounts) is for the
+  in, the first time too. Its own site is the one it was locked to, or else the one the person was first asked on (or
+  given the page on, when they type by hand) and the address the agent had come to it by. When the first card is already at
+  the provider, the person was asked for that very site and the card says so, as if the agent had been told to sign in
+  there. A provider's step that asks nothing (a number to tap on the phone, a list of accounts) is for the
   live view: with the person's answer in, the provider's other pages are open too, and a link can choose which one comes.
 - **Somebody has to sign in.** An answer on the card, a saved sign-in of the person's, typing in the live view, or having
   had the page and given it back. Without one of these, `in` is refused, however well the page would prove. A link in a
@@ -82,7 +90,9 @@ of page to *understand* a sign-in any more.
 - **Opening an address can do something**, such as signing the visitor in as somebody else, or out. The person's browser
   opens the site's front page and the page that asked. Only if that settles nothing does it open one of the last two the
   agent had opened before, and only one where the clean browser was asked to sign in: a link that signs in whoever opens it
-  never gets there. That page has to hold twice, so one that ends the session proves nothing. The agent names no address
+  never gets there. That page has to hold twice, so one that ends the session proves nothing. Some sites start over when their sign-in page is
+  opened, which signs the person out. It is therefore not opened when the page they are on already tells the front page from
+  a notice shown everywhere, and otherwise the front page has to hold again after it. The agent names no address
   for this, and none is opened with what followed its `?`, where one-use links carry their key.
 - **A saved sign-in goes by itself only into one form that is nothing but a sign-in:** user name and password in one
   `<form>` with a single button that sends it. It ticks no box. Elsewhere, such as a page that asks only the password,
@@ -117,7 +127,7 @@ there never leaves the person without a card.
   limit is reached, the card stays and offers the page.
 - Between two steps the person waits for a turn: the model's answer took 4 to 7 seconds with one provider and 20 to 35
   with another, started from a command line, plus the write (1 to 3 seconds) and the start of the turn. The card says
-  that the agent is looking, and after a while that it is slow. The proof takes about 2 seconds and at most 12.
+  that the agent is looking, and after a while that it is slow. The proof takes 2 to 6 seconds and at most 15.
 - To shorten it: carry the first snapshot in the turn that the answer starts, which saves one round of the model. Not
   built.
 
@@ -131,8 +141,16 @@ there never leaves the person without a card.
   one that shows its front page to everybody when the agent opened no other page before, one that sends members on from
   every address tried. The tool asks the agent to open the page it needs before the sign-in page, which is the best proof.
 - What the proof can't tell: a site that shows its notice ("account locked", "confirm it on your phone") **in place** of one
-  page only, with no other address and no field, while it asks a stranger to sign in there. A notice shown in place of
-  every page is told apart, because two addresses then show the same.
+  page only, without a field, while it asks a stranger to sign in there. That includes one that sends every other address to
+  its front page and shows the notice there, because many sites send members home from any address the same way. The site
+  took the password in that case, so what is kept is the person's, for an account that is locked. A notice shown in place
+  of every page is told apart, because two addresses then show the same.
+- A site whose sign-in page starts over **and** that leaves the person on its front page ends unconfirmed, and they are
+  signed out there.
+- A robot check drawn as a plain button is not pressed, but a form that has one is sent: a passkey button looks the same.
+  The site says no, and the person goes on in the live view.
+- A box to tick that is not named and lies beside an empty hidden field is taken for a robot check: the person finishes in
+  the live view.
 - A sign-out link the agent had opened before may be opened again in the person's browser, when the front page settles
   nothing. The sign-in then ends unconfirmed and the person signs in again. Nobody gets in by it.
 - Between the last check of the button and the press there are a few milliseconds. A page made for it can move a window

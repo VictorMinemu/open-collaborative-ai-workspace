@@ -41,20 +41,27 @@ real Chromium.
 | M1 the proof showed that two browsers differ | An address counts only if the person's browser stays on it, and the stranger's is asked there. |
 | M2 any element was "the button" | Only buttons, links and choices, never one that is or holds a frame, nor a robot check. |
 | M3 the button was not checked again | Same words, role, form and no payment, checked under the pointer. Otherwise the answer is not sent. |
-| Robot check | A form with one nobody answered is not sent: live view. |
+| Robot check | A form with one nobody answered is not sent: live view. Known by its shape: a frame or a box beside an empty hidden answer, in a closed shadow root too. |
 | L1 | Only the user name can be read back. |
 | L2 | A saved sign-in goes by itself only with a single button that sends the form. |
-| L3 | The agent no longer names an address for the proof, and none is opened with its query. |
+| L3 | The agent no longer names an address for the proof, and none is opened with its query. One the agent had opened is tried only when nothing else settles it, and only where a stranger is asked to sign in. |
 | L4 | Out of the site, only a page that asks for a sign-in now can be read, also after an answer. |
 | L5 | A saved sign-in in use is off by itself until the sign-in is proved. |
 | L6 | A user name that is a card's number is not kept nor shown. |
 
+Two independent readings of the corrections followed. Each of their findings has a test that failed before its fix.
+
+| Reading | Found | Now |
+| --- | --- | --- |
+| First | 1 high, 5 medium, 3 low. The proof could replay a sign-in link in the person's browser; a hidden frame could take the press; the provider's private pages could be read in a first sign-in. | Fixed. |
+| Second | No high, 5 medium, 4 low. A password refused after a robot check was the one saved; a choice could send an earlier answer to another site; the proof could sign the person out; the provider's pages after signing in by hand; checks without a frame. | Fixed, except one the ADR states: a lock notice shown only on the front page. |
+
 ## Verification
 
-- Integration, one file at a time: `signin-steps` 38, `signin-real` 5, `signin` 13, `takeover` 22, `leak-sweep` 3,
-  `agent-channel/browser` 30. On the commit before the corrections, which have no migration: `upgrade` 56,
+- Integration, one file at a time: `signin-steps` 40, `signin-real` 5, `signin` 13, `takeover` 22, `leak-sweep` 3,
+  `signin-profile` 1, `agent-channel/browser` 30. On the commit before the corrections, which have no migration: `upgrade` 56,
   `migration-order` 3.
-- Real Chromium against local sites (`infra/sandbox/test`): 50, with hostile pages, decoy fields and unknown shapes.
+- Real Chromium against local sites (`infra/sandbox/test`): 61, with hostile pages, decoy fields and unknown shapes.
   Fake broker: 55.
 - Unit (contracts, plugin, the card, the API's browser module). Types and guard clean.
 - Real model, 13 pages in several languages, again after the instructions changed: 13 of 13 with Claude and with Codex.
