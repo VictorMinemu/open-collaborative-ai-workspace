@@ -17,8 +17,29 @@ import {
 } from "node:fs";
 import { devNull, tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { reserveCheckout } from "./checkout.js";
+
+/** Shows one folder on another disk, and stands in for the system's names of volumes. */
+const disks = vi.hoisted(() => ({
+  elsewhere: null as string | null,
+  device: null as bigint | null,
+  name: null as string | null,
+}));
+vi.mock("node:fs/promises", async (original) => {
+  const fs = await original<typeof import("node:fs/promises")>();
+  const lstat = async (path: string, options?: { bigint: true }) => {
+    const entry = await fs.lstat(path, options);
+    if (path !== disks.elsewhere || typeof entry.dev !== "bigint") return entry;
+    return Object.create(entry, { dev: { value: entry.dev + 7n } });
+  };
+  return { ...fs, lstat };
+});
+vi.mock("./volume.js", async (original) => ({
+  ...(await original<typeof import("./volume.js")>()),
+  volumeName: async () => disks.name,
+  volumeDevice: async () => disks.device,
+}));
 
 let home: string;
 let project: string;
@@ -36,7 +57,10 @@ beforeEach(() => {
   owner = `${randomUUID()}/${randomUUID()}`;
   commandId = randomUUID();
 });
-afterEach(() => rmSync(home, { recursive: true, force: true }));
+afterEach(() => {
+  Object.assign(disks, { elsewhere: null, device: null, name: null });
+  rmSync(home, { recursive: true, force: true });
+});
 
 function git(...args: string[]) {
   return execFileSync(
@@ -78,7 +102,7 @@ async function bind(changes: Partial<ReturnType<typeof request>> = {}, current =
 }
 function file() {
   const dir = join(home, "checkout-bindings");
-  const names = readdirSync(dir);
+  const names = readdirSync(dir).filter((name) => !name.endsWith(".volumes"));
   expect(names).toHaveLength(1);
   return join(dir, names[0]!);
 }
@@ -167,7 +191,7 @@ it("reopens the verified linked tree without a runtime id, including after detac
   await next.lease.release();
   await expect(bind({ capture: false })).rejects.toThrow("checkout_unavailable");
   renameSync(path, join(project, "moved"));
-  await expect(bind({ capture: false, worktree: true })).rejects.toThrow("checkout_unavailable");
+  await expect(bind({ capture: false, worktree: true })).rejects.toThrow(/^checkout_gone$/);
   expect(existsSync(path)).toBe(false);
   expect(git("rev-parse", "HEAD")).toBe(baseSha);
 });
@@ -288,7 +312,7 @@ it("rejects a different deployment, device, tenant, project, session record or p
   renameSync(project, join(home, "prior"));
   mkdirSync(project);
   initial();
-  await expect(bind()).rejects.toThrow("checkout_unavailable");
+  await expect(bind()).rejects.toThrow(/^checkout_gone$/);
   const lease = await reserveCheckout(project);
   await lease.release();
 });
@@ -325,4 +349,104 @@ it.each([
   expect(readFileSync(privateFile, "utf8")).toBe("private");
   const lease = await reserveCheckout(project);
   await lease.release();
+});
+
+describe.skipIf(process.platform === "win32")("after a restart that renumbered the disks (ADR-0199)", () => {
+  /** The record as it would read had the disk had another number when it was written. */
+  function renumber() {
+    const path = file();
+    const { dev } = statSync(project, { bigint: true });
+    const text = readFileSync(path, "utf8");
+    writeFileSync(path, text.replaceAll(`"${dev}:`, `"${dev + 1n}:`));
+    expect(readFileSync(path, "utf8")).not.toBe(text);
+    rmSync(`${path}.volumes`, { force: true });
+  }
+  const volumes = () => JSON.parse(readFileSync(`${file()}.volumes`, "utf8"));
+
+  it.each([false, true])(
+    "keeps an existing session (own copy: %s), and again the next time",
+    async (worktree) => {
+      const baseSha = initial();
+      const first = await bind({ worktree });
+      await first.lease.release();
+      renumber();
+      const { readCheckout } = await import("./checkout-binding.js");
+      const history = await readCheckout(request(), () => true);
+      expect(history.tree).toEqual(first.lease.physical);
+      expect(existsSync(`${file()}.volumes`)).toBe(false);
+      const stored = readFileSync(file(), "utf8");
+      for (let restart = 0; restart < 2; restart++) {
+        const next = await bind({ worktree, resume: true, capture: false, commandId: randomUUID() });
+        try {
+          expect(next.cwd).toBe(first.cwd);
+          expect(next.admission).toEqual({ kind: "commit", baseSha });
+          await next.assertBound();
+        } finally {
+          await next.lease.release();
+        }
+        const { dev } = statSync(project, { bigint: true });
+        expect(volumes().volumes).toEqual([{ device: String(dev + 1n), name: "home" }]);
+        expect(readFileSync(file(), "utf8")).toBe(stored);
+      }
+    },
+  );
+
+  it("finishes an interrupted copy", async () => {
+    initial();
+    const path = join(project, ".ocw-worktrees", sessionId);
+    await expect(bind({ worktree: true }, () => !existsSync(join(path, ".git")))).rejects.toThrow();
+    renumber();
+    const retry = await bind({ worktree: true });
+    expect(retry.cwd).toBe(path);
+    expect(retry.linked?.created).toBe(false);
+    await retry.lease.release();
+  });
+
+  it("refuses a folder with the same inode on another disk", async () => {
+    const first = await bind();
+    await first.lease.release();
+    renumber();
+    disks.elsewhere = project;
+    await expect(bind({ resume: true, capture: false })).rejects.toThrow(/^checkout_gone$/);
+    expect(existsSync(`${file()}.volumes`)).toBe(false);
+  });
+
+  it("refuses a folder made after the record, even with the recorded inode", async () => {
+    const first = await bind();
+    await first.lease.release();
+    const { ino } = statSync(project, { bigint: true });
+    renameSync(project, join(home, "prior"));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    mkdirSync(project);
+    const now = statSync(project, { bigint: true }).ino;
+    writeFileSync(file(), readFileSync(file(), "utf8").replaceAll(`:${ino}"`, `:${now}"`));
+    renumber();
+    await expect(bind({ resume: true, capture: false })).rejects.toThrow(/^checkout_gone$/);
+  });
+
+  it("tells a disk that is not connected from another folder in its place", async () => {
+    const { dev } = statSync(project, { bigint: true });
+    disks.name = "apple:01234567-89AB-CDEF-0123-456789ABCDEF";
+    const first = await bind();
+    await first.lease.release();
+    // The project was on a disk of its own: named, and since then numbered again.
+    writeFileSync(
+      `${file()}.volumes`,
+      JSON.stringify({ ...volumes(), volumes: [{ device: String(dev), name: disks.name }] }),
+    );
+    await expect(bind({ resume: true, capture: false })).rejects.toThrow(/^checkout_unavailable$/);
+    disks.device = dev + 3n;
+    await expect(bind({ resume: true, capture: false })).rejects.toThrow(/^checkout_gone$/);
+    disks.device = dev;
+    const next = await bind({ resume: true, capture: false });
+    await next.lease.release();
+  });
+
+  it.each(["record", "store"])("refuses volumes written for another %s", async (field) => {
+    const first = await bind();
+    await first.lease.release();
+    const other = field === "record" ? "0".repeat(64) : "1";
+    writeFileSync(`${file()}.volumes`, JSON.stringify({ ...volumes(), [field]: other }));
+    await expect(bind({ resume: true, capture: false })).rejects.toThrow(/^checkout_unavailable$/);
+  });
 });

@@ -24,6 +24,7 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import {
+  installation,
   registerServiceControlProvider,
   type ServiceControlProvider,
   ServiceControlRecordSchema,
@@ -329,8 +330,11 @@ export function accountFileControlProvider(home: string): ServiceControlProvider
   const read = (scope: string) => {
     if (!checkFolder(dir, false)) return null;
     const record = ServiceControlRecordSchema.nullable().parse(readJson(join(dir, CONTROL)));
-    require_(!record || record.scope === scope, controlUnavailable);
-    return record;
+    if (!record || record.scope === scope) return record;
+    // ADR-0199: a scope older versions wrote holds the disk's number. While that is still its number, the record is
+    // ours as it is. Once it changed, or for any other scope, the record authorizes nobody and counts as missing: only
+    // the daemon, under the installation's lease, writes a new credential.
+    return installation(home, accountFileProfile(), true) === record.scope ? { ...record, scope } : null;
   };
   return Object.freeze<ServiceControlProvider>({
     async attest() {

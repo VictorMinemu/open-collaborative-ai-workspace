@@ -3,7 +3,7 @@
 import { EventEmitter } from "node:events";
 import { isDeepStrictEqual } from "node:util";
 import type { DaemonStatusPayload } from "../shared/ipc";
-import type { DesktopOwnership, VerifiedDaemon } from "./pidfile";
+import type { DesktopOwnership, StartRefusal, VerifiedDaemon } from "./pidfile";
 
 export interface ChildLike {
   readonly pid?: number | undefined;
@@ -14,7 +14,9 @@ export interface ChildLike {
   unref(): void;
 }
 export interface SupervisorDeps {
-  ownership: Pick<DesktopOwnership, "probe" | "claim" | "retire">;
+  ownership: Pick<DesktopOwnership, "probe" | "claim" | "retire"> & {
+    readonly refusal?: StartRefusal | null;
+  };
   spawn: (instanceId: string) => ChildLike;
   requestStop: (owner: VerifiedDaemon, holdId?: string) => Promise<void>;
   /** `appUpdateHold` without drain on a survivor another app version launched: its hold id only when every
@@ -65,6 +67,10 @@ export class DaemonSupervisor extends EventEmitter {
   private startedAt = 0;
   private revision = 0;
   private restartTimer: unknown = null;
+  /** ADR-0199: starts refused in a row before any process existed, why, and when the next one is due. */
+  private refusals = 0;
+  private refusedWhy: StartRefusal | null = null;
+  private refusedUntil = 0;
   private stopping: Promise<boolean> | undefined;
   private checking: Promise<void> | undefined;
   private _state: SupervisorState = "stopped";
@@ -101,6 +107,10 @@ export class DaemonSupervisor extends EventEmitter {
   get failures() {
     return this.attempt;
   }
+  /** Why the last start was refused, while it stays refused. The next one comes by itself. */
+  get refusal() {
+    return this.refusedWhy;
+  }
   /** Every start so far failed and the next one is only scheduled: this shell runs no process now. */
   get waitingToRestart() {
     return this.restartTimer !== null && !this.child && !this.bound;
@@ -123,6 +133,7 @@ export class DaemonSupervisor extends EventEmitter {
   async start() {
     if (this.stopping) return;
     this.wanted = true;
+    this.refusedUntil = 0;
     if (this._state === "stopped") this.setState("starting");
     await this.poll();
   }
@@ -133,13 +144,15 @@ export class DaemonSupervisor extends EventEmitter {
     if (this.restartTimer !== null) this.clearTimer(this.restartTimer);
     this.restartTimer = null;
     this.attempt = 0;
+    this.refusals = 0;
     await this.start();
   }
 
   /** Called by the shell's existing bounded status timer, including after
    * wake. A late reply can never reverse Stop, detach or a child exit. */
   poll(): Promise<void> {
-    if (!this.wanted || this.restartTimer !== null) return Promise.resolve();
+    if (!this.wanted || this.restartTimer !== null || this.now() < this.refusedUntil)
+      return Promise.resolve();
     if (!this.checking) {
       const revision = this.revision;
       this.checking = this.check(revision)
@@ -148,9 +161,27 @@ export class DaemonSupervisor extends EventEmitter {
         })
         .finally(() => {
           this.checking = undefined;
+          if (revision === this.revision) this.paceRefusals();
         });
     }
     return this.checking;
+  }
+
+  /** ADR-0199: a start that is refused is asked again by itself, with growing pauses. Only while this shell has no
+   * process: one it started or adopted is asked at every poll, as before. */
+  private paceRefusals() {
+    const why =
+      this._state === "unavailable" && this.withoutProcess ? (this.deps.ownership.refusal ?? null) : null;
+    if (!why) {
+      this.refusals = 0;
+      this.refusedUntil = 0;
+    } else {
+      this.refusedUntil = this.now() + backoffDelay(this.refusals, this.opts);
+      this.refusals++;
+    }
+    if (why === this.refusedWhy) return;
+    this.refusedWhy = why;
+    this.emit("refused", why);
   }
 
   private async check(revision: number) {
@@ -273,6 +304,9 @@ export class DaemonSupervisor extends EventEmitter {
     if (this.restartTimer !== null) this.clearTimer(this.restartTimer);
     this.restartTimer = null;
     this.latest = null;
+    this.refusals = 0;
+    this.refusedUntil = 0;
+    this.refusedWhy = null;
   }
 
   /** Ordinary quit drops shell resources only. No shutdown, lease release,

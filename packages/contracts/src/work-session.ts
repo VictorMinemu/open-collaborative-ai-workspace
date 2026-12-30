@@ -1136,6 +1136,15 @@ export const PROJECT_FOLDER_UNAVAILABLE_MESSAGE =
   "The project folder isn’t available on the device (it may be on a disk that isn’t mounted yet). Start the session again once the folder is back.";
 
 /**
+ * ADR-0199: the path-free code a device gives when the folder or the copy a session worked in no longer exists, or
+ * another one is in its place. Waiting does not bring it back, unlike `checkout_unavailable`, which may pass. A runtime
+ * from before this code answers `checkout_unavailable` for both.
+ */
+export const CHECKOUT_GONE = "checkout_gone";
+export const CHECKOUT_GONE_MESSAGE =
+  "The folder this session worked in is no longer on the device, or another one is in its place. Start a new session to continue.";
+
+/**
  * Payloads of the durable events on stream `ws:<id>` (see EventTypes):
  * - `work_session.event` → WorkSessionEventPayload (runtime event from the device)
  * - `work_session.updated` → WorkSession

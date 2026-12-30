@@ -28,6 +28,14 @@ it("never waits forever: every state that can last has a reason", () => {
   expect(at({ daemon: "external" })).toContain("Another Tandem runtime");
 });
 
+it("names a refused start soon, with its fixed code (ADR-0199)", () => {
+  expect(at({ daemon: "unavailable", refusal: "endpoint_unverified", waitedMs: 4_999 })).toBeNull();
+  expect(at({ daemon: "unavailable", refusal: "endpoint_unverified", waitedMs: 5_000 })).toBe(
+    "The runtime could not start (endpoint_unverified). Tandem keeps trying by itself. You can also retry now.",
+  );
+  expect(at({ daemon: "running", refusal: "endpoint_unverified" })).toBeNull();
+});
+
 it("keeps the reason through the short starts between failures", () => {
   for (const daemon of ["starting", "restarting"] as const) {
     expect(at({ daemon, failures: 2, lastExit: 1 })).toContain("closes right after it starts (code 1)");

@@ -415,7 +415,7 @@ describe("isolated checkout ownership", () => {
     const opened = await ensureSessionWorktree(top, sessionId, held);
     expect(opened).toMatchObject({ created: false, branch, headSha: base });
     await expect(ensureSessionWorktree(top, sessionId, { ...held, root: "1:2" })).rejects.toThrow(
-      "checkout_unavailable",
+      "checkout_gone",
     );
   });
 

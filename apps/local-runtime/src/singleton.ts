@@ -12,8 +12,10 @@ import {
   mkdirSync,
   mkdtempSync,
   openSync,
+  readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmdirSync,
   unlinkSync,
   writeFileSync,
@@ -128,19 +130,76 @@ export function controlWitness(path: string, entry: BigIntStats) {
   );
 }
 
+/** This account's private socket with exactly two names in the installation directory. */
+function ownSocket(home: BigIntStats, socket: BigIntStats) {
+  return (
+    socket.isSocket() && socket.uid === home.uid && (socket.mode & 0o7777n) === 0o600n && socket.nlink === 2n
+  );
+}
+
 function inspectEndpoint(path: string) {
   const home = unixControlHome(path);
   const socket = lstatSync(path, { bigint: true });
-  if (
-    !socket.isSocket() ||
-    socket.uid !== home.uid ||
-    (socket.mode & 0o7777n) !== 0o600n ||
-    socket.nlink !== 2n
-  )
-    throw unsafe();
+  if (!ownSocket(home, socket)) throw unsafe();
   const witness = lstatSync(controlWitness(path, socket), { bigint: true, throwIfNoEntry: false });
   if (!witness || !same(socket, witness)) throw unsafe();
   return { home, socket };
+}
+
+const WITNESS_NAME = /^\.ocw-control-v1-[0-9a-f]{1,16}-[0-9a-f]{1,16}$/;
+
+/**
+ * ADR-0199: the second name of a socket left by a crash, when the system has numbered its disks again since. A device
+ * number lasts for one mount, so only the number written in the name is old: both names must still be the same private
+ * socket today, with no third name. An owner that is alive bound its socket on this mount, so it is never found here.
+ */
+function earlierWitness(path: string) {
+  try {
+    const home = unixControlHome(path);
+    const socket = lstatSync(path, { bigint: true });
+    const current = controlWitness(path, socket);
+    if (!ownSocket(home, socket) || lstatSync(current, { throwIfNoEntry: false })) return null;
+    const inode = current.slice(current.lastIndexOf("-"));
+    for (const name of readdirSync(dirname(path))) {
+      if (!WITNESS_NAME.test(name) || !name.endsWith(inode)) continue;
+      const earlier = join(dirname(path), name);
+      if (same(socket, lstatSync(earlier, { bigint: true }))) return { earlier, current };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Gives that leftover the name it would have today. Nothing is removed and nothing is trusted here: the native helper
+ * then proves the pair, the lock and that nobody listens, exactly as for any other crash, and only it removes them.
+ */
+async function renameEarlierWitness(path: string) {
+  if (windows || !earlierWitness(path) || !(await nobodyListens(path))) return false;
+  const found = earlierWitness(path);
+  if (!found) return false;
+  try {
+    renameSync(found.earlier, found.current);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Connects without sending a byte. */
+function nobodyListens(path: string) {
+  return new Promise<boolean>((resolve) => {
+    const socket = createConnection({ path });
+    const end = (refused: boolean) => {
+      clearTimeout(timer);
+      socket.destroy();
+      resolve(refused);
+    };
+    const timer = setTimeout(end, 1000, false);
+    socket.once("connect", () => end(false));
+    socket.on("error", (error) => end(codeOf(error) === "ECONNREFUSED"));
+  });
 }
 
 function endpointStillOwned(path: string, initial: ReturnType<typeof inspectEndpoint>) {
@@ -554,6 +613,9 @@ async function acquireControlOwner(path: string, onLoss?: () => void): Promise<O
     try {
       return await tryControlOwner(path, onLoss);
     } catch (error) {
+      // Only after the helper refused, and at most once: the renamed pair is no longer an earlier one.
+      if ((error as Error).message === unavailable(REFUSED).message && (await renameEarlierWitness(path)))
+        continue;
       if (!ownedByAnother(path, error)) throw error;
       await new Promise((resolve) => setTimeout(resolve, delay));
     }
@@ -828,6 +890,8 @@ export async function exchangeControlFrames<T extends object>(
     try {
       initial = inspectEndpoint(path);
     } catch (err) {
+      // ADR-0199: a leftover from before the disks were renumbered is a runtime that is not running, like any other.
+      if (earlierWitness(path) && (await nobodyListens(path))) throw disconnected({ code: "ECONNREFUSED" });
       throw disconnected(err);
     }
   }

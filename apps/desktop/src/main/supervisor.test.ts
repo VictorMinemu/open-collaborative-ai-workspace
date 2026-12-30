@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import { restoreLocalFolders } from "./daemon-launch";
-import type { OwnerProbe, VerifiedDaemon } from "./pidfile";
+import type { OwnerProbe, StartRefusal, VerifiedDaemon } from "./pidfile";
 import { backoffDelay, DaemonSupervisor, type SupervisorDeps } from "./supervisor";
 
 class FakeChild extends EventEmitter {
@@ -67,10 +67,11 @@ function harness(initial: OwnerProbe = { state: "absent" }, more: Partial<Superv
     children.push(c);
     return c;
   });
+  const ownership = { probe, claim, retire, refusal: null as StartRefusal | null };
   const sup = new DaemonSupervisor(
     {
       ...more,
-      ownership: { probe, claim, retire },
+      ownership,
       requestStop,
       holdIdle,
       releaseHold,
@@ -98,6 +99,7 @@ function harness(initial: OwnerProbe = { state: "absent" }, more: Partial<Superv
   };
   return {
     sup,
+    ownership,
     spawn,
     children,
     probe,
@@ -161,6 +163,35 @@ describe("DaemonSupervisor", () => {
       expect(h.retire).not.toHaveBeenCalled();
     },
   );
+  it("asks a refused start again by itself, with growing pauses, and says why once (ADR-0199)", async () => {
+    const h = harness();
+    const said = vi.fn();
+    h.sup.on("refused", said);
+    const launch = h.claim.getMockImplementation()!;
+    h.claim.mockResolvedValue(false);
+    h.ownership.refusal = "installation_lock_refused";
+    await h.sup.start();
+    expect(h.sup.refusal).toBe("installation_lock_refused");
+    // Polled every second: asked after 1, 2, 4 and then every 8 seconds.
+    const asked: number[] = [];
+    for (let second = 1; second <= 24; second++) {
+      const before = h.claim.mock.calls.length;
+      await h.advance(1000);
+      if (h.claim.mock.calls.length > before) asked.push(second);
+    }
+    expect(asked).toEqual([1, 3, 7, 15, 23]);
+    expect(said).toHaveBeenCalledExactlyOnceWith("installation_lock_refused");
+    // The person never has to ask, but may: at once.
+    await h.sup.retry();
+    expect(h.claim).toHaveBeenCalledTimes(7);
+    h.claim.mockImplementation(launch);
+    h.ownership.refusal = null;
+    await h.advance(1000);
+    await h.advance(1000);
+    expect(h.sup.state).toBe("running");
+    expect(h.sup.refusal).toBeNull();
+    expect(said).toHaveBeenLastCalledWith(null);
+  });
   it("does not launch when the installation lease is held between probe and startup", async () => {
     const h = harness();
     h.claim.mockResolvedValue(false);

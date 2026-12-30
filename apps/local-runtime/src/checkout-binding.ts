@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants, type Stats } from "node:fs";
-import { link, lstat, mkdir, open, realpath, unlink } from "node:fs/promises";
+import { link, lstat, mkdir, open, realpath, rm, unlink } from "node:fs/promises";
 import { join } from "node:path";
+import { CHECKOUT_GONE } from "@ocw/contracts";
 import { CheckoutAdmission } from "@ocw/protocol";
 import { z } from "zod";
 import { type CheckoutBinding, reserveCheckout } from "./checkout.js";
@@ -11,6 +12,7 @@ import {
   type WorktreeJournal,
   type WorktreeResult,
 } from "./git.js";
+import { VOLUME_NAME, volumeDevice, volumeName } from "./volume.js";
 
 const physicalId = z.string().regex(/^\d{1,24}:\d{1,24}$/);
 const record = z
@@ -41,6 +43,26 @@ const allocation = z.strictObject({
   headSha: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/),
 });
 type Allocation = z.infer<typeof allocation>;
+
+/** ADR-0199: the disk that holds these records, whatever its device number is today. */
+const HOME_VOLUME = "home";
+/** Beside a record and bound to its exact content: which volume each device number in it stood for. */
+const volumeRecord = z.strictObject({
+  version: z.literal(1),
+  record: z.string().regex(/^[0-9a-f]{64}$/),
+  /** The inode of the records' own folder. A copy of that folder on another disk has another one. */
+  store: z.string().regex(/^\d{1,24}$/),
+  volumes: z
+    .array(
+      z.strictObject({
+        device: z.string().regex(/^\d{1,24}$/),
+        name: z.union([z.literal(HOME_VOLUME), z.string().regex(VOLUME_NAME)]),
+      }),
+    )
+    .min(1)
+    .max(6),
+});
+type VolumeRecord = z.infer<typeof volumeRecord>;
 type CheckoutScope = {
   home: string;
   serverUrl: string;
@@ -69,6 +91,8 @@ type Selection = {
 };
 
 const unavailable = () => new Error("checkout_unavailable");
+/** The session's own folder is not there, or another is in its place: waiting does not help. */
+const gone = () => new Error(CHECKOUT_GONE);
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 const maxBytes = 4096;
 const privateEntry = (item: { mode: number; uid: number }, mask: number) =>
@@ -115,13 +139,20 @@ async function storage(scope: CheckoutScope, create: boolean) {
   };
   await check();
   const path = join(dir, `${digest(scope.sessionId)}.json`);
-  return { dir, path, subject, check };
+  const [device, inode] = id.split(":") as [string, string];
+  return { dir, path, subject, check, device, inode };
 }
 type Storage = Awaited<ReturnType<typeof storage>>;
 
 const read = (store: Storage) => readEntry(store, record);
 
 async function readEntry<T extends RecordData | Allocation>(store: Storage, schema: z.ZodType<T>) {
+  const parsed = await readPrivate(store, schema);
+  if (parsed && parsed.subject !== store.subject(!!parsed.linked)) throw unavailable();
+  return parsed;
+}
+
+async function readPrivate<T>(store: Storage, schema: z.ZodType<T>) {
   const { path } = store;
   let named: Stats;
   try {
@@ -164,7 +195,6 @@ async function readEntry<T extends RecordData | Allocation>(store: Storage, sche
     )
       throw unavailable();
     const parsed = schema.parse(JSON.parse(buffer.toString("utf8")));
-    if (parsed.subject !== store.subject(!!parsed.linked)) throw unavailable();
     await store.check();
     return parsed;
   } finally {
@@ -172,7 +202,11 @@ async function readEntry<T extends RecordData | Allocation>(store: Storage, sche
   }
 }
 
-async function publish(store: Storage, data: RecordData | Allocation, check: () => void | Promise<void>) {
+async function publish(
+  store: Storage,
+  data: RecordData | Allocation | VolumeRecord,
+  check: () => void | Promise<void>,
+) {
   await store.check();
   const value = JSON.stringify(data);
   if (Buffer.byteLength(value) > maxBytes) throw unavailable();
@@ -205,6 +239,103 @@ async function publish(store: Storage, data: RecordData | Allocation, check: () 
     }
   }
   await store.check();
+}
+
+const deviceOf = (id: string) => id.slice(0, id.indexOf(":"));
+function devices(data: RecordData | Allocation) {
+  const { linked } = data;
+  const ids = [data.registration];
+  if ("tree" in data) ids.push(data.tree.root, data.tree.cwd);
+  if (linked) ids.push(linked.common, linked.root, linked.admin);
+  return new Set(ids.map(deviceOf));
+}
+function renumber<T extends RecordData | Allocation>(data: T, now: ReadonlyMap<string, string>): T {
+  const id = (value: string) => {
+    const device = deviceOf(value);
+    return `${now.get(device) ?? device}${value.slice(device.length)}`;
+  };
+  const { linked } = data;
+  return {
+    ...data,
+    registration: id(data.registration),
+    ...("tree" in data ? { tree: { ...data.tree, root: id(data.tree.root), cwd: id(data.tree.cwd) } } : {}),
+    linked: linked && {
+      ...linked,
+      common: id(linked.common),
+      root: id(linked.root),
+      admin: id(linked.admin),
+    },
+  };
+}
+const volumesOf = (store: Storage): Storage => ({ ...store, path: `${store.path}.volumes` });
+
+/**
+ * ADR-0199. The same record with the device numbers its volumes have today, so every later comparison stays exact.
+ *
+ * With the volumes written beside it, each number is replaced by the one that volume has now. A record from before that
+ * file has only numbers. It is taken as it is when the numbers still match. Otherwise only the case that can be shown
+ * is accepted: the folder has the recorded inode, is on the disk that holds this very record, and already existed when
+ * the record was written. A folder on any other disk is refused, whatever its inode.
+ */
+async function today<T extends RecordData | Allocation>(
+  store: Storage,
+  data: T,
+  project: string,
+): Promise<T> {
+  if (process.platform === "win32") return data;
+  const saved = await readPrivate(volumesOf(store), volumeRecord);
+  if (!saved) {
+    const folder = await lstat(project, { bigint: true });
+    if ((await physical(project)) === data.registration) return data;
+    const written = await lstat(store.path, { bigint: true });
+    const device = deviceOf(data.registration);
+    if (
+      String(folder.dev) !== store.device ||
+      data.registration !== `${device}:${folder.ino}` ||
+      folder.birthtimeNs > written.birthtimeNs
+    )
+      throw gone();
+    return renumber(data, new Map([[device, store.device]]));
+  }
+  if (saved.record !== digest(JSON.stringify(data)) || saved.store !== store.inode) throw unavailable();
+  const now = new Map<string, string>();
+  for (const { device, name } of saved.volumes) {
+    const current = name === HOME_VOLUME ? store.device : await volumeDevice(name);
+    // The disk is not connected: this may pass.
+    if (current === null) throw unavailable();
+    now.set(device, String(current));
+  }
+  // A number without a lasting name cannot have become the number of a known volume.
+  const known = new Set(now.values());
+  for (const device of devices(data)) if (!now.has(device) && known.has(device)) throw unavailable();
+  return renumber(data, now);
+}
+
+/** Writes which volume each number of a just verified record stands for. Best effort: without it the record keeps
+ * working until the disks are renumbered, and the next start tries again. */
+async function rememberVolumes(store: Storage, data: RecordData, current: RecordData) {
+  try {
+    const target = volumesOf(store);
+    if (process.platform === "win32" || (await readPrivate(target, volumeRecord))) return;
+    const recorded = [...devices(data)];
+    const now = [...devices(current)];
+    if (recorded.length !== now.length) return;
+    const volumes: VolumeRecord["volumes"] = [];
+    for (const [i, device] of recorded.entries()) {
+      const name = now[i] === store.device ? HOME_VOLUME : await volumeName(BigInt(now[i]!));
+      if (name) volumes.push({ device, name });
+    }
+    if (!volumes.length) return;
+    await publish(
+      target,
+      volumeRecord.parse({ version: 1, record: digest(JSON.stringify(data)), store: store.inode, volumes }),
+      async () => {
+        if (JSON.stringify(await read(store)) !== JSON.stringify(data)) throw unavailable();
+      },
+    );
+  } catch {
+    /* The next start writes it. */
+  }
 }
 
 // A receipt proves only what Git created under the allocation lock. It grants no
@@ -244,9 +375,9 @@ async function allocationJournal(
     async load() {
       proof = await load();
       if (!proof) return null;
-      if (proof.registration !== registration || proof.linked.sessionId !== scope.sessionId)
-        throw unavailable();
-      return { identity: proof.linked, headSha: proof.headSha };
+      const now = await today(pending, proof, scope.project);
+      if (now.registration !== registration || now.linked.sessionId !== scope.sessionId) throw unavailable();
+      return { identity: now.linked, headSha: now.headSha };
     },
     async save({ identity, headSha }, locked) {
       proof = allocation.parse({
@@ -275,13 +406,14 @@ export async function readCheckout(scope: CheckoutScope, current: () => boolean)
   try {
     if (!scope.owner || !current()) throw unavailable();
     const store = await storage(scope, false);
-    const record = await read(store);
-    if (!record || (record.linked && record.linked.sessionId !== scope.sessionId)) throw unavailable();
+    const stored = await read(store);
+    if (!stored || (stored.linked && stored.linked.sessionId !== scope.sessionId)) throw unavailable();
+    const record = await today(store, stored, scope.project);
     const check = async () => {
       if (
         !current() ||
         (await physical(scope.project)) !== record.registration ||
-        JSON.stringify(await read(store)) !== JSON.stringify(record) ||
+        JSON.stringify(await read(store)) !== JSON.stringify(stored) ||
         !current()
       )
         throw unavailable();
@@ -304,9 +436,10 @@ export async function bindCheckout(scope: Request, current: () => boolean): Prom
     check();
     const registration = await physical(scope.project);
     const store = scope.owner ? await storage(scope, true) : undefined;
-    const existing = store ? await read(store) : null;
-    if (existing && (existing.registration !== registration || !!existing.linked !== scope.worktree))
-      throw unavailable();
+    const stored = store ? await read(store) : null;
+    if (stored && !!stored.linked !== scope.worktree) throw unavailable();
+    const existing = store && stored ? await today(store, stored, scope.project) : null;
+    if (existing && existing.registration !== registration) throw gone();
     const capture = !!store && scope.negotiated && scope.capture && !scope.resume;
     if (scope.worktree && !existing && (scope.resume || (scope.negotiated && !capture))) throw unavailable();
     const journal =
@@ -341,7 +474,7 @@ export async function bindCheckout(scope: Request, current: () => boolean): Prom
           : revision;
     const startCommandId = existing ? existing.startCommandId : capture ? scope.commandId : null;
     const binding =
-      existing ??
+      stored ??
       (store
         ? record.parse({
             version: 1,
@@ -355,6 +488,8 @@ export async function bindCheckout(scope: Request, current: () => boolean): Prom
         : null);
     if (store && binding && !existing) {
       await journal?.verify();
+      // Volumes left beside a record that is gone describe nothing.
+      await rm(volumesOf(store).path, { force: true });
       await publish(store, binding, check);
       await journal?.finish();
     }
@@ -365,6 +500,7 @@ export async function bindCheckout(scope: Request, current: () => boolean): Prom
       check();
     };
     await assertBound();
+    if (store && binding) await rememberVolumes(store, binding, existing ?? binding);
     const report =
       capture && admission && startCommandId === scope.commandId
         ? { checkout: admission, startCommandId }
@@ -382,6 +518,7 @@ export async function bindCheckout(scope: Request, current: () => boolean): Prom
     if (
       error instanceof Error &&
       (error.message === "checkout_busy" ||
+        error.message === CHECKOUT_GONE ||
         error.message === NO_GIT_WORKTREE_MESSAGE ||
         error.message.startsWith("the repository has no commits yet"))
     )
