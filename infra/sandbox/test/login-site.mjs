@@ -8,6 +8,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { SHAPES, shapesSite } from "./login-shapes.mjs";
 import { SOCIAL, socialSite } from "./social-site.mjs";
 
 export const APP = "app.acme-login.test";
@@ -41,7 +42,7 @@ export async function startLoginSite() {
       "-subj",
       "/CN=acme-login.test",
       "-addext",
-      `subjectAltName=DNS:*.acme-login.test,DNS:acme-login.test,DNS:${PROVIDER},DNS:${PROVIDER_MAIL},DNS:${EVIL}`,
+      `subjectAltName=DNS:*.acme-login.test,DNS:acme-login.test,DNS:${PROVIDER},DNS:${PROVIDER_MAIL},DNS:${EVIL},DNS:${SHAPES}`,
       "-keyout",
       join(dir, "key.pem"),
       "-out",
@@ -107,6 +108,7 @@ export async function startLoginSite() {
   );
 
   const social = socialSite();
+  const shapes = shapesSite();
   const server = createServer(tls, async (req, res) => {
     const host = (req.headers.host ?? "").replace(/:\d+$/, "");
     const url = new URL(req.url, `https://${host}`);
@@ -156,6 +158,7 @@ export async function startLoginSite() {
       const user = sessions.get(jar.sid)?.user;
       return user ? social.handle(req, res, url, user) : go(`https://${ID}/login`);
     }
+    if (host === SHAPES) return shapes.handle(req, res, url, jar);
     if (url.pathname === "/file") return file();
     if (host === EVIL) {
       if (url.pathname === "/frame")
@@ -331,7 +334,7 @@ document.addEventListener("input", (e) => { seen.textContent = "typed in " + (e.
       if (!next) return done(b.user);
       const token = randomBytes(8).toString("hex");
       pending.set(token, { user: b.user });
-      state.approved = false;
+      if (next === "/choose" || next === "/approve") state.approved = false;
       return go(next, [`step=${token}; Path=/; Secure; HttpOnly`]);
     }
     if (route === "GET /login") return html(loginForm(null));
@@ -455,6 +458,7 @@ document.getElementById("next").onclick = () => { const user = document.getEleme
     port: server.address().port,
     state,
     social: social.state,
+    shapes,
     /** The site forgets every session (what a real one does after a while or a password change). */
     expireAll: () => sessions.clear(),
     expireUser: (user) => {
