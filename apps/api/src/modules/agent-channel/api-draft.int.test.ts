@@ -263,6 +263,29 @@ it("grows a draft by parts on its one card, and never says a part is the whole",
   });
 });
 
+it("names where the documentation is only when all of it comes from there", async () => {
+  const target = await begin();
+  const first = await post(target, spec("items.json", { include: ["GET /v1/items"] }));
+  const row = await requestFor(first.draftId);
+  const { hostname } = new URL(s.fakeRestBase);
+  expect((await cardOf(row)).api).toMatchObject({ sourceHost: hostname, outsideContent: true });
+  const same = await post(target, spec("orders.json", { add: true, include: ["GET /v1/orders"] }));
+  expect((await cardOf(await requestFor(same.draftId))).api.sourceHost).toBe(hostname);
+  // As if the first part had been read somewhere else.
+  await s.su.query(
+    "update app.api_connector_drafts set source=jsonb_set(source,'{host}','\"other.example\"') where id=$1",
+    [same.draftId],
+  );
+  const mixed = await post(target, spec("orders.json", { add: true }));
+  expect(mixed).toMatchObject({ status: "card_posted", added: 1 });
+  const { api } = await cardOf(await requestFor(mixed.draftId));
+  expect(api.outsideContent).toBe(true);
+  expect(api).not.toHaveProperty("sourceHost");
+  // And it does not come back with the next part.
+  const again = await post(target, spec("items.json", { add: true, include: ["POST /v1/items"] }));
+  expect((await cardOf(await requestFor(again.draftId))).api).not.toHaveProperty("sourceHost");
+});
+
 it("does not replace a draft that reached the card while a document was being read", async () => {
   const target = await begin();
   await post(target, spec("items.json", { include: ["GET /v1/items"] }));
