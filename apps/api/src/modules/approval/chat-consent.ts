@@ -481,7 +481,8 @@ async function evidenceFor(tx: Tx, p: ConsentProof, when?: "now"): Promise<Targe
   const approved = new Set(before.flatMap((r) => recipientEmails(JSON.parse(r.args))));
   const self = people.find((m) => m.id === userId)?.email;
   return {
-    own: [...own.map((m) => m.body), ...(self ? [self] : [])],
+    // ADR-0189: "this message" is only what they wrote in it, never their own address.
+    own: [...own.map((m) => m.body), ...(self && !when ? [self] : [])],
     seen: [...seen, ...chosen].map((m) => m.body),
     people: [
       ...people.flatMap((m) => (m.email ? [{ email: m.email, names: [m.name] }] : [])),

@@ -211,7 +211,14 @@ const answersTo = (name: string, way: string) =>
 async function namedChats(tx: Tx, linkId: string) {
   const c = messagingPersonalChats;
   const rows = await tx
-    .select({ id: c.id, name: c.name, allowed: c.allowed, scope: messagingPersonal.scope })
+    .select({
+      id: c.id,
+      name: c.name,
+      allowed: c.allowed,
+      scope: messagingPersonal.scope,
+      group: c.isGroup,
+      source: c.nameSource,
+    })
     .from(c)
     .innerJoin(messagingPersonal, eq(messagingPersonal.linkId, c.linkId))
     .where(and(eq(c.linkId, linkId), isNotNull(c.name)))
@@ -220,7 +227,8 @@ async function namedChats(tx: Tx, linkId: string) {
     const label = recipientLabel(r.name);
     if (!label) return [];
     const open = r.scope === "all" || (r.scope === "chosen" && r.allowed);
-    return [{ id: r.id, label, open }];
+    // Only a contact's name the owner saved is their own word for it; a group's subject or a push name is someone else's.
+    return [{ id: r.id, label, open, owners: !r.group && r.source === "contact" }];
   });
 }
 
@@ -261,7 +269,8 @@ async function waysOf(tx: Tx, chatId: string): Promise<string[]> {
   const all = await namedChats(tx, chat.linkId);
   const own = all.find((c) => c.id === chatId);
   if (!own) return [];
-  const first = phrase(own.label).trim().split(" ")[0] ?? "";
+  // A first word alone only for a contact the owner named themselves: never a group's subject or a chosen name.
+  const first = own.owners ? (phrase(own.label).trim().split(" ")[0] ?? "") : "";
   const candidates = [...new Set([own.label, first])].filter((w) => phrase(w).trim() !== "");
   return candidates.filter((way) => !all.some((c) => c.id !== chatId && answersTo(c.label, way)));
 }
@@ -321,8 +330,8 @@ async function hashTuple(tx: Tx, d: DraftRow) {
     sha256Hex(d.body ?? ""),
     label,
     ...(warnings.length ? [warnings.join(",")] : []),
-    // ADR-0189: approving it also turns sending on (only when it does: older hashes still hold).
-    ...(d.enableSend ? ["turns_on_sending"] : []),
+    // ADR-0189: approving it also turns sending on, as it is now (only when it does: older hashes still hold).
+    ...(d.enableSend && !(await sendingOn(tx, d.linkId)) ? ["turns_on_sending"] : []),
   ];
 }
 
@@ -342,8 +351,9 @@ export async function sendBlock(d: Deps, tx: Tx, draft: DraftRow): Promise<SendB
     .select({ allowSend: messagingPersonal.allowSend, scope: messagingPersonal.scope })
     .from(messagingPersonal)
     .where(eq(messagingPersonal.linkId, l.id));
-  // ADR-0189: a draft made while sending was off turns it on when it is approved; it never waits for the switch.
-  if (!p?.allowSend && !draft.enableSend) return "sending_off";
+  // ADR-0189: a draft made while sending was off turns it on when it is approved; it never waits for the switch. Once
+  // approved, it goes out only while sending is still on: turned off again on the page, nothing leaves.
+  if (!p?.allowSend && !(draft.enableSend && draft.state === "pending")) return "sending_off";
   if (!p) return "disconnected";
   const [chat] = await tx
     .select({ allowed: messagingPersonalChats.allowed })
@@ -436,7 +446,9 @@ async function viewOf(d: Deps, tx: Tx, approval: ApprovalRow, draft: DraftRow) {
   return PersonalSendDetail.parse({
     approvalId: approval.id,
     draftId: draft.id,
-    actionHash: approval.actionHash,
+    // ADR-0189: the hash of what this view shows, so a press on a view that showed another effect is refused.
+    actionHash:
+      state === "pending" ? actionHash(WHATSAPP_SEND_KIND, await hashTuple(tx, draft)) : approval.actionHash,
     replacedBy,
     view: {
       chatName: label,
@@ -503,6 +515,10 @@ function sendKind(d: Deps): ApprovalKind {
     async said(tx, row) {
       const draft = await load(tx, row);
       return [draft ? await waysOf(tx, draft.chatId) : []];
+    },
+    // After outside content the text itself must be the person's words, or shown to them, before their words send it.
+    async keeps(tx, row) {
+      return (await load(tx, row))?.body ?? null;
     },
     // A yes typed under the card is a yes to what the card shows: the chat, its warnings and the whole text. After
     // outside content only when the whole text fits on the card at once.

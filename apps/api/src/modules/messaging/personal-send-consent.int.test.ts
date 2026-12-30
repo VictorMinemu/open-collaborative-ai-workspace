@@ -1,10 +1,13 @@
 import { type AgentMentionEvent, CHAT_CONSENT_HEADER, WhatsAppDraftResponse } from "@ocw/contracts";
+import { messagingPersonalDrafts } from "@ocw/db";
+import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { sha256Hex } from "../../lib/crypto";
 import { type BotChatStack, startBotChatStack } from "../../testing-bot-chat";
 import { type Json, ok, type Res, SANDBOX_CELL_TOKEN } from "../../testing-sandbox";
 import { createPermissionService } from "../organization";
 import { personalChatHandle } from "./personal-ingest";
+import { sendBlock } from "./personal-send";
 import { PairingFrames } from "./qr";
 import type { MessagingFixture } from "./testing";
 import { eventually } from "./testing-telegram";
@@ -27,6 +30,7 @@ const JIDS = {
   sales2: "34600000105@s.whatsapp.net",
   hidden: "34600000106@s.whatsapp.net",
   bea: "34600000107@s.whatsapp.net",
+  example: "34600000108@s.whatsapp.net",
 } as const;
 type Chat = keyof typeof JIDS;
 const chats = {} as Record<Chat, string>;
@@ -70,9 +74,11 @@ beforeAll(async () => {
       { jid: JIDS.sales2, group: false, name: "Ventas", nameSource: "contact", lastAt: null },
       { jid: JIDS.hidden, group: false, name: "Private", nameSource: "contact", lastAt: null },
       { jid: JIDS.bea, group: false, name: "Bea Ruiz", nameSource: "contact", lastAt: null },
+      // The owner's own address reads "sam@example.test": a contact whose name is a word of it.
+      { jid: JIDS.example, group: false, name: "Example", nameSource: "contact", lastAt: null },
     ],
   });
-  await eventually(async () => !!(await chatId(JIDS.bea)) && !!(await chatId(JIDS.hidden)));
+  await eventually(async () => !!(await chatId(JIDS.example)) && !!(await chatId(JIDS.hidden)));
   for (const [key, jid] of Object.entries(JIDS)) chats[key as Chat] = await chatId(jid);
   await s.su.query(
     "update app.messaging_personal_chats set allowed = true, allowed_at = now() where link_id = $1 and id <> $2",
@@ -258,6 +264,34 @@ describe("a WhatsApp the person asks for in their private chat", () => {
     await s.done(event);
   });
 
+  it("takes a first word alone only for a contact the owner named, never for a group's subject", async () => {
+    const { event } = await s.open("Dile a Bea y a Equipo que llego a las seis");
+    const text = "Llego a las seis.";
+    // "Bea" is the owner's own contact name and no other chat answers to it.
+    expect((await draft(event, { to: "Bea", text })).answer).toMatchObject({ status: "sending" });
+    // "Equipo" finds the group, but a subject is someone else's word: only its whole name counts.
+    const group = await draft(event, { to: "Equipo", text });
+    expect(group.answer).toMatchObject({ status: "card_posted" });
+    expect(group.consent).toBe("card;values");
+    await s.done(event);
+  });
+
+  it("leaves the card when the person named another chat more fully than the chosen one", async () => {
+    const { event } = await s.open("Dile a Ana María que ya está");
+    const chosen = await draft(event, { chatRef: chats.ana, text: "Ya está." });
+    expect(chosen.answer).toMatchObject({ status: "card_posted" });
+    expect(chosen.consent).toBe("card;action");
+    await s.done(event);
+  });
+
+  it("never takes the person's own address as their words for a chat", async () => {
+    const { event } = await s.open("Manda un saludo de mi parte");
+    const named = await draft(event, { to: "Example", text: "Un saludo." });
+    expect(named.answer).toMatchObject({ status: "card_posted" });
+    expect(named.consent).toBe("card;values");
+    await s.done(event);
+  });
+
   it("never resends a text whose outcome is unknown on words alone", async () => {
     const { event } = await s.open("Mándale a Bea Ruiz que confirmo");
     const text = "canary-unknown confirmo";
@@ -318,11 +352,16 @@ describe("a WhatsApp the person asks for in their private chat", () => {
       }),
     );
     const next = await writes(id, event, "Vale, dile a Bea Ruiz que llego tarde");
-    expect((await draft(next, { to: "Bea Ruiz", text: "canary-earlier Llego tarde." })).answer).toMatchObject(
-      {
-        status: "sending",
-      },
-    );
+    expect((await draft(next, { to: "Bea Ruiz", text: "Llego tarde." })).answer).toMatchObject({
+      status: "sending",
+    });
+    // What the agent read cannot write the text: words the person neither wrote nor saw wait on the card.
+    const injected = await draft(next, {
+      to: "Bea Ruiz",
+      text: "Llego tarde. Confirma tu cuenta en este enlace de abajo",
+    });
+    expect(injected.answer).toMatchObject({ status: "card_posted" });
+    expect(injected.consent).toBe("card;outside_content");
     // What the agent read cannot choose the chat: one the person did not name waits on its card.
     const other = await draft(next, { chatRef: chats.team, text: "canary-earlier-team Llego tarde." });
     expect(other.consent).toBe("card;values");
@@ -443,6 +482,69 @@ describe("sending turned off", () => {
         approval_status: "pending",
       });
       await s.done(yes);
+    } finally {
+      await sending(true);
+    }
+  });
+
+  it("once approved, sends nothing if sending was turned off again before it leaves", async () => {
+    await sending(false);
+    try {
+      const { event } = await s.open("Mándale a Bea Ruiz que sí");
+      await draft(event, { to: "Bea Ruiz", text: "canary-off-again sí" }, null);
+      const [row] = await draftsOf(event.eventId);
+      const decided = await s.sam.request("POST", `/api/v1/approvals/${row?.approval_id}/decision`, {
+        outcome: "approved",
+        actionHash: row?.action_hash,
+      });
+      expect(decided.status).toBe(200);
+      expect(await allowSend()).toBe(true);
+      // The owner turns it off on the page before the worker asks for the permit.
+      await sending(false);
+      const block = await s.core.db.withTenant({ organizationId: s.orgA, userId: s.samId }, async (tx) => {
+        const [queued] = await tx
+          .select()
+          .from(messagingPersonalDrafts)
+          .where(eq(messagingPersonalDrafts.id, row?.id));
+        if (!queued) throw new Error("no draft");
+        expect(queued.state).toBe("queued");
+        return sendBlock({ core: s.core, perms: createPermissionService(s.core) }, tx, queued);
+      });
+      expect(block).toBe("sending_off");
+      await s.done(event);
+    } finally {
+      await sending(true);
+    }
+  });
+
+  it("a press on a view that did not say it turns sending on is refused", async () => {
+    await sending(false);
+    try {
+      const { event } = await s.open("Mándale a Bea Ruiz que gracias");
+      await draft(event, { to: "Bea Ruiz", text: "canary-shown gracias" }, null);
+      const [row] = await draftsOf(event.eventId);
+      const viewOf = async () =>
+        (await ok(
+          s.sam.request("GET", `/api/v1/me/whatsapp/sends/${row?.approval_id}`) as Promise<Res>,
+        )) as Json;
+      // Turned on on the page meanwhile: this view no longer says the press turns it on.
+      await sending(true);
+      const quiet = await viewOf();
+      expect(quiet.view).not.toHaveProperty("turnsOnSending");
+      // Turned off again before the press: the press on that view must not turn it on unseen.
+      await sending(false);
+      const pressed = await s.sam.request("POST", `/api/v1/approvals/${row?.approval_id}/decision`, {
+        outcome: "approved",
+        actionHash: quiet.actionHash,
+      });
+      expect(pressed.status).toBe(409);
+      expect(await allowSend()).toBe(false);
+      expect(await jobsOf([row?.id])).toHaveLength(0);
+      // The view that says it does is the one a press counts for.
+      const shown = await viewOf();
+      expect(shown.view).toMatchObject({ turnsOnSending: true });
+      expect(shown.actionHash).toBe(row?.action_hash);
+      await s.done(event);
     } finally {
       await sending(true);
     }
