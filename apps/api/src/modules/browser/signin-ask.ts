@@ -69,7 +69,7 @@ import { announce } from "./takeover";
  * be what it sends (`savedAnswer`).
  */
 
-const PROVE_TIMEOUT_MS = 20_000;
+const PROVE_TIMEOUT_MS = 35_000;
 
 export interface SignInTurn {
   eventId: string;
@@ -379,12 +379,13 @@ async function place(
 ): Promise<SignInRequest> {
   const { turn, ask } = p;
   const before = request.step;
-  // One that was not sent counts only when the bot says that the site refused it: the person may have sent it since. The
-  // same question again says nothing then.
-  const { held } = before ?? {};
-  const answered = before?.answered ?? (ask.refused ? held : undefined);
   // What the sign-in keeps is the row's as it is now, not what it was when the page was read.
   let step = stepAfter(before, withoutState(described));
+  // One that was not sent counts only when the bot says that the site refused it: the person may have sent it since. The
+  // same question again says nothing then, and a code refused after it is no word about the password.
+  const { held } = before ?? {};
+  const sentSince = ask.refused && (step.kind !== "code" || held?.kind === "code");
+  const answered = before?.answered ?? (sentSince ? held : undefined);
   if (
     before &&
     before.kind !== "none" &&

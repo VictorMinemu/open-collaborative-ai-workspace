@@ -433,6 +433,24 @@ describe("what the bot says is a claim (ADR-0188)", () => {
     }
   });
 
+  it("a code refused after they sent the password themselves says nothing against the password", async () => {
+    const HOST = "app.steps-robot-code.test";
+    await t.flow(HOST, [{ kind: "credentials", accept: ANA, robot: true }]);
+    const a = await t.ask(HOST);
+    const { stepNo } = await card(a.messageId);
+    const held = await ok(t.answer(a.messageId, { action: "submit", stepNo, values: ANA, save: true }));
+    expect(held).toMatchObject({ note: "not_sent" });
+    // They sent it on the page, and mistyped the code that came next.
+    await t.flow(HOST, [{ kind: "code", accept: { code: CODE } }]);
+    const code = await t.answered(a.messageId, { action: "check", stepNo: held.stepNo }, { refused: true });
+    expect(code).toMatchObject({ step: { kind: "code", refused: true } });
+    expect(await t.requestOf(a.contextId)).toMatchObject({ attempts: 0 });
+    expect(await t.submit(a.messageId, code.stepNo, { code: CODE })).toMatchObject({ status: "signed_in" });
+    await t.flow(HOST, [{ kind: "credentials", accept: ANA }]);
+    await t.control("/browser/expire");
+    expect((await t.ask(HOST)).answer).toMatchObject({ status: "signed_in" });
+  });
+
   it("where nothing tells a member from a stranger it ends as “not confirmed”, and never over a session that works", async () => {
     const HOST = "app.steps-unproved.test";
     await t.flow(HOST, [{ kind: "credentials", accept: ANA }], { unproved: true });
