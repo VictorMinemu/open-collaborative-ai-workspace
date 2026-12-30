@@ -32,6 +32,8 @@ import {
   type MiniAppScope,
   miniAppLimits,
   Ok,
+  OWN_PAIRING_ROUTE,
+  OwnPairingRequest,
   INSTALLED_WORKSPACE_ORIGIN as origin,
   PERSONAL_EXPORT_LIMITS,
   PersonalExportRequest,
@@ -1233,6 +1235,46 @@ async function editorIntent(
   }
 }
 
+/**
+ * ADR-0185: approves the pairing this app started, as the signed-in member of its main window. Main-only: the page has no
+ * operation for this path (`WORKSPACE_GENERIC_DENYLIST`) and never sees the code. The API checks the exact key again.
+ */
+async function ownPairing(
+  lease: Lease,
+  api: string,
+  viewer: WorkspaceViewer,
+  request: OwnPairingRequest,
+  valid: () => boolean,
+  caller: AbortSignal,
+): Promise<boolean> {
+  const signal = AbortSignal.any([caller, lease.cancel.signal, AbortSignal.timeout(15_000)]);
+  const active = () => !signal.aborted && valid();
+  const permit = { url: api + OWN_PAIRING_ROUTE, method: "POST", active };
+  lease.pending.add(permit);
+  try {
+    if (!active()) return false;
+    const res = await lease.session.fetch(permit.url, {
+      method: "POST",
+      credentials: "include",
+      redirect: "error",
+      cache: "no-store",
+      referrerPolicy: "no-referrer",
+      headers: {
+        "x-ocw-client": "desktop",
+        "x-ocw-workspace": "installed",
+        "x-ocw-viewer": workspaceViewerKey(viewer),
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(request),
+      signal,
+    });
+    void res.body?.cancel().catch(() => {});
+    return res.status === 200 && !res.redirected && (!res.url || res.url === permit.url);
+  } finally {
+    lease.pending.delete(permit);
+  }
+}
+
 interface MountBinding {
   scope: MiniAppScope;
   alias: string;
@@ -2112,6 +2154,24 @@ export function createWorkspaceTransport(options: WorkspaceOptions) {
         return await editorIntent(lease, api, scope.viewer, selected.data, binding, valid, signal);
       } catch {
         return unavailable;
+      }
+    },
+    /** Dedicated main-only caller (ADR-0185), after the person confirmed it in a native window. */
+    async approveOwnPairing(
+      event: IpcMainInvokeEvent,
+      input: OwnPairingRequest,
+      signal: AbortSignal,
+    ): Promise<boolean> {
+      try {
+        const scope = attach();
+        const lease = current;
+        const request = OwnPairingRequest.safeParse(input);
+        if (!request.success || !scope || !lease || signal.aborted || lease.pending.size >= memberReadLimit)
+          return false;
+        const valid = () => scope.valid() && trusted(event);
+        return valid() && (await ownPairing(lease, api, scope.viewer, request.data, valid, signal));
+      } catch {
+        return false;
       }
     },
     authorize(event: IpcMainInvokeEvent) {

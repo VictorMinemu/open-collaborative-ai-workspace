@@ -35,6 +35,9 @@ export const NoArgs = z.undefined();
 
 /** ADR-0128: the computer the page wants a folder of; the picker opens only when it is this one. */
 export const ChooseProjectFolderArgs = z.strictObject({ deviceId: z.uuid() });
+/** ADR-0185: the language of the native question. The page never names the computer, a code or an address. */
+export const PairComputerArgs = z.strictObject({ language: z.enum(["en", "es"]) });
+export type PairComputerArgs = z.infer<typeof PairComputerArgs>;
 
 /** Main generates a new operation ID and obtains the exact row privately.
  * Neither a path nor an API challenge is an argument to the primary bridge. */
@@ -380,6 +383,12 @@ export const OfferedFolder = z.discriminatedUnion("ok", [
 export type ChooseProjectFolderResult =
   | { ok: true; folder: string; name: string }
   | { ok: false; reason: "other_device" | "canceled" | "refused" | "in_use" | "failed" };
+
+/**
+ * ADR-0185: `connecting`: linked, its runtime is reaching the workspace. `window`: something only the native window can
+ * settle, now open. `stopped`: the person stopped the runtime on this computer. Never a pairing code.
+ */
+export type PairComputerResult = { state: "connecting" | "canceled" | "window" | "stopped" | "failed" };
 
 /** What web content may see about a project: no path, no credentials. */
 export interface PublicProject {

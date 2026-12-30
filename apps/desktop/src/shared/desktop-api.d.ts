@@ -31,6 +31,8 @@ import type {
   OpenChatWindowResult,
   OpenFileWindowArgs,
   OpenFileWindowResult,
+  PairComputerArgs,
+  PairComputerResult,
   PublicProject,
   SessionEditorInput,
   TitleBarUpdate,
@@ -57,6 +59,8 @@ export interface OcwDesktopApi {
   addProject(options?: { name?: string }): Promise<AddProjectResult>;
   /** The native picker for New project (ADR-0128). Absent in desktop builds before it. */
   chooseProjectFolder?(deviceId: string): Promise<ChooseProjectFolderResult>;
+  /** Connects this computer after a native question (ADR-0185). Absent in desktop builds before it. */
+  pairComputer?(input: PairComputerArgs): Promise<PairComputerResult>;
   listProjects(): Promise<PublicProject[]>;
   onStatus(callback: (status: DesktopStatus) => void): () => void;
   /** Dock/taskbar badge (unread mentions, 0 clears). Absent in desktop builds before 04-11. */

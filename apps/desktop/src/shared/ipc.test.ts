@@ -401,7 +401,7 @@ describe("Full access opt-in is read-only outside the main process (ADR-0012, P-
     expect(deriveStatus({ ...base, report: null, localFullAccess: true }).fullAccessOptIn).toBe(true);
   });
 
-  it("the web origin's preload API has no Full access setter: only the badge count (04-11), the ChatGPT loopback (05-07), the agent chat window (07.23) and the file window (07.25) were added", async () => {
+  it("the web origin's preload API has no Full access setter: only the badge count (04-11), the ChatGPT loopback (05-07), the agent chat window (07.23) the file window (07.25) and linking this computer after a native question (ADR-0185) were added", async () => {
     let exposed: Record<string, unknown> | null = null;
     const invoke = vi.fn(async () => undefined);
     vi.doMock("electron", () => ({
@@ -431,6 +431,7 @@ describe("Full access opt-in is read-only outside the main process (ADR-0012, P-
       "onStatus",
       "openChatWindow",
       "openFileWindow",
+      "pairComputer",
       "platform",
       "setBadgeCount",
       "status",
