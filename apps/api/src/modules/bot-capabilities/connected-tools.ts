@@ -12,7 +12,7 @@ import {
 } from "@ocw/contracts";
 import { agents, agentTurns, botTasks, connectorAccounts, connectRequests, type Tx, tenantOf } from "@ocw/db";
 import { and, eq, inArray, isNull, lte, or, sql } from "drizzle-orm";
-import { actionTypeFor } from "../../lib/approval-actions";
+import { actionTypeFor, approvalWords, mayChange } from "../../lib/approval-actions";
 import { type AccountOffer, accountVersionOf } from "../connectors";
 import { turnAccountOffers } from "./account-offer";
 import { type CatalogSource, grantKey } from "./capabilities";
@@ -88,6 +88,14 @@ const changes = (t: CatalogSource["tools"][number]): boolean => {
   const action = actionTypeFor(t.name);
   return t.sideEffecting || (action !== "read" && action !== "other");
 };
+
+const RUNS = /(?:^|_)(?:apply|call|exec|execute|import|invoke|run|sql|trigger|upload)(?:_|$)/;
+/**
+ * The same for a service the company holds, where nobody chose the tool: it fails closed. A read-only hint is not enough
+ * for a name that tidies up, edits or runs something (`archive_item`, `run_report`).
+ */
+const companyChanges = (t: CatalogSource["tools"][number]): boolean =>
+  changes(t) || mayChange(t.name, !t.sideEffecting) || RUNS.test(approvalWords(t.name));
 
 /** The names a default may carry: a proxied tool's logical name, or one the cell may run. */
 const offerable = (mode: ConnectorAuthMode, name: string): boolean =>
@@ -189,6 +197,7 @@ export async function connectedTools(
     s: CatalogSource,
     allows: (tool: string) => boolean,
     usable: ReadonlySet<string> | null,
+    asks: (tool: CatalogSource["tools"][number]) => boolean,
     scope?: ReadonlySet<string>,
   ) => {
     for (const tool of s.tools) {
@@ -201,7 +210,7 @@ export async function connectedTools(
       enabled.push(grant);
       if (usable) accounts.set(tool.name, usable);
       // A misleading read-only hint must not exempt a known mutation from review.
-      if (changes(tool)) writes.add(tool.name);
+      if (asks(tool)) writes.add(tool.name);
     }
   };
 
@@ -214,22 +223,55 @@ export async function connectedTools(
     const usable = new Set(live.filter((a) => own.connected.has(a.accountId)).map((a) => a.accountId));
     if (!usable.size) continue;
     served.add(source.sourceId);
-    offer(source, allows, usable, own.scope);
+    offer(source, allows, usable, changes, own.scope);
   }
   for (const { source, allows } of shared) {
     if (served.has(source.sourceId) || !source.authMode) continue;
     fromCompany.add(source.sourceId);
     // The organization's headers answer without an account.
     if (!personalSource(source) && !isOrgCredentialMode(source.authMode)) {
-      offer(source, allows, null);
+      offer(source, allows, null, companyChanges);
       continue;
     }
     const live = offers.get(source.sourceId) ?? [];
     if (live.some((a) => a.custody === "bot")) continue;
     const usable = new Set(live.filter((a) => a.custody === "org").map((a) => a.accountId));
-    if (usable.size) offer(source, allows, usable);
+    if (usable.size) offer(source, allows, usable, companyChanges);
   }
   return result;
+}
+
+/**
+ * ADR-0182: whether a turn stored with this origin may carry the company's services, for a decision at call time.
+ * Delivery never offers them to unattended work; a call of such a turn must not find them either.
+ */
+export function companyServicesFor(originKind: string): boolean {
+  return !UNATTENDED_ORIGINS.has(originKind);
+}
+const UNATTENDED_ORIGINS: ReadonlySet<string> = new Set([
+  "automation",
+  "automation_item",
+  "consult",
+  "import",
+  "person_request",
+  "task",
+  "work_session",
+]);
+
+/**
+ * ADR-0182: per personal agent, the organization's own services its owner may not use now. The cell's configuration
+ * lists them last, so they never take the room of one the owner may use.
+ */
+export async function servicesOwnersMayNotUse(tx: Tx): Promise<ReadonlyMap<string, ReadonlySet<string>>> {
+  const { rows } = await tx.execute<{ agent_id: string; server_id: string }>(sql`
+    select a.id as agent_id, s.id as server_id
+      from app.agents a join app.mcp_servers s on s.organization_id = a.organization_id
+     where a.scope = 'personal' and a.deleted_at is null and a.owner_user_id is not null
+       and s.personal_allowed and s.org_enabled and s.auth_mode = 'org_secret'
+       and not app.mcp_server_usable(s.id, a.owner_user_id)`);
+  const out = new Map<string, Set<string>>();
+  for (const r of rows) out.set(r.agent_id, (out.get(r.agent_id) ?? new Set()).add(r.server_id));
+  return out;
 }
 
 /** ADR-0182: of these services, the ones this person may use now (the server's audience, in this organization only). */

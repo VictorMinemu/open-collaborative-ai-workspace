@@ -298,6 +298,67 @@ describe("nobody gets more than they had", () => {
     }
   });
 
+  it("a large service this person may not use never takes the cell's room from one they may", async () => {
+    const closed = { id: randomUUID(), safe: "m00000001" };
+    await seedServer({ ...closed, name: "Accounting", mode: "org_secret" });
+    await seedTools(
+      closed.id,
+      closed.safe,
+      Array.from({ length: TURN_CATALOG_TOOLS_MAX }, (_, i) => [`read_${i}`, true] as const),
+    );
+    try {
+      await onlyFor(closed.id, f.benId, async () => {
+        const res = await fetch(`${f.s.stack.baseUrl}/agent-channel/v1/cell`, {
+          headers: { authorization: `Bearer ${CONNECT_CELL_TOKEN}` },
+        });
+        const agents = ((await res.json()) as Json).agents as Json[];
+        const tools = agents.find((a) => a.id === f.novaId)?.capabilities.tools as string[];
+        expect(tools).toEqual(expect.arrayContaining([`${docs.safe}__search`, `${docs.safe}__create_page`]));
+      });
+    } finally {
+      await set(closed.id, "org_enabled", false);
+    }
+  });
+
+  it("a call of an unattended turn is decided without the company's services, whatever the turn carried", async () => {
+    for (const origin of [
+      "automation",
+      "automation_item",
+      "consult",
+      "work_session",
+      "task",
+      "person_request",
+    ]) {
+      const ev = await turn();
+      await f.s.su.query("update app.agent_turns set origin_kind = $2 where event_id = $1", [
+        ev.eventId,
+        origin,
+      ]);
+      expect((await callProxy(ev, drive, "whoami")).status, origin).not.toBe(200);
+      expect((await callInCell(ev, `${docs.safe}__search`)).body, origin).toMatchObject({ allowed: false });
+    }
+  });
+
+  it("a change the service calls read-only still asks", async () => {
+    const names = ["archive_item", "trigger_build", "run_report", "get_page"];
+    await seedTools(
+      docs.id,
+      docs.safe,
+      names.map((n) => [n, true] as const),
+    );
+    try {
+      const ev = await turn();
+      for (const n of names.slice(0, 3))
+        expect(flagsOf(ev, `${docs.safe}__${n}`), n).toMatchObject({ approval: "always" });
+      expect(flagsOf(ev, `${docs.safe}__get_page`)).not.toMatchObject({ approval: "always" });
+    } finally {
+      await f.s.su.query("delete from app.mcp_server_tools where server_id = $1 and name = any($2)", [
+        docs.id,
+        names,
+      ]);
+    }
+  });
+
   it("a denied tool stays denied", async () => {
     const rule = randomUUID();
     await f.s.su.query(

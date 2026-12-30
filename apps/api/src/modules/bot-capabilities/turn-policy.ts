@@ -156,7 +156,12 @@ import {
   grantKey as toolKey,
 } from "./capabilities";
 import { loadAllGrants, loadCatalog, loadGrants } from "./catalog";
-import { companyCellTools, connectedTools, type TaskContinuation } from "./connected-tools";
+import {
+  companyCellTools,
+  connectedTools,
+  servicesOwnersMayNotUse,
+  type TaskContinuation,
+} from "./connected-tools";
 import { delegationOffer } from "./delegation-offer";
 import { HR_AGENT_TOOLS, isOrganizationHrAgent } from "./hr-lock";
 import { stickyMemberData } from "./member-data";
@@ -744,6 +749,8 @@ export async function computeTurn(
     tainted?: boolean;
     /** ADR-0182: this delivery itself brings content from outside (never a mark that came with the chat). */
     broughtOutside?: boolean;
+    /** ADR-0182: false = the turn's origin never carries the company's services (`companyServicesFor`). */
+    companyServices?: boolean;
     /** Phase 07.6-14: the turn is in the thread of a card this bot watches with an update tool. */
     recordUpdate?: boolean;
   },
@@ -796,7 +803,7 @@ export async function computeTurn(
   ) {
     const wake = p.taskContinuation && { ...p.taskContinuation, conversationId: p.conversationId };
     // ADR-0182: the company's services only where a person is asking and brought nothing from outside with it.
-    const company = !p.unattended && !p.broughtOutside;
+    const company = !p.unattended && !p.broughtOutside && p.companyServices !== false;
     const defaults = await connectedTools(tx, row, p.humanUserId, catalog, grants, loadOffers, wake, company);
     for (const name of defaults.writes) connectorWriteRules.set(name, "always");
     connectorAccounts = defaults.accounts;
@@ -1228,7 +1235,13 @@ export async function inChannel(tx: Tx, conversationId: string): Promise<boolean
 export async function currentTurnTools(
   tx: Tx,
   perms: PermissionService,
-  p: { agentId: string; humanUserId: string; conversationKind: string; conversationId?: string | null },
+  p: {
+    agentId: string;
+    humanUserId: string;
+    conversationKind: string;
+    conversationId?: string | null;
+    companyServices?: boolean;
+  },
   env: SearchEnv,
   /** The AI chat's current audience (06-10): the gate re-decides scoped tools with today's readers. */
   audience?: TurnAudience | null,
@@ -1251,6 +1264,7 @@ export async function currentTurn(
     conversationId?: string | null;
     unattended?: boolean;
     taskContinuation?: TaskContinuation;
+    companyServices?: boolean;
   },
   env: SearchEnv,
   audience?: TurnAudience | null,
@@ -2699,6 +2713,7 @@ export async function cellAgentCapabilities(
       (r) => (r as { agent_id: string }).agent_id,
     ),
   );
+  const closed = await servicesOwnersMayNotUse(tx);
   const out = new Map<string, { tools: string[] }>();
   for (const row of rows) {
     const caps = readCapabilities(row);
@@ -2711,6 +2726,13 @@ export async function cellAgentCapabilities(
     });
     const explicit = grantsByAgent.get(row.id) ?? [];
     const company = companyCellTools(row, catalog, explicit);
+    const unusable = closed.get(row.id);
+    const ordered = unusable
+      ? [
+          ...catalog.filter((s) => !unusable.has(s.sourceId)),
+          ...catalog.filter((s) => unusable.has(s.sourceId)),
+        ]
+      : catalog;
     const tools = effectiveTools({
       scope: row.scope,
       caps,
@@ -2728,7 +2750,7 @@ export async function cellAgentCapabilities(
               ...assemble(
                 effective,
                 null,
-                catalog,
+                ordered,
                 names,
                 false,
                 keyHolders.has(row.id),

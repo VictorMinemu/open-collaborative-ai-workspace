@@ -29,6 +29,10 @@ export async function companyServiceState(
   const catalog = await loadCatalog(tx, { descriptions: false });
   const source = catalog.find((s) => s.sourceKind === "mcp" && s.sourceId === p.serverId);
   if (!source?.authMode || isInventoryMode(source.authMode) || !source.orgEnabled) return "other";
+  // The company holds the access, so a service that does not answer has nothing to turn on. One each person signs in to
+  // may just be waiting for its first account.
+  const companyHeld = isOrgCredentialMode(source.authMode) || rendersInCell(source.authMode);
+  if (companyHeld && source.status !== "ready") return "other";
   if (!source.personalAllowed) return "not_allowed";
   if (source.status !== "ready") return "other";
   const explicit = await loadGrants(tx, bot.id);
@@ -39,7 +43,6 @@ export async function companyServiceState(
   if (defaults.enabled.some(mine)) return "on";
   // Offered but not chosen: its owner switched every tool off.
   if (defaults.available.some(mine)) return "off";
-  const companyHeld = isOrgCredentialMode(source.authMode) || rendersInCell(source.authMode);
   return companyHeld && !madeByOwner(bot) && selectionOf(bot, p.serverId) === undefined ? "off" : "other";
 }
 

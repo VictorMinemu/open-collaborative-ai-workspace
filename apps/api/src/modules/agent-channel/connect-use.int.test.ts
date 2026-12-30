@@ -221,3 +221,17 @@ it("a service the person may not use is never offered by any card", async () => 
   expect(await su("select 1 from app.connect_requests where turn_event_id = $1", [ev.eventId])).toEqual([]);
   await su("delete from app.mcp_server_audiences where server_id = $1", [drive.id]);
 });
+
+it("a service that is not answering is never offered to be allowed: a yes would change nothing", async () => {
+  await su("update app.mcp_servers set personal_allowed = false, status = 'error' where id = $1", [drive.id]);
+  try {
+    const ev = await victor();
+    await f.connect(ev, { service: "Company Drive" });
+    expect(await su("select 1 from app.connect_requests where turn_event_id = $1", [ev.eventId])).toEqual([]);
+    expect(await allowed(drive)).toBe(false);
+  } finally {
+    await su("update app.mcp_servers set personal_allowed = true, status = 'ready' where id = $1", [
+      drive.id,
+    ]);
+  }
+});

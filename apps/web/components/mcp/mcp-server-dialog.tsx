@@ -855,7 +855,7 @@ function ServerForm({
             <span className="min-w-0">
               <span className="block font-medium text-[13px]">Allow personal agents</span>
               <span id="mcp-personal-hint" className="block text-muted-foreground text-xs">
-                Works in each person's own agent, for the people chosen above. Changes still ask first.
+                Works in each person's own agent, for the people chosen above.
               </span>
             </span>
             <Switch

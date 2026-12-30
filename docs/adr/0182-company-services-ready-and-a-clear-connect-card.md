@@ -40,7 +40,8 @@ colleague's request, and a turn that itself brings outside content. Public inven
 because learned approvals bind to it. Defaults take the room that stored permissions leave in a turn's limit.
 
 **A default never makes a change by itself.** A call that changes something asks every time, unless the person's own
-message gives permission as in ADR-0150. Approval rules per tool and explicit denials decide first, as before. Each
+message gives permission as in ADR-0150. A service's read-only hint is not enough: a name that edits, tidies up or runs
+something asks too. Approval rules per tool and explicit denials decide first, as before. Each
 call is decided again for the person, so access taken away stops the next call.
 
 **A missing yes is asked in the chat.** `ocw_connect` posts a card with one option:
@@ -73,10 +74,11 @@ person who says it is for others without saying whom (`for: { kind: "ask" }`). A
 ## Consequences
 
 - An owner who wants a company service in scheduled or long work turns its tools off and on in Agent Settings, which
-  stores the permission.
+  stores the permission. A stored permission follows the rules it always had, so everyday changes may then run without a
+  card unless a tool's rule asks.
 - A person with their own default account on a service keeps using that one by default, not the shared account.
 - A company that wants a service out of personal agents turns the switch off. Existing ones stay off until an admin
   allows them, which now takes one tap in the chat.
 - Services with the organization's headers run in the cell. Its configuration lists the default tools as an upper bound,
-  and each turn and call still decide.
+  and each turn and call still decide. It lists the services an agent's owner may not use last.
 - No migration.

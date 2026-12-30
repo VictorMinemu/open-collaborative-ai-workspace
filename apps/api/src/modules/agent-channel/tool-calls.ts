@@ -21,7 +21,7 @@ import { z } from "zod";
 import type { App, Core } from "../../core";
 import { notFound } from "../../lib/errors";
 import { audienceOf } from "../ai-chat";
-import { currentTurnTools, loadCatalog } from "../bot-capabilities";
+import { companyServicesFor, currentTurnTools, loadCatalog } from "../bot-capabilities";
 import type { PermissionService } from "../organization";
 import type { ApprovalOutcome, ToolApprovalService } from "../tool-approval";
 import { cellOf } from "./auth";
@@ -329,6 +329,7 @@ export function registerToolCallRoutes(
               humanUserId: turn.userId,
               conversationKind: turn.conversationKind,
               conversationId: turn.conversationId,
+              companyServices: companyServicesFor(turn.originKind),
             },
             core.env,
             turn.conversationKind === "ai_chat" ? await audienceOf(tx, turn.conversationId) : null,

@@ -28,7 +28,7 @@ export {
 } from "./capabilities";
 export { loadAllGrants, loadCatalog, loadGrants, replaceGrants } from "./catalog";
 export { type CompanyServiceState, companyServiceState, turnOnService } from "./company-service";
-export { grantsInEffect } from "./connected-tools";
+export { companyServicesFor, grantsInEffect } from "./connected-tools";
 export {
   crossSiteFor,
   MEMBER_DATA_SITES_MAX,
