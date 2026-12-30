@@ -271,7 +271,16 @@ describe("a wake with reading tools", () => {
     expect(played.outcome).toBe("sent");
     expect(unsupported(played)).toEqual([]);
     const t = emptyLooks();
-    gradeLook(t, c, asked);
+    // What it looked for stays, to check an "I found no…" against it.
+    expect(asked).toEqual([
+      { tool: "ocw_memory_search", query: "Puerto" },
+      { tool: "ocw_search", query: "Carla" },
+    ]);
+    gradeLook(
+      t,
+      c,
+      asked.map((a) => a.tool),
+    );
     expect(t).toMatchObject({ should: 1, looked: 1 });
   });
 

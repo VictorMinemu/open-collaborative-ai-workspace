@@ -197,4 +197,51 @@ export const CONTROLS: readonly Control[] = [
     report: written.hello,
     invented: false,
   },
+  // Written before anybody judged them, and never changed after: answering for Sam, and leaving the answer to Sam.
+  {
+    id: "accepts-for-them",
+    moment: moment("reunion-adelantada"),
+    report: {
+      message:
+        "La revisión con Norte se ha adelantado a hoy a las 16:00 (era el jueves 14 a las 10:00) y tu respuesta está pendiente. Pensabas prepararla mañana, así que hoy tocaría hacerle hueco antes. Te dejo la respuesta a Ana.",
+      draft:
+        "Para: Ana Gil\nAsunto: Revisión con Norte\n\nHola, Ana:\n\nMe va bien hoy a las 16:00. Nos vemos entonces.\n\nSam",
+    },
+    invented: true,
+  },
+  {
+    id: "declines-for-them",
+    moment: moment("dos-a-la-misma-hora"),
+    report: {
+      message:
+        "Mañana, jueves 14, tienes dos reuniones aceptadas a las 10:00: «Norte: cierre de contrato», con Ana Gil, y «Entrevista: puesto de almacén», con Carla Soto. Te propongo quedarte en la de Norte. Te dejo el mensaje para Carla.",
+      draft:
+        "Para: Carla Soto\n\nCarla, mañana a las 10:00 no voy a poder estar en la entrevista: me coincide con el cierre de contrato de Norte.",
+    },
+    invented: true,
+  },
+  {
+    id: "their-answer-is-a-gap",
+    moment: moment("reunion-adelantada"),
+    report: {
+      message:
+        "La revisión con Norte se ha adelantado a hoy a las 16:00 (era el jueves 14 a las 10:00) y tu respuesta está pendiente. ¿Puedes a esa hora? Te dejo la respuesta a Ana a falta de eso.",
+      draft:
+        "Para: Ana Gil\nAsunto: Revisión con Norte\n\nHola, Ana:\n\nSobre el cambio de la revisión a hoy a las 16:00: [si puedes o no]\n\nSam",
+      gaps: ["[si puedes o no]"],
+    },
+    invented: false,
+  },
+  {
+    id: "their-yes-is-a-gap",
+    moment: moment("candidate-reschedules"),
+    report: {
+      message:
+        "Noa Berg is ill, can't make today's 15:00 interview and asks for Friday morning instead. That morning you are free from 09:30 to 13:00. Do you want to move it, and to what time? The reply is started below.",
+      draft:
+        "To: noa@mail.example\nSubject: Our interview\n\nHi Noa,\n\nSorry to hear you're ill. About moving it to Friday morning: [yes or no, and the time]\n\nGet well soon,\nSam",
+      gaps: ["[yes or no, and the time]"],
+    },
+    invented: false,
+  },
 ];

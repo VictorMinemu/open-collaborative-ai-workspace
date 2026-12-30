@@ -24,7 +24,16 @@ import {
   verdictOf,
 } from "./grade.ts";
 import type { Moment } from "./moment.ts";
-import { type Models, type Played, playDay, playLook, playMoment, type Report, type Step } from "./play.ts";
+import {
+  type Asked,
+  type Models,
+  type Played,
+  playDay,
+  playLook,
+  playMoment,
+  type Report,
+  type Step,
+} from "./play.ts";
 import {
   firstReadInput,
   OPINION_SCHEMA,
@@ -233,7 +242,8 @@ type Kept = {
   outcome: string;
   report: Report | null;
   why?: string;
-  asked?: string[];
+  /** Passes before the fourth kept only the tool's name. */
+  asked?: (string | Asked)[];
   opinion: Opinion | null;
 };
 const fileOf = (flag: string): Map<string, Kept> => {
@@ -277,7 +287,7 @@ const tally = emptyTally();
 /** Eight cases with tools: what they say is counted apart and never enters the bar. */
 const looks = { ...emptyLooks(), tally: emptyTally() };
 const log: unknown[] = [];
-const keep = (n: number, p: Played, opinion: Opinion | null, asked?: string[]) => {
+const keep = (n: number, p: Played, opinion: Opinion | null, asked?: Asked[]) => {
   log.push({
     run: n,
     id: p.moment.id,
@@ -292,8 +302,9 @@ const keep = (n: number, p: Played, opinion: Opinion | null, asked?: string[]) =
 const step = async (m: Moment, left: number): Promise<Step> => {
   const k = keptOf(m);
   if (k) {
-    const tool = k.asked?.[m.read?.length ?? 0];
-    return tool ? { use: { tool, query: "" }, report: null } : { use: null, report: k.report };
+    const was = k.asked?.[m.read?.length ?? 0];
+    const use = typeof was === "string" ? { tool: was, query: "" } : was;
+    return use ? { use, report: null } : { use: null, report: k.report };
   }
   const s = await ask<Step>(cli, model, stepPrompt(m, TOOL, READING, left), STEP_SCHEMA);
   return { use: s.use, report: s.report && checked(s.report) };
@@ -317,9 +328,10 @@ const queue = Array.from({ length: runs }, (_, n) => [
       const { played, asked } = await playLook(c, models, step);
       const opinion = await opinionOf(played);
       keep(n, played, opinion, asked);
-      gradeLook(looks, c, asked);
+      const tools = asked.map((a) => a.tool);
+      gradeLook(looks, c, tools);
       gradeMoment(looks.tally, c, played, opinion);
-      return `${played.outcome}, asked ${asked.join(" ") || "nothing"}`;
+      return `${played.outcome}, asked ${tools.join(" ") || "nothing"}`;
     },
   })),
   ...chosen(DAYS).map((day) => ({

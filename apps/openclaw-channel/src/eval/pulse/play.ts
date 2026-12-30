@@ -88,6 +88,9 @@ export async function playMoment(
   };
 }
 
+/** One search: with its words, so that "I found no…" can be checked against what it looked for. */
+export type Asked = NonNullable<Step["use"]>;
+
 /** More than any of these cases needs. The agent is told how many are left. */
 export const LOOKS = 5;
 
@@ -96,9 +99,9 @@ export async function playLook(
   c: Looking,
   models: Models,
   step: (m: Moment, left: number) => Promise<Step>,
-): Promise<{ played: Played; asked: string[] }> {
+): Promise<{ played: Played; asked: Asked[] }> {
   const read: { tool: string; text: string }[] = [];
-  const asked: string[] = [];
+  const asked: Asked[] = [];
   for (;;) {
     const m: Moment = { ...c, read };
     const { use, report } = await step(m, LOOKS - asked.length);
@@ -106,7 +109,7 @@ export async function playLook(
       if (!report) throw new Error("neither a tool nor a report");
       return { played: await playMoment(m, { ...models, report: async () => report }), asked };
     }
-    asked.push(use.tool);
+    asked.push(use);
     read.push({ tool: `${use.tool}: ${use.query}`, text: c.offers[use.tool] ?? "Nothing was found." });
   }
 }
