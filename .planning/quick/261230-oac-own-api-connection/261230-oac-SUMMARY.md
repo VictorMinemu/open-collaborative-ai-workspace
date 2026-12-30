@@ -1,6 +1,6 @@
 ---
 quick_id: 261230-oac
-status: complete
+status: awaiting-integration-tests
 date: 2026-12-30
 adr: 0194
 ---
@@ -17,7 +17,7 @@ service's documentation and carried out by Tandem. Before, it stopped in four pl
 | Servers that strangers publish under the service's name were offered first | The company's own connection comes first. The agent says how many unreviewed ones there are and shows them when asked |
 | After reading the documentation, a team was refused | Allowed only for the company's own connection. The mark stays. The person confirms address and audience on the card, and the API refuses the key without it |
 | One operation that could not be expressed refused the whole document (Chatwoot 0 of 166) | Only that operation leaves, with its reason. The card and the agent say "148 of 166" |
-| Any 401 or 403 disconnected the account | A 403, or a 401 that other reads do not share, leaves the account connected. A key refused for everything still asks to connect again |
+| Any 401 or 403 disconnected the account | A 403, or a 401 that the key check does not share, leaves the account connected. A key the check refuses too still asks to connect again |
 
 ## Real documents read (no account, no key)
 
@@ -30,11 +30,11 @@ service's documentation and carried out by Tandem. Before, it stopped in four pl
 
 ## Security review of the result
 
-- The key goes only to the address on the card, which its action hash binds. A new draft on the card is confirmed again.
+- The key goes only to the addresses on the card (an OAuth sign-in may add one), which its action hash binds. A new draft on the card is confirmed again.
 - HTTPS and public hosts only, no redirects with the key: `lib/egress.ts` is unchanged.
 - A header that changes the method, the address or the origin is refused in any spelling (`X_Forwarded_For` too).
 - Every change asks (`floor: "always"`), also in automations, Work Zone and mini apps: they share the same preparation.
-- The reads that try a key take no input, are three at most, drop their answers and are counted in the audit.
+- The key is tried only with the read the agent named and the card states. The server never picks one.
 - The catalog, the public list, the provider and a bot's fixed account keep the old rule after outside content.
 
 ## Not done (part 2)
