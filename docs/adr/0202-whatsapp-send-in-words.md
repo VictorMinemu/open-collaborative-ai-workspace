@@ -1,0 +1,134 @@
+# ADR-0202 · A WhatsApp sent on the person's words, read by the separate judge
+
+**Status** Proposed. Extends [ADR-0189](0189-sending-a-whatsapp-from-the-private-chat.md), where every WhatsApp waits on its
+card, and reuses [ADR-0181](0181-after-outside-content-a-separate-model-reads-the-words.md)'s judge for a second kind.
+[ADR-0145](0145-personal-whatsapp.md), [ADR-0150](0150-permission-given-in-the-chat.md) and ADR-0181 stand for every other
+kind.
+
+**Date** 2026-12-30
+
+## Context
+
+ADR-0189 lets a member ask their personal agent for a WhatsApp in their private chat. The agent names the chat, the API
+finds it, and the message waits on a card. The member taps it or types a yes under it. The step people expect is the one
+in between: "tell Bea I'm late" and it goes out, with no card to answer.
+
+A first attempt (the cardless path of #266, withdrawn before release) proved the person's words with server comparisons
+of names and text. The review found eight ways it failed:
+
+1. **The agent's own text counted as proof.** The agent wrote the message, and the server took what the agent wrote as
+   what the person asked for.
+2. **`ongoing` skipped a "wait".** A claim on an earlier message under the `ongoing` scope still stood after the person
+   wrote "wait", because `valuesSaid` did not look at whether the message was the current one.
+3. **A chat named as content counted as the recipient.** In "tell Ana that the product group moved the meeting", the
+   group's name is part of the text, not where it goes.
+4. **One permission allowed several sends.** The single-use digest covered the route and its arguments, text included,
+   so a second text to the same chat, or a retried turn, was a new action under the same message.
+5. **`keeps` accepted fragments.** After outside content, pieces of the text standing in the evidence let the whole text
+   through.
+6. **A group can carry a person's name.** Anyone in a group can set its name, so a group named "Bea Ruiz" could take a
+   message meant for Bea.
+7. **The switch promised something else.** People who turned on "Send after my approval" agreed to approve each message
+   on a card, not to sends on their words.
+8. **The answer outgrew an older plugin.** With `replyTo` and sending off, the sentence was 351 characters, and a plugin
+   from before parses at most 300.
+
+Findings 1 and 3 are about what the person meant. No rule over words settles them, and the turn's own model has read
+whatever the turn read, so it cannot settle them either. ADR-0181 answered the same question for Work Zone sessions with
+a separate model that reads only what the API builds from its records. The other six findings are facts the server can
+prove by itself.
+
+## Decision
+
+1. **Every send on words goes through ADR-0181's judge, in every chat.** `whatsapp.send` joins the chat-consent kinds
+   again and declares `judged`. A new registry flag, `judgedAlways`, makes the judge apply whether or not outside content
+   reached the chat. For every other kind the judge still runs only after outside content. This reuses ADR-0181's path,
+   not a second one: the same `prepareStart` → `checkStart` → `judgeStart` → `startUnproved` chain, the same binding of
+   the answer to one message, one action hash and the digest of exactly what the judge read, the same person's small
+   model or else the organization's pool (ADR-0114), the same `start_check` usage producer, the same three answers per
+   message and the same 7 seconds. Only these widen:
+   - `JudgedAction` and `StartCheckInput.untrusted.proposed` become unions tagged `session` or `whatsapp`;
+   - the instructions file gets a second, separate prompt (`OCW_SEND_CHECK_V1`), chosen by that tag;
+   - the WhatsApp action's missing codes are `request`, `chat` and `text`.
+2. **What the judge reads, and its one question.** The judge reads:
+   - the person's last messages in this chat, the newest last, exactly as ADR-0181 builds them;
+   - what their agent showed them just before (`shown_to_person`), as untrusted data;
+   - whether a card of this send was on screen;
+   - under `untrusted.proposed`, the chat's name as the owner sees it, whether it is a group, and the whole text.
+
+   It never reads WhatsApp messages, tool results, other chats or a colleague's words. The chat's name is untrusted, since
+   a group's members set it, and so is the text, since the agent wrote it. The question is whether the person's own words
+   ask to send this text to this chat now. The answer:
+   - `request`: the newest message does not ask or agree to send it now;
+   - `chat`: their words do not settle on this chat, or the chat's name appears only as part of what to say (finding 3);
+   - `text`: the text says something they neither asked for nor agreed to, or leaves out or contradicts what they asked,
+     including text the agent made up beyond the request (finding 1).
+
+   If the judge is unsure about any of these, it lists it. A text with a secret never leaves for a provider: that is
+   `unchecked`.
+3. **The judge's yes is necessary, never enough.** No answer, a late, cut or malformed answer, doubt, or any open code
+   means the card, with the reason written on it (`startCheckNotice`'s WhatsApp wording). In the transaction that sends,
+   the server proves on its own, whatever the judge said:
+   - **The current message, scope once** (finding 2). The claim must be `current;once`. `proof.current` must hold, and
+     nothing the person wrote may follow it: a "wait" in between breaks it. `ongoing` and an earlier message are refused
+     with `message` for this kind. `valuesSaid` also requires `p.current`, so no path that uses it can rely on an older
+     message.
+   - **One send on words per message and chat** (finding 4). The kind declares a consent key of kind plus chat, without
+     the text, so the single-use digest is per (message, chat). The existing unique index
+     `approval_requests_consent_uq` (organization, message, kind, digest) holds it under a race and when a turn is
+     retried. A second text to that chat on the same message gets the card (`used`).
+   - **The whole text, never fragments** (finding 5). The judge reads the text uncut. A text over the judge's limit or
+     with hidden characters is not judged, so it gets the card. The text that goes out is byte for byte the one judged:
+     the hash binds its sha256, and the digest binds what the judge read. `keeps` and text comparisons are not used for
+     this kind.
+   - **Recipient doubts, as in ADR-0189** (finding 6). A name the other person chose (`self_named`), a group whose name
+     changed (`name_changed`) or a name another chat shares (`same_name`) gets the card. A group goes on words only when
+     the member chose it among the chats the agent may use (scope `chosen`, allowed) or already sent to it once from a
+     card. With scope `all` and no earlier send, only the tap counts.
+   - **Nothing that may already have gone out** (`maybeSent`). The same text to the same chat, queued, attempting or
+     unknown in the last 24 hours, gets the card. An unknown outcome is never retried.
+   - **The rest as before.** A turn that read WhatsApp keeps the card (`readHere`), nothing unattended sends, outside
+     content never approves, adds a recipient or turns sending on, and `messaging.personal` and the limits rule. With
+     sending off, the card that turns it on stays (ADR-0189).
+4. **Sending on words is its own switch, confirmed once** (finding 7). A new setting, `messaging_personal.send_by_words`,
+   is off for every link, new or old. The member turns it on in one of two ways:
+   - on the WhatsApp page, where a second switch "Send when I ask in my chat" sits under "Send after my approval", with
+     its own hint and only while sending is on;
+   - once, on the card of their first send on words, which says that approving it also lets the agent send what they ask
+     in this chat without a card.
+
+   The hash binds that effect, as it binds turning sending on. Both ways go through `applySettings`, audited
+   `messaging.personal_settings_changed` with the field. Turning sending off also turns this off, so turning sending on
+   again asks again. Until it is on, every send waits on its card.
+5. **A yes typed under a waiting card is judged too.** It is a send on words. The judge reads it with `card: whole`, and
+   ADR-0189's `answerable` checks still apply on top, so it never becomes looser than what #266 ships.
+6. **Older plugins never see the new answer** (finding 8). The answer `sending` exists only for a call that carried a
+   claim, and only plugins with this change claim for `ocw_whatsapp_draft`. An older plugin's call always gets
+   `card_posted`, and every sentence the API can send for this tool, `sending` included, is at most 300 characters.
+   Deploy the API first, then the plugin.
+7. **The plugin claims only once and current for this tool.** `ocw_whatsapp_draft` joins the chat-permission tools with
+   `allowed_by_message` limited to `current` and `allowed_for` limited to `once`. The guidance says a WhatsApp goes out
+   on the person's words only when the API says `sending`, and otherwise waits on its card. The API refuses anything else
+   anyway.
+8. **No word lists.** No phrase, per-language rule or per-chat case decides anything. The judge reads the meaning; the
+   server proves facts.
+
+## Consequences
+
+- The ordinary request ("tell Bea I'm late") goes out on the person's words after one short judge call, when the chat is
+  beyond doubt, sending on words is confirmed and the judge is clear. Every other case is ADR-0189's card.
+- Each send on words costs one judge call (a second or two) on the person's small model or the pool. Without a model,
+  sends need a tap.
+- The judge can be wrong. A wrong yes sends one message the person can read in the chat, to a chat they allowed and that
+  the server proved beyond doubt, once.
+- A migration adds `messaging_personal.send_by_words boolean not null default false` and
+  `messaging_personal.send_by_words_at timestamptz`. It is additive, and every existing link reads off.
+- `approval/` changes only these things:
+  - the `judgedAlways` flag and its use in `unproved`, `prepareStart` and `answerWaiting`;
+  - an optional `consentKey` hook used by `scopeDigest`;
+  - `valuesSaid` requires `p.current`;
+  - `startUnproved` binds a judged kind's own hash (`judgedHash`) when it has one, because the judge answers before the
+    draft row exists.
+- `apps/api/src/eval/start-check` gains Spanish WhatsApp cases. It stays opt-in and never part of `test`.
+- Not built: sending on words from a turn that read WhatsApp, attachments, quoting and a send to several chats from one
+  message without one judge call per chat.
