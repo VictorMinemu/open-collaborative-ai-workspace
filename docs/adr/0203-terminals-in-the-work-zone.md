@@ -37,7 +37,7 @@ terminals. A desktop computer its owner shares keeps them, because the owner is 
 | `terminal` in `runtime.json` | the computer itself: `ocw-runtime terminal on`, or the desktop menu | off |
 
 The second one is never settable from the server or the web. The API reads both when a terminal is opened and for each
-connection, and again when access may have changed. The daemon holds its own copy: it refuses to open or attach until
+connection, and again when the rule, the computer, its sharing or the person's access changes, and every 15 s. The daemon holds its own copy: it refuses to open or attach until
 this link has told it the organization's rule, and it never asks the server about its own switch. When either goes off,
 the device is revoked or the person loses access, the terminals end and their processes with them.
 
@@ -49,13 +49,15 @@ child sees its input close and kills what it started.
 
 - **PTY:** `@lydell/node-pty` 1.1.0, MIT, exact pin: Microsoft's `node-pty` 1.1.0 with one prebuilt package per platform
   (macOS, Windows and Linux; arm64 and x64) and no install script, which our `npm ci` and pnpm both refuse to run. It is
-  installed beside the bundle like `playwright-core`. Alpine (musl) has no build. Where it does not load, the device says
-  it cannot open terminals and everything else works as before.
+  installed beside the bundle like `playwright-core`: a server's lock names the four macOS and Linux builds (about 500 KB),
+  the desktop app carries its own platform's, signed before the inventory in a protected build. Alpine (musl) has no build.
+  Where it does not load, the device says it cannot open terminals and everything else works as before.
 - **Environment:** an allowlist (home, user, shell, language, `PATH`, the SSH agent, the desktop session, and on Windows the
   system folders). Nothing named `OCW_*`, no key from `service.env`, no proxy credential. The shell starts as a login
   shell, so the person's own profile sets the rest.
 - **Folder:** the project's folder, or the session's own folder or worktree. The API sends ids and the daemon resolves
-  them, so no path crosses the link in either direction.
+  them, so no path crosses the link in either direction. A session whose own copy is gone gets no terminal: it never falls
+  back to the project's folder.
 - **Checkout lease:** never read, taken, blocked or released. When a session is working in the same folder the terminal says
   so in one sentence.
 
@@ -69,7 +71,8 @@ owner's own sockets receives them. The person's socket is `GET /api/v1/live/work
 screen and 2,000 lines in the child's memory. `work_terminals` keeps ids, the name the person typed, the state and the exit
 code. Audit has `work_terminal.opened`, `.closed` and `.refused`, with ids and a reason. The title and the folder a program
 announces (`OSC 0`, `2`, `7`) are dropped: the protocol has no field for them. The one thing the device adds is whether a
-program is running, a yes or no.
+program is running, a yes or no: on macOS and Linux, whether the terminal's foreground process group is another than the
+shell's; Windows never says yes.
 
 The owner's raw output can contain absolute paths of their own computer: a prompt or `pwd` prints them. This is the one
 exception to principle 7. It is theirs, it reaches only them, and it is kept nowhere.
@@ -97,7 +100,7 @@ only one that answers a program's questions; the browsers' copies stay quiet, so
 | Limit | Value |
 | --- | --- |
 | Open terminals per computer / per person | 8 / 16 |
-| Connections per terminal | 4 |
+| Connections per terminal; a fifth closes the oldest | 4 |
 | Opened per person per minute | 20 |
 | Screen | 400 × 200 |
 | Output unread by a connection before the device stops sending to it | 256 KiB |
@@ -106,10 +109,24 @@ only one that answers a program's questions; the browsers' copies stay quiet, so
 | Left with nobody looking, at the prompt | 12 h |
 | Left with nobody looking, with a program running | 72 h |
 
-A connection that stops reading slows the program only while it is the one that reads fastest, and for 10 s at most. After
-that it is skipped and gets the current screen when it comes back. So a phone left in a pocket never stops a build.
+A connection that stops reading never slows the program. It is skipped at its window's limit and gets the current screen
+when it reads again, so a phone left in a pocket never stops a build. The program itself is paused only above the rate, or
+while more than 1 MiB waits for the device's own copy of the screen.
 
-Closing kills the shell, its descendants and every process on its terminal: `SIGHUP`, then `SIGKILL`.
+The live socket says the state every 15 s; a client that hears nothing for 40 s connects again. It closes with 1000 (it
+ended, or a newer window took its place), 4403 (no longer allowed) or 4401 (sign in again).
+
+Closing kills the shell, its descendants, every process on its terminal and those seen there before: `SIGHUP`, then
+`SIGKILL`; on Windows, `taskkill /T /F`. The shell's own exit takes its background jobs too, `nohup` included. On Linux the
+processes are read from `/proc`, so a minimal server without `ps` is cleaned the same. On macOS a job started less than a
+second before the shell exits can be missed.
+
+### On screen
+
+Terminals stand in the left sidebar under the sessions of their project, and open in the main area at
+`/work-zone/terminal/:id`; a wide screen shows up to three side by side. On a phone, a row has the keys its keyboard lacks.
+Tab belongs to the shell, so Shift+F6 leaves the terminal. Search is Cmd+F on a Mac and Ctrl+Shift+F elsewhere, because
+Ctrl+F is the shell's.
 
 ## Threat model
 
@@ -119,12 +136,12 @@ Closing kills the shell, its descendants and every process on its terminal: `SIG
 | A bot or a session's tool opens one | routes accept a person's sign-in only; no agent-channel, MCP or `ocw_session` operation exists |
 | A stolen browser session of the owner | both switches off by default; sign-out and revocation close the sockets; every opening is audited. While both are on, a stolen session is a shell on that computer. This is the main reason for the defaults |
 | The server is taken over | it can open a shell only on computers whose owner turned the local switch on. That switch is the last word and cannot be set from the server |
-| A rule changes while a terminal is open | access is decided again on every change and every 30 s; the device ends what is no longer allowed; a link that brings no rule within 60 s counts as a no |
+| A rule changes while a terminal is open | access is decided again on every change and every 15 s; the device ends what is no longer allowed; a link that brings no rule within 60 s counts as a no |
 | An old link or another device speaks for a terminal | output counts only from the link the terminal's own computer has now, checked with the device relay across instances |
 | Output attacks the browser | see "Untrusted output"; bounded frames, windows and scrollback |
 | A program floods | the PTY is paused, never buffered without limit |
 | The daemon's secrets reach the shell | environment allowlist. The shell runs as the person and can read what the person can read, including the runtime's own folder, exactly like the terminal of their system |
-| Processes outlive the terminal | kill by tree and by terminal, end of input in the child, and a check at start. A program that left on purpose (`setsid`, a system service) stays, as in any terminal |
+| Processes outlive the terminal | kill by tree and by terminal, end of input in the child, and a check at start. A program that left on purpose (`setsid`, `tmux`, a system service) stays, as in any terminal |
 | Two windows type at once | they are the same person; the size follows the window used last |
 
 ## Alternatives
