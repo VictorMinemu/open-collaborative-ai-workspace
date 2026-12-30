@@ -6,7 +6,7 @@ import { createRequire } from "node:module";
 import net from "node:net";
 import { dirname, join } from "node:path";
 import { deflateSync } from "node:zlib";
-import { type MessagingFrame, MessagingKeyBatch } from "@ocw/contracts";
+import { type MessagingFrame, MessagingKeyBatch, PERSONAL_TRACE_V1 } from "@ocw/contracts";
 import { expect, it } from "vitest";
 import { ephemeralCertificate, listenLocal } from "../../../infra/messaging/tls-fixture";
 import { startSession } from "./lifecycle";
@@ -43,7 +43,15 @@ function sealed(plain: Uint8Array, mediaKey: Buffer, kind: "History" | "App Stat
 
 const CONTACTS_PATH = "/v/t62.36161-24/98765_43210_n.enc?ccb=11-4&oh=01_Q5&oe=6789ABCD&_nc_sid=5e03e0";
 type Served = "ok" | "gone" | "corrupt" | "cut" | "closed";
-type Setup = { history?: Served; contacts?: number; relink?: false; namesAfterMs?: number };
+type Setup = {
+  history?: Served;
+  contacts?: number;
+  relink?: false;
+  namesAfterMs?: number;
+  lateKey?: true;
+  /** An API from before ADR-0190: its start frame carries no `frames`. */
+  olderApi?: true;
+};
 async function linked(chats: number, setup: Setup = {}) {
   const served = setup.history ?? "ok";
   const pairing = setup.relink !== false;
@@ -54,7 +62,20 @@ async function linked(chats: number, setup: Setup = {}) {
   const inline = deflateSync(
     proto.HistorySync.encode({
       syncType: 0,
-      conversations: [{ id: "34610000001@s.whatsapp.net", name: "Inline", conversationTimestamp: at }],
+      conversations: [
+        {
+          id: "34610000001@s.whatsapp.net",
+          name: "Inline",
+          conversationTimestamp: at,
+          messages: [1, 2, 3].map((n) => ({
+            message: {
+              key: { remoteJid: "34610000001@s.whatsapp.net", fromMe: n === 2, id: `3EB0HIST${n}` },
+              messageTimestamp: at - n * 60,
+              message: { conversation: `Earlier ${n}` },
+            },
+          })),
+        },
+      ],
     }).finish(),
   );
   const history = proto.HistorySync.encode({
@@ -190,8 +211,9 @@ async function linked(chats: number, setup: Setup = {}) {
     namesAfterMs: setup.namesAfterMs ?? 60_000,
     live: () => true,
     personal: {
-      scope: { mode: "chosen", chats: [], since: 0 },
+      scope: { mode: "chosen", chats: [], since: Date.now() - 14 * 86_400_000 },
       ...(pairing ? {} : { names: true as const }),
+      ...(setup.olderApi ? {} : { frames: 2 as const }),
     },
     store: {
       read: async (keys) => keys.map((k) => stored.get(`${k.kind}/${k.id}`) ?? null),
@@ -206,7 +228,7 @@ async function linked(chats: number, setup: Setup = {}) {
   });
   if (!peer) throw new Error("No socket");
   const socket = peer;
-  await config?.auth.keys.set({ "app-state-sync-key": { [keyId]: keyData } });
+  if (!setup.lateKey) await config?.auth.keys.set({ "app-state-sync-key": { [keyId]: keyData } });
   const me = { id: `${PHONE}:3@s.whatsapp.net`, lid: "90099999:3@lid", name: "Member" };
   (socket.ev as unknown as { emit(event: string, data: unknown): void }).emit("creds.update", { me });
   // Every query gets an answer: `media_conn` names the regional host first, like a real session, the rest are empty.
@@ -292,6 +314,28 @@ async function linked(chats: number, setup: Setup = {}) {
           )
       );
     },
+    /** The phone shares the key of the synced collections, as a message of its own (APP_STATE_SYNC_KEY_SHARE). */
+    shareKey: (id = randomUUID()) => {
+      socket.ws.emit("frame", {
+        tag: "message",
+        attrs: { id, category: "peer", from: `${PHONE}@s.whatsapp.net` },
+      });
+      return socket.upsertMessage(
+        proto.WebMessageInfo.fromObject({
+          key: { remoteJid: `${PHONE}@s.whatsapp.net`, fromMe: true, id },
+          messageTimestamp: at,
+          message: {
+            protocolMessage: {
+              type: 6,
+              appStateSyncKeyShare: {
+                keys: [{ keyId: { keyId: Buffer.from(keyId, "base64") }, keyData }],
+              },
+            },
+          },
+        }),
+        "notify",
+      );
+    },
     async end() {
       socket.ws.socket = null;
       await worker.stop(false);
@@ -361,6 +405,68 @@ it("lists the chats of a first history sent inside the notice", async () => {
       fileLength: undefined,
     });
     await expect.poll(() => names(s.frames).length, { timeout: 8000 }).toBe(1);
+  } finally {
+    await s.end();
+  }
+});
+
+it("keeps the first history of a chat the member allows after linking, and says where each chat stands (ADR-0190)", async () => {
+  const s = await linked(3);
+  const texts = () => s.frames.flatMap((f) => (f.kind === "personal" ? f.items.map((m) => m.text) : []));
+  try {
+    void s.notify(undefined, {
+      syncType: 0,
+      initialHistBootstrapInlinePayload: s.inline,
+      mediaKey: undefined,
+      fileLength: undefined,
+    });
+    await expect.poll(() => names(s.frames).length, { timeout: 8000 }).toBe(1);
+    // Nothing chosen yet: no text leaves the worker, only the chat's newest message without its text.
+    await expect
+      .poll(() => s.frames.find((f) => f.kind === "anchors"), { timeout: 8000 })
+      .toEqual({
+        kind: "anchors",
+        items: [
+          { chat: "34610000001@s.whatsapp.net", id: "3EB0HIST1", fromMe: false, at: expect.any(Number) },
+        ],
+      });
+    expect(texts()).toEqual([]);
+    expect(
+      s.worker.setScope({
+        mode: "chosen",
+        chats: ["34610000001@s.whatsapp.net"],
+        since: Date.now() - 86_400_000,
+      }),
+    ).toBe(true);
+    await expect.poll(texts, { timeout: 8000 }).toEqual(["Earlier 1", "Earlier 2", "Earlier 3"]);
+    await expect.poll(() => words(s.frames), { timeout: 4000 }).toMatchObject({ held: 3, released: 3 });
+  } finally {
+    await s.end();
+  }
+});
+
+it("sends an API from before ADR-0190 only what it reads: no anchors and no newer trace words", async () => {
+  const s = await linked(3, { olderApi: true });
+  const texts = () => s.frames.flatMap((f) => (f.kind === "personal" ? f.items.map((m) => m.text) : []));
+  try {
+    void s.notify(undefined, {
+      syncType: 0,
+      initialHistBootstrapInlinePayload: s.inline,
+      mediaKey: undefined,
+      fileLength: undefined,
+    });
+    await expect.poll(() => names(s.frames).length, { timeout: 8000 }).toBe(1);
+    s.worker.setScope({
+      mode: "chosen",
+      chats: ["34610000001@s.whatsapp.net"],
+      since: Date.now() - 86_400_000,
+    });
+    await expect.poll(texts, { timeout: 8000 }).toEqual(["Earlier 1", "Earlier 2", "Earlier 3"]);
+    await new Promise((r) => setTimeout(r, 2500));
+    expect(s.frames.some((f) => f.kind === "anchors")).toBe(false);
+    const said = Object.keys(words(s.frames));
+    expect(said.length).toBeGreaterThan(0);
+    expect(said.every((w) => (PERSONAL_TRACE_V1 as readonly string[]).includes(w))).toBe(true);
   } finally {
     await s.end();
   }
@@ -449,6 +555,32 @@ it("asks for the names by itself when the phone sends no history at all", async 
     expect(s.frames.some((f) => f.kind === "history_done")).toBe(false);
     await expect.poll(() => words(s.frames), { timeout: 4000 }).toMatchObject({ contacts: 2, groups: 1 });
     expect(JSON.stringify(s.frames.filter((f) => f.kind === "trace"))).not.toMatch(/\d{7}|Agenda|whatsapp/);
+  } finally {
+    await s.end();
+  }
+});
+
+it("lists the contacts when the phone shares their key after the names were asked (ADR-0190)", async () => {
+  const s = await linked(0, { contacts: 2, namesAfterMs: 50, relink: false, lateKey: true });
+  try {
+    // Without the key the release keeps the collection aside and says nothing: only the group arrives.
+    await expect.poll(() => names(s.frames).length, { timeout: 8000 }).toBe(1);
+    await expect.poll(() => words(s.frames), { timeout: 4000 }).toMatchObject({ groups: 1 });
+    await s.shareKey();
+    await expect
+      .poll(
+        () =>
+          names(s.frames)
+            .filter((c) => c.nameSource === "contact")
+            .map((c) => c.name),
+        {
+          timeout: 8000,
+        },
+      )
+      .toEqual(["Agenda 0", "Agenda 1"]);
+    await expect.poll(() => words(s.frames), { timeout: 4000 }).toMatchObject({ contacts: 2 });
+    expect(s.tunnels).toEqual(new Set(["mmg.whatsapp.net:443"]));
+    expect(s.closed).toEqual([]);
   } finally {
     await s.end();
   }

@@ -3,12 +3,16 @@ import {
   type MessagingFrame,
   MessagingJid,
   type MessagingLease,
+  PERSONAL_KINDS_V1,
+  PERSONAL_TRACE_V1,
+  PersonalAnchor,
   PersonalChat,
   PersonalJid,
   type PersonalNameSource,
   PersonalPermit,
   PersonalScope,
   PersonalText,
+  type PersonalTrace,
 } from "@ocw/contracts";
 import { fields } from "./incoming";
 import { self } from "./outgoing";
@@ -26,7 +30,17 @@ const FRAME = 100,
   PER_CHAT = 500,
   PER_SET = 10_000,
   CHATS = 5_000,
-  ANCHORS = 10_000;
+  ANCHORS = 10_000,
+  // ADR-0190: the history of chats not allowed yet waits in memory for the member's choice, never past the session.
+  HELD = 20_000,
+  HELD_CHARS = 8 * 1024 * 1024,
+  // Deletes and edits of chats not allowed yet whose message is not held (yet): a later history page must not bring
+  // the old text back.
+  LATE = 2_000,
+  LATE_CHARS = 1024 * 1024;
+/** One delete (`gone`) or the last edit of one message, kept under every key the message is known by. */
+type Late = { gone: boolean; kind: Item["kind"]; text: string; keys: Set<string> };
+export type FilterLimits = { heldChars: number; late: number; lateChars: number };
 export type Anchor = { remoteJid: string; id: string; fromMe: boolean; at: number };
 type Source = PersonalText["source"];
 type Item = PersonalText;
@@ -62,6 +76,9 @@ function clip(value: unknown, max: number) {
   return out;
 }
 type Content = { kind: Item["kind"]; text: string };
+/** Why a decrypted message was not kept, as a fixed word (ADR-0190). */
+type Note = (word: PersonalTrace) => void;
+const quiet: Note = () => {};
 function unwrap(message: unknown) {
   let body = fields(message);
   for (let i = 0; i < 4; i++) {
@@ -87,6 +104,21 @@ function content(message: unknown): Content | undefined {
   if (body.imageMessage) return { kind: "photo", text: text(fields(body.imageMessage).caption) };
   if (body.videoMessage) return { kind: "video", text: text(fields(body.videoMessage).caption) };
   if (body.documentMessage) return { kind: "file", text: text(fields(body.documentMessage).caption) };
+  if (body.ptvMessage) return { kind: "video", text: "" };
+  // ADR-0190: kept by kind without any content, so the agent can say a voice note or a sticker came.
+  if (body.audioMessage) return { kind: "audio", text: "" };
+  if (body.stickerMessage) return { kind: "sticker", text: "" };
+  if (
+    body.contactMessage ||
+    body.contactsArrayMessage ||
+    body.locationMessage ||
+    body.liveLocationMessage ||
+    body.pollCreationMessage ||
+    body.pollCreationMessageV2 ||
+    body.pollCreationMessageV3 ||
+    body.eventMessage
+  )
+    return { kind: "other", text: "" };
 }
 
 export class PersonalFilter {
@@ -94,10 +126,21 @@ export class PersonalFilter {
   #chats: ReadonlySet<string>;
   /** In memory only: the newest key and timestamp per chat, the anchor for an on-demand history request. */
   readonly anchors = new Map<string, Anchor>();
+  /** Chats whose anchor moved since the API last heard of it (ADR-0190). */
+  #moved = new Set<string>();
   #fresh = new Map<string, PersonalChat>();
-  constructor(scope: PersonalScope) {
+  /** History of chats outside the scope, in memory only, until the member allows them or the session ends. */
+  #held: { m: Item; keys: string[] }[] = [];
+  #heldChars = 0;
+  /** Deletes and edits already seen, by message key; `#lateOrder` is oldest first, `#lateChars` its edit text. */
+  #late = new Map<string, Late>();
+  #lateOrder = new Set<Late>();
+  #lateChars = 0;
+  #limits: FilterLimits;
+  constructor(scope: PersonalScope, limits: Partial<FilterLimits> = {}) {
     this.#scope = PersonalScope.parse(scope);
     this.#chats = new Set(this.#scope.chats);
+    this.#limits = { heldChars: HELD_CHARS, late: LATE, lateChars: LATE_CHARS, ...limits };
   }
   get scope() {
     return this.#scope;
@@ -122,14 +165,132 @@ export class PersonalFilter {
       if (known && known.at >= a.at) continue;
       if (!known && this.anchors.size >= ANCHORS) continue;
       this.anchors.set(chat, a);
+      if (chat === remoteJid) this.#moved.add(chat);
     }
+  }
+  /** The anchors that moved, without any text (ADR-0190). */
+  takeAnchors(): PersonalAnchor[] {
+    const out: PersonalAnchor[] = [];
+    for (const chat of this.#moved) {
+      const a = this.anchors.get(chat);
+      const parsed = a && PersonalAnchor.safeParse({ chat, id: a.id, fromMe: a.fromMe, at: a.at });
+      if (parsed?.success) out.push(parsed.data);
+    }
+    this.#moved.clear();
+    return out;
+  }
+  /**
+   * A new scope: the held history of the chats it now allows, inside the window (ADR-0190). The rest stays held, and
+   * a chat the scope no longer allows is not held again.
+   */
+  release(): Item[] {
+    const out: Item[] = [];
+    const kept: { m: Item; keys: string[] }[] = [];
+    let chars = 0;
+    for (const h of this.#held) {
+      if (this.accept(h.m)) out.push(h.m);
+      else if (h.m.at >= this.#scope.since) {
+        kept.push(h);
+        chars += h.m.text.length;
+      }
+    }
+    this.#held = kept;
+    this.#heldChars = chars;
+    out.sort((a, b) => b.at - a.at);
+    const per = new Map<string, number>();
+    return out.filter((m) => {
+      const n = (per.get(m.chat) ?? 0) + 1;
+      per.set(m.chat, n);
+      return n <= PER_CHAT;
+    });
+  }
+  /**
+   * Every key one message is known by: its chat under both ids, its id, whether it is the member's own and, in a
+   * group, its author under both ids. A delete or edit matches a message when any key is shared.
+   */
+  #keys(m: Item, row: unknown, aliases: ReadonlyMap<string, string>) {
+    const key = fields(fields(row).key);
+    const remote = personalJid(key.remoteJid);
+    const alias =
+      remote && !remote.endsWith("@g.us") ? contactJid(key.remoteJidAlt ?? aliases.get(remote)) : undefined;
+    const chats = [...new Set([m.chat, remote, alias].filter((c): c is string => !!c))];
+    const authors = m.participant
+      ? [m.participant, ...(m.participantAlias ? [m.participantAlias] : [])]
+      : [""];
+    return chats.flatMap((c) => authors.map((a) => `${c}\n${m.id}\n${m.fromMe}\n${a}`));
+  }
+  /** A history message as its sender left it: undefined once deleted, else with its last edit (ADR-0190). */
+  #settle(m: Item, keys: string[]): Item | undefined {
+    let item = m;
+    for (const k of keys) {
+      const late = this.#late.get(k);
+      if (!late) continue;
+      if (late.gone) return;
+      item = { ...m, kind: late.kind, text: late.text };
+    }
+    return item;
+  }
+  #hold(m: Item, keys: string[]): "held" | "full" {
+    if (this.#held.length >= HELD || this.#heldChars + m.text.length > this.#limits.heldChars) return "full";
+    this.#held.push({ m, keys });
+    this.#heldChars += m.text.length;
+    return "held";
+  }
+  #forget(l: Late) {
+    this.#lateOrder.delete(l);
+    if (!l.gone) this.#lateChars -= l.text.length;
+    for (const k of l.keys) if (this.#late.get(k) === l) this.#late.delete(k);
+  }
+  /**
+   * A delete or edit: applied to any held message it names, and remembered (bounded by count and characters) so a
+   * history page that brings the message later brings it as the sender left it.
+   */
+  #change(e: Item, keys: string[]) {
+    const match = new Set(keys);
+    const next: { m: Item; keys: string[] }[] = [];
+    for (const h of this.#held) {
+      if (!h.keys.some((k) => match.has(k))) next.push(h);
+      else if (
+        e.op === "edit" &&
+        this.#heldChars - h.m.text.length + e.text.length <= this.#limits.heldChars
+      ) {
+        this.#heldChars += e.text.length - h.m.text.length;
+        next.push({ m: { ...h.m, kind: e.kind, text: e.text }, keys: h.keys });
+      } else this.#heldChars -= h.m.text.length; // deleted, or the edit does not fit: never the old text
+    }
+    this.#held = next;
+    // A delete wins over any edit, whatever comes later.
+    const known = keys.map((k) => this.#late.get(k)).filter((l): l is Late => !!l);
+    const gone = e.op === "revoke" || known.some((l) => l.gone);
+    for (const l of known) this.#forget(l);
+    const late: Late = { gone, kind: e.kind, text: gone ? "" : e.text, keys: new Set(keys) };
+    for (const l of known) for (const k of l.keys) late.keys.add(k);
+    while (
+      this.#lateOrder.size &&
+      (this.#lateOrder.size >= this.#limits.late ||
+        this.#lateChars + late.text.length > this.#limits.lateChars)
+    )
+      this.#forget(this.#lateOrder.values().next().value as Late);
+    // An edit larger than the whole budget is remembered as a delete: the old text must not come back.
+    if (this.#lateChars + late.text.length > this.#limits.lateChars) {
+      late.gone = true;
+      late.text = "";
+    }
+    this.#lateOrder.add(late);
+    this.#lateChars += late.text.length;
+    for (const k of late.keys) this.#late.set(k, late);
   }
   /**
    * One decoded message as a personal item, before the scope check. Edits and deletes take `fromMe` and the author
    * from the event's own envelope, never from the embedded target key. A group sender is reported by its lid when the
    * pn/lid mapping is known, with the phone id as its alias.
    */
-  toItem(row: unknown, source: Source, aliases: ReadonlyMap<string, string>): Item | undefined {
+  toItem(
+    row: unknown,
+    source: Source,
+    aliases: ReadonlyMap<string, string>,
+    note: Note = quiet,
+  ): Item | undefined {
     const m = fields(row),
       key = fields(m.key);
     const remote = personalJid(key.remoteJid);
@@ -195,7 +356,7 @@ export class PersonalFilter {
       }
       this.#anchor(remote, chatAlias, { remoteJid: remote, id: key.id, fromMe, at });
       const added = content(m.message);
-      if (!added || (added.kind === "text" && !added.text.trim())) return;
+      if (!added || (added.kind === "text" && !added.text.trim())) return void note("no_text");
       item = { ...base, ...sender, op: "add", id: key.id, ...added };
     }
     return PersonalText.safeParse(item).data;
@@ -207,17 +368,29 @@ export class PersonalFilter {
     return out;
   }
   /** A `messages.upsert` batch: the items of allowed chats inside the window. */
-  observe(value: unknown, drained: boolean, aliases: ReadonlyMap<string, string>) {
+  observe(value: unknown, drained: boolean, aliases: ReadonlyMap<string, string>, note: Note = quiet) {
     const batch = fields(value);
     if (!Array.isArray(batch.messages) || !(batch.type === "notify" || batch.type === "append")) return [];
     const source: Source =
       batch.type === "append" || !drained || batch.requestId != null ? "offline" : "live";
     const out: Item[] = [];
     for (const row of batch.messages) {
-      const item = this.toItem(row, source, aliases);
-      if (item && this.accept(item)) out.push(item);
+      const item = this.toItem(row, source, aliases, note);
+      if (!item) continue;
+      if (item.fromMe) note("own");
+      const why = this.#why(item);
+      if (item.op !== "add") this.#change(item, this.#keys(item, row, aliases));
+      if (why) note(why);
+      else {
+        note("kept");
+        out.push(item);
+      }
     }
     return out;
+  }
+  #why(item: Item): PersonalTrace | undefined {
+    if (this.allowed(item.chat) !== item.chat) return "out_of_scope";
+    if (item.at < this.#scope.since) return "before_window";
   }
   /**
    * Names, group flag and last activity of every chat in a history set: never message text. Each name says where it
@@ -266,15 +439,29 @@ export class PersonalFilter {
    * A `messaging-history.set`: the chat names, and only the messages of allowed chats inside the window (newest
    * first, at most 500 per chat and 10,000 per set). Every message still moves its chat's anchor.
    */
-  history(value: unknown, aliases: ReadonlyMap<string, string>): HistoryResult | undefined {
+  history(
+    value: unknown,
+    aliases: ReadonlyMap<string, string>,
+    note: Note = quiet,
+  ): HistoryResult | undefined {
     const set = fields(value);
     const syncType = set.syncType === undefined ? 0 : Number(set.syncType);
     if (!PERSONAL_SYNC_TYPES.includes(syncType)) return;
     const chats = this.summariseChats(set);
     const items: Item[] = [];
     for (const row of Array.isArray(set.messages) ? set.messages : []) {
-      const item = this.toItem(row, "history", aliases);
-      if (item && item.op === "add" && this.accept(item)) items.push(item);
+      const raw = this.toItem(row, "history", aliases);
+      if (raw?.op !== "add") continue;
+      const keys = this.#keys(raw, row, aliases);
+      // A message deleted since (in any chat, allowed or not) never comes back; an edited one comes as edited.
+      const item = this.#settle(raw, keys);
+      if (!item) continue;
+      const why = this.#why(item);
+      if (!why) items.push(item);
+      // ADR-0190: a chat the member has not chosen yet keeps its history here, in memory, for when they choose it.
+      else if (why === "out_of_scope" && item.at >= this.#scope.since)
+        note(this.#hold(item, keys) === "held" ? "held" : why);
+      else note(why);
     }
     items.sort((a, b) => b.at - a.at);
     const per = new Map<string, number>();
@@ -285,6 +472,27 @@ export class PersonalFilter {
     });
     return { chats, items: kept.slice(0, PER_SET), syncType };
   }
+}
+
+/**
+ * ADR-0190: a personal frame as the API that started this worker reads it. An API from before ADR-0190 (no `frames`
+ * in its start, possible while a deploy swaps images) gets no anchors, no message kinds it does not know and only the
+ * ADR-0180 trace words: everything else would make it close the link.
+ */
+export function forApi(frame: MessagingFrame, frames: 2 | undefined): MessagingFrame | undefined {
+  if (frames === 2) return frame;
+  if (frame.kind === "anchors") return;
+  if (frame.kind === "personal") {
+    const items = frame.items.filter((i) => PERSONAL_KINDS_V1.includes(i.kind));
+    return items.length ? { ...frame, items } : undefined;
+  }
+  if (frame.kind === "trace") {
+    const counts = Object.fromEntries(
+      Object.entries(frame.counts).filter(([w]) => (PERSONAL_TRACE_V1 as readonly string[]).includes(w)),
+    );
+    return Object.keys(counts).length ? { kind: "trace", counts } : undefined;
+  }
+  return frame;
 }
 
 // Baileys' own pairing alphabet without L: the contract's code frame accepts Crockford characters only.

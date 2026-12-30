@@ -3,7 +3,7 @@ import type { PersonalText } from "@ocw/contracts";
 import { sql } from "drizzle-orm";
 import { afterAll, describe, expect, it } from "vitest";
 import { addMember } from "../../testing-hr";
-import { personalChatHandle } from "./personal-ingest";
+import { openAnchor, personalChatHandle } from "./personal-ingest";
 import { eventually } from "./testing-telegram";
 import { personalFixture } from "./testing-whatsapp";
 
@@ -226,6 +226,85 @@ it("refuses personal frames from an org link", async () => {
   expect(peer.started).not.toHaveProperty("mode");
   await expect(
     peer.emit({ kind: "chats", items: [{ jid: work, group: false, name: "X", lastAt: null }] }),
+  ).rejects.toThrow();
+  expect(
+    (await s.su.query("select 1 from app.messaging_personal_chats where link_id=$1", [row.id])).rowCount,
+  ).toBe(0);
+});
+
+it("keeps each chat's newest message key sealed per chat and owner-only, never older, never with text (ADR-0190)", async () => {
+  const s = f.get();
+  const owner = (await addMember(s.stack, s.admin.client, "Anchor Owner")).userId;
+  const link = await f.link(owner);
+  const peer = await f.connect(link, nextIdentity());
+  expect(peer.started).toMatchObject({ kind: "start", mode: "personal", frames: 2 });
+  const at = Date.now() - 600_000;
+  const anchor = (chat: string, id: string, ago: number) => ({ chat, id, fromMe: false, at: at - ago });
+  for (const items of [
+    [anchor(work, "3EB0WORKA", 60_000), anchor(group, "3EB0GROUPA", 0)],
+    // Older keys (a page of older history) never replace the stored one; a newer one does, in place.
+    [anchor(work, "3EB0WORKOLD", 120_000)],
+    [anchor(work, "3EB0WORKB", -30_000)],
+  ])
+    expect(await peer.emit({ kind: "anchors", items })).toEqual({ kind: "ack" });
+
+  const { rows } = await s.su.query(
+    `select c.handle, c.anchor_id, c.last_at, x.kind, x.ciphertext from app.messaging_personal_chats c
+       join app.secrets x on x.id = c.anchor_id where c.link_id = $1 order by c.last_at`,
+    [link.linkId],
+  );
+  expect(rows).toHaveLength(2);
+  for (const r of rows) {
+    expect(r.kind).toBe("messaging_credential");
+    expect(JSON.stringify(r)).not.toMatch(/3EB0|whatsapp\.net|g\.us/);
+  }
+  const byHandle = new Map(rows.map((r) => [r.handle as string, r]));
+  const workRow = byHandle.get(personalChatHandle(s.core, link.linkId, work));
+  expect(new Date(workRow?.last_at).getTime()).toBe(at + 30_000);
+  const secrets = (
+    await s.su.query("select count(*)::int as n from app.secrets where id = any($1)", [
+      rows.map((r) => r.anchor_id),
+    ])
+  ).rows[0].n;
+  expect(secrets).toBe(2);
+  // Only the owner opens it: the anchor of `work` is the newest key, bound to that chat.
+  const ref = { organizationId: s.org, id: link.linkId, provider: "whatsapp" as const };
+  const opened = await s.core.db.withTenant({ organizationId: s.org, userId: owner }, (tx) =>
+    openAnchor(tx, s.core, ref, { handle: workRow?.handle, anchorId: workRow?.anchor_id }),
+  );
+  expect(opened).toEqual({ id: "3EB0WORKB", fromMe: false, at: at + 30_000 });
+  // Bound to its chat: the same secret under another chat's handle does not open.
+  const crossed = await s.core.db.withTenant({ organizationId: s.org, userId: owner }, (tx) =>
+    openAnchor(tx, s.core, ref, {
+      handle: personalChatHandle(s.core, link.linkId, group),
+      anchorId: workRow?.anchor_id,
+    }),
+  );
+  expect(crossed).toBeNull();
+  const zero = { links: 0, personal: 0, chats: 0, messages: 0, drafts: 0, cursors: 0 };
+  const reader = await addMember(s.stack, s.admin.client, "Anchor Reader");
+  expect(await personalRows({ organizationId: s.org, userId: reader.userId })).toEqual(zero);
+});
+
+it("refuses anchors from an org link", async () => {
+  const s = f.get();
+  const { rows } = await s.su.query(
+    `insert into app.messaging_links(organization_id,created_by,provider,mode,label,retention_days,retention_by,
+       retention_revision,retention_at,risk_by,risk_at,epoch,writer,lease_until,status,key_revision)
+     values ($1,$2,'whatsapp','shared','Desk',7,$2,1,now(),$2,now(),1,uuidv7(),now()+interval '80 seconds','syncing',1)
+     returning id, writer`,
+    [s.org, s.admin.userId],
+  );
+  const row = rows[0] as { id: string; writer: string };
+  await s.su.query(
+    "insert into app.messaging_acl(organization_id,link_id,user_id,operator,dispatcher,inbox) values ($1,$2,$3,true,true,true)",
+    [s.org, row.id, s.admin.userId],
+  );
+  const lease = { organizationId: s.org, linkId: row.id, epoch: 1, writer: row.writer, revision: 1 };
+  const peer = await f.connect(lease, nextIdentity());
+  expect(peer.started).not.toHaveProperty("frames");
+  await expect(
+    peer.emit({ kind: "anchors", items: [{ chat: work, id: "3EB0X", fromMe: false, at: Date.now() }] }),
   ).rejects.toThrow();
   expect(
     (await s.su.query("select 1 from app.messaging_personal_chats where link_id=$1", [row.id])).rowCount,

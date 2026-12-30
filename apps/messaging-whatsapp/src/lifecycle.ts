@@ -12,11 +12,12 @@ import type {
 import { messagingControl, PAIR_CODE_WINDOW_MS } from "@ocw/contracts";
 import { createAuthState, type StateRpc } from "./auth-state";
 import { fields, jid, observeIncoming } from "./incoming";
-import { readNames } from "./names";
+import { type ContactWatch, contactChats, contactWatch, readNames } from "./names";
 import { self, sendDirectText } from "./outgoing";
 import { trackDirect } from "./pending-direct";
 import {
   chatFrames,
+  forApi,
   historyFrames,
   PersonalFilter,
   pairingCode,
@@ -41,20 +42,26 @@ interface SessionOptions {
    * Phase 34: a member's own number. The org inbox omits it. `phone` asks for a pairing code instead of a QR; the
    * session takes it out of these options at once and drops it right after the one request.
    */
-  personal?: { scope: PersonalScope; phone?: string; names?: true };
+  personal?: { scope: PersonalScope; phone?: string; names?: true; frames?: 2 };
   /** Tests only: how long a pairing waits for the phone's history before it asks for the names. */
   namesAfterMs?: number;
 }
 /** WhatsApp sends the first history within seconds of a link, or not at all. */
 const NAMES_AFTER_MS = 45_000;
 const TRACE_EVERY_MS = 1_000;
+const ANCHORS_EVERY_MS = 2_000;
 type Ticket = { outboxId: string; until: number };
 export type WorkerSession = Awaited<ReturnType<typeof startSession>>;
 export async function startSession(opts: SessionOptions) {
   const auth = await createAuthState(opts.provider, opts.store, opts.revision, opts.pairing, !!opts.personal);
   // Personal mode keeps the member's own messages and groups, filtered to the member's scope before any frame.
   const filter = opts.personal ? new PersonalFilter(opts.personal.scope) : undefined;
-  const peer = makePeer(opts.provider, auth.state, opts.network, !!filter, { trace, historyLost, fromPhone });
+  const peer = makePeer(opts.provider, auth.state, opts.network, !!filter, {
+    trace,
+    historyLost,
+    fromPhone,
+    own: (id) => typeof id === "string" && self(peer).includes(id.replace(/:\d+@/, "@")),
+  });
   const earlyPersonal: MessagingFrame[] = [];
   let phone = opts.pairing ? opts.personal?.phone : undefined;
   if (opts.personal) delete opts.personal.phone;
@@ -79,7 +86,11 @@ export async function startSession(opts: SessionOptions) {
   // ADR-0180: a pairing whose phone sent no history, or a link without any name, asks WhatsApp for the names once.
   let names: "wanted" | "reading" | "done" = opts.pairing || opts.personal?.names ? "wanted" : "done";
   let namesDue = false;
-  let namesTimer: NodeJS.Timeout | undefined, traceTimer: NodeJS.Timeout | undefined;
+  let namesTimer: NodeJS.Timeout | undefined,
+    traceTimer: NodeJS.Timeout | undefined,
+    anchorTimer: NodeJS.Timeout | undefined;
+  // ADR-0190: the contacts' collector outlives the first read until contacts came (the phone's key may come late).
+  let contacts: ContactWatch | undefined;
   const traced = new Map<PersonalTrace, number>();
   let shutdown: Promise<boolean> | undefined;
   function revoke() {
@@ -104,6 +115,8 @@ export async function startSession(opts: SessionOptions) {
     clearTimeout(syncTimer);
     clearTimeout(namesTimer);
     clearTimeout(traceTimer);
+    clearTimeout(anchorTimer);
+    contacts?.close();
     peer.ws.off("frame", seePhone);
     phoneIds.clear();
     for (const [name, fn] of listeners) peer.ev.off(name, fn);
@@ -156,13 +169,30 @@ export async function startSession(opts: SessionOptions) {
     traced.set(event, Math.min(1_000_000, (traced.get(event) ?? 0) + n));
     traceTimer ??= setTimeout(sendTrace, TRACE_EVERY_MS).unref();
   }
+  /** ADR-0190: the newest message of each chat, without text, a moment after it moved. */
+  function moved() {
+    if (!filter || stopped) return;
+    anchorTimer ??= setTimeout(sendAnchors, ANCHORS_EVERY_MS).unref();
+  }
+  function sendAnchors() {
+    anchorTimer = undefined;
+    if (!filter || stopped) return;
+    const items = filter.takeAnchors();
+    if (!items.length) return;
+    trace("anchors", items.length);
+    const frames: MessagingFrame[] = [];
+    for (let i = 0; i < items.length; i += 100)
+      frames.push({ kind: "anchors", items: items.slice(i, i + 100) });
+    queue(() => emitPersonal(frames));
+  }
   function sendTrace() {
     clearTimeout(traceTimer);
     traceTimer = undefined;
     if (!verified || !active() || !traced.size) return;
     const counts = Object.fromEntries(traced);
     traced.clear();
-    void opts.emit({ kind: "trace", counts }).catch(() => {});
+    const frame = forApi({ kind: "trace", counts }, opts.personal?.frames);
+    if (frame) void opts.emit(frame).catch(() => {});
   }
   /** A history with chats was refused, or could not be downloaded or read. WhatsApp does not send it again. */
   function historyLost() {
@@ -179,12 +209,28 @@ export async function startSession(opts: SessionOptions) {
     }
     names = "reading";
     clearTimeout(namesTimer);
+    const own = self(peer);
+    const watch = contactWatch(peer, opts.provider.proto, opts.network, (rows) => {
+      // The phone's key came after the first read: the release read the collection again by itself.
+      const found = contactChats(filter, rows, own);
+      watch.close();
+      if (contacts === watch) contacts = undefined;
+      if (!found.length || stopped) return;
+      trace("contacts", found.length);
+      queue(() => emitPersonal(chatFrames(found)));
+    });
+    contacts = watch;
     // Never on the event queue: these questions wait for WhatsApp, and messages must not wait for them.
-    void readNames(peer, opts.provider.proto, opts.network, filter, self(peer), active)
+    void readNames(peer, watch, filter, own, active)
       .then((found) => {
         // A history that arrived meanwhile already brought the chats, and it told the API so.
         const told = names === "done";
         names = "done";
+        // Contacts came: nothing to wait for. None: the collector stays for the rest of the session.
+        if (found.contacts) {
+          watch.close();
+          if (contacts === watch) contacts = undefined;
+        }
         trace("contacts", found.contacts);
         trace("groups", found.groups);
         if (found.groupsFailed) trace("groups_failed");
@@ -345,7 +391,10 @@ export async function startSession(opts: SessionOptions) {
       earlyPersonal.push(...frames);
       return;
     }
-    for (const frame of frames) await opts.emit(frame);
+    for (const frame of frames) {
+      const sent = forApi(frame, opts.personal?.frames);
+      if (sent) await opts.emit(sent);
+    }
   }
   listen("messaging-history.set", (data) => {
     // Org mode ignores every contact, conversation and message in history. Protocol mappings
@@ -354,9 +403,10 @@ export async function startSession(opts: SessionOptions) {
     if (Array.isArray(pairs)) mappings(pairs);
     if (!filter) return;
     // Mappings first, so every item of this set already carries its sender's other id.
-    const result = filter.history(data, aliases);
+    const result = filter.history(data, aliases, trace);
     if (!result) return;
     trace("history_set");
+    moved();
     if (result.chats.length) {
       names = "done";
       clearTimeout(namesTimer);
@@ -393,7 +443,8 @@ export async function startSession(opts: SessionOptions) {
       (batch.type === "append" || batch.type === "notify") && processing.decoded(batch.messages);
     if (filter) {
       trace("messages", batch.messages.length);
-      const found = filter.observe(batch, drained && !offline, aliases);
+      const found = filter.observe(batch, drained && !offline, aliases, trace);
+      moved();
       const frames = [...chatFrames(filter.takeFresh()), ...personalFrames(found)];
       if (!frames.length) return void checkDrain();
       queue(async () => {
@@ -517,7 +568,10 @@ export async function startSession(opts: SessionOptions) {
         verified = true;
         if (early.length) await publish(early.splice(0));
         for (const item of earlyMappings.splice(0)) await opts.emit(item);
-        for (const frame of earlyPersonal.splice(0)) await opts.emit(frame);
+        for (const frame of earlyPersonal.splice(0)) {
+          const sent = forApi(frame, opts.personal?.frames);
+          if (sent) await opts.emit(sent);
+        }
         sendTrace();
         if (namesDue) fillNames();
       }
@@ -549,6 +603,12 @@ export async function startSession(opts: SessionOptions) {
     setScope(next: PersonalScope) {
       if (!filter) return false;
       filter.setScope(next);
+      // ADR-0190: the held history of the chats the member just allowed leaves now, the rest stays in memory.
+      const released = filter.release();
+      if (released.length) {
+        trace("released", released.length);
+        queue(() => emitPersonal(personalFrames(released)));
+      }
       return true;
     },
     async prepare(outboxId: string) {

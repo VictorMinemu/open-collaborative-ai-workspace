@@ -96,7 +96,7 @@ export interface SandboxStack {
   samDm: string;
   logs: string[];
   /** POST to the Agent Channel with a cell token (organization A's by default). */
-  cell(path: string, body: unknown, token?: string): Promise<Res>;
+  cell(path: string, body: unknown, token?: string, headers?: Record<string, string>): Promise<Res>;
   /**
    * `who` writes in `conversationId` (`opts.body`, else a fresh sentence; `opts.attachmentIds` sent with the message);
    * returns `agentId`'s delivered `agent.mention.v1` payload (its turn).
@@ -189,10 +189,15 @@ function buildSandboxHandle(
     ).id as string;
     return { id, dm };
   };
-  const cell = async (path: string, body: unknown, token = SANDBOX_CELL_TOKEN): Promise<Res> => {
+  const cell = async (
+    path: string,
+    body: unknown,
+    token = SANDBOX_CELL_TOKEN,
+    headers: Record<string, string> = {},
+  ): Promise<Res> => {
     const res = await fetch(`${stack.baseUrl}/agent-channel/v1${path}`, {
       method: "POST",
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      headers: { ...headers, authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify(body),
     });
     const text = await res.text();

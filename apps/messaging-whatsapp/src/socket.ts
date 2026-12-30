@@ -107,6 +107,8 @@ export interface PersonalWatch {
   fromPhone(line: string): boolean;
   /** A history that had chats was refused or could not be read. */
   historyLost(): void;
+  /** Whether an address is the member's own account (any of its devices). */
+  own(jid: unknown): boolean;
 }
 function allowPersonalHistory(message: unknown, network: Transport, watch: PersonalWatch) {
   const m = message && typeof message === "object" ? (message as Record<string, unknown>) : {};
@@ -120,7 +122,12 @@ function allowPersonalHistory(message: unknown, network: Transport, watch: Perso
   if (CHAT_NOTICES.includes(Number(m.syncType ?? -1))) watch.historyLost();
   return false;
 }
-const unwatched: PersonalWatch = { trace: ignore, historyLost: ignore, fromPhone: () => false };
+const unwatched: PersonalWatch = {
+  trace: ignore,
+  historyLost: ignore,
+  fromPhone: () => false,
+  own: () => false,
+};
 function configuration(
   auth: AuthState,
   network: Transport,
