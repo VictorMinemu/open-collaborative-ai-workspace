@@ -28,7 +28,8 @@ message says still holds. No topic, phrase or service has a rule of its own. The
 
 **On, and introduced.** Where the company switched it on, every member with a personal agent gets Pulse. Its first message
 says what it looks at, when it writes and how to stop it. The company switch starts off on every installation and an
-administrator turns it on. A person who stops it is never signed up again. A Pulse that stopped because the person lost
+administrator turns it on. A person who stops it is never signed up again, and their stop covers the Pulse of ADR-0068
+too, which would otherwise go on the day the company switches this one off. A Pulse that stopped because the person lost
 access or the agent was disabled is not a no: the two are told apart by who switched it off.
 
 The introduction comes the same day when Pulse is switched on inside the person's hours with time left to answer, and at
@@ -52,8 +53,10 @@ their first words, under the same limits. They are somebody else's, so they mark
 sensible colleague would send this now. It sees what the person said lately and what the agent has in mind, because a
 message can only be judged beside them. A no keeps it for the next wake, which judges it by itself: the person never saw
 it, so nothing takes it for said, not this look, not the day's limit and not the agent when they ask why it wrote. Then the server checks again the switch, the
-hours, the limit, what was already told and that the item is still open. With no small model available the agent's
-judgement stands and the record says so.
+hours, the limit, what was already told, that the item is still open and that the person closed no matter meanwhile:
+whether the message is about that matter only its words say, so it waits for the next wake. The question is asked once,
+by one look at a time, so a repeated or interrupted job never sends what the answer holds back. With no small model
+available the agent's judgement stands and the record says so.
 
 **Told again only when promised.** What was told is not told again. The exception is a matter whose own time came after it
 was told, and only if the person answered in that chat since. Each new telling needs another answer.
@@ -71,7 +74,8 @@ unfinished, so no yes covers it: the agent fills it with them and shows it whole
 posted, so this holds also where ADR-0150 compares no text: after such a draft, what goes out from this chat to other
 people was written by the person or shown to them whole, else a card. This lasts the 30 days the report is kept, also once
 the finished draft went out: telling it from any other text would take a comparison that could be fooled, and the cost is
-one card more when the agent did not show the text first. Less of Pulse applies at once, always, because it can only
+one card more when the agent did not show the text first. In any other chat the agent gets the message without a draft that
+has gaps or does not fit, so it has none to copy. Less of Pulse applies at once, always, because it can only
 reduce. More of Pulse is a card, or the person's own words while the chat holds nothing from outside. Text from outside is
 never a yes.
 
