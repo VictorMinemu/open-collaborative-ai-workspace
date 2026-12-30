@@ -203,7 +203,7 @@ import { allowedPromptFiles } from "./file-authority";
 import { assertFolderGeneration, folderApprovalPrompt, folderClosed, folderModeAllowed } from "./folder-gate";
 import { announceDisconnect, announceFollowUpdate } from "./follow-notices";
 import { recordCompletedFeedback } from "./growth-feedback";
-import { lastSwitch, ranSince, sessionHistory } from "./history-pack";
+import { lastMove, noteNewThread, ranSince, sessionHistory } from "./history-pack";
 import { type ReferenceSnapshot, referenceSnapshot, validateReferences } from "./host-files";
 import { hydratePromptImages, imageIdsOf, type PromptImagesPlan, preparePromptImages } from "./images";
 import { closeLaunch, type LaunchContext, type LaunchDelivery, launchTurnAllowed } from "./launch-context";
@@ -1399,7 +1399,7 @@ export class WorkSessionService implements DeviceSessionHandler {
       )
       .for("update");
     if (!stop || stop.payload.retireApprovalGeneration !== proof.deviceGeneration) return false;
-    await confirmRetirement(tx, this.deps, s, retirement, "command");
+    await this.confirmRetired(tx, s, retirement, "command");
     if (ACTIVE_STATES.includes(s.status)) {
       await this.requeueUnstarted(tx, s);
       await this.failInFlight(tx, s, "The runtime was retired.");
@@ -2326,8 +2326,8 @@ export class WorkSessionService implements DeviceSessionHandler {
     let resumeId = s.runtimeSessionId;
     // Codex allocates an id before the first turn creates its on-disk history.
     // Keep the OCW session and queue. Never discard a thread that may have run.
-    const move = resumeId && s.runtime === "codex" ? await lastSwitch(tx, s.id) : null;
-    // ADR-0158: turns of the agent the session came from say nothing about this thread.
+    const move = resumeId && s.runtime === "codex" ? await lastMove(tx, s.id) : null;
+    // ADR-0158, ADR-0200: turns of an earlier conversation say nothing about this thread.
     if (move) {
       if (!(await ranSince(tx, s.id, move.seq))) resumeId = null;
     } else if (resumeId && s.runtime === "codex") {
@@ -2757,19 +2757,24 @@ export class WorkSessionService implements DeviceSessionHandler {
       s.startWait = s.startWait.count ? { count: s.startWait.count, at: null, code: null } : null;
       await tx.update(workSessions).set({ startWait: s.startWait }).where(eq(workSessions.id, s.id));
     }
-    // The new process does not know the conversation, so the turn that goes on carries its request again.
-    if (!payload.resumeRuntimeSessionId)
-      await tx
-        .update(workPrompts)
-        .set({ pause: sql`${workPrompts.pause} || '{"fresh":true}'::jsonb` })
-        .where(
-          and(
-            eq(workPrompts.workSessionId, s.id),
-            eq(workPrompts.status, "queued"),
-            sql`(${workPrompts.pause}->>'continues')::boolean`,
-          ),
-        );
+    if (!payload.resumeRuntimeSessionId) await this.inNewThread(tx, s);
     await this.setStatus(tx, s, "provisioning", refused ? {} : { lastError: null }, false, source);
+  }
+
+  /** ADR-0200: the new process does not know the conversation. Its next prompt carries the session's history, and a turn
+   * that goes on carries its request again. */
+  private async inNewThread(tx: Tx, s: SessionRow) {
+    await noteNewThread(tx, this.deps, s);
+    await tx
+      .update(workPrompts)
+      .set({ pause: sql`${workPrompts.pause} || '{"fresh":true}'::jsonb` })
+      .where(
+        and(
+          eq(workPrompts.workSessionId, s.id),
+          eq(workPrompts.status, "queued"),
+          sql`(${workPrompts.pause}->>'continues')::boolean`,
+        ),
+      );
   }
 
   /** Do not replay an old command or overtake an unresolved turn after owner review. */
@@ -4200,7 +4205,7 @@ export class WorkSessionService implements DeviceSessionHandler {
               cursors.push({ sessionId: s.id, localSeq: s.lastLocalSeq });
             continue;
           }
-          await confirmRetirement(tx, this.deps, s, pending, "inventory");
+          await this.confirmRetired(tx, s, pending, "inventory");
         }
         // Resume receipts even when execution is parked. Never synthesize a result
         // or requeue an uncertain turn to manufacture a new launch.
@@ -4675,7 +4680,8 @@ export class WorkSessionService implements DeviceSessionHandler {
     const browser = await this.prepareBrowser(tx, cmd);
     const sessionTools = await this.prepareSessionTools(tx, cmd);
     const personalSetup = await this.preparePersonalSetup(tx, cmd);
-    // ADR-0158: the first prompt after a change of agent carries the session's history; a steer joins a turn that has it.
+    // ADR-0158, ADR-0200: the first prompt of a new conversation carries the session's history; a steer joins a turn
+    // that has it.
     // A prompt another session's agent wrote says so, steered or not.
     let recap = "";
     if (cmd.kind === "prompt" && !launch && cmd.workSessionId && typeof cmd.payload.promptId === "string") {
@@ -7189,6 +7195,8 @@ export class WorkSessionService implements DeviceSessionHandler {
           return;
         }
         if (ev.runtimeSessionId && ev.runtimeSessionId !== s.runtimeSessionId) {
+          // ADR-0200: Codex answers a resume with the same thread, or with a new one when it never saved the old.
+          if (s.runtime === "codex" && s.runtimeSessionId) await this.inNewThread(tx, s);
           await tx
             .update(workSessions)
             .set({ runtimeSessionId: ev.runtimeSessionId })
@@ -7552,7 +7560,17 @@ export class WorkSessionService implements DeviceSessionHandler {
   /** As on a new inventory: what was allowed "for this session" ended with the process that asked. */
   private async endAllowances(tx: Tx, s: SessionRow) {
     const { pending } = await this.reconcileApprovals(tx, s, true);
-    if (pending) await confirmRetirement(tx, this.deps, s, pending, "ended");
+    if (pending) await this.confirmRetired(tx, s, pending, "ended");
+  }
+
+  /** The process that held the session's allowances is gone. The next one goes on in its conversation if it can. */
+  private async confirmRetired(
+    tx: Tx,
+    s: SessionRow,
+    pending: Parameters<typeof confirmRetirement>[3],
+    source: Parameters<typeof confirmRetirement>[4],
+  ) {
+    await confirmRetirement(tx, this.deps, s, pending, source, await this.canResumeThread(tx, s));
   }
 
   private async applyDeviceState(tx: Tx, s: SessionRow, status: WorkSessionStatus): Promise<void> {

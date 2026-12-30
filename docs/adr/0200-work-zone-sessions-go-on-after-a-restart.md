@@ -34,7 +34,9 @@ nobody authorized, and a retirement (an expired approval, a new credential).
 
 **An approval or a question that was open expires with the process.** The turn goes on, and the text says that it got no
 answer and must be asked again if it is still needed. An answer to the old card is refused, so nothing runs without a new
-decision. What had been allowed "for this session" ends with the process too, also when only the process ended.
+decision. What had been allowed "for this session" ends with the process too, also when only the process ended: the new
+process asks again. The conversation stays, because the allowance was never in it. Since v0.7 the server keeps it and
+answers the device for one call at a time; Claude Code gets no permission update and Codex no approval for the session.
 
 **It does not go on** after a Stop; with a change of agent waiting; when the session has another owner now; in a folder
 session (ADR-0072); when it was launched from outside content, whose one run is spent (ADR-0181); or when the platform
@@ -49,9 +51,12 @@ today. One that left without a sign of having started is left to the person.
 turn cut three times within an hour stops and waits for a person. A window of five minutes would not stop a turn that
 takes the computer down, because a restart alone can take that long. **Continue now** starts the count again.
 
-**The request is sent again only when the conversation is lost.** A process that cannot resume it (its folder cannot be
-proven, or approvals were allowed for the whole session) gets the same fixed text with the request, what had joined it and
-its files.
+**A new conversation never starts empty.** The conversation is lost only when its folder cannot be proven, when the
+session holds an approval from before v0.7 (the runtime itself was then told "for the session"), or when Codex had not
+saved its thread. The first prompt of the new one then carries the bounded history of ADR-0158: in the sent copy only,
+with its limits, quoted as untrusted. A cut turn gets the same fixed text as above, with its request, what had joined it
+and its files. The timeline says in one line that the session goes on in a new conversation with a summary
+(`runtime.thread_renewed`, written by the server; older pages ignore it).
 
 **Sessions come back a few at a time.** The limit is 3 on a person's computer and 6 on a server (`hello.device.host`).
 At most that many starts are in progress, and a cut turn goes on only while fewer turns than that run there. A place is

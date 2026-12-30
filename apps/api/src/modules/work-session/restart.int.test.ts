@@ -180,6 +180,42 @@ async function quiet(c: Computer, kind: string) {
   await deviceBarrier(c.device);
   expect(c.device.pending(kind)).toEqual([]);
 }
+/** The timeline's lines that say the session goes on in a new conversation. */
+const renewed = async (id: string) =>
+  (
+    await su.query(
+      `select payload->'event'->>'runtime' as runtime from app.stream_events
+        where stream_id=$1 and payload->'event'->>'type'='runtime.thread_renewed' order by seq`,
+      [`ws:${id}`],
+    )
+  ).rows.map((r) => r.runtime as string);
+/** What the prompt says of the work before, and what it asks after that. */
+function parts(text: string) {
+  const [history, asked] = text.split("\n</session_history>\n\n");
+  return { history: JSON.parse(history!.split("<session_history>\n")[1]!) as Json, asked: asked! };
+}
+/** Something is allowed "for this session"; the device is told about one call only. */
+async function allowForSession(c: Computer, id: string) {
+  const approvalId = randomUUID();
+  c.device.emitApproval(id, { approvalId, tool: "Edit", paths: [] });
+  await deviceBarrier(c.device);
+  const yes = await owner.request("POST", `${root}/${id}/approvals/${approvalId}`, { decision: "session" });
+  expect(yes.status, JSON.stringify(yes.body)).toBe(200);
+  const answer = (await c.device.command("approval.resolve", id)) as Command;
+  expect(answer.payload).toMatchObject({ approvalId, decision: "once" });
+  c.device.ack(answer.id);
+  c.device.event(id, { type: "approval.resolved", approvalId, decision: "once" });
+  await deviceBarrier(c.device);
+  return approvalId;
+}
+/** The same tool asks a person again. */
+async function asksAgain(c: Computer, id: string) {
+  const approvalId = randomUUID();
+  c.device.emitApproval(id, { approvalId, tool: "Edit", paths: [] });
+  await deviceBarrier(c.device);
+  expect((await detail(id)).approvals.find((a) => a.id === approvalId)?.status).toBe("pending");
+  expect(c.device.pending("approval.resolve")).toEqual([]);
+}
 const setPolicy = async (continueAfterRestart: boolean) => {
   const res = await admin.request("PUT", "/api/v1/work-zone-policy", { continueAfterRestart });
   expect(res.status, JSON.stringify(res.body)).toBe(200);
@@ -335,7 +371,11 @@ describe("a turn that a restart cut", () => {
 
   it("carries the request, and what had joined it, only when the conversation cannot be kept", async () => {
     const c = await computer({ steer: 1 });
-    const { id, promptId } = await working(c, "Fix the build");
+    const { id, promptId: earlier } = await working(c, "Use tabs");
+    c.device.event(id, { type: "assistant.message", messageId: randomUUID(), text: "I will use tabs." });
+    await finish(c, id, earlier);
+    const promptId = await ask(id, "Fix the build");
+    expect((await take(c, id)).text).toBe("Fix the build");
     const joined = await ask(id, "And the tests");
     await su.query(
       "update app.work_prompts set status='running', steered_into=$2, dispatched_at=now() where id=$1",
@@ -348,12 +388,26 @@ describe("a turn that a restart cut", () => {
     expect(start.payload).not.toHaveProperty("resumeRuntimeSessionId");
     c.device.ack(start.id);
     c.device.event(id, { type: "session.started", runtime: "claude-code", runtimeSessionId: `new-${id}` });
-    const on = await take(c, id);
-    expect(on.text).toMatch(GO_ON);
-    expect(on.text).toContain("The request was:\n\nFix the build");
-    expect(on.text).toContain("Added while it ran:\n\nAnd the tests");
+    // The session says it in one line, once.
+    expect(await renewed(id)).toEqual(["claude-code"]);
+    const { history, asked } = parts((await take(c, id)).text);
+    expect(history).toMatchObject({
+      firstRequest: { role: "user", text: "Use tabs" },
+      messages: [{ text: "I will use tabs." }, { text: "Fix the build" }],
+    });
+    expect(asked).toMatch(GO_ON);
+    expect(asked).toContain("The request was:\n\nFix the build");
+    expect(asked).toContain("Added while it ran:\n\nAnd the tests");
+    // The history is in the sent copy only.
+    const { rows: stored } = await su.query(
+      `select payload->>'text' as text from app.device_commands where work_session_id=$1 and kind='prompt'`,
+      [id],
+    );
+    expect(stored.some((r) => r.text.includes("<session_history>"))).toBe(false);
     expect((await promptRow(joined)).status).toBe("completed");
     await finish(c, id, promptId);
+    await ask(id, "Thanks");
+    expect((await take(c, id)).text).toBe("Thanks");
     await quiet(c, "prompt");
   });
 });
@@ -536,6 +590,30 @@ describe("a colleague's session on this computer", () => {
       expect(["running", "idle"]).not.toContain((await sessionRow(id)).status);
     },
   );
+
+  it("goes on after its CLI ended although a waiting message was refused in between", async () => {
+    const { c, mate, consent } = await team();
+    await consent("acceptEdits");
+    const { id, promptId } = await working(c, "Rename the parser", { visibility: { kind: "project" } });
+    const waiting = await mate.client.request("POST", `${root}/${id}/prompts`, {
+      operationId: randomUUID(),
+      body: "And the docs",
+    });
+    expect(waiting.status, JSON.stringify(waiting.body)).toBe(200);
+    const theirs = String(waiting.body!.id);
+    await su.query(
+      `insert into app.permission_rules(id,organization_id,subject_kind,subject_id,permission,effect)
+       values($1,$2,'user',$3,'work_session.prompt','deny')`,
+      [randomUUID(), org, mate.userId],
+    );
+    // The failed turn frees the queue, which refuses that message before the device says that the process ended.
+    await finish(c, id, promptId, { isError: true });
+    expect(await promptRow(theirs)).toMatchObject({ status: "failed", execution_grant: null });
+    c.device.event(id, { type: "session.state", status: "failed" });
+    await deviceBarrier(c.device);
+    await up(c, id);
+    expect(await take(c, id)).toMatchObject({ promptId, text: expect.stringMatching(GO_ON) });
+  });
 
   it("asks for the owner's yes from whoever presses Continue now, as a message does", async () => {
     const { c, mate } = await team();
@@ -878,63 +956,82 @@ describe("a CLI that ends by itself", () => {
     expect((await take(c, id)).promptId).toBe(next);
   });
 
-  it("asks again for what had been allowed for the session: that ended with the process", async () => {
+  it.each(["the CLI ends", "the computer restarts"])(
+    "keeps its conversation, and asks again for what had been allowed for the session, when %s",
+    async (how) => {
+      const c = await computer();
+      const { id, promptId } = await working(c);
+      await allowForSession(c, id);
+      if (how === "the CLI ends") {
+        await finish(c, id, promptId, { isError: true });
+        c.device.event(id, { type: "session.state", status: "failed" });
+        await deviceBarrier(c.device);
+      } else await restart(c);
+
+      expect((await up(c, id)).resumeRuntimeSessionId).toBe(`rt-${id}`);
+      const on = await take(c, id);
+      expect(on.promptId).toBe(promptId);
+      expect(on.text).toMatch(GO_ON);
+      expect(on.text).not.toContain("Rename the parser");
+      expect(await renewed(id)).toEqual([]);
+      const { rows } = await su.query(
+        "select revoked_at from app.work_session_allowances where work_session_id=$1",
+        [id],
+      );
+      expect(rows).toEqual([{ revoked_at: expect.any(Date) }]);
+      await asksAgain(c, id);
+    },
+  );
+
+  it("starts a new conversation when an answer of an old version may be in it, and carries the history", async () => {
     const c = await computer();
     const { id, promptId } = await working(c);
-    const requested = async () => {
-      const approvalId = randomUUID();
-      c.device.emitApproval(id, { approvalId, tool: "Edit", paths: [] });
-      await deviceBarrier(c.device);
-      return approvalId;
-    };
-    const statusOf = async (approvalId: string) =>
-      (await detail(id)).approvals.find((a) => a.id === approvalId)?.status;
-    const allowed = async (approvalId: string) => {
-      const answer = await c.device.command("approval.resolve", id);
-      c.device.ack(answer.id);
-      c.device.event(id, { type: "approval.resolved", approvalId, decision: "once" });
-      await deviceBarrier(c.device);
-    };
-    const first = await requested();
-    const yes = await owner.request("POST", `${root}/${id}/approvals/${first}`, { decision: "session" });
-    expect(yes.status, JSON.stringify(yes.body)).toBe(200);
-    await allowed(first);
-    const repeated = await requested();
-    await allowed(repeated);
-    expect(await statusOf(repeated)).toBe("approved");
+    // Before v0.7 the runtime itself was told "for the session", and no turn was recorded with the answer.
+    await su.query(
+      `insert into app.work_approvals(id,organization_id,work_session_id,request,status,decision,decided_by,decided_at)
+       values($1,$2,$3,$4,'approved','session',$5,now())`,
+      [randomUUID(), org, id, { tool: "Edit", paths: [], summary: "Old answer" }, ownerId],
+    );
+    await restart(c);
+    expect(await up(c, id)).not.toHaveProperty("resumeRuntimeSessionId");
+    expect(await renewed(id)).toEqual(["claude-code"]);
+    const on = await take(c, id);
+    expect(on.promptId).toBe(promptId);
+    const { history, asked } = parts(on.text);
+    expect(history.firstRequest.text).toBe("Rename the parser");
+    expect(asked).toMatch(GO_ON);
+    expect(asked).toContain("The request was:\n\nRename the parser");
+    await asksAgain(c, id);
+  });
 
-    await finish(c, id, promptId, { isError: true });
-    c.device.event(id, { type: "session.state", status: "failed" });
+  it("carries the history when Codex had not saved its thread and answers the resume with a new one", async () => {
+    const c = await computer({ codexLoggedIn: true });
+    const { id, promptId } = await working(c, "Rename the parser", { runtime: "codex" });
+    await restart(c);
+    const start = await starting(c, id);
+    expect(start.payload.resumeRuntimeSessionId).toBe(`rt-${id}`);
+    c.device.ack(start.id);
+    c.device.event(id, { type: "session.started", runtime: "codex", runtimeSessionId: `new-${id}` });
     await deviceBarrier(c.device);
-    await up(c, id);
-    expect((await take(c, id)).promptId).toBe(promptId);
-    expect(await statusOf(await requested())).toBe("pending");
-    expect(c.device.pending("approval.resolve")).toEqual([]);
+    expect(await renewed(id)).toEqual(["codex"]);
+    const on = await take(c, id);
+    expect(on.promptId).toBe(promptId);
+    expect(parts(on.text).asked).toContain("The request was:\n\nRename the parser");
   });
 
   it("asks again after a crash between turns too, once a message brings the session back", async () => {
     const c = await computer();
     const { id, promptId } = await working(c);
-    const approvalId = randomUUID();
-    c.device.emitApproval(id, { approvalId, tool: "Edit", paths: [] });
-    await deviceBarrier(c.device);
-    const yes = await owner.request("POST", `${root}/${id}/approvals/${approvalId}`, { decision: "session" });
-    expect(yes.status, JSON.stringify(yes.body)).toBe(200);
-    c.device.ack((await c.device.command("approval.resolve", id)).id);
-    c.device.event(id, { type: "approval.resolved", approvalId, decision: "once" });
+    await allowForSession(c, id);
     await finish(c, id, promptId);
     c.device.event(id, { type: "session.state", status: "failed" });
     await deviceBarrier(c.device);
     expect((await session(id)).status).toBe("failed");
 
     const next = await ask(id, "Now the docs");
-    await up(c, id);
-    expect((await take(c, id)).promptId).toBe(next);
-    const again = randomUUID();
-    c.device.emitApproval(id, { approvalId: again, tool: "Edit", paths: [] });
-    await deviceBarrier(c.device);
-    expect((await detail(id)).approvals.find((a) => a.id === again)?.status).toBe("pending");
-    expect(c.device.pending("approval.resolve")).toEqual([]);
+    expect((await up(c, id)).resumeRuntimeSessionId).toBe(`rt-${id}`);
+    expect(await take(c, id)).toEqual({ promptId: next, text: "Now the docs" });
+    await asksAgain(c, id);
   });
 
   it.each(["the CLI ends", "the computer restarts"])(

@@ -9,7 +9,7 @@ import {
   workSessionRetirements,
   workSessions,
 } from "@ocw/db";
-import { and, asc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNull, type SQL, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { observeOrganizationAccess, type PermissionService } from "../organization";
 import { sessionAdmission } from "./admission";
@@ -108,7 +108,9 @@ export async function pendingRetirement(tx: Tx, s: SessionRow) {
   return pending;
 }
 
-async function legacyInstance(tx: Tx, s: SessionRow) {
+/** Whether a "session" answer of before v0.7 may have reached the provider itself. Since then every answer is sent for
+ * one call: what is allowed for the session lives in `work_session_allowances` alone. */
+async function legacyAnswer(tx: Tx, s: SessionRow, where?: SQL) {
   const [previous] = await tx
     .select({ id: workApprovals.id })
     .from(workApprovals)
@@ -118,12 +120,20 @@ async function legacyInstance(tx: Tx, s: SessionRow) {
         eq(workApprovals.workSessionId, s.id),
         eq(workApprovals.decision, "session"),
         isNull(workApprovals.attemptId),
-        sql`not exists (select from app.work_session_retirements r where r.organization_id=${s.organizationId} and r.work_session_id=${s.id} and r.device_id=${s.deviceId} and r.created_at>=coalesce(${workApprovals.decidedAt},${workApprovals.createdAt}))`,
+        where,
       ),
     )
     .limit(1);
   return !!previous;
 }
+
+/** The same, of a process that nobody asked to stop since. */
+const legacyInstance = (tx: Tx, s: SessionRow) =>
+  legacyAnswer(
+    tx,
+    s,
+    sql`not exists (select from app.work_session_retirements r where r.organization_id=${s.organizationId} and r.work_session_id=${s.id} and r.device_id=${s.deviceId} and r.created_at>=coalesce(${workApprovals.decidedAt},${workApprovals.createdAt}))`,
+  );
 
 /** Session row is locked. Dismissing one cached grant must retire the whole provider instance.
  * Recreate only after proof of teardown. Revocations and the stop share one transaction. */
@@ -255,6 +265,8 @@ export async function confirmRetirement(
   s: SessionRow,
   pending: Retirement,
   source: "inventory" | "command" | "ended",
+  /** The next process can open the conversation of the one that is gone. */
+  resumable = false,
 ) {
   const [confirmed] = await tx
     .update(workSessionRetirements)
@@ -291,9 +303,11 @@ export async function confirmRetirement(
     s.deviceId,
     stale.map((row) => row.id),
   );
-  // Leave the cloud history intact. The old process' conversation may carry provider permissions. A process replaced
-  // only for its credential (ADR-0178) keeps its conversation: the session goes on in it.
-  const runtimeSessionId = s.relaunch === pending.commandId ? s.runtimeSessionId : null;
+  // Leave the cloud history intact. The allowances were the process's, never the conversation's: they are withdrawn, the
+  // next process asks again, and the session goes on in its conversation (ADR-0200). Only an answer of before v0.7 may
+  // be in it. A process replaced for its credential (ADR-0178) held nothing else.
+  const keep = s.relaunch === pending.commandId || (resumable && !(await legacyAnswer(tx, s)));
+  const runtimeSessionId = keep ? s.runtimeSessionId : null;
   await tx
     .update(workSessions)
     .set({ runtimeSessionId, mcpGeneration: null, relaunch: null })
