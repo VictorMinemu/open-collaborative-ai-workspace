@@ -74,6 +74,7 @@ import { registerBotProfileRoutes } from "./bot-profile";
 import { type BotReadParams, readBotWorkSession } from "./bot-read";
 import { type BotSessions, createBotSessions } from "./bot-sessions";
 import type { CloneLookup } from "./clone-url";
+import { registerPauseScan } from "./continuity";
 import { sessionFacts, sessionOriginNames } from "./facts";
 import { registerFileTransferRoutes } from "./file-transfer-routes";
 import { following } from "./follow";
@@ -94,6 +95,7 @@ import { registerProjectRemovalRoutes } from "./projects-remove";
 import { createProposalStarts } from "./proposal-starts";
 import {
   listProposableProjects,
+  prepareProposal,
   proposeWorkZone,
   startProposal,
   type WorkZoneProposalService,
@@ -190,6 +192,7 @@ export {
   type ProxyAccountVerdict,
   type ProxyEnsureResult,
   type ProxyLimitedInput,
+  type ProxyRefusalReason,
   type ProxySession,
 } from "./proxy-port";
 export { revokeCauseOf } from "./revoke-cause";
@@ -511,6 +514,7 @@ export function createWorkSessionModule(
     service.proposalStarts = createProposalStarts(core, approvals);
     const proposalDeps = { core, perms, approvals };
     proposals = {
+      prepare: (tx, p) => prepareProposal(tx, proposalDeps, p),
       propose: (tx, p) => proposeWorkZone(tx, proposalDeps, p),
       start: (tx, p) => startProposal(tx, approvals, p),
       listProjects: (tx, p) => listProposableProjects(tx, proposalDeps, p),
@@ -649,6 +653,7 @@ export function createWorkSessionModule(
       // 07.22-12 (D-21, Pitfall 1): a creation its device never answered ends `expired` at its expiry, its command
       // closed. Registered with the routes (once per app), not when a module object is built.
       registerApprovalExpiry(core, service);
+      registerPauseScan(core, service);
       registerCompletedArchive(core, { core, svc: service, startDeps: { core, svc: service, hub, perms } });
       registerScratchExpiry(core, { core, svc: service, startDeps: { core, svc: service, hub, perms } });
       core.jobs.work("work_project.creation_expire", (data) => projectHandler.expireCreation(data));

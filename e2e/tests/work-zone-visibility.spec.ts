@@ -551,7 +551,7 @@ test("the whole panel: teams, people, inactive entries, See all, read-only, pers
     await openPanel(page);
     const teamsRow = page.getByTestId("visibility-option-teams");
     await expect(teamsRow.locator("input")).toBeDisabled();
-    await expect(teamsRow).toContainText("Personal projects have no teams");
+    await expect(teamsRow).toContainText("Share the project to add a team");
     await expect(page.getByTestId("visibility-option-project")).toContainText(
       `Everyone who can use scratch-${tag}`,
     );

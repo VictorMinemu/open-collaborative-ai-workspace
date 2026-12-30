@@ -101,7 +101,7 @@ it("two writers use one version and only one edit commits", async () => {
     reorder: true,
     priority: true,
     runNext: true,
-    steer: false,
+    steer: true,
   });
   expect((await read(id, pid, teammate.client)).actions).toEqual({
     edit: false,

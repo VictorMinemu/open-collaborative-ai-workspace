@@ -476,6 +476,10 @@ async function seedOrg(c: pg.Client, org: string) {
     [org, user, conv, sidebarGroup],
   );
   await q(
+    "insert into app.sidebar_orders (organization_id, user_id, key, items) values ($1, $2, 'wz:sections', '{personal}')",
+    [org, user],
+  );
+  await q(
     "insert into app.ai_generations (id, organization_id, conversation_id, assistant_message_id, requester_user_id, backend, provider, model_id, status, instance_id, finished_at) values ($1, $2, $3, $4, $5, 'org_key', 'anthropic', 'claude-sonnet-5-5', 'completed', 'api-1', now())",
     [completedGen, org, conv, assistant, user],
   );
@@ -2518,6 +2522,7 @@ describe("tenant isolation (RLS)", () => {
                   tbl === "app.sidebar_sections" ||
                   tbl === "app.sidebar_groups" ||
                   tbl === "app.sidebar_group_items" ||
+                  tbl === "app.sidebar_orders" ||
                   tbl === "app.dictation_user_preferences" ||
                   tbl === "app.notices" ||
                   tbl === "app.saved_files" ||
@@ -3581,6 +3586,7 @@ describe("tenant isolation (RLS)", () => {
         // ADR-0159: a person's sidebar.
         "sidebar_group_items",
         "sidebar_groups",
+        "sidebar_orders",
         "sidebar_sections",
         "vault_items",
         "work_browser_signins",

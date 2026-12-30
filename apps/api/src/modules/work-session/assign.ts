@@ -136,7 +136,8 @@ export async function computeTransfer(
   // role swap, cancelled prompt or timeline line claims an owner that did not move.
   const moved = await tx
     .update(workSessions)
-    .set({ createdBy: toUserId, proxyEpoch: sql`uuidv7()`, updatedAt: sql`now()` })
+    // ADR-0178: the process on the server still holds the previous owner's credential; the next turn replaces it.
+    .set({ createdBy: toUserId, proxyEpoch: sql`uuidv7()`, relaunch: "due", updatedAt: sql`now()` })
     .where(eq(workSessions.id, s.id))
     .returning({ id: workSessions.id });
   if (moved.length !== 1) throw conflict(ASSIGN_REFUSAL_TEXT.not_allowed, "not_allowed");

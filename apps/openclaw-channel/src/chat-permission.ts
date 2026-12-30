@@ -45,6 +45,16 @@ export const CARD_REASONS: Record<string, string> = {
   values: "some values were not in the person's own words or in a draft they saw, so the card shows them",
   used: "that message already allowed this action, answered another card, or allowed too many",
   failed: "it could not be applied, and the card says what to check",
+  start_request:
+    "their words do not clearly ask to start this session now. Ask them in one short question, or let them press Start session on the card",
+  start_project:
+    "their words do not say which project they mean. Name the project and ask them, or let them use the card",
+  start_device:
+    "their words do not say which device they mean. Name the device and ask them, or let them use the card",
+  start_order:
+    "the order goes further than their words or misses something they asked. Write its whole text in your reply and ask them, or let them read it on the card",
+  start_unchecked:
+    "their words could not be checked now. Nothing started. Ask them to press Start session on the card",
 };
 
 export const OWNER_WAIT_TEXT =
@@ -59,7 +69,9 @@ export const NEXT_STEPS: Record<string, string> = {
 /** ADR-0171: a card cuts a long order, and the person's yes counts once they have read all of it in the chat. */
 export const SHOW_ORDER_TEXT =
   "Write the order's whole text in your reply and ask them. When they agree, call ocw_approval_answer with approved. Do not send them to the card.";
-const WORK_ZONE_ORDERS: ReadonlySet<string> = new Set(["ocw_work_zone_control", "ocw_start_work_zone"]);
+/** ADR-0181: a turn that read outside content never starts a session, however clear their words are. */
+export const START_READ_TEXT =
+  "The card is needed because you read outside content in this turn. Nothing has started. Tell them in one short sentence that the card shows the project, the device and the whole order, and that they start it there.";
 
 const ROUTE = /^\/[\w\-./?=&#%]{1,299}$/u;
 
@@ -90,7 +102,9 @@ function told(name: string, result: Result, outcome: string | null): Result {
   const next = verdict === "card" && detail ? NEXT_STEPS[detail] : undefined;
   if (next) return { ...result, content: [{ type: "text", text: next }] };
   const why = verdict === "card" && detail ? CARD_REASONS[detail] : undefined;
-  const read = detail === "outside_content" && WORK_ZONE_ORDERS.has(name) ? ` ${SHOW_ORDER_TEXT}` : "";
+  if (detail === "outside_content" && name === "ocw_start_work_zone")
+    return { ...result, content: [...result.content, { type: "text", text: START_READ_TEXT }] };
+  const read = detail === "outside_content" && name === "ocw_work_zone_control" ? ` ${SHOW_ORDER_TEXT}` : "";
   return why
     ? {
         ...result,

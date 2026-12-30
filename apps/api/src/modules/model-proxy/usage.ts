@@ -36,15 +36,17 @@ export function proxyUsageSink(
     core.db.withTenant({ organizationId, userId: session.requesterUserId }, fn);
   let ordinal = 0;
   let key: AttemptKey | undefined;
+  let turn: NonNullable<ProxyCaller["session"]>["execution"];
   return {
     sessionId: session.sessionId,
     async begin(accountId) {
       const g = session.execution;
       if (!g || key) return false;
       key = await core.db.withTenant({ organizationId, userId: null }, async (tx) => {
-        const live = await deps.sessions.resolve(tx, caller.claims);
+        const live = await deps.sessions.resolve(tx, caller.claims, true);
         if (
-          !live?.execution ||
+          "refused" in live ||
+          !live.execution ||
           !live.usable ||
           live.poolAccountId !== accountId ||
           live.execution.id !== g.id ||
@@ -53,6 +55,8 @@ export function proxyUsageSink(
           live.createdBy !== session.createdBy
         )
           return;
+        turn = live.execution;
+        if (turn.paused && turn.promptId) await deps.sessions.resumed(tx, turn.promptId, "asked");
         return reserveProxyAttempt(tx, g.payerId, {
           producer: "work_zone",
           executionKey: requestId,
@@ -83,14 +87,16 @@ export function proxyUsageSink(
     async record(usage, accountId) {
       const a = key;
       if (!a) return;
-      return core.db.withTenant({ organizationId, userId: null }, (tx) =>
-        settleProxyAttempt(tx, session.requesterUserId, a, counters(usage), {
+      return core.db.withTenant({ organizationId, userId: null }, async (tx) => {
+        if (usage && turn?.paused && turn.promptId)
+          await deps.sessions.resumed(tx, turn.promptId, "answered");
+        return settleProxyAttempt(tx, session.requesterUserId, a, counters(usage), {
           usageEvents: core.realtime,
           workSessionId: session.sessionId,
           poolAccountId: accountId,
           providerModelId: usage?.model,
-        }),
-      );
+        });
+      });
     },
   };
 }

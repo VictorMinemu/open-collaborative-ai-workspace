@@ -618,6 +618,9 @@ describe("ocw-runtime session-mcp (the hidden CLI command)", () => {
           env: { PATH: process.env.PATH ?? "", HOME: home, OCW_HOME: home },
           encoding: "utf8",
           stdio: ["ignore", "pipe", "pipe"],
+          // Python 3.9 on macOS may never see its child end; the test's own limit cannot stop a synchronous call.
+          timeout: 20_000,
+          killSignal: "SIGKILL",
         });
       } catch (err) {
         const e = err as { status?: number; stdout?: string };

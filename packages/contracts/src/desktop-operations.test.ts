@@ -676,6 +676,14 @@ it("admits one clock tap with the strict clock body", () => {
   expect(workspaceOperation("POST", "/api/v1/hr/clock?at=now")).toBeNull();
 });
 
+// ADR-0177: without it the installed app would keep a person's order on that computer only.
+it("admits the person's own order of the sidebar, with ids only", () => {
+  const path = "/api/v1/me/sidebar/orders";
+  expect(permits(write("PATCH", path, { orders: { "wz:sections": ["personal", randomUUID()] } }))).toBe(true);
+  expect(permits(write("PATCH", path, { orders: { "wz:sections": ["Finance"] } }))).toBe(false);
+  expect(permits(write("PATCH", path, { orders: { "wz:personal": [] }, userId: randomUUID() }))).toBe(false);
+});
+
 // OCW-013 and OCW-014: main redeems a member attachment link only through this exact byte read.
 it("admits the member attachment download only as a byte transfer with content=1", () => {
   const download = `/api/v1/attachments/${randomUUID()}/download`;

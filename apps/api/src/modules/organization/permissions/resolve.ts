@@ -148,6 +148,11 @@ export interface ResourceFacts {
   sessionTemplate?: WorkSessionTemplate;
   /** Original review ceiling, independent of mutable participant assignments. */
   sessionSourcePermissions?: ReadonlySet<string>;
+  /**
+   * Work sessions only (ADR-0176): the decision is about one queued message, written by this person or by someone else.
+   * Assigned by the server from the message's own row; absent = the session as a whole or a new message.
+   */
+  queuedPrompt?: "own" | "other";
   /** Independent target and source facts prevent a grant for one file from authorizing another. */
   sessionId?: string;
   fileId?: string;
@@ -321,6 +326,17 @@ function denyOf(rule: RuleFact, depth: number): ApplicableDeny {
 
 const EXACT_SESSION_ACTIONS: ReadonlySet<Permission> = new Set(WORK_SESSION_EXPLICIT_GRAINS);
 
+/**
+ * What the right to write in a session brings by itself (ADR-0176): a person who may prompt may also queue and steer,
+ * and cancel or move the queued messages they wrote. Someone else's queued message takes a rule naming the person.
+ * Added as an ordinary grant before preconditions, denies and prerequisites, so every one of them still removes it.
+ * Agents never get it: their mandate stays the rules that name them.
+ */
+function promptCarries(p: PrincipalFacts, r: ResourceFacts): readonly Permission[] {
+  if (p.kind !== "user" || r.type !== "work_session" || r.queuedPrompt === "other") return [];
+  return r.queuedPrompt === "own" ? [G.QUEUE, G.STEER, G.CANCEL, G.REORDER_QUEUE] : [G.QUEUE, G.STEER];
+}
+
 function namedSessionGrant(
   rule: RuleFact,
   permission: Permission,
@@ -445,6 +461,7 @@ export function resolveEffectivePermissions(
       }
     }
   }
+  if (grants.has(G.PROMPT)) for (const perm of promptCarries(p, r)) grants.add(perm);
   // A mini app is an organization resource. Agent turns require a current human in the service.
   if (r.type !== "organization" || (p.kind !== "user" && p.kind !== "agent")) {
     grants.delete("mini_app.use");

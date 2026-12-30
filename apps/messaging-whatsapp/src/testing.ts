@@ -39,6 +39,13 @@ export function fakePackage() {
       }
       return value;
     },
+    async resyncAppState() {
+      calls.push("contacts");
+    },
+    async groupFetchAllParticipating() {
+      calls.push("groups");
+      return {};
+    },
     async fetchMessageHistory() {
       calls.push("history");
       return "synthetic-request";
@@ -67,7 +74,11 @@ export function fakePackage() {
         return v;
       },
     },
-    proto: { Message: { AppStateSyncKeyData: { fromObject: (v) => ({ ...v, typed: true }) } } },
+    proto: {
+      Message: { AppStateSyncKeyData: { fromObject: (v) => ({ ...v, typed: true }) } },
+      ExternalBlobReference: { decode: () => ({}) },
+      SyncdPatch: { decode: () => ({}) },
+    },
   };
   return { ...lib, peer, ev, ws, calls, config: () => config };
 }

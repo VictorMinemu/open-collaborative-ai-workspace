@@ -410,7 +410,8 @@ describe("no usable account (D-09, D-11)", () => {
       type: "error",
       error: {
         type: "rate_limit_error",
-        message: "No account in the pool is ready. Add one in Settings › Account pool.",
+        message:
+          "No account in the pool is ready. Add one in Settings › Account pool. This session goes on by itself when an account is ready.",
       },
     });
     const retryAfter = res.headers.get("retry-after");

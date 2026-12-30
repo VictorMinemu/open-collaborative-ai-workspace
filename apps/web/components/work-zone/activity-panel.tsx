@@ -8,6 +8,7 @@ import type { WorkSessionScope } from "@/lib/workzone-queries";
 import { buildItems, type Item } from "./event-stream";
 import { hostAvailable } from "./meta";
 import { missingStart } from "./stream-modes";
+import { toolNoun } from "./tool-words";
 import { groupTurns } from "./turn-summary";
 
 type ActivitySource = Pick<LiveSession, "prompts" | "events" | "approvals" | "confirmed">;
@@ -55,8 +56,14 @@ function describeStep(
     }
     case "assistant":
       return { action: "Response", status: item.interrupted ? "Interrupted" : "Completed" };
-    case "tool":
-      return { action: item.name, status: !item.done ? unresolved : item.done.ok ? "Completed" : "Failed" };
+    case "tool": {
+      const code = item.done?.exitCode;
+      const failed = code ? `Failed · exit code ${code}` : "Failed";
+      return {
+        action: toolNoun(item.name),
+        status: !item.done ? unresolved : item.done.ok ? "Completed" : failed,
+      };
+    }
     case "turn":
       return {
         action: "Turn",

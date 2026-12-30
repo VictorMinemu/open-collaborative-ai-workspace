@@ -281,6 +281,7 @@ it("a third controller can steer the current attempt without becoming its author
 for (const grain of [G.QUEUE, G.REORDER_QUEUE] as const) {
   it("rechecks the author edit or third-party reorder before delivery of " + grain, async () => {
     const { requester, teammate, unitId } = core;
+    let restore: (() => Promise<void>) | undefined;
     const grants = await grantSessionActions(
       admin,
       requester.userId,
@@ -322,6 +323,11 @@ for (const grain of [G.QUEUE, G.REORDER_QUEUE] as const) {
           return queued;
         },
         async () => {
+          // One's own message follows prompting (ADR-0176): only a deny takes it away.
+          if (grain === G.QUEUE) {
+            restore = await deny(requester.userId, grain);
+            return;
+          }
           expect(
             (await admin.request("DELETE", "/api/v1/permission-rules/" + grants.get(grain))).status,
           ).toBe(200);
@@ -330,6 +336,7 @@ for (const grain of [G.QUEUE, G.REORDER_QUEUE] as const) {
       );
       expect(await consentVisible(id, requester.userId)).toBe(false);
     } finally {
+      await restore?.();
       for (const rule of grants.values())
         expect((await admin.request("DELETE", "/api/v1/permission-rules/" + rule)).status).toBe(200);
     }
@@ -338,7 +345,8 @@ for (const grain of [G.QUEUE, G.REORDER_QUEUE] as const) {
 
 it("the controller loses STEER while the target and author retain their own rights", async () => {
   const { requester, teammate, unitId } = core;
-  const rule = (await grantSessionActions(admin, requester.userId, [G.STEER], unitId)).get(G.STEER)!;
+  await grantSessionActions(admin, requester.userId, [G.STEER], unitId);
+  let restore: (() => Promise<void>) | undefined;
   const { id, first } = await running();
   const queued = await submitPrompt(teammate.client, id);
   const steer = async () => {
@@ -350,7 +358,7 @@ it("the controller loses STEER while the target and author retain their own righ
     return queued;
   };
   await paused(id, steer, async () => {
-    expect((await admin.request("DELETE", "/api/v1/permission-rules/" + rule)).status).toBe(200);
+    restore = await deny(requester.userId, G.STEER);
   });
   const view = await sessionView(requester.client, id);
   expect(view.viewerCan).toContain(G.PROMPT);
@@ -358,4 +366,5 @@ it("the controller loses STEER while the target and author retain their own righ
   expect(view.prompts.find((p) => p.id === first)?.status).toBe("running");
   expect(view.prompts.find((p) => p.id === queued)?.status).toBe("failed");
   await finish(id, first);
+  await restore?.();
 });

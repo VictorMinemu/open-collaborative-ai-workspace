@@ -5,6 +5,7 @@ import {
   type RuntimeId,
   type WorkApproval,
   type WorkConnectorCallState,
+  type WorkPauseReason,
   type WorkPrompt,
   type WorkSession,
   type WorkTranscriptItem,
@@ -64,11 +65,27 @@ import {
   liveTurnId,
   looseEntries,
   looseSteering,
+  type SegmentEntry,
   type SteerMark as SteerMarkState,
   type TurnView,
 } from "./timeline-model";
-import { CompactToolRow, LiveWorkBlock, SteerAnnouncer, SteerMark, WorkGroupRows } from "./timeline-rows";
+import {
+  CompactToolRow,
+  EarlierSteps,
+  LiveWorkBlock,
+  SteerAnnouncer,
+  SteerMark,
+  WorkGroupRows,
+} from "./timeline-rows";
+import { toolNoun } from "./tool-words";
 import { groupTurns, TurnSummary } from "./turn-summary";
+
+/** ADR-0178: a turn that waits is not a turn that ended. */
+const PAUSED_TEXT: Readonly<Record<WorkPauseReason, string>> = {
+  usage: "Paused: the usage limit was reached. This turn continues by itself.",
+  account: "Paused: no account can run it now. This turn continues by itself.",
+  access: "Paused: this session’s sign-in is being renewed. This turn continues by itself.",
+};
 
 /** One rendered stream entry. `at` is the event time (absent for live text and prompts not started yet). */
 export type Item = { key: string; at?: string } & (
@@ -92,7 +109,17 @@ export type Item = { key: string; at?: string } & (
       kind: "tool";
       name: string;
       summary: string;
-      done: { ok: boolean; summary: string; output?: string | undefined } | null;
+      done: {
+        ok: boolean;
+        summary: string;
+        output?: string | undefined;
+        /** When it ended. */
+        at?: string | undefined;
+        /** A terminal command's, when its runtime reports one. */
+        exitCode?: number | null | undefined;
+      } | null;
+      /** ADR-0175: its turn ended before any answer of it came. */
+      cut?: boolean;
     }
   | { kind: "approval"; approval: WorkApproval | undefined; tool: string; summary: string }
   /** 07.42-17: one connector call, at its first event, as it stands now. */
@@ -162,6 +189,9 @@ export function buildItems(
   const approvals = new Map(state.approvals.map((a) => [a.id, a]));
   const items: Item[] = [];
   const tools = new Map<string, Extract<Item, { kind: "tool" }>>();
+  /** ADR-0175: a terminal command is a tool row too: its kind, its times and its outcome. */
+  const commandKey = (e: { commandId: string; attemptId?: string | undefined }) =>
+    `command:${e.attemptId ?? ""}:${e.commandId}`;
   const started = new Set<string>();
   const finals = new Set<string>();
   /** 07.13.1.1.4 (D-03): prompts that joined another turn; their own zero-usage completion draws no turn line. */
@@ -206,6 +236,7 @@ export function buildItems(
     });
   }
 
+  let paused: string | null = null;
   for (const { seq, at, event: e } of orderedEvents(state.events)) {
     insertThrough(seq);
     const key = `e${seq}`;
@@ -227,6 +258,19 @@ export function buildItems(
         break;
       case "prompt.started":
         started.add(e.promptId);
+        // ADR-0178: a paused turn goes on where it stopped; its prompt is not shown again.
+        if (e.resumed && paused === e.promptId) {
+          paused = null;
+          items.push({
+            kind: "system",
+            key,
+            at,
+            text: "Continuing where it stopped",
+            testId: "turn-resumed",
+          });
+          break;
+        }
+        paused = null;
         items.push({
           kind: "prompt",
           key,
@@ -276,9 +320,31 @@ export function buildItems(
       case "tool.completed": {
         if (hidden.has(e.toolUseId)) break;
         const t = tools.get(e.toolUseId);
-        const done = { ok: e.ok, summary: e.ok ? "Tool completed" : "Tool failed" };
+        const done = { ok: e.ok, summary: e.ok ? "Tool completed" : "Tool failed", at };
         if (t) t.done = done;
         else items.push({ kind: "tool", key, at, name: "Tool", summary: done.summary, done });
+        break;
+      }
+      case "command.started": {
+        const t: Extract<Item, { kind: "tool" }> = {
+          kind: "tool",
+          key,
+          at,
+          name: "Bash",
+          summary: "Tool started",
+          done: null,
+        };
+        tools.set(commandKey(e), t);
+        items.push(t);
+        break;
+      }
+      case "command.completed": {
+        const t = tools.get(commandKey(e));
+        const ok = e.ok ?? e.exitCode === 0;
+        const summary = ok ? "Tool completed" : "Tool failed";
+        const done = { ok, summary, at, exitCode: e.exitCode };
+        if (t) t.done = done;
+        else items.push({ kind: "tool", key, at, name: "Bash", summary, done });
         break;
       }
       case "connector.call": {
@@ -316,6 +382,12 @@ export function buildItems(
         break;
       case "prompt.completed": {
         if (steered.has(e.promptId)) break;
+        for (const t of tools.values()) if (!t.done) t.cut = true;
+        if (e.paused) {
+          paused = e.promptId;
+          items.push({ kind: "system", key, at, text: PAUSED_TEXT[e.paused], testId: "turn-paused" });
+          break;
+        }
         const tokens = e.usage.inputTokens + e.usage.outputTokens;
         // 07.13.1.1.4 review WR-02, 07.13.1.1.6 (D-02; review WR-02): a steer that never ran (never joined nor
         // started) is still shown: its bubble with why, then its turn line. Only the API's stamp (`steerEnded`) says
@@ -640,12 +712,22 @@ function HistoryRow({ row, nameOf }: { row: WorkTranscriptItem; nameOf: (id: str
     case "session.error":
       return event.message;
     case "prompt.completed":
-      return event.interrupted ? "Turn interrupted" : event.isError ? "Turn failed" : "Turn finished";
+      return event.paused
+        ? PAUSED_TEXT[event.paused]
+        : event.interrupted
+          ? "Turn interrupted"
+          : event.isError
+            ? "Turn failed"
+            : "Turn finished";
     case "tool.completed":
       return event.ok ? "Tool completed" : "Tool failed";
     case "tool.started":
     case "tool.requested":
-      return `${toolCategory(event.name)} ${event.type === "tool.started" ? "started" : "requested"}`;
+      return `${toolNoun(toolCategory(event.name))} ${event.type === "tool.started" ? "started" : "requested"}`;
+    case "command.completed": {
+      const ended = (event.ok ?? event.exitCode === 0) ? "Command completed" : "Command returned an error";
+      return event.exitCode ? `${ended} · exit code ${event.exitCode}` : ended;
+    }
     case "connector.call":
       return `Connector ${HISTORY_CALL[event.state]}`;
     case "connector.card":
@@ -846,6 +928,47 @@ function LiveEventStream({
   );
 }
 
+/** ADR-0175: one row of a segment: a thought, a work group, the folded first part of a long run, or a lone item. */
+function EntryRow({
+  entry,
+  session,
+  live = false,
+}: {
+  entry: SegmentEntry;
+  session: WorkSession;
+  live?: boolean;
+}) {
+  switch (entry.kind) {
+    case "thought":
+      return <ThoughtLine text={entry.text} live={live && entry.live} defaultOpen={entry.open} />;
+    case "group":
+      return (
+        <WorkGroupRows
+          group={entry}
+          live={live}
+          renderItem={(item) => <StreamItem item={item} session={session} />}
+        />
+      );
+    case "earlier":
+      return (
+        <EarlierSteps run={entry}>
+          {entry.entries.map((inner) => (
+            <EntryRow key={inner.key} entry={inner} session={session} />
+          ))}
+        </EarlierSteps>
+      );
+    case "item":
+      return <StreamItem item={entry.item} session={session} />;
+  }
+}
+
+/** The key of the first item a row stands for, which the reading anchor uses. */
+function anchorKey(entry: SegmentEntry): string {
+  const [first] =
+    entry.kind === "group" ? entry.members : entry.kind === "earlier" ? entry.entries.map(anchorKey) : [];
+  return typeof first === "string" ? first : (first?.key ?? entry.key);
+}
+
 /** What no loaded turn holds (`looseEntries`). Each row keeps its first item's key, which the reading anchor uses. */
 const LooseItems = memo(function LooseItems({
   items,
@@ -860,15 +983,11 @@ const LooseItems = memo(function LooseItems({
   return entries.map((entry) => (
     <div
       key={entry.key}
-      data-stream-key={entry.kind === "group" ? entry.members[0]?.key : entry.key}
+      data-stream-key={anchorKey(entry)}
       tabIndex={-1}
       className="rounded-md focus-visible:ring-2 focus-visible:ring-ring"
     >
-      {entry.kind === "group" ? (
-        <WorkGroupRows group={entry} renderItem={(item) => <StreamItem item={item} session={session} />} />
-      ) : (
-        <StreamItem item={entry.item} session={session} />
-      )}
+      <EntryRow entry={entry} session={session} />
     </div>
   ));
 });
@@ -876,7 +995,7 @@ const LooseItems = memo(function LooseItems({
 /**
  * A turn of ref-4, as `buildTurnView` models it (07.13.1.1.6, D-02, D-04): the prompt bubble (with its mark when it was
  * a steer), then each segment — done: folded behind "Worked for" / "Continued for" with what must stay visible after
- * it; running: its notes and work groups, then the live block — and the steers that joined after it (never inside a
+ * it; running: its notes, thoughts and work groups, then the live block — and the steers that joined after it (never inside a
  * fold); steers not read yet wait at the end; then the final message, the changes card and the footer.
  */
 const NO_TAIL: StreamingItem[] = [];
@@ -903,7 +1022,6 @@ const TurnBlock = memo(function TurnBlock({
   const [expanded, setExpanded] = useState(false);
   const segments = useMemo(() => projectTurn(view, mode, expanded), [view, mode, expanded]);
   const detailsAvailable = mode === "summary" && hasSummaryDetails(view);
-  const renderItem = (item: Item) => <StreamItem item={item} session={session} />;
   const lastIndex = segments.length - 1;
   // Review WR-03: `buildTurnView` sets `live` only on the one turn the session runs now.
   const live = view.live;
@@ -936,18 +1054,20 @@ const TurnBlock = memo(function TurnBlock({
       ))}
       {segments.map((segment, i) => {
         const last = i === lastIndex;
-        const entries = segment.entries.map((entry, j) =>
-          entry.kind === "group" ? (
-            <WorkGroupRows
-              key={entry.key}
-              group={entry}
-              live={live !== null && !segment.done && last && j === segment.entries.length - 1}
-              renderItem={renderItem}
-            />
-          ) : (
-            <StreamItem key={entry.key} item={entry.item} session={session} />
-          ),
-        );
+        const running = live !== null && !segment.done && last;
+        const entries = segment.entries.map((entry, j) => (
+          <EntryRow
+            key={entry.key}
+            entry={entry}
+            session={session}
+            // Text that streams after a thought is what the turn does now.
+            live={
+              running &&
+              j === segment.entries.length - 1 &&
+              !(entry.kind === "thought" && streaming.length > 0)
+            }
+          />
+        ));
         return (
           <Fragment key={segment.key}>
             {segment.fold ? (
@@ -1144,7 +1264,6 @@ function StreamItem({ item, session }: { item: Item; session: WorkSession }) {
         </>
       );
     case "thinking":
-      // 07.13.1.1.6 (D-03): thoughts sit in work groups; a loose one is a muted line where it happened.
       return <ThoughtLine text={item.text} />;
     case "tool":
       return <CompactToolRow item={item} />;

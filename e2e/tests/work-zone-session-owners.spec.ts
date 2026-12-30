@@ -219,7 +219,9 @@ async function checkRenameTurn(page: Page, result: string | RegExp, status: "Don
   await idle(page);
   const turn = page.locator("[data-turn]").filter({ has: reply });
   await expect(turn).toHaveCount(1);
-  const tool = turn.getByTestId("tool-card").filter({ has: page.getByText("Tool", { exact: true }) });
+  const tool = turn
+    .getByTestId("tool-card")
+    .filter({ hasText: status === "Done" ? "Used a tool" : "A tool failed" });
   await expect(tool).toHaveCount(1);
   await expect(tool).toBeAttached();
   await expect(tool.locator(`[aria-label="${status}"]`)).toBeAttached();

@@ -959,6 +959,22 @@ it("what it told is outside content: there it only changes its rhythm or stops, 
   expect(await accept(approvalId)).toBe("applied");
   expect((await automation(id)).watch).toEqual({ quiet: null, alertsPerDay: 2, summaryAt: "08:00" });
 
+  // ADR-0181: nor does new work start from here, and the agent hears why.
+  await f.s.su.query(
+    "update app.agent_turns set tools=array_append(tools,'ocw_start_work_zone') where event_id=$1",
+    [told.eventId],
+  );
+  expect(
+    await ok(
+      f.cell("/work-zone/proposals", {
+        ...on,
+        projectId: randomUUID(),
+        deviceId: randomUUID(),
+        prompt: "Fix it",
+      }),
+    ),
+  ).toEqual({ refused: "watch_chat" });
+
   // The next check still has everything it needs.
   const next = await fire(id);
   expect(next.ev.conversation.id).toBe(chat);

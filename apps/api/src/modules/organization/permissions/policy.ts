@@ -315,9 +315,11 @@ const SESSION_CEILING: Record<WorkSessionTemplate, ReadonlySet<Permission>> = {
 function sessionActionPrecondition(p: PrincipalFacts, r: ResourceFacts, perm: Permission): Denial | null {
   if (perm === G.APPROVE && p.kind === "agent") return { layer: "agent", reason: "human_approval_required" };
   if (r.type !== "work_session") return null;
-  if (r.sessionSourcePermissions && !r.sessionSourcePermissions.has(perm))
+  // ADR-0176: taking back or moving one's own queued message is part of queueing, so a ceiling is asked for QUEUE.
+  const asked = r.queuedPrompt === "own" && (perm === G.CANCEL || perm === G.REORDER_QUEUE) ? G.QUEUE : perm;
+  if (r.sessionSourcePermissions && !r.sessionSourcePermissions.has(asked))
     return { layer: "resource", reason: "session_template" };
-  if (r.sessionTemplate !== undefined && !SESSION_CEILING[r.sessionTemplate].has(perm))
+  if (r.sessionTemplate !== undefined && !SESSION_CEILING[r.sessionTemplate].has(asked))
     return { layer: "resource", reason: "session_template" };
   if (perm !== G.FILES_DOWNLOAD) return null;
   const file = r.sessionFile;
@@ -812,6 +814,7 @@ export function workSessionResource(
     unitPath: readonly string[];
     sessionTemplate?: WorkSessionTemplate;
     sessionId?: string;
+    queuedPrompt?: ResourceFacts["queuedPrompt"];
     fileId?: string;
     sessionFile?: ResourceFacts["sessionFile"];
     tool?: string | null;
@@ -859,6 +862,7 @@ export function workSessionResource(
   }
   if (s.sessionTemplate !== undefined) r.sessionTemplate = WorkSessionTemplate.parse(s.sessionTemplate);
   if (s.sessionId !== undefined) r.sessionId = s.sessionId;
+  if (s.queuedPrompt !== undefined) r.queuedPrompt = s.queuedPrompt;
   if (s.fileId !== undefined) r.fileId = s.fileId;
   if (s.sessionFile !== undefined) r.sessionFile = Object.freeze({ ...s.sessionFile });
   return s.tool ? { ...r, tool: s.tool } : r;

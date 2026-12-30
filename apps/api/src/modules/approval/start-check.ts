@@ -1,0 +1,201 @@
+import {
+  CHAT_CONSENT_MAX_AGE_HOURS,
+  canonicalJson,
+  hasHiddenCharacters,
+  isPrivateBotChat,
+  START_CHECK_LIMITS as LIMITS,
+  readWidget,
+  StartCheckInput,
+  type StartCheckReason,
+} from "@ocw/contracts";
+import {
+  approvalRequests,
+  conversations,
+  messages,
+  type Tx,
+  transferOrigins,
+  workZoneProposals,
+} from "@ocw/db";
+import { and, desc, eq, gt, inArray, isNull, lt, lte, type SQL, sql } from "drizzle-orm";
+import { sha256Hex } from "../../lib/crypto";
+import { APP_CLIENTS, agentSaid, type ConsentProof } from "./chat-consent";
+import { ownWords, visibleText } from "./consent-targets";
+
+/**
+ * ADR-0181: after outside content reached a chat, a separate model reads whether the person's own words ask for exactly
+ * one action. This file builds what it reads, from the database only, and the digest that ties the answer to it. Tool
+ * results, pages, files and a colleague's words are never part of it.
+ */
+
+/** One action a person's words may start, named as they would see it. */
+export interface JudgedAction {
+  project: string;
+  device: string;
+  runtime: string;
+  order: string;
+  /** Whether the card shows the order whole. */
+  shownWhole: boolean;
+  others: readonly { project: string; device: string }[];
+}
+
+/** What waits for the model, prepared before any claim. `input` null: this cannot be judged, so the card decides. */
+export interface PreparedStartCheck {
+  messageId: string;
+  actionHash: string;
+  input: StartCheckInput | null;
+}
+
+/** The answer, bound to one message, one action and exactly what the model read. */
+export interface StartChecked {
+  messageId: string;
+  actionHash: string;
+  inputSha256: string;
+  /** Empty: the words ask for exactly this. */
+  reasons: readonly StartCheckReason[];
+}
+
+export const startInputDigest = (input: StartCheckInput): string => sha256Hex(canonicalJson(input));
+
+/** At most `max` UTF-16 units, never half a surrogate pair. */
+function cut(text: string, max: number): { text: string; cut?: true } {
+  if (text.length <= max) return { text };
+  return { text: text.slice(0, max).replace(/[\uD800-\uDBFF]$/u, ""), cut: true };
+}
+
+const CODE = /(`+)([\s\S]+?)\1(?!`)/g;
+/** Tags, links and tilde blocks can hold text the page does not show. */
+const HIDES = /<[!?/a-z]|\]\s*[([:]|~{3}|\$\$/i;
+
+/** What a message surely showed, code included: a draft of the order is often a block. */
+function read(body: string): string {
+  if (readWidget(body) || HIDES.test(body.replace(CODE, " "))) return visibleText(body);
+  return body.replace(/^\s*```[ \t]*mermaid\b[\s\S]*?^\s*```/gimu, "");
+}
+
+const recent = () =>
+  gt(messages.createdAt, sql`now() - make_interval(hours => ${CHAT_CONSENT_MAX_AGE_HOURS})`);
+
+/** The person's own messages an app session sent, newest first. */
+function own(tx: Tx, p: { conversationId: string; userId: string }, limit: number, ...within: SQL[]) {
+  return tx
+    .select({ seq: messages.seq, body: messages.body, originKind: messages.originKind })
+    .from(messages)
+    .leftJoin(transferOrigins, eq(transferOrigins.messageId, messages.id))
+    .where(
+      and(
+        eq(messages.conversationId, p.conversationId),
+        eq(messages.authorKind, "user"),
+        eq(messages.authorId, p.userId),
+        inArray(messages.clientKind, [...APP_CLIENTS]),
+        isNull(messages.turnEventId),
+        isNull(messages.systemEvent),
+        isNull(messages.deletedAt),
+        isNull(messages.editedAt),
+        isNull(transferOrigins.id),
+        ...within,
+      ),
+    )
+    .orderBy(desc(messages.seq))
+    .limit(limit);
+}
+
+/** Whether a card of this same action was on screen when they wrote, posted since they last wrote. */
+async function cardShown(tx: Tx, p: ConsentProof, actionHash: string, previous: number): Promise<boolean> {
+  const [card] = await tx
+    .select({ id: approvalRequests.id })
+    .from(approvalRequests)
+    .innerJoin(messages, eq(messages.id, approvalRequests.cardMessageId))
+    .where(
+      and(
+        eq(approvalRequests.actionHash, actionHash),
+        eq(approvalRequests.requestedForUserId, p.turn.userId),
+        eq(messages.conversationId, p.turn.conversationId),
+        isNull(messages.deletedAt),
+        gt(messages.seq, previous),
+        lt(messages.seq, p.seq),
+      ),
+    )
+    .limit(1);
+  return !!card;
+}
+
+/** Everything the model reads about this action, or null when it cannot be judged. */
+export async function startCheckInput(
+  tx: Tx,
+  p: ConsentProof,
+  actionHash: string,
+  action: JudgedAction,
+): Promise<StartCheckInput | null> {
+  // Only the words this turn received: whoever relies on older ones left newer ones out.
+  if (!p.current) return null;
+  // What a reader cannot see, nobody agreed to; and nobody reads this much in a chat.
+  if (action.order.length > LIMITS.orderChars || hasHiddenCharacters(action.order)) return null;
+  const rows = (await own(tx, p.turn, LIMITS.messages, recent(), lte(messages.seq, p.seq))).reverse();
+  const person = rows.map((m) => ({ ...m, body: ownWords(m.body) })).filter((m) => m.body);
+  if (person.at(-1)?.seq !== p.seq) return null;
+  const shown = (await agentSaid(tx, p, person.at(-3)?.seq ?? 0, "newest"))
+    .filter((m) => !m.colleague)
+    .map((m) => ({ seq: m.seq, text: read(m.body).trim() }))
+    .filter((m) => m.text)
+    .slice(-LIMITS.shown);
+  const carded = await cardShown(tx, p, actionHash, person.at(-2)?.seq ?? 0);
+  const parsed = StartCheckInput.safeParse({
+    person: person.map((m) => ({
+      how: m.originKind === null ? "wrote" : "picked",
+      ...cut(m.body, LIMITS.messageChars),
+    })),
+    card: !carded ? "none" : action.shownWhole ? "whole" : "cut",
+    untrusted: {
+      shown_to_person: shown.map((m) => ({
+        after: person.filter((o) => o.seq < m.seq).length,
+        ...cut(m.text, LIMITS.shownChars),
+      })),
+      proposed: {
+        project: action.project,
+        device: action.device,
+        runtime: action.runtime,
+        order: action.order,
+      },
+      other_projects: action.others.slice(0, LIMITS.projects),
+    },
+  });
+  return parsed.success ? parsed.data : null;
+}
+
+const spaced = (s: string) => s.replace(/\s+/g, " ").trim();
+
+/**
+ * Whether the person typed this whole order in one message. Only where the text came from depends on it (the mark the
+ * session keeps), never whether it may start.
+ */
+export async function orderIsTheirs(
+  tx: Tx,
+  p: { conversationId: string; userId: string },
+  order: string,
+): Promise<boolean> {
+  const wanted = spaced(order);
+  return (await own(tx, p, LIMITS.messages, recent())).some(
+    (m) => m.originKind === null && spaced(ownWords(m.body)).includes(wanted),
+  );
+}
+
+/** What the person wrote before a proposal, for its review: their last messages in their private chat. */
+export async function writtenBefore(tx: Tx, proposalId: string): Promise<string[]> {
+  const [p] = await tx
+    .select({
+      conversationId: workZoneProposals.conversationId,
+      userId: workZoneProposals.requestedForUserId,
+      createdAt: workZoneProposals.createdAt,
+      kind: conversations.kind,
+    })
+    .from(workZoneProposals)
+    .innerJoin(conversations, eq(conversations.id, workZoneProposals.conversationId))
+    .where(eq(workZoneProposals.id, proposalId))
+    .limit(1);
+  if (!p || !isPrivateBotChat(p.kind)) return [];
+  const rows = await own(tx, p, 3, lte(messages.createdAt, p.createdAt));
+  return rows
+    .reverse()
+    .map((m) => cut(m.body.trim(), LIMITS.messageChars).text)
+    .filter(Boolean);
+}

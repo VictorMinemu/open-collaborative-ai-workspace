@@ -177,7 +177,8 @@ export async function claimToolCall(
         toolCalls:
           p.countCall === false || uncapped ? sql`${agentTurns.toolCalls}` : sql`${agentTurns.toolCalls} + 1`,
         webCalls: legacyWeb ? sql`${agentTurns.webCalls} + 1` : sql`${agentTurns.webCalls}`,
-        tainted: taints ? true : sql`${agentTurns.tainted}`,
+        // Named only when this call reads outside content: naming it ends `taint_inherited` (ADR-0181).
+        ...(taints ? { tainted: true } : {}),
         ...(p.webSearch ? { webSearches: sql`${agentTurns.webSearches} + 1` } : {}),
         ...(p.webPage !== undefined ? { webPages: sql`${agentTurns.webPages} + ${p.webPage}` } : {}),
         ...(p.searchCall ? { searchCalls: sql`${agentTurns.searchCalls} + 1` } : {}),

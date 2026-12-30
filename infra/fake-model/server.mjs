@@ -604,7 +604,7 @@ function capture(kind, body) {
               .map((m) => contentText(m.content)),
           )
         : null;
-  const record = purpose ? { purpose, requests: 1 } : body;
+  const record = purpose && purpose !== "start_check" ? { purpose, requests: 1 } : body;
   mkdirSync(CAPTURE_DIR, { recursive: true });
   writeFileSync(
     path.join(CAPTURE_DIR, `${Date.now()}-${++counter}-${kind}.json`),

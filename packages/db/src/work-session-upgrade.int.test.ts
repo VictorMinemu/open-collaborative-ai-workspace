@@ -179,6 +179,7 @@ it("forces tenant policies, limits writes and keeps system lookups on the applic
     "work_session_followers",
     "due_work_approval_orgs",
     "due_work_archive_orgs",
+    "due_work_pause_orgs",
   ];
   const usable = await migrator.query(
     `select p.proname from pg_proc p where p.pronamespace='app'::regnamespace and p.proname=any($1)

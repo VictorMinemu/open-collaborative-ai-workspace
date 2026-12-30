@@ -9,6 +9,7 @@ import { ThoughtLine } from "./thought-line";
 import {
   buildTurnView,
   connectorCalls,
+  foldEarlier,
   liveTurnId,
   looseEntries,
   looseSteering,
@@ -117,8 +118,12 @@ function turnOf(events: SessionEvent[], prompts: WorkPrompt[], approvals: WorkAp
 }
 
 /** What an entry is, in one short word, so a segment reads as a list. */
-const shape = (e: SegmentEntry): string =>
-  e.kind === "group" ? `group(${e.members.map(kindName).join(",")})` : kindName(e.item);
+const shape = (e: SegmentEntry): string => {
+  if (e.kind === "group") return `group(${e.members.map(kindName).join(",")})`;
+  if (e.kind === "thought") return `thought(${e.text.replaceAll("\n\n", "|")})${e.live ? "*" : ""}`;
+  if (e.kind === "earlier") return `earlier(${e.entries.length})`;
+  return kindName(e.item);
+};
 const kindName = (i: Item): string =>
   i.kind === "tool" ? i.name : i.kind === "approval" ? `approval:${i.approval?.status ?? "?"}` : i.kind;
 
@@ -179,7 +184,7 @@ describe("buildTurnView › work groups", () => {
     completed(),
   ];
 
-  it("a done turn is one worked segment: one group of thoughts, tools and resolved approvals; its notes stay visible", () => {
+  it("a done turn is one worked segment: its thought, then one group of tools and resolved approvals; its notes stay visible", () => {
     const turn = turnOf(doneEvents, [prompt(P1, { status: "completed" })], [approval("a1", "approved")]);
     const view = buildTurnView(turn, []);
     expect(view.segments).toHaveLength(1);
@@ -190,15 +195,17 @@ describe("buildTurnView › work groups", () => {
       startedAt: turn.startedAt,
       endedAt: turn.endedAt,
     });
-    expect(seg?.entries.map(shape)).toEqual(["group(thinking,Read,approval:approved,Write)"]);
+    expect(seg?.entries.map(shape)).toEqual([
+      "thought(Plan the change)",
+      "group(Read,approval:approved,Write)",
+    ]);
     // Review IN-06 (D-04): assistant text between tool runs stays visible below the fold, never inside it.
     expect(seg?.pinned.map((i) => (i.kind === "assistant" ? i.text : i.kind))).toEqual([
       "Looking at the code",
     ]);
-    const group = seg?.entries[0];
+    const group = seg?.entries[1];
     if (group?.kind !== "group") throw new Error("expected a group");
     expect(group.tools.map((t) => t.name)).toEqual(["Read", "Write"]);
-    expect(group.thoughts.map((t) => t.text)).toEqual(["Plan the change"]);
     expect(group.summary).toBe("Read 1 file, edited 1 file");
     expect(group.liveTool).toBeNull();
     expect(group.key).toBe(`g-${group.members[0]?.key}`);
@@ -206,29 +213,103 @@ describe("buildTurnView › work groups", () => {
     expect(turn.finalMessage?.text).toBe("Done.");
   });
 
-  it("review WR-12: a group of thoughts without text (Codex summaries off) reads Thinking and is textless", () => {
-    const turn = turnOf(
-      [started(), thought(""), thought("  "), note("m1", "Answer"), completed()],
-      [prompt(P1)],
-    );
-    const [group] = buildTurnView(turn, []).segments[0]?.entries ?? [];
-    expect(group?.kind === "group" && group.summary).toBe("Thinking");
-    expect(group?.kind === "group" && group.textless).toBe(true);
-    const mixed = turnOf(
-      [started(), thought(""), thought("Plan"), note("m1", "A"), completed()],
-      [prompt(P1)],
-    );
-    const [both] = buildTurnView(mixed, []).segments[0]?.entries ?? [];
-    expect(both?.kind === "group" && both.summary).toBe("Thought");
-    expect(both?.kind === "group" && both.textless).toBe(false);
+  const entriesOf = (events: SessionEvent[], running?: boolean) =>
+    buildTurnView(turnOf(events, [prompt(P1)]), [], running).segments[0]?.entries ?? [];
+
+  it("thoughts are rows of their own in their real order, and consecutive ones are one", () => {
+    const events = [
+      started(),
+      thought("One"),
+      thought("Two"),
+      toolStart("t1", "Read"),
+      toolDone("t1"),
+      thought("Three"),
+      toolStart("t2", "Bash"),
+      toolDone("t2"),
+      completed(),
+    ];
+    expect(entriesOf(events).map(shape)).toEqual([
+      "thought(One|Two)",
+      "group(Read)",
+      "thought(Three)",
+      "group(Bash)",
+    ]);
   });
 
-  it("a group of thoughts only reads Thought", () => {
-    const turn = turnOf([started(), thought("Hmm"), note("m1", "Answer"), completed()], [prompt(P1)]);
-    const view = buildTurnView(turn, []);
-    expect(view.segments[0]?.entries.map(shape)).toEqual(["group(thinking)"]);
-    const [group] = view.segments[0]?.entries ?? [];
-    expect(group?.kind === "group" && group.summary).toBe("Thought");
+  it("a thought without text adds no row and never splits the tools around it", () => {
+    const events = [
+      started(),
+      thought(""),
+      toolStart("t1", "Read"),
+      toolDone("t1"),
+      thought("  "),
+      toolStart("t2", "Bash"),
+      toolDone("t2"),
+      thought(""),
+      note("m1", "Answer"),
+      completed(),
+    ];
+    expect(entriesOf(events).map(shape)).toEqual(["group(Read,Bash)"]);
+  });
+
+  it("only the thought the running turn ends with is live, with or without text", () => {
+    const read = [started(), toolStart("t1", "Read"), toolDone("t1")];
+    expect(entriesOf([...read, thought("Now what")]).map(shape)).toEqual([
+      "group(Read)",
+      "thought(Now what)*",
+    ]);
+    expect(entriesOf([...read, thought("")]).map(shape)).toEqual(["group(Read)", "thought()*"]);
+    expect(entriesOf([...read, thought("")], false).map(shape)).toEqual(["group(Read)"]);
+    const view = buildTurnView(turnOf([...read, thought("Now what")], [prompt(P1)]), []);
+    // The finished tool came before the thought, so it stays above it and is not repeated below.
+    expect(view.live?.tool).toBeNull();
+  });
+
+  it("a group says how many of its steps failed, live too", () => {
+    const failed = (id: string): SessionEvent => ({
+      type: "tool.completed",
+      toolUseId: id,
+      ok: false,
+      summary: "private-reason",
+    });
+    const events = [
+      started(),
+      toolStart("t1", "Bash"),
+      failed("t1"),
+      toolStart("t2", "Bash"),
+      toolDone("t2"),
+      toolStart("t3", "Bash"),
+    ];
+    const [group] = entriesOf(events);
+    expect(group).toMatchObject({
+      summary: "Ran 3 commands · 1 failed",
+      earlierSummary: "Ran 2 commands · 1 failed",
+    });
+    expect(JSON.stringify(group)).not.toContain("private-");
+  });
+
+  it("folds the earlier part of a long run, keeps the latest steps and says what it holds", () => {
+    const steps = Array.from({ length: 20 }, (_, n) => [
+      thought(`Thought ${n}`),
+      toolStart(`t${n}`, "Read"),
+      { ...toolDone(`t${n}`), ok: n !== 3 } as SessionEvent,
+    ]).flat();
+    const folded = foldEarlier(entriesOf([started(), ...steps, completed()]));
+    expect(folded).toHaveLength(7);
+    expect(folded[0]).toMatchObject({ kind: "earlier", summary: "Earlier: read 17 files · 1 failed" });
+    expect(folded.slice(1).map(shape)).toEqual([
+      "thought(Thought 17)",
+      "group(Read)",
+      "thought(Thought 18)",
+      "group(Read)",
+      "thought(Thought 19)",
+      "group(Read)",
+    ]);
+    // Never a tool whose thought was folded away.
+    const uneven = foldEarlier(entriesOf([started(), ...steps, thought("Last"), completed()]));
+    expect(uneven.map(shape).slice(0, 2)).toEqual(["earlier(36)", "thought(Thought 18)"]);
+    const short = entriesOf([started(), ...steps.slice(0, 12), completed()]);
+    expect(foldEarlier(short)).toEqual(short);
   });
 
   it("a running turn's last group shows its latest tool live and sums up the earlier ones; the turn has a live block", () => {
@@ -245,14 +326,13 @@ describe("buildTurnView › work groups", () => {
     const [seg] = view.segments;
     expect(seg?.done).toBe(false);
     expect(seg?.endedAt).toBeNull();
-    expect(seg?.entries.map(shape)).toEqual(["assistant", "group(thinking,Read,Bash)"]);
+    expect(seg?.entries.map(shape)).toEqual(["assistant", "thought(Plan)", "group(Read,Bash)"]);
     const group = seg?.entries.at(-1);
     if (group?.kind !== "group") throw new Error("expected a group");
     expect(group.liveTool?.name).toBe("Bash");
     expect(group.earlierSummary).toBe("Read 1 file");
     expect(group.summary).toBe("Read 1 file, ran 1 command");
     expect(view.live?.startedAt).toBe(turn.startedAt);
-    expect(view.live?.thought).toMatchObject({ kind: "thinking", text: "Plan" });
     expect(view.live?.tool).toMatchObject({ kind: "tool", name: "Bash", done: null });
   });
 
@@ -294,7 +374,6 @@ describe("buildTurnView › work groups", () => {
     expect(group?.kind === "group" && group.liveTool).toBeNull();
     expect(group?.kind === "group" && group.earlierSummary).toBe("");
     expect(view.live?.tool?.name).toBe("Bash");
-    expect(view.live?.thought).toBeNull();
   });
 
   it("a pending approval splits the tools around it and stays its own entry; once approved it joins the group", () => {
@@ -362,18 +441,71 @@ describe("buildItems › assistant.thinking", () => {
   });
 });
 
-describe("ThoughtLine", () => {
-  it("renders the thought as plain text, clamped to 2 lines, with a brain icon hidden from screen readers", () => {
-    const html = renderToStaticMarkup(createElement(ThoughtLine, { text: "Checking <b>tests</b>" }));
-    expect(html).toContain('data-testid="thought-line"');
-    expect(html).toContain("line-clamp-2");
-    expect(html).toContain('aria-hidden="true"');
-    expect(html).toContain("Checking &lt;b&gt;tests&lt;/b&gt;");
+describe("buildItems › commands", () => {
+  const command = { commandId: P2, origin: "codex" as const };
+  const run: SessionEvent[] = [
+    started(),
+    { type: "command.started", ...command, summary: "private-command" },
+  ];
+  const toolIn = (events: SessionEvent[]) =>
+    buildItems(live(events, [prompt(P1)])).find((i) => i.kind === "tool");
+
+  it("a terminal command is a tool row with its outcome and exit code, never what it ran", () => {
+    expect(toolIn(run)).toMatchObject({ name: "Bash", done: null });
+    const ended = toolIn([...run, { type: "command.completed", ...command, exitCode: 1, ok: false }]);
+    expect(ended).toMatchObject({ name: "Bash", done: { ok: false, exitCode: 1 } });
+    expect(JSON.stringify(ended)).not.toContain("private-");
   });
 
-  it("says Thinking for an empty live thought and renders nothing for an empty settled one", () => {
-    expect(renderToStaticMarkup(createElement(ThoughtLine, { text: "", live: true }))).toContain("Thinking");
-    expect(renderToStaticMarkup(createElement(ThoughtLine, { text: "" }))).toBe("");
+  it("reads the outcome from the exit code when an older event has no ok", () => {
+    expect(toolIn([...run, { type: "command.completed", ...command, exitCode: 0 }])).toMatchObject({
+      done: { ok: true },
+    });
+    expect(toolIn([...run, { type: "command.completed", ...command, exitCode: 2 }])).toMatchObject({
+      done: { ok: false },
+    });
+  });
+
+  it("a tool its turn ended without an answer for is cut, and a late answer still counts", () => {
+    expect(toolIn([...run, completed()])).toMatchObject({ done: null, cut: true });
+    expect(
+      toolIn([...run, completed(), { type: "command.completed", ...command, exitCode: 0 }]),
+    ).toMatchObject({ done: { ok: true } });
+  });
+});
+
+describe("ThoughtLine", () => {
+  const render = (props: Parameters<typeof ThoughtLine>[0]) =>
+    renderToStaticMarkup(createElement(ThoughtLine, props));
+
+  it("is one line with its preview, plain text, closed", () => {
+    const html = render({ text: "Checking <b>tests</b>\n\nThen the docs" });
+    expect(html).toContain('data-testid="thought-line"');
+    expect(html).toContain('aria-expanded="false"');
+    expect(html).toContain("truncate");
+    expect(html).toContain(">Thought<");
+    expect(html).toContain("Checking &lt;b&gt;tests&lt;/b&gt; Then the docs");
+    expect(html).not.toContain('data-testid="thought-text"');
+  });
+
+  it("opens to all the text the event holds", () => {
+    const html = render({ text: `First\n\n${"long ".repeat(300)}end`, defaultOpen: true });
+    expect(html).toContain('aria-expanded="true"');
+    expect(html).toMatch(/data-testid="thought-text"[^>]*>First\n\n(long ){300}end</);
+    expect(html).not.toContain("line-clamp");
+  });
+
+  it("drops the marks around a heading of its own line, and nothing else", () => {
+    const html = render({ text: "**Checking the globs**\n\nsrc/**/*.ts and docs/**", defaultOpen: true });
+    expect(html).toContain(">Checking the globs\n\nsrc/**/*.ts and docs/**<");
+  });
+
+  it("says Thinking while live; empty, it has nothing to open, and settled it is nothing", () => {
+    expect(render({ text: "Plan", live: true })).toContain(">Thinking<");
+    const empty = render({ text: "", live: true });
+    expect(empty).toContain("Thinking");
+    expect(empty).not.toContain("<button");
+    expect(render({ text: " " })).toBe("");
   });
 });
 
@@ -485,7 +617,6 @@ describe("buildTurnView › steers split the turn", () => {
     const joined = [started(), thought("Plan"), toolStart("t1", "Read"), toolDone("t1"), steered(P2)];
     const view = buildTurnView(turnOf(joined, running), running);
     expect(view.live?.tool).toBeNull();
-    expect(view.live?.thought).toBeNull();
     // Codex joins at once, even mid-command: the command still running stays in the live block.
     const midCommand = [started(), toolStart("t1", "Bash"), steered(P2)];
     expect(buildTurnView(turnOf(midCommand, running), running).live?.tool?.name).toBe("Bash");

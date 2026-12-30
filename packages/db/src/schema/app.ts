@@ -15,6 +15,9 @@ import {
   APPEARANCE_THEMES,
   isOrgCredentialMode,
   isPerMemberMode,
+  SIDEBAR_ORDER_ITEMS_MAX,
+  SIDEBAR_ORDER_ITEMS_PATTERN,
+  SIDEBAR_ORDER_KEY_PATTERN,
   SIDEBAR_SECTION_KEY_PATTERN,
 } from "@ocw/contracts";
 import { sql } from "drizzle-orm";
@@ -1050,6 +1053,11 @@ export const agentTurns = appSchema.table(
      * running and the person may try again; cleared if the cell speaks for it again before that.
      */
     lostAt: ts("lost_at"),
+    /**
+     * ADR-0181: every mark this turn has came with it (its chat, history or question), so the turn itself read nothing
+     * from outside. True only at insert; naming any mark in an update makes it false for good (trigger).
+     */
+    taintInherited: boolean("taint_inherited").notNull().default(false),
   },
   (t) => [
     unique("agent_turns_org_event_uq").on(t.organizationId, t.eventId),
@@ -2194,6 +2202,29 @@ export const sidebarGroupItems = appSchema.table(
   ],
 );
 
+/**
+ * ADR-0177: a person's own order of one list of the Work Zone sidebar (`key`: the sections, a department's projects, a
+ * project's sessions, …): its items by stable id, first to last. An absent row means the automatic order.
+ */
+export const sidebarOrders = appSchema.table(
+  "sidebar_orders",
+  {
+    organizationId: orgId(),
+    userId: uuid("user_id").notNull(),
+    key: text("key").notNull(),
+    items: text("items").array().notNull(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organizationId, t.userId, t.key] }),
+    check("sidebar_orders_key_ck", sql`${t.key} ~ ${sql.raw(`'${SIDEBAR_ORDER_KEY_PATTERN}'`)}`),
+    check(
+      "sidebar_orders_items_ck",
+      sql`cardinality(${t.items}) between 1 and ${sql.raw(String(SIDEBAR_ORDER_ITEMS_MAX))} and array_position(${t.items}, null) is null and array_to_string(${t.items}, ',') ~ ${sql.raw(`'${SIDEBAR_ORDER_ITEMS_PATTERN}'`)}`,
+    ),
+  ],
+);
+
 export const deviceEnrollments = appSchema.table(
   "device_enrollments",
   {
@@ -2676,6 +2707,11 @@ export const workSessions = appSchema.table(
     pendingRuntime: jsonb("pending_runtime").$type<Record<string, unknown>>(),
     /** ADR-0158: the session whose agent started this one for the author of its turn; null = nobody's child. */
     parentSessionId: uuid("parent_session_id"),
+    /**
+     * ADR-0178: the process on the device holds a proxy credential that is not good any more. `due` = replace it before
+     * the next turn; a uuid = the `session.stop` that retires it now; null = nothing to replace. Never a credential.
+     */
+    relaunch: text("relaunch"),
   },
   (t) => [
     unique("session_folder_uq").on(t.organizationId, t.id, t.deviceId, t.createdBy, t.folderPreparationId),
@@ -3367,6 +3403,18 @@ export const workPrompts = appSchema.table(
       authority: "proxy" | "direct";
       precision: "aggregate" | "partial" | null;
     }>(),
+    /**
+     * ADR-0178: why this prompt could not finish and how it goes on. In flight: what the model proxy (or the device's
+     * limit report) just refused it for, read when the device says the turn failed. Queued: the prompt waits, and is sent
+     * again from `retryAt` on. `continues` = its text already reached the runtime, so only the continuation is sent.
+     */
+    pause: jsonb("pause").$type<{
+      reason: "usage" | "account" | "access" | null;
+      until: string | null;
+      retryAt: string | null;
+      count: number;
+      continues: boolean;
+    }>(),
   },
   (t) => [
     foreignKey({
@@ -3420,6 +3468,13 @@ export const workPrompts = appSchema.table(
     index("work_prompt_waiting_idx")
       .on(t.organizationId, t.workSessionId, t.priority, t.position, t.createdAt, t.id)
       .where(sql`status='queued'`),
+    index("work_prompts_paused_idx")
+      .on(t.organizationId, t.workSessionId)
+      .where(sql`status='queued' and pause is not null`),
+    check(
+      "work_prompts_pause_ck",
+      sql`pause is null or (jsonb_typeof(pause)='object' and jsonb_typeof(pause->'count')='number' and jsonb_typeof(pause->'continues')='boolean' and coalesce(pause->>'reason','usage') in ('usage','account','access')) is true`,
+    ),
     index("work_prompts_session_idx").on(t.organizationId, t.workSessionId, t.position),
     check("work_prompts_account_switches_ck", sql`${t.accountSwitches} between 0 and 3`),
     modeCheck("work_prompts_permission_mode_ck", t.permissionMode),
@@ -4997,6 +5052,7 @@ export const aiUsageRecords = appSchema.table(
         "skill_evaluation",
         "agent_turn",
         "invocation",
+        "start_check",
       ],
     }).notNull(),
     requesterUserId: uuid("requester_user_id").notNull(),
@@ -5043,7 +5099,7 @@ export const aiUsageRecords = appSchema.table(
       "ai_usage_records_kind_check",
       sql`(${t.kind} in ('chat','title') and ${t.generationId} is not null and ${t.conversationId} is not null)
         or (${t.kind} in ('memory_review','skill_evaluation') and ${t.subjectId} is not null and ${t.generationId} is null and ${t.conversationId} is null and (${t.backend} in ('org_key','mock') or (${t.backend} = 'pool_chatgpt' and ${t.poolAccountId} is not null)))
-        or (${t.kind} in ('digest','session_summary','invocation') and ${t.subjectId} is not null and ${t.generationId} is null)
+        or (${t.kind} in ('digest','session_summary','invocation','start_check') and ${t.subjectId} is not null and ${t.generationId} is null)
         or (${t.kind} = 'work_zone' and ${t.subjectId} is not null and ${t.workSessionId} is not null and ${t.generationId} is null and ${t.conversationId} is null)
         or (${t.kind} = 'agent_turn' and ${t.subjectId} is not null and ${t.generationId} is null and ${t.conversationId} is not null)
         or (${t.kind} = 'agent_chat_title' and ${t.subjectId} is not null and ${t.generationId} is null)`,
@@ -6573,6 +6629,8 @@ export const workZoneProposals = appSchema.table(
     tainted: boolean("tainted").notNull().default(false),
     /** ADR-0154: the private request to the device's owner this start waits for. Set once, by the person's Start. */
     admissionId: uuid("admission_id"),
+    /** ADR-0181: what the person's words left open when the start was asked for with them. Set once, at insert. */
+    startReview: text("start_review").array().notNull().default(sql`'{}'::text[]`),
   },
   (t) => [
     // Composite with the organization (FKs bypass RLS). The migration narrows the session action to
@@ -6627,6 +6685,10 @@ export const workZoneProposals = appSchema.table(
       sql`char_length(${t.prompt}) between 1 and ${sql.raw(String(PROPOSAL_PROMPT_MAX_CHARS))}`,
     ),
     check("work_zone_proposals_prompt_sha256_check", sql`${t.promptSha256} ~ ${SHA256_HEX}`),
+    check(
+      "work_zone_proposals_start_review_check",
+      sql`${t.startReview} <@ array['request','project','device','order','unchecked']::text[]`,
+    ),
   ],
 );
 

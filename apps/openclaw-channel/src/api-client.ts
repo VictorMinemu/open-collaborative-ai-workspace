@@ -386,7 +386,9 @@ export type AgentChannelClient = ReturnType<typeof createAgentChannelClient>;
 export const CONNECTOR_REQUEST_TIMEOUT_MS = 35_000;
 
 /** Per-attempt budget of the Work Zone proposal routes (07.5-10): two attempts at most, both idempotent server side. */
-export const WORK_ZONE_REQUEST_TIMEOUT_MS = 10_000;
+export const WORK_ZONE_REQUEST_TIMEOUT_MS = 20_000;
+/** ADR-0181: after outside content the API asks a separate model first (at most 7 s). */
+export const APPROVAL_ANSWER_REQUEST_TIMEOUT_MS = 20_000;
 
 /** 07.6: one attempt of 10 s for an automation proposal (a retry after a lost answer could post a second card). */
 export const AUTOMATION_PROPOSE_TIMEOUT_MS = 10_000;
@@ -1745,7 +1747,14 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
     },
     // The card may be decided even when the response was lost. Never retry blindly.
     async approvalAnswer(body: AgentChannelApprovalAnswer, signal?: AbortSignal) {
-      const raw = await request("POST", "/approvals/answer", body, signal, 1, REMINDER_REQUEST_TIMEOUT_MS);
+      const raw = await request(
+        "POST",
+        "/approvals/answer",
+        body,
+        signal,
+        1,
+        APPROVAL_ANSWER_REQUEST_TIMEOUT_MS,
+      );
       return AgentChannelApprovalAnswerResponse.parse(raw);
     },
     // A proposal may have been recorded even when the response was lost. Never retry blindly.

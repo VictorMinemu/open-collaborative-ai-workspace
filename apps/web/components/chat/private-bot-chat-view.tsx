@@ -55,6 +55,7 @@ import { shouldOfferTour, takeTourHandover } from "@/lib/tour-handover";
 import { useOpenContext } from "@/lib/use-open-context";
 import { cn } from "@/lib/utils";
 import { DropZone } from "./attachments/drop-zone";
+import { attachRefusal } from "./attachments/files";
 import { BotQueueLine } from "./bot-queue-line";
 import { ChatModelControl } from "./chat-model-control";
 import {
@@ -528,6 +529,7 @@ export function DirectChatBody({
             conversationLabel={dropLabel}
             enabled={canDrop}
             hint={attachmentLimitsHint(filesConfig.data)}
+            refusal={canAttach ? attachRefusal(filesConfig.data) : null}
             onFiles={(files) => composerApi.current?.addFiles(files)}
           >
             <div className="relative flex min-h-0 flex-1 flex-col">

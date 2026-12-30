@@ -2,7 +2,7 @@
 
 import { type SessionVisibilityKind, topic, type WorkSession } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
-import { type RefObject, useId, useLayoutEffect, useMemo } from "react";
+import { type RefObject, useId, useLayoutEffect, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Sheet, SheetCloseButton, SheetContent, SheetTrigger } from "@/components/ui/sheet";
@@ -17,13 +17,16 @@ import {
   useUpdateSessionVisibility,
   visKeys,
 } from "@/lib/visibility-queries";
+import { useWorkProjects } from "@/lib/work-project-queries";
 import { resetSessionRights, sessionListStale, workSessionScope } from "@/lib/workzone-queries";
+import { useWorkZone } from "../work-zone-context";
 import { CHOICE_ICON } from "./audience-rows";
 import { VisibilityPanel } from "./visibility-panel";
 
 type ChipSession = Pick<
   WorkSession,
   | "id"
+  | "projectId"
   | "visibility"
   | "teamProject"
   | "teamProjectHidden"
@@ -86,7 +89,10 @@ export function VisibilityChip({
 }) {
   const inSheet = entrySlot !== undefined;
   const sheet = useSheetSurface() || inSheet;
+  /** The project's Share dialog took over: the closing panel must not pull the focus back behind it. */
+  const sharing = useRef(false);
   const setOpen = (next: boolean) => {
+    if (next) sharing.current = false;
     onOpenChange(next);
     if (next) onOpened?.();
   };
@@ -95,6 +101,11 @@ export function VisibilityChip({
   const { update, pending, scope } = useUpdateSessionVisibility(session.id);
   const editable = canChange && !checking && !!viewerId && !session.teamProjectHidden;
   const triggerId = useId();
+  const { openShareFolder } = useWorkZone();
+  // ADR-0127: `sharedWith` is only on the folders of the viewer's own computers, outside any team project.
+  const ownFolder = useWorkProjects().data?.personalRepos.some(
+    (r) => r.projectId === session.projectId && r.sharedWith !== undefined,
+  );
   const undo = useMemo(() => createAudienceUndo(qc, workSessionScope(qc, session.id)), [qc, session.id]);
   // Keep observing while the popup is closed. Reuse the panel's read or
   // finish it here if the panel unmounted during the rights refresh.
@@ -193,7 +204,7 @@ export function VisibilityChip({
     </div>
   );
   const entry = entrySlot === undefined ? row : entrySlot ? createPortal(row, entrySlot) : null;
-  const closeFocus = finalFocus ? { finalFocus } : {};
+  const closeFocus = { finalFocus: () => (sharing.current ? false : (finalFocus?.current ?? true)) };
   const panel = (
     <VisibilityPanel
       key={`${scope.generation}:${session.createdBy}:${editable}:${checking}`}
@@ -206,6 +217,15 @@ export function VisibilityChip({
       scope={scope}
       undo={undo}
       triggerId={triggerId}
+      onShareProject={
+        ownFolder
+          ? () => {
+              sharing.current = true;
+              setOpen(false);
+              openShareFolder(session.projectId);
+            }
+          : undefined
+      }
     />
   );
   if (sheet) {
