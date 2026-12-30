@@ -43,6 +43,7 @@ import { existsSync, statSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import {
   type CanUseTool,
+  getSessionMessages,
   type HookCallback,
   type McpServerConfig,
   type McpServerStatus,
@@ -202,7 +203,14 @@ export interface ClaudeCodeRuntimeOptions extends FullAccessGateOptions {
   catalogCwd?: string;
   /** 07.13.1.1.4 review WR-04: how long a steer the CLI kept may take to start its own turn (default 30 s). */
   ownTurnStartMs?: number;
+  /** How long a resuming CLI may take to say whether it has the conversation (default 20 s). */
+  resumeAnswerMs?: number;
+  /** Whether anything of a conversation is saved on this computer, in whatever project (the SDK's own reader). */
+  hasSaved?: (runtimeSessionId: string) => Promise<boolean>;
 }
+
+/** After this the session is taken as resumed, as every start was before: what the CLI says later ends it. */
+const RESUME_ANSWER_MS = 20_000;
 
 /** 07.13.1.1.4 review WR-04: a steer the CLI kept for its own turn that has not started by then ends failed. */
 export const OWN_TURN_START_MS = 30_000;
@@ -485,6 +493,8 @@ export class ClaudeCodeRuntime implements AgentRuntime {
   private claudePath: string | null;
   private readonly allowFullAccess: () => boolean;
   private readonly ownTurnStartMs: number;
+  private readonly resumeAnswerMs: number;
+  private readonly hasSaved: (runtimeSessionId: string) => Promise<boolean>;
   private catalogCache: { at: number; value: RuntimeCatalog } | null = null;
   private catalogInFlight: Promise<RuntimeCatalog | null> | null = null;
   /** 07.18.1 (D-12): the pool's device-scoped catalog credential (model list only). Memory only, never logged. */
@@ -499,6 +509,8 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     this.claudePath = opts.claudePath ?? findExecutable("claude");
     this.allowFullAccess = opts.allowFullAccess ?? (() => false);
     this.ownTurnStartMs = opts.ownTurnStartMs ?? OWN_TURN_START_MS;
+    this.resumeAnswerMs = opts.resumeAnswerMs ?? RESUME_ANSWER_MS;
+    this.hasSaved = opts.hasSaved ?? (async (id) => (await getSessionMessages(id, { limit: 1 })).length > 0);
   }
 
   detect(): Promise<RuntimeInfo> {
@@ -806,9 +818,16 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     if (session.checkout) await session.checkout.waitForWriter();
     const sdkOptions = this.launchOptions(session, mode.data, session.resumeId);
     session.servers = sdkOptions.mcpServers ?? {};
-    const q = this.queryFn({ prompt: input, options: sdkOptions });
+    let q = this.queryFn({ prompt: input, options: sdkOptions });
     session.q = q;
     this.sessions.set(session.id, session);
+    if (session.resumeId && !session.folder && (await this.neverSaved(q, session.resumeId)))
+      q = await this.startAnew(session, mode.data);
+    if (session.stopping) {
+      session.abort.abort();
+      q.close();
+      throw new RuntimeError("session is stopping", "invalid_state");
+    }
     if (session.browser) {
       session.browserUnsubscribe = session.browser.onAvailableChange(() => this.onOurServersChange(session));
     }
@@ -838,6 +857,58 @@ export class ClaudeCodeRuntime implements AgentRuntime {
         throw error;
       }
     }
+  }
+
+  /**
+   * Claude Code saves a conversation with its first turn, so a session whose process was lost before that has nothing to
+   * resume. The CLI says so as it starts, before it reads any message, and ends. What is saved is read as well: a
+   * conversation that exists is never replaced by a new one, whatever the CLI says.
+   */
+  private async neverSaved(q: QueryHandle, id: string): Promise<boolean> {
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const missing = await Promise.race([
+        q.initializationResult().then(
+          () => false,
+          (err: unknown) => errorMessage(err).includes(`No conversation found with session ID: ${id}`),
+        ),
+        new Promise<false>((resolve) => {
+          timer = setTimeout(() => resolve(false), this.resumeAnswerMs);
+        }),
+      ]);
+      return missing && !(await this.hasSaved(id));
+    } catch (err) {
+      this.log.warn("could not read whether a conversation is saved", { error: redact(errorMessage(err)) });
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** The same session in a new conversation, reported before the session is ready: its first message then carries the
+   * history (ADR-0200), as when Codex has no thread to resume. */
+  private async startAnew(s: Session, mode: PermissionMode): Promise<QueryHandle> {
+    this.log.info("claude-code had no conversation to resume; starting a new one", { sessionId: s.id });
+    const old = s.q as QueryHandle;
+    s.retired.add(old);
+    // Its own queue: two processes reading one would take each other's messages.
+    s.input.close();
+    old.close();
+    s.abort.abort();
+    if (s.stopping) return old;
+    if (s.checkout) await s.checkout.waitForWriter();
+    if (s.stopping) return old;
+    s.resumeId = null;
+    s.abort = new AbortController();
+    s.input = new AsyncQueue<SDKUserMessage>();
+    const runtimeSessionId = randomUUID();
+    const options = this.launchOptions(s, mode, null);
+    options.sessionId = runtimeSessionId;
+    s.servers = options.mcpServers ?? {};
+    const q = this.queryFn({ prompt: s.input, options });
+    s.q = q;
+    this.emit(s, { type: "session.started", runtime: "claude-code", runtimeSessionId });
+    return q;
   }
 
   /**

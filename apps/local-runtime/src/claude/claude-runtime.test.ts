@@ -185,6 +185,8 @@ function setup(
     detect?: () => Promise<RuntimeInfo>;
     allowFullAccess?: () => boolean;
     ownTurnStartMs?: number;
+    resumeAnswerMs?: number;
+    hasSaved?: (id: string) => Promise<boolean>;
   } = {},
 ) {
   const cwd = realpathSync(mkdtempSync(join(tmpdir(), "ocw-claude-rt-")));
@@ -206,6 +208,8 @@ function setup(
     ...(extra.useApiKey !== undefined ? { useApiKey: extra.useApiKey } : {}),
     ...(extra.allowFullAccess ? { allowFullAccess: extra.allowFullAccess } : {}),
     ...(extra.ownTurnStartMs !== undefined ? { ownTurnStartMs: extra.ownTurnStartMs } : {}),
+    ...(extra.resumeAnswerMs !== undefined ? { resumeAnswerMs: extra.resumeAnswerMs } : {}),
+    hasSaved: extra.hasSaved ?? (async () => false),
   });
   let session: FakeQuery | null = null;
   const start = async (
@@ -1116,6 +1120,91 @@ describe("ClaudeCodeRuntime — approvals via canUseTool", () => {
     expect(runtime.resolveApproval("s1", next.id, "once")).toBe(true);
     await expect(next.call).resolves.toMatchObject({ behavior: "allow" });
     await runtime.stop("s1");
+  });
+
+  describe("a conversation that Claude Code never saved", () => {
+    // What the CLI answers at launch, before it reads any message (2.1.282 and 2.1.332).
+    const missing = (id: string) =>
+      new Error(`Claude Code returned an error result: No conversation found with session ID: ${id}`);
+    const refusing = (error: Error) => ({
+      prepare: (q: FakeQuery) => {
+        if (q.params.options.resume) q.initializationResult = () => Promise.reject(error);
+      },
+    });
+
+    it("starts a new one and says so before the session is ready for a message", async () => {
+      const { start, runtime, events, queries } = setup(refusing(missing("rt-1")));
+      const q = await start("acceptEdits", { resumeRuntimeSessionId: "rt-1" });
+      expect(queries).toHaveLength(2);
+      expect(queries[0]).toMatchObject({ closed: true, prompts: [] });
+      expect(q.params.options.resume).toBeUndefined();
+      expect(q.params.options).toMatchObject({ permissionMode: "acceptEdits", settingSources: ["project"] });
+      const id = q.params.options.sessionId;
+      expect(id).toMatch(/^[0-9a-f-]{36}$/);
+      expect(events.slice(0, 2)).toEqual([
+        { type: "session.started", runtime: "claude-code", runtimeSessionId: id },
+        { type: "session.state", status: "idle" },
+      ]);
+      expect(events.some((e) => e.type === "session.error")).toBe(false);
+      await runtime.prompt("s1", { promptId: "p1", text: "go on" });
+      await tick();
+      expect(q.prompts).toHaveLength(1);
+      await runtime.stop("s1");
+    });
+
+    it.each([
+      ["another conversation's", missing("rt-2")],
+      ["any other", new Error("Claude Code process exited with code 1")],
+    ])("keeps %s error as it was: no new conversation", async (_name, error) => {
+      const { start, runtime, events, queries } = setup(refusing(error));
+      const q = await start("default", { resumeRuntimeSessionId: "rt-1" });
+      expect(queries).toHaveLength(1);
+      expect(q.params.options).toMatchObject({ resume: "rt-1" });
+      expect(events.some((e) => e.type === "session.started")).toBe(false);
+      await runtime.stop("s1");
+    });
+
+    it.each([
+      ["is saved after all", async () => true],
+      ["cannot be read", () => Promise.reject(new Error("EACCES"))],
+    ])("never replaces a conversation that %s", async (_name, hasSaved) => {
+      const { start, runtime, events, queries } = setup({ ...refusing(missing("rt-1")), hasSaved });
+      const q = await start("default", { resumeRuntimeSessionId: "rt-1" });
+      expect(queries).toHaveLength(1);
+      expect(q.params.options).toMatchObject({ resume: "rt-1" });
+      expect(events.some((e) => e.type === "session.started")).toBe(false);
+      await runtime.stop("s1");
+    });
+
+    it("does not wait for ever for a CLI that says nothing", async () => {
+      const { start, runtime, queries } = setup({
+        resumeAnswerMs: 10,
+        prepare: (q) => {
+          q.initializationResult = () => new Promise(() => undefined);
+        },
+      });
+      await start("default", { resumeRuntimeSessionId: "rt-1" });
+      expect(queries).toHaveLength(1);
+      await runtime.stop("s1");
+    });
+
+    it("starts nothing for a session that was stopped meanwhile", async () => {
+      let refuse: (error: Error) => void = () => undefined;
+      const { start, runtime, queries } = setup({
+        prepare: (q) => {
+          q.initializationResult = () => new Promise((_resolve, reject) => (refuse = reject));
+        },
+      });
+      const starting = start("default", { resumeRuntimeSessionId: "rt-1" });
+      const failed = expect(starting).rejects.toMatchObject({ code: "invalid_state" });
+      await tick();
+      const stopped = runtime.stop("s1");
+      refuse(missing("rt-1"));
+      await failed;
+      await stopped;
+      expect(queries).toHaveLength(1);
+      expect(queries[0]?.closed).toBe(true);
+    });
   });
 
   // ADR-0200. The real CLI: scripts/probe-resume-approvals.ts.

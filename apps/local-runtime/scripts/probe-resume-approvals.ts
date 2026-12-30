@@ -8,8 +8,12 @@
 // and once more in a new process that resumes the conversation. Every time a person must be asked. For Claude Code the
 // project also holds the file where its own "don't ask again" is saved; the adapter must not load it. At the end, no
 // file of the CLI's own may hold a saved permission.
+//
+// It also resumes a conversation that the CLI never saved (a first turn cut at once): the adapter must start a new one,
+// say so before the session is ready, run a turn in it, and leave it resumable. A saved one is never replaced.
 
 import { execFileSync, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
@@ -117,6 +121,66 @@ async function run(probe: Probe, env: OfflineEnv, cwd: string) {
   return ok;
 }
 
+async function missing(probe: Probe, cwd: string) {
+  const start = async (id: string, n: number) => {
+    const events: SessionEvent[] = [];
+    const runtime = probe.runtime();
+    await runtime.start(
+      { sessionId: "probe", cwd, permissionMode: "default", resumeRuntimeSessionId: id },
+      (e) => events.push(e),
+    );
+    const before = events.map((e) => e.type);
+    await turn(runtime, events, n, "hello");
+    await runtime.stop("probe");
+    const ids = events.flatMap((e) => (e.type === "session.started" ? [e.runtimeSessionId] : []));
+    return { before, ids, failed: events.some((e) => e.type === "session.error") };
+  };
+  const never = randomUUID();
+  const fresh = await start(never, 4);
+  const id = fresh.ids[0];
+  if (!id) throw new Error("no conversation id");
+  const again = await start(id, 5);
+  const ok =
+    fresh.before[0] === "session.started" &&
+    !fresh.failed &&
+    !again.failed &&
+    fresh.ids.every((i) => i === id && i !== never) &&
+    again.ids.every((i) => i === id);
+  console.log(JSON.stringify({ cli: probe.id, neverSaved: true, before: fresh.before, ok }));
+  return ok;
+}
+
+/** A conversation saved under another folder (the project moved) is resumed there, never replaced. */
+async function savedElsewhere(probe: Probe, cwd: string, other: string) {
+  const open = async (dir: string, resume?: string) => {
+    const events: SessionEvent[] = [];
+    const runtime = probe.runtime();
+    await runtime.start(
+      {
+        sessionId: "probe",
+        cwd: dir,
+        permissionMode: "default",
+        ...(resume ? { resumeRuntimeSessionId: resume } : {}),
+      },
+      (e) => events.push(e),
+    );
+    return { events, runtime };
+  };
+  const ids = (events: SessionEvent[]) =>
+    events.flatMap((e) => (e.type === "session.started" && e.runtimeSessionId ? [e.runtimeSessionId] : []));
+  const first = await open(cwd);
+  await turn(first.runtime, first.events, 6, "hello");
+  await first.runtime.stop("probe");
+  const id = ids(first.events)[0];
+  if (!id) throw new Error("no conversation id");
+  const moved = await open(other, id);
+  await new Promise((resolve) => setTimeout(resolve, 1_000));
+  await moved.runtime.stop("probe");
+  const ok = ids(moved.events).every((i) => i === id);
+  console.log(JSON.stringify({ cli: probe.id, savedElsewhere: true, newConversation: !ok, ok }));
+  return ok;
+}
+
 const tmp = await realpath(await mkdtemp(join(tmpdir(), "ocw-probe-resume-")));
 // The fake numbers its answers only while it captures requests. With one id for all of them the CLI joins two turns.
 process.env.FAKE_MODEL_CAPTURE_DIR = join(tmp, "requests");
@@ -128,8 +192,12 @@ let ok = true;
 try {
   const env = offlineRecorderEnv({ env: process.env, tmp, fakeUrl: origin });
   makeOfflineDirs(env);
+  // The adapter reads what is saved where its CLI saves it.
+  process.env.CLAUDE_CONFIG_DIR = env.CLAUDE_CONFIG_DIR;
   const cwd = join(tmp, "repo");
+  const other = join(tmp, "moved");
   await mkdir(join(cwd, ".claude"), { recursive: true });
+  await mkdir(other);
   execFileSync("git", ["init", "-q"], { cwd, env });
   // Where Claude Code saves its own "yes, and don't ask again" for a project.
   await writeFile(
@@ -176,7 +244,11 @@ try {
       call: 'Do it. [[call exec_command {"cmd":"printf hi > note.txt"}]]',
     });
   if (!probes.length) throw new Error("pass --codex and/or --claude");
-  for (const probe of probes) ok = (await run(probe, env, cwd)) && ok;
+  for (const probe of probes) {
+    ok = (await run(probe, env, cwd)) && ok;
+    ok = (await missing(probe, cwd)) && ok;
+    if (probe.id === "claude-code") ok = (await savedElsewhere(probe, cwd, other)) && ok;
+  }
 } finally {
   await rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   await new Promise<void>((resolve) => fake.close(() => resolve()));
