@@ -334,6 +334,10 @@ interface Session {
   moved: Set<string>;
   /** The next look at what holds a steer back. */
   moveTimer: NodeJS.Timeout | null;
+  /** ADR-0202: the sends this process says left its queue, by uuid; null = it says nothing about its queue. */
+  begun: Set<string> | null;
+  /** Stop ended a prompt the CLI had not read: the turn of the CLI's own that it cut short is no error either. */
+  cutShort: boolean;
   /**
    * 07.13.1.1.4 review CR-03, WR-04: the `own` steer that is `running` while the CLI has not started its turn yet. Its
    * `prompt.started` and per-turn setup wait for the turn's first message; the timer ends it if that never comes.
@@ -773,6 +777,8 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       tasks: new Map(),
       moved: new Set(),
       moveTimer: null,
+      begun: null,
+      cutShort: false,
       ownWait: null,
       interruptRequested: false,
       approvals: new Map(),
@@ -1252,6 +1258,8 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     s.calls.clear();
     s.tasks.clear();
     s.moved.clear();
+    s.begun = null;
+    s.cutShort = false;
   }
 
   /**
@@ -1346,6 +1354,9 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     // Review WR-04: Stop also stops every steer the CLI has not run yet (a joined one ends with the interrupted turn).
     if (s.ownWait) s.ownWait.item.stop = true;
     for (const item of s.steering) if (item.state !== "joined") item.stop = true;
+    // ADR-0202: an interrupt ends what the CLI runs now, and it would then run a prompt that still waits in its queue.
+    const waiting = !s.ownWait && this.unread(s) ? s.running : null;
+    const withdrawn = waiting !== null && (await this.withdrawSend(s, waiting.promptId)) === true;
     try {
       await s.q?.interrupt();
     } catch (err) {
@@ -1363,6 +1374,43 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       );
     }
     await this.withdrawSteers(s, "stop");
+    if (withdrawn && s.running === waiting) await this.endUnread(s, waiting);
+  }
+
+  /**
+   * ADR-0202: the CLI has not read the running prompt yet: it still works on a turn of its own (a background command
+   * that ended starts one). Only its own word counts, so an older CLI, which says nothing, is never "unread".
+   */
+  private unread(s: Session): boolean {
+    const id = s.running?.promptId;
+    return id !== undefined && isUuid(id) && s.begun !== null && !s.begun.has(id);
+  }
+
+  /** Stop took the prompt back before the CLI read it: it ends cancelled, with what was steered into it. */
+  private async endUnread(s: Session, prompt: PromptPayload): Promise<void> {
+    const ended = { type: "prompt.completed", promptId: prompt.promptId } as const;
+    const ev = { ...ended, usage: { inputTokens: 0, outputTokens: 0 }, isError: true, interrupted: true };
+    s.mapper.currentPromptId = null;
+    s.cutShort = true;
+    this.emit(s, ev);
+    await this.settleSteers(s, ev, []);
+    await this.onTurnComplete(s);
+  }
+
+  /** What the CLI says about its queue. A prompt it starts only after Stop is stopped then. */
+  private noteQueue(s: Session, message: SDKMessage): void {
+    if ((message as { type?: unknown }).type !== "command_lifecycle") return;
+    const { state, command_uuid: id } = message as { state?: unknown; command_uuid?: unknown };
+    s.begun ??= new Set();
+    if (state === "queued" || typeof id !== "string" || s.begun.has(id)) return;
+    s.begun.add(id);
+    s.cutShort = false;
+    if (state !== "started" || !s.interruptRequested || s.running?.promptId !== id) return;
+    s.q
+      ?.interrupt()
+      .catch((err: unknown) =>
+        this.log.warn("interrupt failed", { sessionId: s.id, error: errorMessage(err) }),
+      );
   }
 
   resolveApproval(
@@ -1746,6 +1794,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       for await (const message of q) {
         if (s.retired.has(q)) break;
         this.noteCalls(s, message);
+        this.noteQueue(s, message);
         // Review CR-03: the first message after a result while a kept steer waits is that steer's own turn starting.
         // 07.13.1.1.6 (D-05): a replay of another send is not (the CLI replays every user message it takes), nor is
         // what the CLI says about its queue, except that it started this very steer (ADR-0202).
@@ -1780,15 +1829,29 @@ export class ClaudeCodeRuntime implements AgentRuntime {
         }
         // 07.13.1.1.4 (D-05): an echo of a pending steer, before this message's events (so before prompt.completed).
         this.noteSteerEcho(s, message);
-        for (const ev of s.mapper.map(message)) {
+        // ADR-0202: a result before the CLI read the running prompt (or got it) ends a turn of the CLI's own, not that
+        // prompt.
+        const pushed = s.mapper.currentPromptId;
+        const other =
+          message.type === "result" &&
+          s.running !== null &&
+          (pushed !== s.running.promptId || (this.unread(s) && !echoedUuids(message).includes(pushed)));
+        if (other) s.mapper.currentPromptId = null;
+        const mapped = s.mapper.map(message);
+        if (other) s.mapper.currentPromptId = pushed;
+        for (const ev of mapped) {
           // Session state is owned by the adapter (prompt lifecycle + approvals), not the SDK.
           if (ev.type === "session.state") continue;
           // An interrupted turn ends with an error result; that is expected, not a session error.
-          if (ev.type === "session.error" && s.interruptRequested) continue;
+          if (ev.type === "session.error" && (s.interruptRequested || s.cutShort)) continue;
+          if (ev.type === "prompt.completed" && other) {
+            this.emit(s, ev);
+            continue;
+          }
           if (ev.type === "prompt.completed") {
             if (s.interruptRequested) ev.interrupted = true;
             this.emit(s, ev);
-            await this.settleSteers(s, ev, message);
+            await this.settleSteers(s, ev, echoedUuids(message));
             void this.onTurnComplete(s).catch((err: unknown) =>
               this.log.error("next turn failed", { sessionId: s.id, error: errorMessage(err) }),
             );
@@ -1802,6 +1865,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
           if (ev.type === "session.settings") this.noteReported(s, ev);
           this.emit(s, ev);
         }
+        if (message.type === "result") s.cutShort = false;
       }
       if (s.retired.has(q)) return; // replaced by a relaunch: not the session's end
       this.finish(s, s.stopping ? null : this.endMessage(s, "Claude Code process exited unexpectedly"));
@@ -1913,11 +1977,10 @@ export class ClaudeCodeRuntime implements AgentRuntime {
   private async settleSteers(
     s: Session,
     ev: Extract<SessionEvent, { type: "prompt.completed" }>,
-    message: SDKMessage,
+    uuids: readonly string[],
   ): Promise<void> {
     if (s.steering.length === 0) return;
     const end = { isError: ev.isError === true, interrupted: ev.interrupted === true };
-    const uuids = echoedUuids(message);
     const stopped = s.interruptRequested;
     const limited = s.limitReported;
     const keep: SteerItem[] = [];
@@ -1970,20 +2033,22 @@ export class ClaudeCodeRuntime implements AgentRuntime {
 
   /** Review CR-02: asks the CLI once to drop `item` from its queue (memoised: every caller reads the same answer). */
   private withdraw(s: Session, item: SteerItem): Promise<boolean | null> {
-    item.withdrawal ??= (async () => {
-      const q = s.q;
-      if (!q?.cancelAsyncMessage || !isUuid(item.prompt.promptId)) return null;
-      try {
-        return (await q.cancelAsyncMessage(item.prompt.promptId)) === true;
-      } catch (err) {
-        this.log.warn("claude-code could not withdraw a steer", {
-          sessionId: s.id,
-          error: redact(errorMessage(err)).slice(0, 200),
-        });
-        return null;
-      }
-    })();
+    item.withdrawal ??= this.withdrawSend(s, item.prompt.promptId);
     return item.withdrawal;
+  }
+
+  private async withdrawSend(s: Session, promptId: string): Promise<boolean | null> {
+    const q = s.q;
+    if (!q?.cancelAsyncMessage || !isUuid(promptId)) return null;
+    try {
+      return (await q.cancelAsyncMessage(promptId)) === true;
+    } catch (err) {
+      this.log.warn("claude-code could not withdraw a message", {
+        sessionId: s.id,
+        error: redact(errorMessage(err)).slice(0, 200),
+      });
+      return null;
+    }
   }
 
   /**
