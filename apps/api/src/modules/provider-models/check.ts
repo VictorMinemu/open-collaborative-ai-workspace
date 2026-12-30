@@ -18,7 +18,7 @@ import { and, eq, isNull } from "drizzle-orm";
 import type { Core } from "../../core";
 import { MissingSecretError } from "../../lib/secret-store";
 import { listPoolAccounts, loadPoolPolicy, openPoolToken, servesConsumer } from "../account-pool";
-import { ANTHROPIC_PROBE_VERSION, anthropicProbeHeaders } from "../model-proxy";
+import { ANTHROPIC_PROBE_VERSION, ANTHROPIC_UPSTREAM, anthropicProbeHeaders } from "../model-proxy";
 import {
   CheckFailed,
   codexVersion,
@@ -110,17 +110,29 @@ async function targetsOf(
     const row = rows.get("anthropic");
     const key = await keyOf(core, tx, row);
     const token = key ? null : await poolToken(core, tx);
-    if (key || token) {
+    if (key) {
       out.push({
         provider: "anthropic",
         via: "http",
-        metered: key !== null,
+        metered: true,
         request: {
           url: `${base(row, "anthropic")}/v1/models`,
           own: !!row?.baseUrl,
-          headers: token
-            ? anthropicProbeHeaders(token)
-            : new Headers({ "x-api-key": key as string, "anthropic-version": ANTHROPIC_PROBE_VERSION }),
+          headers: new Headers({ "x-api-key": key, "anthropic-version": ANTHROPIC_PROBE_VERSION }),
+        },
+      });
+    } else if (token) {
+      // A pool account is only ever sent to Anthropic's own host, as the model proxy does: the address in Settings
+      // belongs to the organization's key.
+      const upstream = core.env.OCW_MODEL_PROXY_ANTHROPIC_BASE_URL ?? ANTHROPIC_UPSTREAM;
+      out.push({
+        provider: "anthropic",
+        via: "http",
+        metered: false,
+        request: {
+          url: `${upstream.replace(/\/+$/u, "")}/v1/models`,
+          own: false,
+          headers: anthropicProbeHeaders(token),
         },
       });
     }

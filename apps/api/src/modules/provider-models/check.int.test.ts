@@ -35,12 +35,14 @@ import { checkOrganization, modelCheckTick } from "./check";
 const ANTHROPIC_KEY = "test-anthropic-future-models-A";
 const OPENAI_KEY = "test-openai-future-models-A";
 const OTHER_KEY = "test-openai-of-the-other-org";
+/** A Claude account of the pool (a setup-token's shape, invented). */
+const POOL_TOKEN = ["sk", "ant", "oat01", "F".repeat(48)].join("-");
 const DAY = 86_400_000;
 
 let storage: TestStorage;
 let server: Server;
 let lists: FakeModelLists;
-let asked: { path: string; key: string }[] = [];
+let asked: { host: string; path: string; key: string }[] = [];
 let origin = "";
 let s: SandboxStack;
 /** Sam's personal agent, with sandbox and browser on. */
@@ -131,18 +133,20 @@ beforeAll(async () => {
   server = createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://fake-models");
     const key = String(req.headers["x-api-key"] ?? req.headers.authorization?.replace(/^Bearer /u, "") ?? "");
-    asked.push({ path: url.pathname, key });
+    asked.push({ host: String(req.headers.host).split(":")[0] as string, path: url.pathname, key });
     void lists(req, res, url).then((done) => {
       if (!done) res.writeHead(404).end("{}");
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  origin = `http://fake-models:${(server.address() as AddressInfo).port}`;
+  const { port } = server.address() as AddressInfo;
+  origin = `http://fake-models:${port}`;
   storage = await startTestStorage();
   s = await startSandboxStack({
     env: {
       ...storage.env,
-      OCW_EGRESS_TEST_HOSTS: "fake-models=127.0.0.1",
+      OCW_EGRESS_TEST_HOSTS: "fake-models=127.0.0.1,fake-anthropic=127.0.0.1",
+      OCW_MODEL_PROXY_ANTHROPIC_BASE_URL: `http://fake-anthropic:${port}`,
       OCW_MODEL_CATALOG_URL: `${origin}/catalogue/models`,
     },
   });
@@ -500,6 +504,34 @@ describe("every day by itself", () => {
     expect(await jobs()).toBe(0);
     await modelCheckTick(core(), new Date(clock + DAY));
     expect(await jobs()).toBe(1);
+  });
+});
+
+describe("an account of the pool", () => {
+  it("is only sent to Anthropic's own host, never to the address set for the organization's key", async () => {
+    await save(s.eve, {
+      provider: "anthropic",
+      apiKey: OTHER_KEY,
+      baseUrl: origin,
+      allowedModels: ["claude-opus-5-5"],
+      enabled: false,
+    });
+    await ok(
+      s.eve.request("POST", "/api/v1/account-pool/claude/accounts", {
+        label: "Pool",
+        token: POOL_TOKEN,
+      }) as Promise<Res>,
+    );
+    lists.set(POOL_TOKEN, { body: FUTURE.anthropic() });
+    asked = [];
+    const outcome = await checkOrganization(core(), modelCheckPorts, s.orgB, {
+      only: "anthropic",
+      now: new Date(clock),
+    });
+    expect(outcome).toMatchObject([{ provider: "anthropic", error: null }]);
+    expect(asked.filter((a) => a.path === "/v1/models")).toEqual([
+      { host: "fake-anthropic", path: "/v1/models", key: POOL_TOKEN },
+    ]);
   });
 });
 
