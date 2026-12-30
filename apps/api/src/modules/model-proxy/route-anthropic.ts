@@ -2,6 +2,7 @@ import type { ModelProxyUse } from "@ocw/contracts";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type { App, Core } from "../../core";
 import { egressFor } from "../../lib/egress";
+import { anthropicUpstream } from "../../lib/provider-address";
 import {
   authenticateProxyRequest,
   failOverProxyCaller,
@@ -16,10 +17,8 @@ import { anthropicProbeHeaders, anthropicUpstreamHeaders } from "./headers";
 import { registerProxyScope } from "./scope";
 import { proxyUsageSink } from "./usage";
 
+export { ANTHROPIC_UPSTREAM } from "../../lib/provider-address";
 export { MODEL_PROXY_BODY_LIMIT } from "./scope";
-
-/** The fixed Anthropic host (D-01). Tests replace it only through `OCW_MODEL_PROXY_ANTHROPIC_BASE_URL` (refused in production). */
-export const ANTHROPIC_UPSTREAM = "https://api.anthropic.com";
 
 const SESSION: readonly ModelProxyUse[] = ["session"];
 const SESSION_OR_CATALOG: readonly ModelProxyUse[] = ["session", "catalog"];
@@ -50,7 +49,7 @@ function limitQuery(req: FastifyRequest): string {
  */
 export function registerAnthropicProxyRoutes(app: App, core: Core, deps: ProxyAuthDeps): void {
   const egress = egressFor(core.env);
-  const base = (core.env.OCW_MODEL_PROXY_ANTHROPIC_BASE_URL ?? ANTHROPIC_UPSTREAM).replace(/\/+$/, "");
+  const base = anthropicUpstream(core.env);
 
   registerProxyScope(app, core, "anthropic", (scope, routeOptions) => {
     /** Authenticate, rebuild the headers and stream the upstream answer back. */
