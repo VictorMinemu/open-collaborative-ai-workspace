@@ -50,10 +50,18 @@ an answer, or to the saved connection.
   path or effect changes through an ordinary new draft is a change, and its name is always in sight, however long the
   list is.
 - The card names where the documentation is only when all of it comes from there.
+- A company sign-in asks only for the permissions of the actions that stay. A draft joins those of its new actions. A saved
+  connection cannot: its accounts have what they were given, so an action that needs another permission is left out by
+  name (`other_permission`).
 - The action hash covers the whole resulting version. If the connection or the card's draft changed in between, the answer
   is a conflict and the agent starts from what is there now.
 - Who may publish a version is unchanged, and a connection still has 200 actions at most.
 - The total counts every document that was read, each once. A part is never presented as the whole.
+
+**The card says what a company sign-in asks for.** Each permission is shown by the service's own name, with the document's
+words for it as outside text. They are counted, and the list opens to all of them. Those the card did not ask for when
+the turn began are marked and always in sight. The words a permission had stay when another document describes it
+differently. At most 32 are asked for. When a connection names none, the card says that the service decides.
 
 ## Consequences
 

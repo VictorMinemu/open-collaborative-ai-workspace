@@ -61,6 +61,55 @@ export function ApiConnectorConfirm({
   );
 }
 
+/** What the sign-in asks the service for. The words are the document's; what is new is never behind "Show all". */
+function ApiPermissions({
+  permissions,
+  language,
+}: {
+  permissions: NonNullable<ConnectApiPreview["permissions"]>;
+  language: ConnectLanguage;
+}) {
+  const id = useId();
+  const [all, setAll] = useState(false);
+  const n = permissions.length;
+  if (n === 0) return <p data-testid="api-permissions">{connectText(language, "api_permissions_none")}</p>;
+  const added = permissions.filter((p) => p.added);
+  const sorted = [...added, ...permissions.filter((p) => !p.added)];
+  const first = Math.max(VISIBLE, added.length);
+  return (
+    <div data-testid="api-permissions" className="grid min-w-0 gap-1">
+      <p>{copyNodes(language, "api_permissions", { n })}</p>
+      <ul id={id} className={cn("grid min-w-0 gap-1", all && LONG_LIST)}>
+        {(all ? sorted : sorted.slice(0, first)).map((p) => (
+          <li key={p.name} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+            <UntrustedText mono text={p.name} className="min-w-0 break-all" />
+            {p.added ? (
+              <Badge variant="secondary">{connectText(language, "api_permission_new")}</Badge>
+            ) : null}
+            {p.note ? (
+              <span className="min-w-0 text-muted-foreground">
+                <UntrustedText text={p.note} />
+              </span>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+      {n > first ? (
+        <Button
+          type="button"
+          variant="link"
+          className={DISCLOSURE}
+          aria-expanded={all}
+          aria-controls={id}
+          onClick={() => setAll(!all)}
+        >
+          {connectText(language, all ? "api_show_less" : "api_permissions_all", { n })}
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
 /** Render only the server's per-viewer preview. Action names and descriptions come from outside the workspace. */
 export function ApiConnectorPreview({
   api,
@@ -96,6 +145,7 @@ export function ApiConnectorPreview({
           {copyNodes(language, "api_sign_in_at", { host: api.signInAt.join(", ") })}
         </p>
       ) : null}
+      {api.permissions ? <ApiPermissions permissions={api.permissions} language={language} /> : null}
       {api.keyCheck ? (
         <p data-testid="api-key-check">
           {connectText(language, "api_key_check")} <UntrustedText text={api.keyCheck.title} />{" "}

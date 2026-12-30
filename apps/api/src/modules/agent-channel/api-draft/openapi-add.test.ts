@@ -129,6 +129,87 @@ describe("adding actions to a connection", () => {
     expect(none.definition.keyCheck).toBe("list_orders");
   });
 
+  describe("with a sign-in that asks for permissions", () => {
+    const tokenUrl = "https://shop.example/token";
+    const signIn = (scopes: string[]) => ({
+      kind: "oauth_company_app",
+      flow: "client_credentials",
+      tokenUrl,
+      scopes,
+    });
+    const said = { read: "Read your shop", write: "Change your shop", admin: "Everything" };
+    const asks = (paths: Record<string, unknown>) =>
+      doc(
+        Object.fromEntries(
+          Object.entries(paths).map(([path, scopes]) => [path, { get: { security: scopes } }]),
+        ),
+        {
+          components: {
+            securitySchemes: {
+              app: { type: "oauth2", flows: { clientCredentials: { tokenUrl, scopes: said } } },
+            },
+          },
+          security: [],
+        },
+      );
+    const app = (...scopes: string[]) => [{ app: scopes }];
+
+    it("asks only for what its actions need, with the document's words", async () => {
+      const r = await openApiCandidate(asks({ "/a": app("read"), "/b": app("write", "read") }), {
+        specUrl,
+        include: "all",
+      });
+      expect(r).toMatchObject({
+        definition: { auth: signIn(["read", "write"]) },
+        scopeNotes: { read: "Read your shop", write: "Change your shop" },
+      });
+      // A name every object has is a name like any other: the document has no words for it.
+      const odds = await openApiCandidate(asks({ "/a": app("constructor", "__proto__") }), {
+        specUrl,
+        include: "all",
+      });
+      expect(odds).toMatchObject({ definition: { auth: signIn(["constructor", "__proto__"]) } });
+      expect(odds).toHaveProperty("scopeNotes", {});
+      // An action that is left out asks for nothing, and a permission is one word.
+      const odd = asks({ "/a": app("read"), "/b": app("two words"), "/c": app("line\nbreak"), "/d": "x" });
+      const left = await openApiCandidate(odd, { specUrl, include: "all" });
+      expect(left).toMatchObject({
+        definition: { auth: signIn(["read"]), tools: [{ pathTemplate: "/a" }] },
+        scopeNotes: { read: "Read your shop" },
+      });
+      // Its path has a part nobody describes, so it cannot be called.
+      const cut = asks({ "/a": app("read"), "/b/{x}": app("admin") });
+      const one = await openApiCandidate(cut, { specUrl, include: "all" });
+      expect(one).toMatchObject({ definition: { auth: signIn(["read"]) } });
+    });
+
+    it("joins the permissions of a draft, and leaves out of a saved connection what needs another", async () => {
+      const to = base({ auth: signIn(["read"]) });
+      const more = asks({ "/a": app("read"), "/b": app("write"), "/c": [...app("admin"), ...app("read")] });
+      const draft = await add(more, to, { widen: true });
+      expect(draft.definition.auth).toEqual(signIn(["read", "write"]));
+      expect(draft).toMatchObject({ added: 3, dropped: [] });
+      // The accounts of a saved one have what they were given.
+      const saved = await add(more, to);
+      expect(saved.definition.auth).toEqual(signIn(["read"]));
+      expect(saved.definition.tools.map((t) => t.pathTemplate)).toEqual(["/v1/items", "/a", "/c"]);
+      expect(saved.dropped).toEqual([{ key: "GET /b", reason: "other_permission" }]);
+      // One that names none has what the service gives: nobody knows that something is missing.
+      const none = await add(more, base({ auth: signIn([]) }));
+      expect(none).toMatchObject({ added: 3, definition: { auth: signIn([]) } });
+    });
+
+    it("never asks for more than a connection may", async () => {
+      const many = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`/p${i}`, app(`scope.${i}`)]));
+      const r = await openApiCandidate(asks(many), { specUrl, include: "all" });
+      expect(r).toMatchObject({ status: "candidate", total: 40 });
+      if (r.status !== "candidate" || r.definition.auth.kind !== "oauth_company_app") throw Error();
+      expect(r.definition.auth.scopes).toHaveLength(32);
+      expect(r.definition.tools).toHaveLength(32);
+      expect(r.dropped).toHaveLength(8);
+    });
+  });
+
   it("does not take the same path at another address for an action it has", async () => {
     const other = doc({ "/v1/items": { get: {} } }, { servers: [{ url: "https://other.example/api" }] });
     expect(await openApiCandidate(other, { specUrl, include: "all", base: base() })).toMatchObject({

@@ -16,6 +16,8 @@ export const API_CONNECTOR_LIMITS = {
   urlChars: 2048,
   placeholders: 8,
   fixedHeaders: 8,
+  /** The most permissions a sign-in may ask for (`McpOAuthScopes`). */
+  scopes: 32,
   properties: 64,
   depth: 3,
   enumValues: 64,

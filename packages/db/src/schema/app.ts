@@ -18517,6 +18517,9 @@ export const apiConnectorDrafts = appSchema.table(
         total?: number;
         /** Those documents, as digests of their addresses: one read again is not counted again. */
         read?: string[];
+        /** The documents' words for the permissions of the sign-in, and those the card did not ask for before. */
+        scopeNotes?: Record<string, string>;
+        newScopes?: string[];
       }>()
       .notNull(),
     outsideContent: boolean("outside_content").notNull(),

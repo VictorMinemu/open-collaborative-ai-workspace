@@ -263,6 +263,36 @@ it("grows a draft by parts on its one card, and never says a part is the whole",
   });
 });
 
+it("says which permissions a sign-in asks for, and which ones an addition brings", async () => {
+  const target = await begin();
+  const first = await post(target, spec("oauth-items.json"));
+  expect(first).toMatchObject({ status: "card_posted", tools: 1 });
+  const read = { name: "items.read", note: "Read the items" };
+  expect((await cardOf(await requestFor(first.draftId))).api.permissions).toEqual([read]);
+  const second = await post(target, spec("oauth-orders.json", { add: true }));
+  expect(second).toMatchObject({ status: "card_posted", tools: 2, added: 1 });
+  const row = await requestFor(second.draftId);
+  // The words a permission had stay: another document does not say what it is.
+  expect((await cardOf(row)).api.permissions).toEqual([
+    read,
+    { name: "orders.read", note: "Read every order", added: true },
+  ]);
+  const { rows } = await s.su.query("select payload,draft_sha256 from app.api_connector_drafts where id=$1", [
+    second.draftId,
+  ]);
+  expect(rows[0].payload.auth.scopes).toEqual(["items.read", "orders.read"]);
+  // A new version of the draft in the same turn does not make them old.
+  const third = await post(target, {
+    kind: "definition",
+    definition: { ...rows[0].payload, fixedQuery: [{ name: "region", value: "eu" }] },
+  });
+  expect(third).toMatchObject({ status: "card_posted" });
+  expect((await cardOf(await requestFor(third.draftId))).api.permissions).toEqual([
+    read,
+    { name: "orders.read", note: "Read every order", added: true },
+  ]);
+});
+
 it("names where the documentation is only when all of it comes from there", async () => {
   const target = await begin();
   const first = await post(target, spec("items.json", { include: ["GET /v1/items"] }));

@@ -57,6 +57,9 @@ const answer = z.discriminatedUnion("status", [
         z.strictObject({
           auth: z.record(z.string(), z.unknown()),
           covered: z.array(z.int().nonnegative()),
+          /** The permissions each of those actions needs, and the document's words for them. */
+          asks: z.array(z.array(z.string())),
+          scopeNotes: z.record(z.string(), z.string().max(200)),
           note: z.string().max(200).optional(),
         }),
       )
@@ -93,6 +96,8 @@ type Selection = Omit<Extract<ApiDraftSource, { mode: "include" }>, "mode" | "ki
   specUrl: string;
   /** The connection these actions are added to. Nothing it has changes. */
   base?: ApiConnectorDefinition;
+  /** The base is a draft nobody has signed in to yet: it may ask for the permissions of its new actions. */
+  widen?: boolean;
 };
 /** Fetches files the document refers to. What cannot be had is not in the answer. */
 export type MoreFiles = (urls: string[]) => Promise<ReadonlyMap<string, Uint8Array>>;
@@ -234,8 +239,20 @@ function freeName(name: string, taken: Set<string>): string {
  * not the whole service.
  */
 export async function openApiCandidate(bytes: Uint8Array, options: Selection, more?: MoreFiles) {
-  const { include, areas, exclude, specUrl, names, descriptions, keyCheck, title, baseUrl, headers, base } =
-    options;
+  const {
+    include,
+    areas,
+    exclude,
+    specUrl,
+    names,
+    descriptions,
+    keyCheck,
+    title,
+    baseUrl,
+    headers,
+    base,
+    widen,
+  } = options;
   const given = options.auth === undefined ? null : ApiAuth.safeParse(options.auth);
   if (given && !given.success)
     return { ...draftRefusal("api_definition_invalid"), issues: issuesOf(given.error, "auth") };
@@ -251,6 +268,7 @@ export async function openApiCandidate(bytes: Uint8Array, options: Selection, mo
     baseUrl,
     headers: Object.fromEntries(Object.entries(headers ?? {}).map(([k, v]) => [k.toLowerCase(), v])),
     authHeader: auth?.kind === "api_key_header" ? auth.header.toLowerCase() : undefined,
+    held: auth?.kind === "oauth_company_app" ? auth.scopes : [],
     maxTools: limits.include - old.length,
     taken: old.map((tool) => tool.name),
     have:
@@ -272,10 +290,13 @@ export async function openApiCandidate(bytes: Uint8Array, options: Selection, mo
   const drop = (key: string, reason: ApiDropReason) => left.push({ key, reason });
   let selected = result.selected;
   let signIns: ApiSignIn[] = [];
+  /** The permissions each action needs, by its key. */
+  let asks = new Map<string, string[]>();
+  let words: Record<string, string> = {};
   if (!given) {
-    const choices = result.auths.flatMap(({ covered, auth, note }) => {
+    const choices = result.auths.flatMap(({ covered, auth, note, asks, scopeNotes }) => {
       const { data } = ApiAuth.safeParse(auth);
-      return data ? [{ covered: new Set(covered), auth: data, note }] : [];
+      return data ? [{ covered: new Set(covered), auth: data, note, at: covered, asks, scopeNotes }] : [];
     });
     // The connection's own way in, else the first one the contract accepts: a document often names several.
     const usable = base ? choices.find((c) => sameWay(c.auth, base.auth)) : choices[0];
@@ -290,11 +311,22 @@ export async function openApiCandidate(bytes: Uint8Array, options: Selection, mo
       };
     });
     if (usable) {
+      words = usable.scopeNotes;
+      asks = new Map(usable.at.map((at, i) => [selected[at]?.key ?? "", usable.asks[i] ?? []]));
       for (const [at, row] of selected.entries()) if (!usable.covered.has(at)) drop(row.key, "other_sign_in");
       selected = selected.filter((_, at) => usable.covered.has(at));
     }
   }
   if (!auth) return draftRefusal("unsupported_auth");
+  // The agent's own choice of permissions stays as it is. The document only says what they are.
+  if (given && auth.kind === "oauth_company_app") {
+    const { tokenUrl } = auth;
+    words = result.auths.find((c) => c.auth.tokenUrl === tokenUrl)?.scopeNotes ?? {};
+  }
+  const held = auth.kind === "oauth_company_app" ? auth.scopes : [];
+  // The accounts of a saved connection have the permissions they were given, and one that names none has the service's.
+  const fixed = !!base && (!widen || held.length === 0);
+  const permissions = (keys: string[]) => [...new Set([...held, ...keys.flatMap((k) => asks.get(k) ?? [])])];
   const shell: Shell = base
     ? { baseUrl: base.baseUrl, auth, fixedHeaders: base.fixedHeaders, fixedQuery: base.fixedQuery }
     : { baseUrl: result.baseUrl, auth, fixedHeaders: [], fixedQuery: [] };
@@ -311,6 +343,15 @@ export async function openApiCandidate(bytes: Uint8Array, options: Selection, mo
     if (pathTemplate === null) {
       elsewhere++;
       drop(key, "other_address");
+      continue;
+    }
+    const wanted = asks.get(key) ?? [];
+    if (fixed && held.length > 0 && wanted.some((scope) => !held.includes(scope))) {
+      drop(key, "other_permission");
+      continue;
+    }
+    if (!fixed && permissions([...keys, key]).length > API_CONNECTOR_LIMITS.scopes) {
+      drop(key, "too_large");
       continue;
     }
     // What the connection always sends is not sent twice; an action that needs another value is not this connection's.
@@ -367,8 +408,11 @@ export async function openApiCandidate(bytes: Uint8Array, options: Selection, mo
   // The read that tries the key is part of what the connection has: adding never puts another in its place.
   const asksCheck = keyCheck !== undefined && base?.keyCheck === undefined;
   const check = asksCheck ? tools[keys.indexOf(keyCheck)]?.name : undefined;
+  // Only what the actions that stay need.
+  const scopes = fixed ? held : permissions(keys);
   const parsed = ApiConnectorDefinition.safeParse({
-    ...(base ?? { format: API_CONNECTOR_FORMAT, name: title ?? result.name, baseUrl: result.baseUrl, auth }),
+    ...(base ?? { format: API_CONNECTOR_FORMAT, name: title ?? result.name, baseUrl: result.baseUrl }),
+    auth: auth.kind === "oauth_company_app" ? { ...auth, scopes } : auth,
     tools: [...old, ...tools],
     ...(asksCheck ? { keyCheck: check ?? "" } : {}),
   });
@@ -380,6 +424,9 @@ export async function openApiCandidate(bytes: Uint8Array, options: Selection, mo
     total: result.total,
     // The document's choices, when the agent named none: it knows which key the person has.
     signIns,
+    scopeNotes: Object.fromEntries(
+      scopes.flatMap((s) => (Object.hasOwn(words, s) ? [[s, words[s] ?? ""]] : [])),
+    ),
     added: tools.length,
     already: result.already,
   };

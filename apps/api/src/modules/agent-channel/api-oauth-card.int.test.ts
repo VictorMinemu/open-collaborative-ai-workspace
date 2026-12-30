@@ -63,7 +63,10 @@ it.each(["sign_in", "personal_pair", "shared_pair"] as const)(
       );
       const posted = await row();
       const card = async () => (await ok(f.readCard(who, posted.card_message_id))).connect;
-      expect(await card()).toMatchObject({ widget: oauth ? "sign_in" : "secret", api: { host: "fake-mcp" } });
+      expect(await card()).toMatchObject({
+        widget: oauth ? "sign_in" : "secret",
+        api: { host: "fake-mcp", permissions: [{ name: "records:read" }] },
+      });
       if (oauth) {
         const flows = (await f.flowRecords()).length;
         // Nothing starts until the person says the address is right (ADR-0194).

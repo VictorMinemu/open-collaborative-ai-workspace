@@ -1,0 +1,40 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Fake Orders",
+    "version": "1.0.0"
+  },
+  "servers": [
+    {
+      "url": "/rest"
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "app": {
+        "type": "oauth2",
+        "flows": {
+          "clientCredentials": {
+            "tokenUrl": "https://fake-rest/oauth/token",
+            "scopes": {
+              "items.read": "Another text for the same",
+              "orders.read": "Read every order"
+            }
+          }
+        }
+      }
+    }
+  },
+  "paths": {
+    "/v1/orders": {
+      "get": {
+        "operationId": "listOrders",
+        "security": [
+          {
+            "app": ["orders.read", "items.read"]
+          }
+        ]
+      }
+    }
+  }
+}

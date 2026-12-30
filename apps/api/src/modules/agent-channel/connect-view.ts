@@ -1298,13 +1298,18 @@ async function ownerView(
         .parse(version.scan)
         .filter((f) => f.severity === "warn")
         .map((f) => ApiScanWarningCode.parse(f.code));
-      const source = version.source as { host?: string; total?: number } | null;
+      const source = version.source as {
+        host?: string;
+        total?: number;
+        scopeNotes?: Record<string, string>;
+      } | null;
       return apiPreviewOf(definition, {
         service: definition.name,
         warnings,
         outsideContent: version.outsideContent,
         sourceHost: source?.host,
         total: source?.total,
+        scopeNotes: source?.scopeNotes,
       });
     };
     const api = await previewed().catch((err: unknown) => {

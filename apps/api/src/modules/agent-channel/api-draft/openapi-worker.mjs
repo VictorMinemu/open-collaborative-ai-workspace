@@ -23,6 +23,7 @@ const {
   files = [],
   have = [],
   taken = [],
+  held = [],
 } = JSON.parse(options);
 const MAX_FIELDS = 64;
 const MAX_DEPTH = 3;
@@ -380,6 +381,7 @@ function authFor(s) {
         flow: flow === "authorizationCode" ? "authorization_code" : "client_credentials",
         tokenUrl: entry.tokenUrl,
         ...(flow === "authorizationCode" ? { authorizationUrl: entry.authorizationUrl } : {}),
+        scopes: Object(entry.scopes),
       };
     }
   }
@@ -393,6 +395,16 @@ function rulesOf(said) {
   return valid ? set : [{ unknown: [], sign_in: [] }];
 }
 const names = (rule, key) => Object.keys(rule).length === 1 && Object.hasOwn(rule, key);
+/** One permission is one word (RFC 6749). Anything else is not one that can be asked for. */
+const SCOPE = /^[\x21\x23-\x5B\x5D-\x7E]{1,200}$/u;
+/** The permissions of the first way in this workspace can use: one it has already, else the document's first. */
+function scopesOf(set, key) {
+  const ways = set.filter((r) => names(r, key)).map((r) => r[key] ?? []);
+  const valid = ways.filter(
+    (w) => Array.isArray(w) && w.every((s) => typeof s === "string" && SCOPE.test(s)),
+  );
+  return valid.find((w) => w.every((s) => held.includes(s))) ?? valid[0] ?? null;
+}
 const AUTH_ORDER = ["api_key_header", "bearer", "api_key_query", "basic", "oauth_company_app"];
 /**
  * One credential signs every action. Every scheme of the document that this workspace can use, with the actions it
@@ -420,23 +432,32 @@ function authChoices(doc, ops) {
       if (error.message === "spec_invalid") throw error;
     }
     if (!auth) continue;
+    const described = auth.scopes;
+    delete auth.scopes;
     const covered = [];
+    const asks = [];
     // How much of the document this sign-in is for. Another file has no say in which one is taken.
     let weight = 0;
-    const scopes = new Set();
     rules.forEach((set, at) => {
-      const rule = set.find((r) => names(r, key));
+      const rule = set.some((r) => names(r, key));
       // An action open to everybody, or a document that defines sign-ins without saying where they apply.
       const open = !said || set.length === 0 || set.some((r) => Object.keys(r).length === 0);
       if (!rule && !open) return;
       weight++;
-      if (Array.isArray(rule?.[key])) for (const scope of rule[key]) scopes.add(scope);
       const own = theirs[at];
-      if (!own.length || own.some((r) => names(r, key) || !Object.keys(r).length)) covered.push(at);
+      if (own.length && !own.some((r) => names(r, key) || !Object.keys(r).length)) return;
+      const scopes = described && rule ? scopesOf(set, key) : [];
+      if (!scopes) return;
+      covered.push(at);
+      asks.push(scopes);
     });
-    if (auth.kind === "oauth_company_app") auth.scopes = [...scopes];
+    const scopeNotes = {};
+    for (const scope of new Set([...held, ...asks.flat()])) {
+      const words = described && Object.hasOwn(described, scope) ? clean(described[scope], 200) : "";
+      if (words) scopeNotes[scope] = words.toWellFormed();
+    }
     if (rules.some((set) => set.some((r) => names(r, key))) || !said)
-      choices.push({ weight, choice: { auth, covered, ...(note ? { note } : {}) } });
+      choices.push({ weight, choice: { auth, covered, asks, scopeNotes, ...(note ? { note } : {}) } });
   }
   return choices
     .sort(

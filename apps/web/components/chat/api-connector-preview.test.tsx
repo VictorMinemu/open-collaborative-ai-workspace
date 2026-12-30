@@ -106,6 +106,26 @@ describe("declarative actions preview", () => {
     );
     expect(words(render())).not.toContain("With this update");
   });
+  it("says which permissions the sign-in asks for, the new ones first and all of them in sight", () => {
+    const permissions = [
+      ...Array.from({ length: 7 }, (_, i) => ({ name: `old.${i}`, note: `Words ${i}` })),
+      ...Array.from({ length: 6 }, (_, i) => ({ name: `new.${i}`, added: true })),
+    ];
+    const asks = { auth: "company_sign_in", permissions };
+    const out = words(render(asks));
+    expect(out).toContain("Permissions it asks for: 13");
+    expect(out).toMatch(/new\.0\s*New.*new\.5\s*New/u);
+    expect(out).not.toContain("old.0");
+    expect(out).toContain("Show all 13");
+    const few = words(render({ ...asks, permissions: permissions.slice(0, 2) }, "es"));
+    expect(few).toMatch(/Permisos que pide: 2.*old\.0.*Words 0.*old\.1/u);
+    expect(few).not.toContain("Ver los");
+    expect(words(render({ ...asks, permissions: [] }))).toContain("the service decides which ones it gives");
+    expect(words(render())).not.toContain("ermissions");
+    // Its words are from outside: text, never markup.
+    const html = render({ ...asks, permissions: [{ name: "x", note: "<b>safe</b>" }] });
+    expect(html).toContain("&lt;b&gt;safe");
+  });
   it("says when an update sends the saved keys somewhere else, or in another way", () => {
     const changes = { added: [], removed: [], changed: ["List orders"] };
     const moved = words(

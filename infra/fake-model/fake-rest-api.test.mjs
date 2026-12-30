@@ -92,6 +92,8 @@ test("serves only named documents", async (t) => {
     "ref-cycle.json",
     "swagger2.json",
     "orders.json",
+    "oauth-items.json",
+    "oauth-orders.json",
     "split.json",
     "split-items.json",
     "cookie-auth.json",

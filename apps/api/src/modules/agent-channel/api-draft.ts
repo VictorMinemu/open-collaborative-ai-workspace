@@ -118,7 +118,12 @@ async function claimDraft(
 
 type Base = {
   definition: ApiConnectorDefinition;
-  source: { host?: string | null; total?: number; read?: string[] } | null;
+  source: {
+    host?: string | null;
+    total?: number;
+    read?: string[];
+    scopeNotes?: Record<string, string>;
+  } | null;
   /** The draft on the card it is added to; a saved version otherwise. */
   draftId?: string;
   requestId?: string | null;
@@ -154,19 +159,20 @@ const ofDraft = (draft: NonNullable<Awaited<ReturnType<typeof loadApiDraft>>>): 
 });
 
 type Candidate = Extract<Awaited<ReturnType<typeof openApiCandidate>>, { status: "candidate" }>;
-type Read = Pick<Candidate, "dropped" | "signIns" | "added" | "already"> & {
+type Read = Pick<Candidate, "dropped" | "signIns" | "scopeNotes" | "added" | "already"> & {
   total: number;
   documents: string[];
 };
 /** How much there is in every document the connection was made from: a part is never told as the whole. */
 function readOf(url: string, { total, ...parsed }: Candidate, base: Base | null): Read {
-  const { dropped, signIns, added, already } = parsed;
+  const { dropped, signIns, scopeNotes, added, already } = parsed;
   const document = sha256Hex(url).slice(0, 16);
   const before = base?.source?.read ?? [];
   const known = base ? (base.source?.total ?? base.definition.tools.length) : 0;
   return {
     dropped,
     signIns,
+    scopeNotes: { ...scopeNotes, ...base?.source?.scopeNotes },
     added,
     already,
     total: before.includes(document) ? Math.max(known, total) : known + total - already,
@@ -206,7 +212,7 @@ async function produce(
       if (source.mode === "index") return openApiIndex(bytes, { ...source, specUrl });
       const more = referredFiles(core, specUrl, bytes.byteLength);
       const { add: _, ...selection } = source;
-      const to = base ? { base: base.definition } : {};
+      const to = base ? { base: base.definition, widen: !edit } : {};
       return openApiCandidate(bytes, { ...selection, ...to, specUrl }, more);
     });
     if (parsed.status !== "candidate") return parsed;
@@ -229,7 +235,7 @@ async function produce(
         ? {
             kind: "openapi",
             host,
-            ...(read ? { total: read.total, read: read.documents } : {}),
+            ...(read ? { total: read.total, read: read.documents, scopeNotes: read.scopeNotes } : {}),
           }
         : { kind: "docs", host: null },
     ...(edit

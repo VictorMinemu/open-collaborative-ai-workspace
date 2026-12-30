@@ -7327,6 +7327,7 @@ export const ApiDropReason = z.enum([
   "file_upload",
   "header_parameter",
   "other_sign_in",
+  "other_permission",
   "other_address",
   "unsafe_text",
   "too_large",

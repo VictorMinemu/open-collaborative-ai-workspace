@@ -125,6 +125,7 @@ const DROP_REASONS: Readonly<Record<ApiDropped["reason"], string>> = {
   file_upload: "uploads a file",
   header_parameter: "needs a value in a header",
   other_sign_in: "uses another kind of key",
+  other_permission: "needs a permission this saved connection was not given",
   other_address: "answers at another address",
   unsafe_text: "has text that looks like a key or hides characters",
   too_large: "no room left",

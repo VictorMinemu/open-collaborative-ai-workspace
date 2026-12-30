@@ -186,6 +186,7 @@ export const ApiDropReason = z.enum([
   "file_upload",
   "header_parameter",
   "other_sign_in",
+  "other_permission",
   "other_address",
   "unsafe_text",
   "too_large",
@@ -272,6 +273,18 @@ export const ConnectApiPreview = z.strictObject({
   /** Where else a credential goes: the addresses (host and path) of an OAuth sign-in. The person confirms them too. */
   signInAt: z.array(draftText(2400)).min(1).max(2).optional(),
   auth: z.enum(["header_key", "query_key", "bearer", "basic", "company_sign_in"]),
+  /** What a company sign-in asks for, by the service's own names, with the document's words for it. */
+  permissions: z
+    .array(
+      z.strictObject({
+        name: draftText(2400),
+        note: draftText(200).optional(),
+        /** The card did not ask for it before. */
+        added: z.literal(true).optional(),
+      }),
+    )
+    .max(API_CONNECTOR_LIMITS.scopes)
+    .optional(),
   /** The header or the query parameter ("?token=") that carries the key, when the definition chooses it. */
   keyIn: draftText(66).optional(),
   actions: z
