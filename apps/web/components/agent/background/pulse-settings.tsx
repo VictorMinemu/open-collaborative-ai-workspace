@@ -1,11 +1,21 @@
 "use client";
-import type { PulseConfirmation, PulseView } from "@ocw/contracts";
+import { isKnownTimeZone, type PulseConfirmation, type PulseView, pulseWhen } from "@ocw/contracts";
 import { Activity } from "lucide-react";
 import { type Ref, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { isApiError } from "@/lib/api";
+import { browserTimeZone } from "@/lib/automation-queries";
 import { useBackgroundViewer } from "@/lib/background-viewer";
-import { disablePulse, pulseProblem, useChangePulse, usePulse } from "@/lib/pulse-queries";
+import {
+  disablePulse,
+  pulseConfirm,
+  pulseProblem,
+  useChangePulse,
+  usePulse,
+  usePulsePreview,
+  usualPulse,
+} from "@/lib/pulse-queries";
+import { useMe } from "@/lib/queries";
 import { localCheck, resultNames } from "./follow-up-review";
 import { PulseEditor } from "./pulse-editor";
 import { PulseFacts } from "./pulse-facts";
@@ -13,17 +23,23 @@ import { actions, ReviewSheet, touch } from "./review-sheet";
 
 export function PulseSummary({
   data,
+  zone,
   busy,
   editRef,
   edit,
+  enable,
   disable,
 }: {
   data: PulseView;
+  /** The person's zone, for the hours it would start with. */
+  zone: string;
   busy: boolean;
   editRef?: Ref<HTMLButtonElement>;
   edit: () => void;
+  enable: () => void;
   disable: () => void;
 }) {
+  const usual = data.enabled ? null : usualPulse(data, zone);
   return (
     <div className="grid min-w-0 gap-3 rounded-xl border p-4 text-sm">
       <div className={actions}>
@@ -35,7 +51,25 @@ export function PulseSummary({
         Check your follow-ups during working hours. You’ll only get a notice when something needs your
         attention.
       </p>
-      <PulseFacts data={data} />
+      {usual ? (
+        <>
+          <p className="[overflow-wrap:anywhere]">
+            <span className="font-medium">{pulseWhen(usual.settings)}</span>
+            <br />
+            <span className="text-muted-foreground">No model is used.</span>
+          </p>
+          <details>
+            <summary className="flex min-h-11 cursor-pointer items-center rounded-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40 lg:min-h-8">
+              Model and daily limit
+            </summary>
+            <div className="pt-2">
+              <PulseFacts data={data} />
+            </div>
+          </details>
+        </>
+      ) : (
+        <PulseFacts data={data} />
+      )}
       {data.enabled ? (
         <p>
           Last result · {data.lastResult ? resultNames[data.lastResult] : "No checks yet"}
@@ -50,8 +84,13 @@ export function PulseSummary({
         </p>
       ) : null}
       <div className={actions}>
+        {data.enabled ? null : (
+          <Button className={touch} disabled={busy} onClick={enable}>
+            {busy ? "Turning on…" : "Turn on"}
+          </Button>
+        )}
         <Button ref={editRef} className={touch} variant="outline" disabled={busy} onClick={edit}>
-          {data.enabled ? "Edit" : "Set up pulse"}
+          {data.enabled ? "Edit" : "Change settings"}
         </Button>
         {data.enabled ? (
           <Button className={touch} variant="ghost" disabled={busy} onClick={disable}>
@@ -75,6 +114,10 @@ function OwnerPulse({ agentId, agentName }: { agentId: string; agentName: string
   const opener = useRef<HTMLButtonElement>(null);
   const restoreFocus = useRef(false);
   const mutation = useChangePulse(agentId);
+  const preview = usePulsePreview(agentId);
+  const own = useMe({ enabled: false }).data?.timeZone;
+  const zone = own && isKnownTimeZone(own) ? own : browserTimeZone();
+  const busy = preview.isPending || mutation.isPending;
   const data = read.state.kind === "ready" ? read.state.data : undefined;
   const reset = data?.balance.resetAt;
   const next = data?.next[0];
@@ -102,11 +145,25 @@ function OwnerPulse({ agentId, agentName }: { agentId: string; agentName: string
     restoreFocus.current = true;
     setEditing(null);
   };
+  const edit = () => {
+    setProblem("");
+    setEditing(data ?? null);
+  };
+  async function enable() {
+    if (!data || data.enabled || busy) return;
+    const usual = usualPulse(data, zone);
+    // With a daily limit it may spend: the person reviews what a check costs first.
+    if (!usual) return edit();
+    await save(async () => pulseConfirm(await preview.mutateAsync(usual), usual, previous.current));
+  }
   async function disable() {
-    if (!data?.enabled || mutation.isPending) return;
+    if (!data?.enabled || busy) return;
+    await save(async () => disablePulse(data, previous.current));
+  }
+  async function save(prepare: () => Promise<PulseConfirmation>) {
     setProblem("");
     try {
-      const input = disablePulse(data, previous.current);
+      const input = await prepare();
       previous.current = input;
       await mutation.mutateAsync(input);
       if (mutation.live()) {
@@ -129,13 +186,12 @@ function OwnerPulse({ agentId, agentName }: { agentId: string; agentName: string
       {data ? (
         <PulseSummary
           data={data}
+          zone={zone}
           editRef={opener}
-          edit={() => {
-            setProblem("");
-            setEditing(data);
-          }}
+          edit={edit}
+          enable={enable}
           disable={disable}
-          busy={mutation.isPending}
+          busy={busy}
         />
       ) : read.state.kind === "error" ? (
         <div className={actions}>

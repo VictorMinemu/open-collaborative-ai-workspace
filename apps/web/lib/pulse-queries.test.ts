@@ -1,6 +1,13 @@
 import { expect, it } from "vitest";
 import { preview, pulse, settings } from "@/components/agent/background/test-pulse";
-import { disablePulse, pulseConfirm, pulseDraft, pulseInput, pulseProblem } from "./pulse-queries";
+import {
+  disablePulse,
+  pulseConfirm,
+  pulseDraft,
+  pulseInput,
+  pulseProblem,
+  usualPulse,
+} from "./pulse-queries";
 
 it("uses exact USD and binds retry identity to the reviewed settings and two versions", () => {
   expect(pulseInput(1)).toBe("0.000001");
@@ -28,4 +35,23 @@ it("uses exact USD and binds retry identity to the reviewed settings and two ver
   const off = disablePulse({ ...pulse, enabled: true, version: 3 });
   expect(off).toMatchObject({ action: "disable", expectedVersion: 3 });
   expect(disablePulse({ ...pulse, enabled: true, version: 3 }, off)).toEqual(off);
+});
+
+it("turns on in one tap with the last hours or the usual ones, never once money can be spent", () => {
+  expect(usualPulse(pulse, "Europe/Madrid")).toEqual({
+    expectedVersion: 0,
+    expectedLimitVersion: 2,
+    settings: {
+      days: [1, 2, 3, 4, 5],
+      start: "09:00",
+      end: "17:00",
+      intervalMinutes: 60,
+      dailyMicros: 0,
+      timeZone: "Europe/Madrid",
+    },
+  });
+  const before = { ...settings, dailyMicros: 0 };
+  expect(usualPulse({ ...pulse, settings: before }, "Europe/Madrid")?.settings).toEqual(before);
+  expect(usualPulse({ ...pulse, balance: { ...pulse.balance, dailyMicros: 1 } }, "Europe/Madrid")).toBeNull();
+  expect(usualPulse(pulse, "Mars/Olympus")).toBeNull();
 });

@@ -73,7 +73,7 @@ test("Pulse previews, checks free work and reserves the one shared allowance bef
     await expect(panel).toContainText("Off");
     await panel.scrollIntoViewIfNeeded();
     await captureBackground(page, "pulse-off", root);
-    const setup = panel.getByRole("button", { name: "Set up pulse" });
+    const setup = panel.getByRole("button", { name: "Change settings" });
     const dialog = page.getByRole("dialog", { name: "Set up pulse" });
     const review = dialog.getByRole("button", { name: "Review", exact: true });
     const limit = dialog.getByLabel("Daily pulse limit · USD");

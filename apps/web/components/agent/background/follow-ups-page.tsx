@@ -20,6 +20,7 @@ import { BackgroundPane, useBackgroundFocus } from "./background-pane";
 import { FollowUpDetail } from "./follow-up-detail";
 import { FollowUpEditor } from "./follow-up-editor";
 import { FollowTimes, followStates } from "./follow-up-review";
+import { PulseSettings } from "./pulse-settings";
 import { actions, ReviewSheet, touch } from "./review-sheet";
 
 type Props = { agent: Pick<PersonalAgent, "id" | "name">; backHref: string | null; id: string | null };
@@ -199,6 +200,7 @@ function FollowPage({ agent: { id: agentId, name }, backHref, id }: Props) {
                 </Button>
               </div>
             ) : null}
+            <PulseSettings agentId={agentId} agentName={name} />
           </>
         ) : null}
         {view ? (
