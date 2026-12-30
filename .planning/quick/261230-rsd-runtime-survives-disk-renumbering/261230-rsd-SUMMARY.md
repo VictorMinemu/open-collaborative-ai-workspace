@@ -1,5 +1,5 @@
 ---
-status: in-progress
+status: complete
 date: 2026-12-30
 ---
 
@@ -23,3 +23,10 @@ control socket, the session records, the control credential of a service device 
 
 **Already stuck devices** recover with the update: the credential is written again under the installation's lock, and
 temporary folders work and expire as usual. A session on an external disk whose number already changed needs a new one.
+
+**Checked.** Typecheck of `local-runtime`, `desktop` and `contracts`, Biome and `pnpm guard`. Focused tests of
+`local-runtime` (control, sessions, copies, service, maintenance, daemon) and every test of `desktop`. With staging's
+code, 28 of these tests fail. Two independent security readings.
+
+**Not checked.** `pnpm verify`. By hand: a real Mac after a hard stop with another disk number, and Windows after a
+power cut. Linux was not run.
