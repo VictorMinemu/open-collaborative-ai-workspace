@@ -1,10 +1,12 @@
+import { PRICE_TABLE_VERSION } from "@ocw/contracts";
+
 /** Independent numeric oracle for the local model dialect. The synthetic
  * stream reports character counts. The paid union includes cache reads and
  * reasoning, which are subsets, never additional input or output. */
 const free = {
   backend: "mock",
   cost_micros_usd: "0",
-  price_ref: "2026-10-06.2:mock/mock-1",
+  price_ref: `${PRICE_TABLE_VERSION}:mock/mock-1`,
   model_id: "mock-1",
 };
 export const botSamples = [
