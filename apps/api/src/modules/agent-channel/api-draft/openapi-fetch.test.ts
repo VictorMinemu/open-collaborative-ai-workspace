@@ -32,6 +32,8 @@ beforeAll(async () => {
         res.writeHead(status, { "content-type": "application/json", ...headers });
         res.end(body);
       }, 10);
+    if (req.url === "/busy" && seen.filter((r) => r.url === "one/busy").length === 1) return end(503, "{}");
+    if (req.url === "/stalls") return void open--;
     if (req.url === "/moved") return end(302, "", { location: "/a" });
     if (req.url === "/gone") return end(404, "{}");
     if (req.url === "/image") return end(200, "{}", { "content-type": "image/png" });
@@ -55,8 +57,15 @@ it("fetches each file with the checks of the document, without a key, and leaves
   const got = await more([...urls, ...refused]);
   expect([...got.keys()]).toEqual([`${base("one")}/a`]);
   expect(Buffer.from(got.get(`${base("one")}/a`) ?? []).toString()).toBe('{"at":"/a"}');
-  // The redirect was not followed, and nothing refused was called.
-  expect(seen.map((r) => r.url).sort()).toEqual(["one/a", "one/gone", "one/huge", "one/image", "one/moved"]);
+  // The redirect was not followed, nothing refused was called, and only what may pass is asked again.
+  expect(seen.map((r) => r.url).sort()).toEqual([
+    "one/a",
+    "one/gone",
+    "one/gone",
+    "one/huge",
+    "one/image",
+    "one/moved",
+  ]);
   for (const { headers } of seen) expect(headers).not.toEqual(expect.arrayContaining(["authorization"]));
   // In production a plain http file is not fetched at all.
   const strict = { env: { ...env, NODE_ENV: "production" as const, OCW_EGRESS_TEST_HOSTS: new Map() } };
@@ -64,6 +73,14 @@ it("fetches each file with the checks of the document, without a key, and leaves
     code: "spec_unreachable",
   });
 });
+
+it("asks a busy server once more, and one that stalls does not take the time of the others", async () => {
+  const more = referredFiles({ env }, `${base("one")}/root`, 0);
+  const started = Date.now();
+  const got = await more(["/busy", "/stalls", "/a", "/b"].map((path) => base("one") + path));
+  expect([...got.keys()].map((url) => new URL(url).pathname).sort()).toEqual(["/a", "/b", "/busy"]);
+  expect(Date.now() - started).toBeLessThan(API_DRAFT_LIMITS.filesMs / 2);
+}, 15_000);
 
 it("shares one allowance of hosts, bytes and simultaneous calls over every round", async () => {
   const more = referredFiles({ env }, `${base("one")}/root`, 0);

@@ -346,7 +346,9 @@ const AUTH_ORDER = ["api_key_header", "bearer", "api_key_query", "basic", "oauth
  * covers, best first; the parent takes the first one the contract accepts. Two names for the same header are two
  * different keys (a person's and a platform's), so they are never merged. An AND of schemes cannot be represented.
  */
-function authChoices(doc, ops, resolve) {
+function authChoices(doc, ops) {
+  // Where a key goes is never taken from another file, not even one that was read for an action.
+  const resolve = resolver(doc, new Map());
   const schemes = doc.components?.securitySchemes ?? {};
   const rules = ops.map(({ op }) => op.security ?? doc.security ?? []);
   const said = rules.some((set) => set.length > 0);
@@ -697,7 +699,6 @@ function convert({ doc, others }) {
     auths: authChoices(
       doc,
       kept.map((k) => k.row),
-      resolve,
     ),
     selected: kept.map(({ key, tool }) => ({ key, tool })),
     dropped: dropped.slice(0, 200),

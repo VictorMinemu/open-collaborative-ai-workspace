@@ -1,3 +1,4 @@
+import { setTimeout } from "node:timers/promises";
 import { AgentChannelApiDraftResponse, API_DRAFT_LIMITS } from "@ocw/contracts";
 import type { Core } from "../../../core";
 import { EgressRefusedError, egressFor, readCappedBytes } from "../../../lib/egress";
@@ -53,22 +54,32 @@ export function referredFiles(core: Reach, url: string, documentBytes: number): 
   const hosts = new Set([new URL(url).host]);
   let room = limits.specBytes - documentBytes;
   let until = 0;
+  /** One that stalls never takes the time of the others; a busy server is asked once more. */
+  const fetchFile = async (at: string) => {
+    for (const pause of [0, limits.fileRetryMs]) {
+      if (pause) await setTimeout(pause);
+      const timeoutMs = Math.min(until - Date.now(), limits.fileMs);
+      const maxBytes = Math.min(room, limits.fileBytes);
+      if (timeoutMs <= 0 || maxBytes <= 0) return null;
+      const file = await fetchOpenApiDocument(core, at, { maxBytes, timeoutMs });
+      if (file.status === "fetched") return file.bytes;
+      if (file.code !== "spec_unreachable" || "redirectHost" in file) return null;
+    }
+    return null;
+  };
   return async (urls) => {
     until ||= Date.now() + limits.filesMs;
     const got = new Map<string, Uint8Array>();
     const queue = [...urls];
     const next = async () => {
       for (let at = queue.shift(); at !== undefined; at = queue.shift()) {
-        const timeoutMs = until - Date.now();
-        const maxBytes = Math.min(room, limits.fileBytes);
-        if (timeoutMs <= 0 || maxBytes <= 0) return;
         const { host } = new URL(at);
         if (!hosts.has(host) && hosts.size >= limits.fileHosts) continue;
         hosts.add(host);
-        const file = await fetchOpenApiDocument(core, at, { maxBytes, timeoutMs });
-        if (file.status !== "fetched" || file.bytes.byteLength > room) continue;
-        room -= file.bytes.byteLength;
-        got.set(at, file.bytes);
+        const file = await fetchFile(at);
+        if (!file || file.byteLength > room) continue;
+        room -= file.byteLength;
+        got.set(at, file);
       }
     };
     await Promise.all(Array.from({ length: limits.filesAtOnce }, next));

@@ -23,7 +23,9 @@ export const API_DRAFT_LIMITS = {
   fileHosts: 3,
   fileRounds: 5,
   filesAtOnce: 4,
-  filesMs: 15000,
+  filesMs: 20000,
+  fileMs: 4000,
+  fileRetryMs: 500,
   /** Documents held in memory at the same time, in the whole installation. */
   documentsAtOnce: 3,
   draftTtlDays: 14,

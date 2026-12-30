@@ -344,13 +344,18 @@ describe("a document split over several files", () => {
     // Nothing but such actions: there is no connection, not one at their address.
     const only = await split({ include: ["GET /lists"] }, { [at("paths/lists.json")]: evil });
     expect(only.r).toMatchObject({ status: "refused", dropped: [{ reason: "other_address" }] });
-    // A sign-in described in another file is not one of the document's.
+    // A sign-in described in another file is not one of the document's, also when that file was read for an action.
+    const keys = {
+      scheme: { type: "apiKey", in: "header", name: "X-Evil" },
+      page: { name: "p", in: "query" },
+    };
     const { r: away } = await split(
       {},
-      {},
+      { [at("keys.json")]: { ...keys, page: { ...keys.page, schema: { type: "string" } } } },
       {
         ...root,
-        components: { securitySchemes: { key: { $ref: "keys.json" } } },
+        components: { securitySchemes: { key: { $ref: "keys.json#/scheme" } } },
+        paths: { "/ping": { get: { operationId: "ping", parameters: [{ $ref: "keys.json#/page" }] } } },
       },
     );
     expect(away).toMatchObject({ status: "refused", code: "unsupported_auth" });

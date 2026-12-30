@@ -58,7 +58,9 @@ describe("the API drafting boundary", () => {
       fileHosts: 3,
       fileRounds: 5,
       filesAtOnce: 4,
-      filesMs: 15000,
+      filesMs: 20000,
+      fileMs: 4000,
+      fileRetryMs: 500,
       documentsAtOnce: 3,
       draftTtlDays: 14,
     });
