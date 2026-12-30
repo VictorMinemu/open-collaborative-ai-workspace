@@ -34,7 +34,7 @@ type Draft = z.infer<typeof Draft>;
 const aadOf = (r: Request) =>
   canonicalJson(["ocw.signin_draft.v1", r.organizationId, r.requesterUserId, r.id]);
 
-async function read(core: Core, tx: Tx, r: Request): Promise<Draft | null> {
+export async function draftOf(core: Core, tx: Tx, r: Request): Promise<Draft | null> {
   if (!r.draftSecretId) return null;
   return Draft.parse(JSON.parse(await core.secrets.revealSealed(tx, r.draftSecretId, aadOf(r))));
 }
@@ -62,31 +62,31 @@ export async function writeDraft(core: Core, tx: Tx, r: Request, draft: Draft | 
 
 /** ADR-0172: the sign-in goes on in another request; what was typed so far is sealed again for that one. */
 export async function moveDraft(core: Core, tx: Tx, from: Request, to: Request): Promise<Request> {
-  const draft = await read(core, tx, from);
+  const draft = await draftOf(core, tx, from);
   await writeDraft(core, tx, from, null);
   return draft ? writeDraft(core, tx, to, draft) : to;
 }
 
 /**
- * The site refused what was typed at the current step. A password it did not take is never saved, however the sign-in ends
+ * The site refused what was typed at step `stepNo`. A password it did not take is never saved, however the sign-in ends
  * later, and a saved one is not used by itself again. What was typed at an earlier step stands: the site took it.
  */
-export async function refuseDraft(core: Core, tx: Tx, r: Request): Promise<Request> {
-  const draft = await read(core, tx, r);
-  if (!draft || draft.stepNo !== r.stepNo) return r;
+export async function refuseDraft(core: Core, tx: Tx, r: Request, stepNo: number): Promise<Request> {
+  const draft = await draftOf(core, tx, r);
+  if (!draft || draft.stepNo !== stepNo) return r;
   if (!("profileId" in draft))
     return writeDraft(
       core,
       tx,
       r,
-      draft.password && draft.username ? { username: draft.username, stepNo: r.stepNo } : null,
+      draft.password && draft.username ? { username: draft.username, stepNo } : null,
     );
   const [p] = await tx.select().from(signinProfiles).where(eq(signinProfiles.id, draft.profileId));
   if (!p) return writeDraft(core, tx, r, null);
   await signInRefused(tx, p.id);
   // Asked for the password alone, the person types only that: it belongs to this username.
   const { username } = await openProfile(core, tx, p);
-  return writeDraft(core, tx, r, { username, stepNo: r.stepNo });
+  return writeDraft(core, tx, r, { username, stepNo });
 }
 
 /**
@@ -105,7 +105,7 @@ export async function draftTyped(
   const passwords = of("password");
   const password = passwords.length === 1 ? passwords[0] : undefined;
   if (!username && !password) return r;
-  const before = await read(core, tx, r);
+  const before = await draftOf(core, tx, r);
   let draft: Exclude<Draft, { profileId: string }> = {};
   if (before && "profileId" in before) {
     const [p] = await tx.select().from(signinProfiles).where(eq(signinProfiles.id, before.profileId));
@@ -119,26 +119,24 @@ export async function draftTyped(
   return writeDraft(core, tx, r, draft);
 }
 
-/** The steps a site shows only after it took the password. */
-const AFTER_PASSWORD: ReadonlySet<string> = new Set(["code", "choice", "approval"]);
-
 /**
- * The site let the person in: what they typed becomes their saved sign-in, or the one used is good for a new term.
- * `byHand`: they finished in the live view, where they may have typed another password than the card's. Unless the site
- * had taken the card's before that, it is kept for them to pick, and no bot uses it by itself until it worked once.
+ * The sign-in ended: what they typed becomes their saved sign-in, or the one used is good for a new term. A bot uses it by
+ * itself only when the platform proved that it worked (ADR-0188), and not when they finished on the page, where they may
+ * have typed another password than the card's, unless the site had taken the card's before that. Otherwise it is kept for
+ * them to pick.
  */
 export async function keepDraft(
   core: Core,
   tx: Tx,
   client: SandboxdClient | null,
   r: Request,
-  byHand: boolean,
+  confirmed: boolean,
 ): Promise<void> {
-  const draft = await read(core, tx, r);
+  const draft = await draftOf(core, tx, r);
   if (!draft) return;
-  const sure = !byHand || (r.step !== null && AFTER_PASSWORD.has(r.step.kind));
+  const sure = confirmed && (r.step?.byHand !== true || r.step.taken === true);
   const agentId = r.save && sure ? r.agentId : null;
-  if ("profileId" in draft) return signInWorked(tx, draft.profileId, agentId);
+  if ("profileId" in draft) return confirmed ? signInWorked(tx, draft.profileId, agentId) : undefined;
   const { origin, username, password } = draft;
   if (r.save && origin && username && password)
     await saveTypedSignIn(core, tx, client, { origin, username, password }, agentId);

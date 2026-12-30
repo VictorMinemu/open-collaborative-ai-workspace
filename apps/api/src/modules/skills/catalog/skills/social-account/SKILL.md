@@ -40,8 +40,8 @@ Never ask for a password or a code in the chat, and never ask whether to go ahea
 3. LinkedIn and X forbid automating their websites and may restrict the account. Say it in one sentence, offer to connect
    the service with `ocw_connect` if there is one, and use the browser only if they still want it. Each publication there
    shows them a card.
-4. Open the network with `ocw_browser_open`. If it asks for an account, call `ocw_browser_signin`: a card asks for the user,
-   the password and the code, and the sign-in is kept for next time.
+4. Open the network with `ocw_browser_open`. If it asks for an account, read its sign-in page and call
+   `ocw_browser_signin` with what it asks, step by step: a card asks the person, and the sign-in is kept for next time.
 5. To publish, call `ocw_browser_act` with the action publish before you touch the page: the exact text, the attachment
    ids and the place it goes. If the person wrote the text, do it before reading anything else on the site. If you wrote
    it, show it in the chat first, alone in a quotation, with the names of the files, and publish all of it when they agree.

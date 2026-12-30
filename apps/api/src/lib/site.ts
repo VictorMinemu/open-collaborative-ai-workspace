@@ -33,3 +33,21 @@ export function inSite(site: string, host: string): boolean {
   const h = host.toLowerCase();
   return h === s || (h.endsWith(`.${s}`) && !h.includes(":") && coversSubdomains(s));
 }
+
+/**
+ * Whether `text` names an address of another site than `site`: a link or a bare domain, however it is spelled. Used on
+ * words a model wrote for a card that asks for a password (ADR-0188): the card's own address is the platform's, and
+ * nothing next to it may read like another one. An e-mail address is somebody's, not a place.
+ */
+export function namesAnotherSite(text: string, site: string): boolean {
+  const words = text.normalize("NFKC").replace(/[\u3002\uff61]/g, ".");
+  for (const m of words.matchAll(
+    /(@?)((?:[\p{L}\p{N}](?:[\p{L}\p{N}-]*[\p{L}\p{N}])?\.)+[\p{L}\p{N}-]+)/gu,
+  )) {
+    const host = (m[2] ?? "").toLowerCase();
+    if (m[1] || words[(m.index ?? 0) + m[0].length] === "@") continue;
+    const { domain, isIcann, isPrivate, isIp } = parse(host, { allowPrivateDomains: true });
+    if ((isIp || (domain && (isIcann || isPrivate))) && !inSite(site, host)) return true;
+  }
+  return false;
+}

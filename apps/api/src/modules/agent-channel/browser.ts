@@ -62,6 +62,7 @@ import {
   hostOf,
   type LoadedContext,
   type LoadedSession,
+  liveRequestOf,
   loadedSessionActive,
   loadSessionFor,
   lockOf,
@@ -71,6 +72,7 @@ import {
   resealSession,
   routeDownload,
   sessionLoadedFor,
+  signInAnswering,
   takeoverActive,
   updateHost,
   validHost,
@@ -202,6 +204,12 @@ const BROWSER_MESSAGES: Partial<Record<ConfinedCallRefusal, string>> = {
   screenshot_unavailable: "Screenshots are not available for this bot",
   signin_not_allowed: "Sign-in is not available here",
   signin_pending: "A sign-in is already waiting",
+  signin_field: "One of those elements is not a visible field or button of this page: take a new snapshot",
+  signin_other_data: "That form asks for something else than signing in: the person does it on the page",
+  signin_text: "The words for the card name another site: say it without addresses",
+  signin_none: "No sign-in is running on this page",
+  signin_not_in: "The page does not show that they are signed in",
+  signin_kept: "Their session from before still works and nothing shows that this one does",
   service_unavailable: "The browser service is not available",
   timeout: "The browser did not answer in time",
 };
@@ -347,8 +355,17 @@ export function secondPass(s: LooseSnapshot): PassedSnapshot {
  * A snapshot read raw from sandboxd (the generic client's byte stream of the op) and parsed WITHOUT the redaction
  * refinement, so the API's own second pass, not a parse failure, decides what a leaked value becomes.
  */
-export async function rawSnapshot(client: SandboxdClient, target: SandboxdTarget, contextId: string) {
-  const body = await client.stream("contextSnapshot", { target, contextId }, { timeoutMs: OP_TIMEOUT_MS });
+export async function rawSnapshot(
+  client: SandboxdClient,
+  target: SandboxdTarget,
+  contextId: string,
+  signIn = false,
+) {
+  const body = await client.stream(
+    "contextSnapshot",
+    { target, contextId, ...(signIn ? { signIn } : {}) },
+    { timeoutMs: OP_TIMEOUT_MS },
+  );
   let json: unknown;
   try {
     json = JSON.parse(await new Response(body).text());
@@ -639,7 +656,7 @@ async function decide<X>(
     const prepared = await prepare(tx, live);
     // Closing a signed-in page reads nothing of it (07.8-28): no member data, and the conversation is not made sticky.
     const turn =
-      prepared.context?.sessionId && !prepared.context.signInPending && tool !== CLOSE
+      prepared.context?.sessionId && (!prepared.context.signInPending || LOOKS.has(tool)) && tool !== CLOSE
         ? await markMemberData(tx, live, prepared.context.sessionSite)
         : live;
     // The page closed after the precheck (a crash, the bot's own close in a parallel call): refused before the claim,
@@ -649,6 +666,8 @@ async function decide<X>(
       prepared.context?.sessionId &&
       tool !== CLOSE &&
       tool !== SIGNIN &&
+      // A sign-in that runs has no session yet: `requireContext` let this look at it through.
+      !(prepared.context.signInPending && LOOKS.has(tool)) &&
       !(await loadedSessionActive(tx, core, prepared.context.sessionId));
     const decision: SandboxDecision =
       invalidSession || (!prepared.context && !opts.create && b.available)
@@ -932,9 +951,25 @@ async function conclude<X, Raw, R>(
   return result.value;
 }
 
-/** ADR-0152: from the first value the platform wrote until the sign-in ends, only signing in and closing reach a page. */
+/**
+ * ADR-0152: from the first value the platform wrote until the sign-in ends, only signing in and closing reach a page.
+ * ADR-0188: and looking at it, which is how the bot knows what comes next.
+ */
+const LOOKS: ReadonlySet<BrowserToolName> = new Set([SNAPSHOT, WAIT]);
 const signInRuns = (context: LoadedContext | null, tool: BrowserToolName) =>
   context?.signInPending === true && tool !== SIGNIN && tool !== CLOSE;
+
+/** Whether this call looks at a page on which the member's own sign-in runs, and not while an answer is being written. */
+async function looksAtSignIn(core: Core, b: Begun, tool: BrowserToolName): Promise<boolean> {
+  const { context, tenant } = b;
+  if (!context || !tenant.userId || !LOOKS.has(tool)) return false;
+  const { userId } = tenant;
+  const r = await core.db.withTenant(tenant, async (tx) =>
+    (await memberSessionAllowed(tx, b.turn)) ? liveRequestOf(tx, context.id, userId) : null,
+  );
+  if (r && signInAnswering(r)) await refuseEarly(core, b, tool, "signin_pending", { host: context.host });
+  return !!r;
+}
 
 /** A context of this call, required: the open one of the turn's (bot, conversation, member). */
 async function requireContext(core: Core, b: Begun, tool: BrowserToolName): Promise<LoadedContext | null> {
@@ -943,7 +978,7 @@ async function requireContext(core: Core, b: Begun, tool: BrowserToolName): Prom
   if (b.context && takeoverActive(b.context)) {
     await refuseEarly(core, b, tool, "paused", { host: b.context.host });
   }
-  if (signInRuns(b.context, tool))
+  if (signInRuns(b.context, tool) && !(await looksAtSignIn(core, b, tool)))
     await refuseEarly(core, b, tool, "signin_pending", { host: b.context?.host ?? null });
   return b.context;
 }
@@ -1054,9 +1089,9 @@ async function resealAfter(
   core: Core,
   client: SandboxdClient | null,
   b: Begun,
-  context: Pick<LoadedContext, "id" | "agentId" | "sessionId">,
+  context: Pick<LoadedContext, "id" | "agentId" | "sessionId" | "signInPending">,
 ): Promise<void> {
-  if (!client || !context.sessionId) return;
+  if (!client || !context.sessionId || context.signInPending) return;
   const sessionId = context.sessionId;
   const startedAt = Date.now();
   try {
@@ -1305,6 +1340,7 @@ export function registerBrowserRoutes(scope: App, core: Core, rootDeps: BrowserD
       const deps = callDeps(SNAPSHOT);
       const b = await begin(core, deps, cellOf(req), body, SNAPSHOT);
       await requireContext(core, b, SNAPSHOT);
+      const signIn = await looksAtSignIn(core, b, SNAPSHOT);
       const d = await decide(core, deps, b, SNAPSHOT, async (tx, turn) => {
         const context = await freshContext(tx, turn);
         return {
@@ -1318,7 +1354,7 @@ export function registerBrowserRoutes(scope: App, core: Core, rootDeps: BrowserD
       });
       const target = targetOf(b, d.turn.agentId);
       const run = await runInSandboxd(core, deps.client, target, d.decision.claim.ensure, async (client) =>
-        secondPass(await rawSnapshot(client, target, d.context.id)),
+        secondPass(await rawSnapshot(client, target, d.context.id, signIn)),
       );
       return conclude(core, b, d, SNAPSHOT, run, {
         client: deps.client,
@@ -1758,6 +1794,7 @@ export function registerBrowserRoutes(scope: App, core: Core, rootDeps: BrowserD
       const deps = callDeps(WAIT);
       const b = await begin(core, deps, cellOf(req), body, WAIT);
       await requireContext(core, b, WAIT);
+      const signIn = await looksAtSignIn(core, b, WAIT);
       const d = await decide(core, deps, b, WAIT, async (tx, turn) => {
         const context = await freshContext(tx, turn);
         return {
@@ -1785,6 +1822,7 @@ export function registerBrowserRoutes(scope: App, core: Core, rootDeps: BrowserD
             for: body.for,
             ...(body.text !== undefined ? { text: body.text } : {}),
             ms,
+            ...(signIn ? { signIn } : {}),
           },
           { timeoutMs: OP_TIMEOUT_MS },
         ),
@@ -1826,8 +1864,8 @@ export function registerBrowserRoutes(scope: App, core: Core, rootDeps: BrowserD
       const d = await decide(core, deps, b, SIGNIN, async (tx, turn) => {
         const context = await freshContext(tx, turn);
         return {
-          // The reason is the bot's text: it decides nothing and is never part of an approval (never approvable).
-          args: { contextId: context?.id ?? null, host: context?.host ?? null },
+          // The bot's words decide nothing and are never part of an approval (never approvable).
+          args: { contextId: context?.id ?? null, host: context?.host ?? null, next: body.next },
           stepInput: { host: context?.host ?? null },
           approval: { pendingTtlMs: PENDING_TTL_MS },
           context,
@@ -1836,7 +1874,7 @@ export function registerBrowserRoutes(scope: App, core: Core, rootDeps: BrowserD
         };
       });
       const target = targetOf(b, d.turn.agentId);
-      // ADR-0152: the platform reads what the page asks, uses the member's saved sign-in for it, or posts the card.
+      // ADR-0188: the platform checks what the bot says of the page, uses the member's saved sign-in, or posts the card.
       const run = await runInSandboxd(core, deps.client, target, false, async (client) => {
         const begun = await beginSignIn(
           { core, client, watchClient: rootDeps.client },
@@ -1844,8 +1882,7 @@ export function registerBrowserRoutes(scope: App, core: Core, rootDeps: BrowserD
             organizationId: b.cell.organizationId,
             turn: d.turn,
             context: d.context,
-            reason: body.reason,
-            manual: body.manual === true,
+            ask: body,
           },
         );
         if ("refused" in begun) throw new LocalRefusal(begun.refused);
@@ -1857,13 +1894,18 @@ export function registerBrowserRoutes(scope: App, core: Core, rootDeps: BrowserD
         finish: async (tx, begun) => {
           const { status, host } = begun;
           // The page has the member's account in it from now on.
-          if (status === "signed_in") {
+          if (status === "signed_in" || status === "unconfirmed") {
             const context = await freshContext(tx, d.turn);
             await markMemberData(tx, d.turn, context?.sessionSite ?? null);
           }
           return {
             response: { posted: status === "posted", status, host },
-            audit: { host, outcome: status, ...(begun.requestId ? { requestId: begun.requestId } : {}) },
+            audit: {
+              host,
+              next: body.next,
+              outcome: status,
+              ...(begun.requestId ? { requestId: begun.requestId } : {}),
+            },
             stepInput: { host },
             host,
           };

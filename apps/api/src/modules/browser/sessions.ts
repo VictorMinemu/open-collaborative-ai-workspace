@@ -475,6 +475,17 @@ export async function sessionExpiredFor(
   return rows.length > 0 && rows.every((r) => Date.parse(String(r.expiresAt)) <= Date.now());
 }
 
+/** Whether the member has a session with this bot for `host` that still works. */
+export async function hasSession(
+  tx: Tx,
+  deps: Partial<Pick<Core, "env">>,
+  p: { userId: string; agentId: string; host: string },
+): Promise<boolean> {
+  ownerOf(tx, p.userId);
+  for (const r of await rowsFor(tx, p)) if (await currentSession(tx, deps, r)) return true;
+  return false;
+}
+
 /**
  * The rolling re-seal (D-08): the state exported after a signed-in call (or before the page closes) replaces the
  * sealed one in place; `last_used_at` moves and the expiry stays the organization's maximum counted from the sign-in.

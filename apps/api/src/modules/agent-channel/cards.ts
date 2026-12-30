@@ -413,9 +413,7 @@ export async function emitCardAction(
             : !a.signIn && !a.decidedBy && a.turnUserId
               ? "The action review is complete."
               : a.signIn
-                ? a.signIn.status === "signed_in"
-                  ? `${name} signed in to ${a.signIn.host}.`
-                  : `${name} chose not to sign in to ${a.signIn.host}.`
+                ? signInSentence(a.signIn, name)
                 : `${name} ${a.outcome} “${card.title}”${a.note ? `: “${a.note}”` : ""}`,
     createdAt: new Date().toISOString(),
     delivery: flat ? "dm" : "thread",
@@ -483,6 +481,24 @@ export async function emitCardAction(
         actorUserId: a.actorUserId,
       },
     );
+  }
+}
+
+/** ADR-0188: what the person did on their sign-in card. What the bot does next is the tool's to say. */
+function signInSentence({ status, host }: NonNullable<CardAction["signIn"]>, name: string): string {
+  switch (status) {
+    case "signed_in":
+      return `${name} signed in to ${host}.`;
+    case "skipped":
+      return `${name} chose not to sign in to ${host}.`;
+    case "answered":
+      return `${name} answered the sign-in card for ${host}. Look at the page and say what comes next.`;
+    case "changed":
+      return `${name} answered the sign-in card for ${host}, but the page had changed and got nothing. Look at it again.`;
+    case "handed_back":
+      return `${name} gave the page of the sign-in to ${host} back. Look at it and say what comes next.`;
+    case "look":
+      return `The page of the sign-in to ${host} may have moved on. Look at it and say what comes next.`;
   }
 }
 

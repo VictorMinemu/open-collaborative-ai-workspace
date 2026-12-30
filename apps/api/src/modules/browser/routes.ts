@@ -341,6 +341,7 @@ export function registerBrowserRoutes(app: App, deps: BrowserRouteDeps): void {
         and(
           eq(browserSigninRequests.agentId, agentId),
           eq(browserSigninRequests.status, "signed_in"),
+          isNull(browserSigninRequests.endNote),
           isNotNull(browserSigninRequests.decidedAt),
           ...(before ? [lt(browserSigninRequests.decidedAt, before)] : []),
         ),

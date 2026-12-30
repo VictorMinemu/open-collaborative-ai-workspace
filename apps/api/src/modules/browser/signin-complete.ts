@@ -1,4 +1,9 @@
-import { BROWSER_LIMITS, BROWSER_SIGNIN_LIMITS, type BrowserSignInStep } from "@ocw/contracts";
+import {
+  BROWSER_LIMITS,
+  BROWSER_SIGNIN_LIMITS,
+  type SandboxdContextSignIn,
+  type SandboxdSignInResult,
+} from "@ocw/contracts";
 import {
   browserContexts,
   browserSessions,
@@ -12,7 +17,7 @@ import type { Core } from "../../core";
 import { conflict } from "../../lib/errors";
 import { inSite, siteOf } from "../../lib/site";
 import { type SandboxdClient, SandboxdRefusedError } from "../sandbox";
-import { auditClosed, closeContext, contextById } from "./contexts";
+import { auditClosed, closeContext, contextById, validHost } from "./contexts";
 import { browserSessionAad, exportScopeOf, keepForScope, lockOf, sealSession } from "./sessions";
 import { syncCard } from "./signin-card";
 import { keepDraft } from "./signin-vault";
@@ -20,7 +25,7 @@ import { announce } from "./takeover";
 
 /**
  * The two ends every sign-in of a bot's browser shares (ADR-0152), whether the person answered a card, a saved sign-in was
- * used or they signed in in the live view: `ensurePending` makes the page theirs alone before anything is typed, and
+ * used or they did it on the page: `ensurePending` makes the page theirs alone before anything is typed, and
  * `completeSignIn` seals what the site gave, once.
  */
 
@@ -100,41 +105,42 @@ export async function holdInSandboxd(
     );
 }
 
+type SignInOp = DistributiveOmit<SandboxdContextSignIn, "target" | "contextId">;
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+
 /**
- * The step the page shows, or null when it cannot be read (an older browser image, a page that is still loading). A page
- * sandboxd no longer has is thrown: there is nothing left to sign in to.
+ * One question to the page of a sign-in. Null: no answer (an older browser image, a page that is still loading). What
+ * sandboxd says no to is thrown: the page is gone, a person controls it, or the element is.
  */
-export const readStep = async (client: SandboxdClient | null, p: ReadAt): Promise<BrowserSignInStep | null> =>
-  (await readPage(client, p))?.step ?? null;
-
-interface ReadAt {
-  orgId: string;
-  agentId: string;
-  contextId: string;
-  action?: "read" | "check";
-}
-
-/** `readStep`, with the hosts the person went through while they signed in by hand. */
-export async function readPage(
+export async function askPage(
   client: SandboxdClient | null,
-  p: ReadAt,
-): Promise<{ step: BrowserSignInStep; visited: string[] } | null> {
+  at: { orgId: string; agentId: string; contextId: string },
+  op: SignInOp,
+  timeoutMs = OP_TIMEOUT_MS,
+): Promise<SandboxdSignInResult | null> {
   if (!client) return null;
+  const { contextId, ...target } = at;
   try {
-    const out = await client.call(
-      "contextSignIn",
-      {
-        target: { orgId: p.orgId, agentId: p.agentId },
-        contextId: p.contextId,
-        action: p.action ?? "read",
-      },
-      { timeoutMs: OP_TIMEOUT_MS },
-    );
-    return out.ok ? { step: out.step, visited: out.visited ?? [] } : null;
+    return await client.call("contextSignIn", { target, contextId, ...op } as SandboxdContextSignIn, {
+      timeoutMs,
+    });
   } catch (err) {
-    if (err instanceof SandboxdRefusedError && err.code === "no_context") throw err;
+    if (err instanceof SandboxdRefusedError && ["no_context", "paused", "element_gone"].includes(err.code))
+      throw err;
     return null;
   }
+}
+
+/** Where the page is and whether it has a field to sign in with. `step`: it is one more step of this sign-in. */
+export async function lookAt(
+  client: SandboxdClient | null,
+  at: { orgId: string; agentId: string; contextId: string },
+  step = false,
+): Promise<{ host: string; secure: boolean; asks: boolean } | null> {
+  const out = await askPage(client, at, { action: "look", ...(step ? { step } : {}) });
+  if (!out?.ok || !("asks" in out)) return null;
+  const host = validHost(out.host);
+  return host ? { host, secure: out.secure, asks: out.asks } : null;
 }
 
 /**
@@ -187,14 +193,13 @@ export async function ensurePending(tx: Tx, core: Core, r: SignInRequest): Promi
 export type Completed = "sealed" | "nothing" | "gone";
 
 /**
- * The site let the person in. The page's state for its site is exported, the page is locked to that site in place
+ * The person is in: the platform proved it, or nothing says otherwise and it is noted so (ADR-0188). The page's state for its site is exported, the page is locked to that site in place
  * (D-13) and one transaction AS the member seals the state, moves the page from the placeholder to the site's session,
  * keeps what they typed if they said so and tells the bot. A page that cannot be locked is ended: it holds the member's
  * cookies without a lock.
  *
  * `landingHost`: where the sign-in ended. It names the site, not the page the card was posted on: that may have been an
  * identity provider's. The exact hosts of other sites the person signed in on are linked to it, at most three.
- * `endLease`: the live view's lease ends inside the same transaction, so the page is never public in between.
  */
 export async function completeSignIn(
   deps: SignInDeps,
@@ -203,10 +208,9 @@ export async function completeSignIn(
   p: {
     landingHost: string;
     /** Hosts the person signed in on besides the ones the request recorded. */
-    usedHosts?: readonly string[];
-    /** The live view's rule: without any state of the site, nobody signed in. */
-    needsState: boolean;
-    endLease?: (tx: Tx) => Promise<unknown>;
+    usedHosts: readonly string[];
+    /** ADR-0188: the platform proved it. Otherwise it is only what the bot saw, and everyone reads so. */
+    confirmed: boolean;
   },
 ): Promise<Completed> {
   const { core, client } = deps;
@@ -216,7 +220,7 @@ export async function completeSignIn(
   const site = siteOf(p.landingHost);
   const before = await core.db.withTenant(tenant, (tx) => contextById(tx, contextId));
   const linkedHosts = [
-    ...new Set([...(before?.linkedHosts ?? []), ...request.typedHosts, ...(p.usedHosts ?? [])].reverse()),
+    ...new Set([...(before?.linkedHosts ?? []), ...request.typedHosts, ...p.usedHosts].reverse()),
   ]
     .filter((h) => !inSite(site, h))
     .slice(0, 3);
@@ -239,7 +243,8 @@ export async function completeSignIn(
   }
   const kept = raw === null ? null : keepForScope(raw, scope);
   raw = null;
-  if (!kept || (p.needsState && kept.items === 0)) return "nothing";
+  // Without any state of the site, nobody signed in.
+  if (!kept || kept.items === 0) return "nothing";
   let locked = true;
   try {
     await client.call(
@@ -258,7 +263,6 @@ export async function completeSignIn(
   }
   const stale: string[] = [];
   const sealed = await core.db.withTenant(tenant, async (tx) => {
-    await p.endLease?.(tx);
     const [r] = await tx
       .select()
       .from(browserSigninRequests)
@@ -304,7 +308,7 @@ export async function completeSignIn(
     // What they typed is kept before the request ends: its draft goes with it. Never at the cost of the sign-in.
     await withSavepoint(
       tx,
-      (sp) => keepDraft(core, sp, client, r, p.endLease !== undefined),
+      (sp) => keepDraft(core, sp, client, r, p.confirmed),
       () => true,
     ).catch((err: unknown) =>
       core.log.warn({ contextId, error: (err as Error | undefined)?.name }, "sign-in was not saved"),
@@ -313,6 +317,7 @@ export async function completeSignIn(
       .update(browserSigninRequests)
       .set({
         status: "signed_in",
+        endNote: p.confirmed ? null : "unconfirmed",
         host: p.landingHost,
         sessionId: session.sessionId,
         sessionExpiresAt: session.expiresAt,
@@ -333,7 +338,8 @@ export async function completeSignIn(
       const row = await closeContext(tx, contextId, "crashed");
       if (row) await auditClosed(tx, core, row, "crashed", { lockFailed: true });
     }
-    await announceSignIn(tx, core, done, session, locked);
+    // The bot said so in this very turn: it hears the answer there, not in a new one.
+    await recordSignIn(tx, core, done, session, locked);
     return true;
   });
   if (!locked) {
@@ -353,8 +359,31 @@ export async function completeSignIn(
   return "sealed";
 }
 
-/** Both ordinary takeover and an explicit private return emit one terminal card action. */
+/** An explicit private return: the card and the audit, and a turn for the bot, which was not there. */
 export async function announceSignIn(
+  tx: Tx,
+  core: Core,
+  r: SignInRequest,
+  session: { sessionId: string },
+  locked: boolean,
+) {
+  await recordSignIn(tx, core, r, session, locked);
+  if (r.cardMessageId) {
+    await core.chatAgent.emitCardAction(
+      tx,
+      {
+        messageId: r.cardMessageId,
+        outcome: "approved",
+        actorUserId: r.requesterUserId,
+        turnUserId: r.requesterUserId,
+        signIn: { status: "signed_in", host: r.host },
+      },
+      tenantOf(tx).afterCommit,
+    );
+  }
+}
+
+async function recordSignIn(
   tx: Tx,
   core: Core,
   r: SignInRequest,
@@ -379,22 +408,10 @@ export async function announceSignIn(
       sessionId: session.sessionId,
       // ADR-0152: nobody was asked, a saved sign-in did it.
       ...(r.cardMessageId ? {} : { auto: true }),
+      ...(r.endNote ? { note: r.endNote } : {}),
       ...(locked ? {} : { lockFailed: true }),
     },
   });
-  if (r.cardMessageId) {
-    await core.chatAgent.emitCardAction(
-      tx,
-      {
-        messageId: r.cardMessageId,
-        outcome: "approved",
-        actorUserId: p.userId,
-        turnUserId: p.userId,
-        signIn: { status: "signed_in", host: r.host },
-      },
-      tenantOf(tx).afterCommit,
-    );
-  }
 }
 
 /** The live sign-in the member may complete on this page, or null. */
