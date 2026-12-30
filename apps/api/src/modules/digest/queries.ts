@@ -260,8 +260,11 @@ export async function workZoneSessions(
       createdBy: workSessions.createdBy,
       deviceId: workSessions.deviceId,
       title: workSessions.title,
-      mcpTainted: workSessions.mcpTainted,
-      taintedAt: workSessions.taintedAt,
+      // A typed title does not say who typed it, and an automatic one comes from every prompt of the session.
+      own: sql<boolean>`${workSessions.createdBy} = ${userId} and ${workSessions.titleSource} <> 'user'
+        and not ${workSessions.mcpTainted} and ${workSessions.taintedAt} is null and not exists (
+          select 1 from app.work_prompts p where p.work_session_id = ${workSessions.id}
+            and (p.tainted or p.author_user_id <> ${userId}))`,
       status: workSessions.status,
       lastLocalSeq: workSessions.lastLocalSeq,
       updatedAt: workSessions.updatedAt,
@@ -314,7 +317,7 @@ export async function workZoneSessions(
       ref: {
         id: r.id,
         state: `${r.status} ${r.lastLocalSeq}`,
-        own: r.createdBy === userId && !r.mcpTainted && r.taintedAt === null,
+        own: r.own,
       },
     });
   }

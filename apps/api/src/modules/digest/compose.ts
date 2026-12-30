@@ -27,7 +27,7 @@ export interface DigestItem {
     state: string;
     conversationId?: string;
     actorId?: string | null;
-    /** The title comes from the person's own work, and nothing from outside entered it. */
+    /** The title comes from the person's own prompts alone, and nothing from outside entered the session. */
     own?: boolean;
   };
 }

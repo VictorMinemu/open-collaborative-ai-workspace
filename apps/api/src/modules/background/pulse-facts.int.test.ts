@@ -59,9 +59,10 @@ it("reads what waits for the person from every source, without anybody's prose",
     "insert into app.work_sessions(organization_id,title,created_by,status,last_local_seq) values ($1,'Fix the build',$2,'failed',7) returning id",
     [s.orgA, s.samId],
   );
-  // Words of a session that read outside content never reach the wake as if they were the person's.
-  const [marked] = await p.rows(
-    "insert into app.work_sessions(organization_id,title,created_by,status,last_local_seq,mcp_tainted) values ($1,'SECRET TITLE',$2,'failed',3,true) returning id",
+  // A title that outside content or a colleague may have written never reaches the wake as if it were the person's.
+  const others = await p.rows(
+    `insert into app.work_sessions(organization_id,title,created_by,status,last_local_seq,mcp_tainted,title_source)
+     values ($1,'SECRET TITLE',$2,'failed',3,true,'auto'),($1,'SECRET RENAME',$2,'failed',4,false,'user') returning id`,
     [s.orgA, s.samId],
   );
   const asked = await s.turnOf(s.sam, f.get().dm, p.actor.agentId);
@@ -88,7 +89,7 @@ it("reads what waits for the person from every source, without anybody's prose",
   expect(by("requests")).toMatchObject([
     { key: `requests:${request?.id}`, text: "Alex Kim waits for you about a request" },
   ]);
-  expect(by("work_zone")).toHaveLength(2);
+  expect(by("work_zone")).toHaveLength(3);
   expect(by("work_zone")).toEqual(
     expect.arrayContaining([
       expect.objectContaining({
@@ -97,7 +98,9 @@ it("reads what waits for the person from every source, without anybody's prose",
         state: "failed 7",
         href: `/work-zone/${session?.id}`,
       }),
-      expect.objectContaining({ key: `work_zone:${marked?.id}`, text: "A Work Zone session: Failed" }),
+      ...others.map((o) =>
+        expect.objectContaining({ key: `work_zone:${o.id}`, text: "A Work Zone session: Failed" }),
+      ),
     ]),
   );
   expect(by("approvals")).toMatchObject([{ text: "Nova asked you a question and waits for your answer" }]);
@@ -110,7 +113,7 @@ it("reads what waits for the person from every source, without anybody's prose",
     { ...p.actor, organizationId: s.orgB, userId: s.eveId },
   ])
     expect((await read(undefined, who)).things.filter((t) => mine.has(t.key))).toEqual([]);
-  await p.rows("delete from app.work_sessions where id=any($1)", [[session?.id, marked?.id]]);
+  await p.rows("delete from app.work_sessions where id=any($1)", [[session?.id, ...others.map((o) => o.id)]]);
   await p.rows("delete from app.agent_questions");
 });
 
