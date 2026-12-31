@@ -100,6 +100,11 @@ describe("pickOf (ADR-0202)", () => {
     // The chosen chat and 39 more: 40 names hold "ortega", the list is the 40 of them.
     expect(names(pickOf(said, send({ name: "Ortega" }, fans(39)), seed(1)))).toHaveLength(40);
     expect(pickOf(said, send({ name: "Ortega" }, fans(40)), seed(1))).toBeNull();
+    // A word in 41 names links none of them: the person's other words still build the list.
+    const groups = Array.from({ length: 41 }, (_, i) => ({ name: `Fans de Ortega ${word(i)}`, group: true }));
+    const match = inputOf("Dile a Ana que el partido de Ortega es hoy");
+    const pick = pickOf(match, send({ name: "Ana" }, [...groups, { name: "Ana López" }]), seed(1));
+    expect(names(pick)?.sort()).toEqual(["Ana", "Ana López"]);
   });
 
   it("leaves it to the card when the chosen chat is not among those the words reach", () => {
@@ -135,6 +140,8 @@ describe("pickOf (ADR-0202)", () => {
     if (!pick) throw new Error("no pick");
     const parsed = PickCheckInput.parse(pick.input);
     expect(parsed.untrusted.chats.map((c) => c.n)).toEqual([1, 2, 3]);
+    // Every name as the link holds it: none marked.
+    expect(parsed.untrusted.chats.map((c) => c.name).sort()).toEqual(["Ana", "Ana García", "Luis García"]);
     for (const c of parsed.untrusted.chats) expect(Object.keys(c).sort()).toEqual(["group", "n", "name"]);
     expect(parsed.person).toEqual(said.person);
     expect(parsed.untrusted.shown_to_person).toEqual(said.untrusted.shown_to_person);
@@ -149,6 +156,11 @@ describe("pickOf (ADR-0202)", () => {
     const places = Array.from({ length: 300 }, (_, i) => pickOf(said, action, seed(i))?.chosen);
     for (let place = 1; place <= 5; place++)
       expect(places.filter((p) => p === place).length).toBeGreaterThan(20);
+    // Nor by how the words reach each chat: the only one the person named is not put first.
+    const shown = inputOf("Dile a Ana que llego tarde", ["Luis Gil, Eva Gil, Pablo Gil y Marta Gil preguntaron"]);
+    const only = send({ name: "Ana" }, people("Luis Gil", "Eva Gil", "Pablo Gil", "Marta Gil"));
+    const at = Array.from({ length: 300 }, (_, i) => pickOf(shown, only, seed(i))?.chosen);
+    for (let place = 1; place <= 5; place++) expect(at.filter((p) => p === place).length).toBeGreaterThan(20);
   });
 
   it("binds both questions into one digest, and only the first when there is no second", () => {
