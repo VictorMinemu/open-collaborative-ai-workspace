@@ -3320,6 +3320,22 @@ describe("Daemon <-> Device Link", () => {
     },
   );
 
+  it("ends the agents although another part of the shutdown hangs or fails (ADR-0210)", async () => {
+    await signedDaemon();
+    await runningPrompt();
+    const parts = daemon as unknown as Record<"workspaceMcp" | "browser", Record<string, () => unknown>>;
+    parts.workspaceMcp.stop = () => new Promise(() => {});
+    parts.browser.stopAll = () => {
+      throw new Error("no browser");
+    };
+    const ended = vi.spyOn(runtime, "stopAll");
+    await daemon.stop();
+    expect(ended).toHaveBeenCalledOnce();
+    // Its folder is free again.
+    const lease = await reserveCheckout(project);
+    await lease.release();
+  });
+
   it("connects without waiting for an agent that is slow to list its models (ADR-0210)", async () => {
     await signedDaemon();
     const gate = Promise.withResolvers<void>();

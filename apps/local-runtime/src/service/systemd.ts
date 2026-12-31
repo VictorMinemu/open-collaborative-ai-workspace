@@ -118,6 +118,8 @@ export function renderSystemdUnit(opts: SystemdUnitOptions): string {
     "Restart=on-failure",
     "RestartSec=5",
     "KillMode=mixed",
+    // One command of an agent that takes all the memory ends alone; the default ends every session with it (ADR-0210).
+    "OOMPolicy=continue",
     "TimeoutStopSec=20",
     "UMask=0077",
     "",

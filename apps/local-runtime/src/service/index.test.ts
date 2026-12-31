@@ -22,6 +22,7 @@ Environment="OCW_RUNTIME_HOST=service"
 Restart=on-failure
 RestartSec=5
 KillMode=mixed
+OOMPolicy=continue
 TimeoutStopSec=20
 UMask=0077
 
@@ -333,6 +334,7 @@ Environment="OCW_RUNTIME_HOST=service"
 Restart=on-failure
 RestartSec=5
 KillMode=mixed
+OOMPolicy=continue
 TimeoutStopSec=20
 UMask=0077
 

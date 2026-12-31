@@ -2166,36 +2166,61 @@ export class Daemon {
     void this.stop().catch(() => this.log.warn("Device shutdown failed"));
   }
 
+  /**
+   * ADR-0210: a part of the shutdown that fails or hangs is left behind. Whoever stops the daemon kills it after some
+   * seconds, and then the agents would outlive it.
+   */
+  private async endPart(part: string, run: () => unknown, ms = 1_000): Promise<void> {
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("no answer")), ms);
+    });
+    try {
+      await Promise.race([(async () => run())(), late]);
+    } catch (error) {
+      this.log.warn("part of the shutdown did not finish", {
+        part,
+        error: sanitizeString(errorMessage(error), [this.home]),
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   private async shutdown(): Promise<void> {
     this.stopping = true;
     for (const active of this.sessions.values()) this.flushAnswers(active);
     this.link?.beginShutdown();
     for (const gate of this.gates.values()) gate.seal();
     this.folders?.close();
-    await this.folderService?.shutdown();
+    await this.endPart("folders", () => this.folderService?.shutdown());
     // 07.18: a sign-in in progress is cancelled at Codex (its slot removed); the admin starts it again.
     for (const login of this.accountLogins.values()) login.abort();
-    // 07.13.1.1.1 (D-07): a slot refresh in flight finishes (never cut mid-exchange); no other slot starts.
-    await this.slotKeepAlive?.stop();
+    // 07.13.1.1.1 (D-07): a slot refresh in flight finishes (never cut mid-exchange); no other slot starts. It asks a
+    // provider, so the agents are ended meanwhile.
+    const refreshed = this.slotKeepAlive?.stop();
+    refreshed?.catch(() => undefined);
     // 07.13.1 (D-07): the app's hold keeps its gates sealed; no timer reopens anything and nobody is told.
-    await this.workspaceMcp.stop();
-    this.connectorBridge.stop();
-    await this.workspaceShims.stop();
-    await this.connectorShims.stop();
+    await this.endPart("tools", async () => {
+      this.connectorBridge.stop();
+      await Promise.all([this.workspaceMcp.stop(), this.workspaceShims.stop(), this.connectorShims.stop()]);
+    });
     this.appHold.stop();
-    await this.selfUpdate?.stop();
-    if (this.selfUpdate?.holding) await this.snapshotChain;
+    await this.endPart("update", () => this.selfUpdate?.stop());
+    if (this.selfUpdate?.holding) await this.endPart("report", () => this.snapshotChain);
     // A process shutdown is not a session.stop. Both adapters emit terminal events
     // during stopAll. Disconnect first so the next hello can resume the sessions (0.6.7);
     // events emitted before shutdown still drain in order (ADR-0076), except on a self-update handover.
-    await this.link?.stop({ drain: !this.selfUpdate?.holding });
+    await this.endPart("link", () => this.link?.stop({ drain: !this.selfUpdate?.holding }), 4_500);
     this.maintenance?.stop();
     // stop() cancelled these requests synchronously. Let each held descriptor
     // close before handing the checkout back or draining the socket.
-    await Promise.allSettled(
-      [...this.activeCommands.values()]
-        .filter(({ delivery }) => delivery.kind === "session.artifact.publish")
-        .map(({ done }) => done),
+    await this.endPart("transfers", () =>
+      Promise.allSettled(
+        [...this.activeCommands.values()]
+          .filter(({ delivery }) => delivery.kind === "session.artifact.publish")
+          .map(({ done }) => done),
+      ),
     );
     await Promise.all(
       [...this.runtimes.values()].map(async (runtime) => {
@@ -2217,11 +2242,14 @@ export class Daemon {
     await Promise.allSettled(this.launching.values());
     for (const active of this.sessions.values()) this.flushAnswers(active, true);
     this.sessions.clear();
-    await this.browser.stopAll();
-    await this.terminals.stop();
-    await this.sessionTools.stop();
-    await this.notes.settled();
-    await this.control?.close();
+    await Promise.all([
+      this.endPart("browser", () => this.browser.stopAll(), 2_000),
+      this.endPart("terminals", () => this.terminals.stop(), 2_000),
+      this.endPart("session tools", () => this.sessionTools.stop()),
+      this.endPart("notes", () => this.notes.settled(), 2_000),
+    ]);
+    await refreshed?.catch(() => undefined);
+    await this.endPart("control", () => this.control?.close());
     await this.lease.close();
     this.started = false;
   }
