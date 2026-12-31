@@ -1,6 +1,6 @@
 import { type ChildProcess, execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { BACKGROUND_ENDED_MESSAGE, MESSAGE_SKIPPED_MESSAGE, type SessionEvent } from "@ocw/contracts";
 import { describe, expect, it } from "vitest";
@@ -399,6 +399,12 @@ describe.skipIf(process.platform === "win32")("Stop, steers and Claude Code's ow
     expect(alive(pids)).toBe(true);
     return { id, pids, steer };
   }
+  /** Whether the note that outlives this daemon says that a turn is at work (ADR-0209). */
+  const atWork = (s: Real) => {
+    const runs = join(s.home, "runs");
+    const [name] = readdirSync(runs).filter((file) => file.endsWith(".json"));
+    return JSON.parse(readFileSync(join(runs, name!), "utf8")).before !== null;
+  };
   /** Claude Code works on a turn of its own, whose answer the model holds back. */
   async function ownTurn(s: Real) {
     await s.ended(await s.say(call("claude", "sleep 1", { run_in_background: true })));
@@ -433,6 +439,8 @@ describe.skipIf(process.platform === "win32")("Stop, steers and Claude Code's ow
     expect(await s.ended(id)).not.toHaveProperty("interrupted");
     expect(alive(pids)).toBe(true);
     expect(s.runtime.activeTurns()).toBe(1);
+    await sleep(300);
+    expect(atWork(s)).toBe(true);
     s.front.state.silent = /walnut/u;
     const next = await s.say("walnut");
     await until("the message at the model", () => !!s.front.state.asked.at(-1)?.includes("walnut"));
@@ -441,6 +449,7 @@ describe.skipIf(process.platform === "win32")("Stop, steers and Claude Code's ow
     expect(alive(pids)).toBe(false);
     expect(earlier.every(running)).toBe(true);
     expect(s.runtime.activeTurns()).toBe(0);
+    await until("the note at rest", () => !atWork(s), 3_000);
     expect(errors(s)).toEqual([]);
   });
 
