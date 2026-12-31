@@ -9,8 +9,57 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { BODY, copyNodes, HINT } from "./connect-parts";
 
+/** Where a request goes and the fixed headers it carries, as the server sends them. */
+const sentAs = (method: string, { path, headers = [] }: { path: string; headers?: string[] | undefined }) =>
+  [`${method} ${path}`, ...headers].join(" · ");
+const addressOf = ({ host, basePath = "" }: Pick<ConnectApiPreview, "host" | "basePath">) => host + basePath;
+
 const DISCLOSURE = "min-h-11 lg:min-h-8 justify-self-start px-0";
 const VISIBLE = 5;
+/** A whole service has up to 200 actions: the list scrolls inside the card, never the chat with it. */
+const LONG_LIST = "max-h-72 overflow-y-auto overscroll-contain";
+
+/**
+ * ADR-0194: the address came from a model that read a page, so the person says it is right, and who it is for, before
+ * the key or the sign-in goes there.
+ */
+export function ApiConnectorConfirm({
+  api,
+  language,
+  checked,
+  disabled,
+  onChange,
+}: {
+  api: Pick<ConnectApiPreview, "host" | "basePath" | "signInAt">;
+  language: ConnectLanguage;
+  checked: boolean;
+  disabled: boolean;
+  onChange: (checked: boolean) => void;
+}) {
+  // Every address a credential goes to, not only the service's.
+  const hosts = [addressOf(api), ...(api.signInAt ?? [])];
+  const [before, after] =
+    CONNECT_COPY[language][hosts.length > 1 ? "api_confirm_all" : "api_confirm"].split("{host}");
+  return (
+    <label className={cn(BODY, "flex min-h-11 min-w-0 cursor-pointer items-start gap-3 py-2 lg:min-h-8")}>
+      <input
+        type="checkbox"
+        data-testid="api-confirm"
+        className="mt-0.5 size-4 shrink-0 accent-primary"
+        checked={checked}
+        disabled={disabled}
+        onChange={(e) => onChange(e.target.checked)}
+      />
+      <span className="min-w-0">
+        {before}
+        <span dir="ltr" className="font-mono break-all">
+          {hosts.join(", ")}
+        </span>
+        {after}
+      </span>
+    </label>
+  );
+}
 
 /** Render only the server's per-viewer preview. Action names and descriptions come from outside the workspace. */
 export function ApiConnectorPreview({
@@ -28,18 +77,34 @@ export function ApiConnectorPreview({
   const w = actions.filter((a) => a.changesData).length;
   const [prefix, suffix] =
     CONNECT_COPY[language][api.auth === "company_sign_in" ? "api_sign_in" : "api_host"].split("{host}");
-  const count = n === 1 ? (w ? "api_one_write" : "api_one_read") : w === 1 ? "api_count_write" : "api_count";
   return (
     <div data-testid="api-connector-preview" className={cn(BODY, "grid min-w-0 gap-2")}>
       <p data-testid="api-host">
         {prefix}
         <span dir="ltr" className="font-mono break-all">
-          {api.host}
+          {addressOf(api)}
         </span>
         {suffix}
       </p>
-      <p>{copyNodes(language, count, { n, w })}</p>
-      <ul id={id} className="grid min-w-0 gap-1">
+      {api.signInAt ? (
+        <p data-testid="api-sign-in-hosts">
+          {copyNodes(language, "api_sign_in_at", { host: api.signInAt.join(", ") })}
+        </p>
+      ) : null}
+      {api.keyCheck ? (
+        <p data-testid="api-key-check">
+          {connectText(language, "api_key_check")} <UntrustedText text={api.keyCheck.title} />{" "}
+          <UntrustedText mono text={sentAs("GET", api.keyCheck)} />
+        </p>
+      ) : null}
+      <p data-testid="api-counts" className="flex flex-wrap gap-x-4 gap-y-1">
+        <span>{copyNodes(language, "api_reads", { n: n - w })}</span>
+        <span>{copyNodes(language, "api_writes", { n: w })}</span>
+      </p>
+      {api.total && api.total > n ? (
+        <p data-testid="api-partial">{copyNodes(language, "api_partial", { n, total: api.total })}</p>
+      ) : null}
+      <ul id={id} className={cn("grid min-w-0 gap-1", all && LONG_LIST)}>
         {(all ? actions : actions.slice(0, VISIBLE)).map((action) => (
           <li
             key={action.method + action.path + action.title}
@@ -78,11 +143,18 @@ export function ApiConnectorPreview({
         </Button>
       </div>
       <div id={id + "-details"} hidden={!details}>
+        {details && api.keyIn ? <p>{copyNodes(language, "api_key_in", { name: api.keyIn })}</p> : null}
         {details ? (
-          <ul className="grid min-w-0 gap-1">
+          <ul className={cn("grid min-w-0 gap-1", LONG_LIST)}>
             {actions.map((action) => (
               <li key={action.method + action.path + action.title} className="min-w-0 font-mono text-xs">
-                <UntrustedText mono text={action.method + " " + action.path} />
+                <UntrustedText mono text={sentAs(action.method, action)} />
+                {action.inputs ? (
+                  <span className="text-muted-foreground">
+                    {" "}
+                    (<UntrustedText mono text={action.inputs.join(", ")} />)
+                  </span>
+                ) : null}
               </li>
             ))}
           </ul>
@@ -101,6 +173,12 @@ export function ApiConnectorPreview({
           {connectText(language, `api_${code}`)}
         </p>
       ))}
+      {changes?.addressesBefore ? (
+        <p data-testid="api-address-before" className="font-medium">
+          {copyNodes(language, "api_address_before", { host: changes.addressesBefore.join(", ") })}
+        </p>
+      ) : null}
+      {changes?.keyMoves ? <p className="font-medium">{connectText(language, "api_key_moves")}</p> : null}
       {changes
         ? (["added", "removed", "changed"] as const).map((kind) =>
             changes[kind].length ? (

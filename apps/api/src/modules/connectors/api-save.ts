@@ -16,7 +16,7 @@ import { decideAccountAudience } from "./account-rights";
 import { createSharedAccountVersioned } from "./account-store";
 import { closeApiDraft, loadApiDraft, verifyApiDefinition } from "./api-drafts";
 import { grantApiClientCredentials } from "./api-oauth";
-import { prepareApiDefinitionCall, runApiConnectorCall } from "./api-run";
+import { apiKeyCheck, keyStanding } from "./api-run";
 import {
   createApiConnectorServer,
   createApiConnectorVersion,
@@ -91,7 +91,14 @@ async function reviewed(
   const actor = { kind: "user" as const, userId };
   const audience = ConnectorAccountAudience.parse(row.audience);
   const rights = await decideAccountAudience(tx, perms, actor, audience);
-  if (!rights.allowed || rights.audience.kind !== audience.kind || (row.tainted && audience.kind !== "owner"))
+  // R-05, ADR-0194: after outside content it is for others only on the card of the connection just drafted, where the
+  // person confirmed the address and the audience.
+  const drafted = row.candidate?.apiDraftId ?? row.candidate?.publishedFromDraft;
+  if (
+    !rights.allowed ||
+    rights.audience.kind !== audience.kind ||
+    (row.tainted && audience.kind !== "owner" && typeof drafted !== "string")
+  )
     denied();
   const sha = row.candidate?.draftSha256;
   if (typeof sha !== "string") stale();
@@ -137,6 +144,8 @@ async function reviewed(
     draft.serverId ||
     draft.connectRequestId !== row.id ||
     draft.draftSha256 !== sha ||
+    // It is saved under the name on the card, or not at all.
+    draft.payload.name !== row.service ||
     Date.parse(draft.expiresAt) <= Date.now()
   )
     stale();
@@ -152,10 +161,7 @@ async function reviewed(
       sql`select pg_advisory_xact_lock(hashtext(${"ocw:connect:install:" + row.organizationId + ":" + key}))`,
     );
   const catalog = await askerCatalog(tx, userId);
-  if (
-    nameRestricted(ruleRowsOf(catalog), [row.service, draft.payload.name]) ||
-    addressFor(catalog, key).kind !== "open"
-  )
+  if (nameRestricted(ruleRowsOf(catalog), [row.service]) || addressFor(catalog, key).kind !== "open")
     denied();
   return { row, audience, draft, target: null, definition: draft.payload, server: null, version: null };
 }
@@ -239,7 +245,7 @@ export async function saveApiConnectorDraft(
 ): Promise<ConnectSecretResult> {
   const before = await core.db.withTenant(ctx, (tx) => reviewed(tx, core, ctx, input, false));
   const { definition } = await verifyApiDefinition(core, before.definition);
-  const { auth, baseUrl, keyCheck } = definition;
+  const { auth, baseUrl } = definition;
   if (
     auth.kind === "basic" &&
     (!input.value.includes(":") || input.value.startsWith(":") || input.value.endsWith(":"))
@@ -251,13 +257,15 @@ export async function saveApiConnectorDraft(
       ? await grantApiClientCredentials(core, definition, input.value)
       : { kind: "secret" as const, serverUrl: baseUrl, value: input.value };
   if (!bundle) return { kind: "rejected" };
-  if (keyCheck) {
-    const check = prepareApiDefinitionCall(definition, keyCheck, {});
+  // The key is tried with a real read before it is saved (ADR-0194): the one the draft named, stated on the card.
+  const check = apiKeyCheck(definition);
+  if (check) {
     const credential = bundle.kind === "secret" ? bundle.value : bundle.accessToken;
-    if (!check.ok || !credential) stale();
-    const result = await runApiConnectorCall(core, { prepared: check.prepared, credential });
-    if (result.httpStatus === 401 || result.httpStatus === 403) return { kind: "rejected" };
-    if (!result.ok || result.httpStatus === null || result.httpStatus < 200 || result.httpStatus >= 300)
+    if (!credential) stale();
+    const standing = await keyStanding(core, { check, credential });
+    // Many services answer 403 to a key they don't know: no read worked, so nothing says this one is good.
+    if (standing === "refused" || standing === "known") return { kind: "rejected" };
+    if (standing === "down" || standing === "unknown")
       throw new HttpError(503, "service_unavailable", "The service is unavailable. Try again later.");
   }
   return core.db.withTenant(ctx, async (tx) => {

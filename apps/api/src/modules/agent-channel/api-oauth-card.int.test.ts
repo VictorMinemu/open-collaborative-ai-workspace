@@ -66,7 +66,14 @@ it.each(["sign_in", "personal_pair", "shared_pair"] as const)(
       expect(await card()).toMatchObject({ widget: oauth ? "sign_in" : "secret", api: { host: "fake-mcp" } });
       if (oauth) {
         const flows = (await f.flowRecords()).length;
-        await fails(f.tap(who, requestId, posted.action_hash), 409, "company_app_missing");
+        // Nothing starts until the person says the address is right (ADR-0194).
+        await fails(f.tap(who, requestId, posted.action_hash), 400, "confirm_first");
+        expect((await row()).server_id).toBeNull();
+        const tap = who.request("POST", `/api/v1/connect/${requestId}/sign-in`, {
+          actionHash: posted.action_hash,
+          confirmed: true,
+        });
+        await fails(tap, 409, "company_app_missing");
         const stopped = await row();
         expect(stopped).toMatchObject({ state: "failed", server_id: expect.any(String), account_id: null });
         expect((await card()).state).toBe("failed");
@@ -80,11 +87,13 @@ it.each(["sign_in", "personal_pair", "shared_pair"] as const)(
         expect((await f.finishSignIn(who, url)).status).toBe(302);
         expect((await row()).server_id).toBe(stopped.server_id);
       } else {
-        const save = (value: string) =>
+        const save = (value: string, confirmed: object = { confirmed: true }) =>
           who.request("POST", "/api/v1/connect/" + requestId + "/secret", {
             actionHash: posted.action_hash,
             value,
+            ...confirmed,
           });
+        await fails(save(PRE_REGISTERED_CC + ":" + CC_SECRET, {}), 400, "confirm_first");
         await fails(save("missing"), 409, "key_rejected");
         expect((await fakeStats(s)).tokenRequests.client_credentials).toBe(0);
         await fails(save(PRE_REGISTERED_CC + ":bad"), 409, "key_rejected");

@@ -9,7 +9,7 @@ import {
   BUILTIN_TOOLS,
   type CardActionComputer,
   cellTopic,
-  connectModelSentence,
+  connectOwnApiSentence,
   connectText,
   isFlatKind,
   type ModelRef,
@@ -405,7 +405,7 @@ export async function emitCardAction(
     body: opts.privateReturn
       ? "A reviewed web request is ready."
       : a.apiDraft && card.kind === "connect"
-        ? `${connectModelSentence(a.apiDraft.language, "has_api")} (request: ${a.apiDraft.requestId})`
+        ? `${connectOwnApiSentence(a.apiDraft.language, a.apiDraft.unreviewed)} (request: ${a.apiDraft.requestId})`
         : a.connected && card.kind === "connect"
           ? connectedSentence(a.connected, name)
           : a.computer && card.kind === "computer"

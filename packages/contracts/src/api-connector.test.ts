@@ -82,7 +82,7 @@ describe("API definition", () => {
       { fixedQuery: [{ name: "id", value: "1" }], ...tool({ pathTemplate: "/items", query: ["id"] }) },
     ],
     ["mapping_conflict", { tools: [get, get] }],
-    ["too_large", { tools: Array(65).fill(get) }],
+    ["too_large", { tools: Array(201).fill(get) }],
     ["too_large", tool({ description: "a".repeat(1025) })],
     ["too_large", schema(obj(obj(obj({ type: "string" }))))],
     [
@@ -90,7 +90,7 @@ describe("API definition", () => {
       tool({
         inputSchema: {
           ...input,
-          properties: Object.fromEntries(Array.from({ length: 33 }, (_, i) => [`p${i}`, { type: "string" }])),
+          properties: Object.fromEntries(Array.from({ length: 65 }, (_, i) => [`p${i}`, { type: "string" }])),
         },
       }),
     ],

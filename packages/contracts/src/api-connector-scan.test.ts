@@ -51,7 +51,7 @@ const scan = (input: Partial<ApiConnectorDefinition>) => scanApiConnectorDefinit
 describe("the API definition scan", () => {
   it("accepts a clean definition and refuses a canonical definition over the byte cap", () => {
     expect(scan({})).toEqual([]);
-    expect(scan({ name: "ñ".repeat(33000) })).toContainEqual({
+    expect(scan({ name: "ñ".repeat(132000) })).toContainEqual({
       code: "too_large",
       severity: "block",
       count: 1,
@@ -144,6 +144,8 @@ describe("the API definition scan", () => {
           { code: "get_looks_like_write", severity: "warn", count: 1, tool: 0 },
         ]);
       }
+      const fixedQuery = [{ name: "action", value: word + "_all" }];
+      expect(scan({ tools: [tool], fixedQuery })).toMatchObject([{ code: "get_looks_like_write", tool: 0 }]);
     },
   );
 });

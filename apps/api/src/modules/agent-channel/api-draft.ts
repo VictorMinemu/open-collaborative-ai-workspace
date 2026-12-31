@@ -6,6 +6,7 @@ import {
   API_DRAFT_LIMITS,
   ApiConnectorDefinition,
   ApiDraftRefusal,
+  type ApiDropped,
   BUILTIN_TOOLS,
   isApiConnector,
 } from "@ocw/contracts";
@@ -85,7 +86,7 @@ async function claimDraft(
         ),
       );
     if (
-      calls.length >= API_DRAFT_LIMITS.indexCallsPerTurn + API_DRAFT_LIMITS.stagedPerTurn ||
+      calls.length >= API_DRAFT_LIMITS.callsPerTurn ||
       (mode === "index" &&
         calls.filter((r) => r.mode === "index").length >= API_DRAFT_LIMITS.indexCallsPerTurn)
     )
@@ -126,6 +127,7 @@ async function produce(
     };
   }
   let definition: unknown;
+  let read: { total: number; dropped: ApiDropped[] } | null = null;
   if (source.kind === "openapi") {
     const fetched = await fetchOpenApiDocument(core, source.url);
     if (fetched.status === "refused") return fetched;
@@ -134,6 +136,7 @@ async function produce(
     const parsed = await openApiCandidate(fetched.bytes, { ...source, specUrl: source.url });
     if (parsed.status === "refused") return parsed;
     definition = parsed.definition;
+    read = { total: parsed.total, dropped: parsed.dropped };
   } else definition = source.definition;
   const staged = await stageApiDraft(core, ctx, {
     eventId,
@@ -144,7 +147,7 @@ async function produce(
     outsideContent: turn.tainted || source.kind === "openapi",
     source:
       source.kind === "openapi"
-        ? { kind: "openapi", host: new URL(source.url).hostname }
+        ? { kind: "openapi", host: new URL(source.url).hostname, ...(read ? { total: read.total } : {}) }
         : { kind: "docs", host: null },
     ...(edit
       ? {
@@ -182,7 +185,21 @@ async function produce(
   });
   return staged.status === "same_draft"
     ? { status: "same_draft", draftId }
-    : { status: "card_posted", draftId, tools: preview.actions.length, warnings: preview.warnings };
+    : {
+        status: "card_posted",
+        draftId,
+        tools: preview.actions.length,
+        warnings: preview.warnings,
+        host: preview.host,
+        ...(staged.keyUntried ? { keyUntried: true as const } : {}),
+        ...(read
+          ? {
+              total: read.total,
+              dropped: read.dropped.slice(0, API_DRAFT_LIMITS.droppedListed),
+              droppedCount: read.dropped.length,
+            }
+          : {}),
+      };
 }
 
 function refusalOf(err: unknown) {

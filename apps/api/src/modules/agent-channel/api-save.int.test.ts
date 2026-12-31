@@ -31,8 +31,8 @@ const rejectedKey = randomUUID();
 const read = async (id: string) =>
   (await s.su.query("select * from app.connect_requests where id=$1", [id])).rows[0];
 const save = (requestId: string, actionHash: string, value = key, who = f.ana) =>
-  who.request("POST", "/api/v1/connect/" + requestId + "/secret", { actionHash, value });
-async function stage(service: string, existing?: string, check = true) {
+  who.request("POST", "/api/v1/connect/" + requestId + "/secret", { actionHash, value, confirmed: true });
+async function stage(service: string, existing?: string, check = true, patch: object = {}) {
   const ev = await f.turnOf(f.ana, f.novaDm, f.novaId);
   const requestId = existing ?? (await ok(f.connect(ev, { service }))).requestId;
   const ctx = { organizationId: s.orgA, userId: f.anaId },
@@ -40,7 +40,7 @@ async function stage(service: string, existing?: string, check = true) {
   const definition = {
     ...fakeItemsDefinition(check ? s.fakeRestBase : s.fakeRestBase + "/other"),
     ...(check ? { keyCheck: "list_items" } : {}),
-    name: service,
+    ...patch,
   };
   const draft = await stageApiDraft(core, ctx, {
     eventId: ev.eventId,
@@ -78,7 +78,9 @@ it("keeps one card, supersedes the old version and refuses stale or foreign deci
       actions: expect.arrayContaining([expect.objectContaining({ changesData: true, method: "POST" })]),
     },
   });
-  const next = await stage("New Items", row.id);
+  const next = await stage("First Items", row.id, true, {
+    fixedQuery: [{ name: "region", value: "north" }],
+  });
   expect(next.card_message_id).toBe(row.card_message_id);
   expect(next.action_hash).not.toBe(row.action_hash);
   expect(
@@ -103,6 +105,19 @@ it("refuses an expired card and a service no longer permitted before trying a ke
   } finally {
     Object.assign(env, { OCW_EGRESS_TEST_HOSTS: hosts });
   }
+  expect(s.fakeRest.stats().requests).toHaveLength(start);
+});
+it("sends nothing to an address a model proposed until the person confirms it", async () => {
+  const row = await stage("Confirmed Items");
+  const card = async () => (await ok(f.ana.request("GET", "/api/v1/cards/" + row.card_message_id))).connect;
+  expect(await card()).toMatchObject({ confirm: true, audience: { kind: "me" }, api: { host: "fake-rest" } });
+  const start = s.fakeRest.stats().requests.length;
+  const res = await f.ana.request("POST", "/api/v1/connect/" + row.id + "/secret", {
+    actionHash: row.action_hash,
+    value: key,
+  });
+  expect(res).toMatchObject({ status: 400, body: { error: { code: "confirm_first" } } });
+  expect(await read(row.id)).toMatchObject({ state: "idle", server_id: null, account_id: null });
   expect(s.fakeRest.stats().requests).toHaveLength(start);
 });
 it("stores an unchecked key without making a service request", async () => {
@@ -209,6 +224,7 @@ async function sharedCard(
   service: string,
   audience: { kind: "people" | "teams"; names: string[] },
   inChannel = false,
+  tainted = false,
 ) {
   const personal = inChannel
     ? null
@@ -222,6 +238,7 @@ async function sharedCard(
     agentId,
     inChannel ? { mention: true, text: "@soporte conecta " + service } : {},
   );
+  if (tainted) await s.su.query("update app.agent_turns set tainted=true where event_id=$1", [ev.eventId]);
   const reply = await ok(f.connect(ev, { service, for: audience }));
   expect(reply.outcome).toBe("has_api");
   const requestId = reply.requestId;
@@ -234,7 +251,9 @@ async function sharedCard(
     connectRequestId: requestId,
     source: { kind: "openapi", host: "fake-rest" },
     outsideContent: true,
-    definition: { ...fakeItemsDefinition(s.fakeRestBase + "/" + audience.kind), name: service },
+    definition: tainted
+      ? { ...fakeItemsDefinition(s.fakeRestBase), name: service, keyCheck: "list_items" }
+      : { ...fakeItemsDefinition(s.fakeRestBase + "/" + audience.kind), name: service },
   });
   await core.db.withTenant(ctx, (tx) => postApiDraftCard(tx, core, { requestId, draftId: draft.draftId }));
   return read(requestId);
@@ -298,6 +317,34 @@ it("rechecks team leadership when saving and seals a shared account only for the
       )
     ).rows[0],
   ).toEqual({ custody: "org", audience_kind: "units", api_version_id: expect.any(String) });
+});
+it("finishes for a team after the turn read the documentation, on the card alone and with the mark kept", async () => {
+  s.fakeRest.configure({ key, auth: { kind: "api_key_header" } });
+  const row = await sharedCard(
+    s.victor,
+    s.victorId,
+    "Desk Orders",
+    { kind: "teams", names: ["Service Desk"] },
+    false,
+    true,
+  );
+  expect(row).toMatchObject({ tainted: true, audience: { kind: "units" } });
+  expect((await ok(f.readCard(s.victor, row.card_message_id))).connect).toMatchObject({
+    confirm: true,
+    audience: { kind: "teams", names: ["Service Desk"] },
+    api: { keyCheck: { title: "list_items", path: expect.stringMatching(/\/v1\/items$/u) } },
+  });
+  // The key is tried with the read the draft named, which the card states.
+  const wrong = await save(row.id, row.action_hash, rejectedKey, s.victor);
+  expect(wrong.body).toMatchObject({ error: { code: "key_rejected" } });
+  await ok(save(row.id, row.action_hash, key, s.victor));
+  const done = await read(row.id);
+  expect(done).toMatchObject({ state: "done", outcome: "connected", tainted: true });
+  const account = await s.su.query(
+    "select custody,audience_kind,status from app.connector_accounts where id=$1",
+    [done.account_id],
+  );
+  expect(account.rows[0]).toEqual({ custody: "org", audience_kind: "units", status: "connected" });
 });
 it("undo removes a fixed API account from the bot without going through MCP setup", async () => {
   const { server } = await seedApiConnector(s, {

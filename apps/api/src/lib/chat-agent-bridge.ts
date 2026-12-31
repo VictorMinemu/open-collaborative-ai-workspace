@@ -287,7 +287,7 @@ export interface CardAction {
   /** ADR-0185: their computer connected, or the folder they chose on it was added (`cardAction.computer`). */
   computer?: CardActionComputer | undefined;
   /** A completed audience choice can resume drafting without claiming a connection was saved. */
-  apiDraft?: { requestId: string; language: ConnectLanguage };
+  apiDraft?: { requestId: string; language: ConnectLanguage; unreviewed?: number };
   connected?:
     | { service: string; label: string | null; language?: ConnectLanguage; chose?: boolean }
     | undefined;

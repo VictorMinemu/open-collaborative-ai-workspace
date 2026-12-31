@@ -6,6 +6,7 @@ import {
   type ConnectorAccountAudience,
   type ConnectorAccountAudienceRefusalCode,
   type ConnectRefusal,
+  type ConnectWay,
   type ConnectWhoFor,
   composioToolkitFor,
   connectorLabelKey,
@@ -66,6 +67,8 @@ export interface ConnectUnderstood {
   audience: ConnectAudienceDraft;
   language: ConnectLanguage;
   workspace: string | null;
+  /** ADR-0194: the source the person asked for; null = the usual order. */
+  way: ConnectWay | null;
 }
 
 /** How a name or a service is compared: NFKC, lowercase, inner whitespace collapsed, trimmed. */
@@ -93,7 +96,7 @@ function audienceOf(words: ConnectWhoFor | undefined): ConnectAudienceDraft {
 
 /** Station 1: the call's words as the pipeline reads them (the body is already strictly parsed). */
 export function understand(
-  body: Pick<AgentChannelConnect, "service" | "account" | "for" | "language" | "workspace">,
+  body: Pick<AgentChannelConnect, "service" | "account" | "for" | "language" | "workspace" | "way">,
 ): ConnectUnderstood {
   const service = body.service.normalize("NFKC").replace(/\s+/gu, " ").trim();
   const label = body.account?.normalize("NFKC").trim() || null;
@@ -105,6 +108,7 @@ export function understand(
     audience: audienceOf(body.for),
     language: body.language ?? "en",
     workspace: body.workspace ?? null,
+    way: body.way ?? null,
   };
 }
 
@@ -382,6 +386,8 @@ export interface FindCatalogServer {
    * it holds neither its name nor its address for anyone else: they get their own server.
    */
   memberInstalled: boolean;
+  /** ADR-0194: a connection made from an API definition (`isApiConnector`). */
+  ownApi?: boolean;
 }
 
 /** One public-list row as the mirror search answers it: a name, a title, a host and the way in cached so far. */
@@ -463,7 +469,8 @@ export type FindStop = Extract<ConnectOutcome, "has_api" | "advanced_not_yet" | 
 export type FindOutcome =
   | { pick: FindPick }
   | { choose: Array<FindCandidate | HostedCandidate> }
-  | { stop: FindStop };
+  /** `unreviewed` (has_api only): how many public-list servers with a similar name were left out, so the agent says so. */
+  | { stop: FindStop; unreviewed?: number };
 
 /** Accent-free lowercase words (letters and digits), as a person's words and a row's name are compared. */
 function wordsOf(text: string): string[] {
@@ -499,6 +506,26 @@ function partsOf(name: string): { publisher: string; last: string } {
     ? { publisher: name.slice(0, slash), last: name.slice(slash + 1) }
     : { publisher: "", last: name };
 }
+
+/**
+ * ADR-0194: whether the public list proved that a row is the service's own: its namespace is the reversed domain its
+ * publisher controls, and that domain's own label is the service ("com.acme/mcp" for "Acme"). A code host's namespace
+ * ("io.github.someone") proves an account there, never the service. Such a row is still unreviewed: it is offered on
+ * the choice card, never picked.
+ */
+function vendorRow(hit: FindMirrorHit, key: string): boolean {
+  const labels = partsOf(hit.name).publisher.toLowerCase().split(".");
+  const [suffix = "", second = "", third] = labels;
+  // "uk.co.acme": under a country's suffix, a short second label belongs to the suffix.
+  const own = suffix.length === 2 && second.length <= 3 && third ? third : second;
+  if (own.length === 0 || (labels.length > 2 && CODE_HOSTS.has(own))) return false;
+  const plain = (words: string[]) => words.join("");
+  const said = key.split(" ").filter((w) => w.length > 0);
+  const label = plain(wordsOf(own));
+  return label === plain(said) || label === plain(said.filter((w) => !GENERIC_WORDS.has(w)));
+}
+/** Hosts whose public-list namespaces name an account there, not the domain's owner. */
+const CODE_HOSTS: ReadonlySet<string> = new Set(["github", "gitlab"]);
 
 /**
  * How well a public-list row matches the service (07.41-15 review: the verified namespace and host weigh more than
@@ -625,6 +652,10 @@ export function registryCandidate(hit: FindMirrorHit, words: string): FindCandid
  * - A reviewed entry the company holds but not for this person = `not_available_here`; one that needs the company's
  *   own app it does not have = `advanced_not_yet`; one nobody signs in to = `not_available_here`.
  * - An API-only service or no match at all offers a draft after checking the installation policy.
+ * - ADR-0194, with `ownApi` (this person and this turn may build the company's own connection): official and reviewed
+ *   ways first, then the company's own, unreviewed servers last. A public-list row is offered only next to one that is
+ *   the service's own (`vendorRow`); strangers' rows alone answer `has_api` with their count. `way` is the person's own
+ *   choice: `own_api` goes straight there, `public_list` shows the rows. An admin's restriction holds in every case.
  *
  * Pure: the driver reads the catalog and the mirror and passes them in. The outcome names stable ids only.
  */
@@ -634,8 +665,15 @@ export function findStation(p: {
   mirror: readonly FindMirrorHit[];
   /** ADR-0174: what the company's connection provider offers this person now; none when it is off. */
   toolkits?: readonly ProviderToolkit[];
+  /** ADR-0194: the company's own connection can be built here (`ownApiPossible`). */
+  ownApi?: boolean;
+  way?: ConnectWay | null;
+  /** After outside content no public-list row or provider service is offered. */
+  tainted?: boolean;
 }): FindOutcome {
   const key = serviceKeyOf(p.words);
+  const direct = p.ownApi === true && p.way === "own_api";
+  const ownFirst = p.ownApi === true && p.way !== "public_list";
   const entry = directoryByAlias(p.words);
   const entryUrl = entry ? normalizeConnectorUrl(entry.url) : null;
   // 07.41-15 review (G): a member's own install matched by NAME alone never hides a reviewed directory entry those words
@@ -643,6 +681,8 @@ export function findStation(p: {
   const named = p.catalog.filter(
     (s) =>
       s.usable &&
+      // Asked for the company's own connection: only one made that way already answers.
+      (!direct || s.ownApi === true) &&
       serviceKeyOf(s.name) === key &&
       (!entry || !s.memberInstalled || (entryUrl !== null && s.urlKey === entryUrl)),
   );
@@ -660,10 +700,15 @@ export function findStation(p: {
       .filter((s) => !s.usable && !s.memberInstalled && s.urlKey !== null)
       .map((s) => s.urlKey as string),
   );
+  if (direct) {
+    if (entry && ((entryUrl !== null && heldKeys.has(entryUrl)) || nameRestricted(p.catalog, [entry.name])))
+      return { stop: "not_available_here" };
+    return { stop: "has_api" };
+  }
 
   // An admin's restriction of a name holds for the provider's service of that name too.
   const hosted = matchToolkits(
-    (p.toolkits ?? []).filter((t) => !nameRestricted(p.catalog, [t.name])),
+    ownFirst && p.tainted ? [] : (p.toolkits ?? []).filter((t) => !nameRestricted(p.catalog, [t.name])),
     p.words,
   );
   const hostedClose = hosted.close.map(
@@ -726,6 +771,13 @@ export function findStation(p: {
   // 07.41-15 review: a public-list row is never picked on its name or title, even alone. The person confirms it on a
   // choice card that shows the whole host, the verified namespace and that it was not reviewed; nothing is installed
   // before that tap.
+  if (ownFirst) {
+    // ADR-0194: strangers' servers never stand in the way of the company's own connection; the agent says they exist.
+    const vendor = p.tainted ? [] : offered.filter((hit) => vendorRow(hit, wordKey));
+    if (hostedClose.length === 0 && vendor.length === 0)
+      return { stop: "has_api", ...(offered.length > 0 ? { unreviewed: offered.length } : {}) };
+    offered.sort((a, b) => Number(vendor.includes(b)) - Number(vendor.includes(a)));
+  }
   const choose = [...hostedClose, ...offered.map((hit) => candidateOf(hit, p.words))];
   if (choose.length > 0) return { choose: choose.slice(0, CONNECT_CHOICES_MAX) };
   if (plausible.length > 0) return { stop: "advanced_not_yet" };

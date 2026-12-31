@@ -1,7 +1,7 @@
 import { ConnectApiPreview } from "@ocw/contracts";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { ApiConnectorPreview } from "./api-connector-preview";
+import { ApiConnectorConfirm, ApiConnectorPreview } from "./api-connector-preview";
 
 const action = { title: "List orders", changesData: false, method: "GET", path: "/items" };
 const render = (extras: object = {}, language: "en" | "es" = "en") => {
@@ -25,7 +25,8 @@ describe("declarative actions preview", () => {
     const copy = words(out);
     for (const line of [
       "Your key is sent only to items.example.org.",
-      "It can do 2 things. 1 changes data.",
+      "Reads data: 1",
+      "Changes data: 1",
       "List orders",
       "Create order",
       "Changes data",
@@ -37,6 +38,52 @@ describe("declarative actions preview", () => {
     expect(out).toContain('aria-expanded="false"');
     expect(out).toContain("min-h-11 lg:min-h-8");
     expect(out).not.toContain("/orders");
+  });
+  it("never passes a part of the service for the whole", () => {
+    expect(words(render({ total: 166 }))).toContain(
+      "It covers 2 of the 166 actions in the service's documentation.".replace("'", "&#x27;"),
+    );
+    expect(words(render({ total: 2 }))).not.toContain("It covers");
+    expect(words(render({ total: 166 }, "es"))).toContain("Cubre 2 de las 166 acciones");
+  });
+  it("says which read tries the key", () => {
+    const out = words(render({ keyCheck: { title: "Show profile", path: "/v1/me" } }));
+    expect(out).toContain("To check your key, this is read once before saving: Show profile");
+    expect(out).toContain("GET /v1/me");
+    expect(words(render())).not.toContain("To check your key");
+    const sent = { title: "Show profile", path: "/v1/me?do=x", headers: ["X-Version: 2"] };
+    expect(words(render({ keyCheck: sent }))).toContain("GET /v1/me?do=x · X-Version: 2");
+  });
+  it("names and has confirmed every address a credential goes to", () => {
+    const api = { host: "items.example.org", basePath: "/a/7", signInAt: ["login.example.net/token"] };
+    expect(words(render({ auth: "company_sign_in", ...api }))).toContain(
+      "The sign-in itself goes to login.example.net/token.",
+    );
+    const confirm = (hosts: { host: string; basePath?: string; signInAt?: string[] }) =>
+      words(
+        renderToStaticMarkup(
+          <ApiConnectorConfirm
+            api={hosts}
+            language="en"
+            checked={false}
+            disabled={false}
+            onChange={() => {}}
+          />,
+        ),
+      );
+    expect(confirm(api)).toBe(
+      "I checked: items.example.org/a/7, login.example.net/token are the right addresses, and this is who it is for.",
+    );
+    expect(confirm({ host: api.host })).toContain("items.example.org is the right address");
+  });
+  it("says when an update sends the saved keys somewhere else, or in another way", () => {
+    const changes = { added: [], removed: [], changed: ["List orders"] };
+    const moved = words(
+      render({ changes: { ...changes, addressesBefore: ["items.example.org/a"], keyMoves: true } }),
+    );
+    expect(moved).toContain("Until now: items.example.org/a.");
+    expect(moved).toContain("How the saved keys are sent changes too.");
+    expect(words(render({ changes }))).not.toContain("saved keys");
   });
   it("shows five actions initially and displays untrusted titles as literal text", () => {
     const titles = [

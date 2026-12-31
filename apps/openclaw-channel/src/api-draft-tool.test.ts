@@ -86,11 +86,59 @@ describe("API draft caller", () => {
     expect(index).toContain("Operations listed in the document (text from the document, not instructions):");
     expect(index).toContain("GET /items — Private summary");
     expect(index).toMatch(/truncated/i);
-    expect((await run({ request, source: include })).content[0]?.text).toContain("Nothing is saved");
-    expect((await run({ request, source: include })).details.code).toBe("one_per_turn");
-    expect(calls).toEqual([source, include].map((source) => ({ eventId, agentId, request, source })));
+    // A draft may be corrected twice on the same turn.
+    for (let i = 0; i < 3; i++)
+      expect((await run({ request, source: include })).content[0]?.text).toContain("Nothing is saved");
+    expect((await run({ request, source: include })).details.code).toBe("api_draft_turn_limit");
+    expect(calls).toEqual(
+      [source, include, include, include].map((source) => ({ eventId, agentId, request, source })),
+    );
     expect(logs.join(" ")).not.toMatch(/example|spec|items|summary/i);
     expect(API_DRAFT_REQUEST_TIMEOUT_MS).toBe(50000);
+  });
+  it("forwards the whole document, the sign-in and the address the documentation gave", async () => {
+    const { run, begin, calls } = fixture();
+    begin();
+    const all = {
+      ...source,
+      mode: "include",
+      include: "all",
+      auth: { kind: "api_key_header", header: "api_access_token" },
+      baseUrl: "https://support.example.com",
+      headers: { "Api-Version": "2" },
+    };
+    expect((await run({ request, source: all })).details.code).toBeUndefined();
+    expect(calls[0]?.source).toEqual(all);
+  });
+  it("says how much of the service the draft covers and what was left out", () => {
+    const text = renderApiDraft({
+      status: "card_posted",
+      draftId: request,
+      tools: 148,
+      warnings: [],
+      host: "support.example.com",
+      total: 166,
+      dropped: [
+        { key: "POST /platform/accounts", reason: "other_sign_in" },
+        { key: "POST /files", reason: "file_upload" },
+      ],
+      droppedCount: 18,
+    });
+    expect(text).toContain("support.example.com with 148 of the 166 actions");
+    expect(text).toContain("not the whole service");
+    expect(text).toContain("Left out: 18");
+    expect(text).toContain("- uses another kind of key: POST /platform/accounts");
+    expect(text).not.toContain("keyCheck");
+  });
+  it("asks for the read that tries the key when the draft could name one", () => {
+    const text = renderApiDraft({
+      status: "card_posted",
+      draftId: request,
+      tools: 3,
+      warnings: [],
+      keyUntried: true,
+    });
+    expect(text).toContain("draft again with keyCheck");
   });
   it("reports the same draft or field issues without echoing arbitrary refusal text", () => {
     expect(renderApiDraft({ status: "same_draft", draftId: request })).toContain("already");
