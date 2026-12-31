@@ -222,6 +222,37 @@ describe("detectSensitive()", () => {
     expect(detectSensitive("ANTHROPIC_API_KEY=[REDACTED] and [REDACTED:jwt]").findings).toEqual([]);
   });
 
+  it("does not take a link for a credential because an address comes later in the same JSON", () => {
+    for (const text of [
+      JSON.stringify({
+        body: "Regards\nhttps://acme.example",
+        subject: "Delivery",
+        to: "ana@client.example",
+      }),
+      JSON.stringify({ link: "http://acme.example:8080", to: "ana@client.example" }),
+    ]) {
+      expect(detectSensitive(text).findings.map((f) => f.kind)).toEqual(["email"]);
+      expect(redactSecrets(text)).toBe(text);
+    }
+  });
+
+  it("finds a credential in a link inside JSON, alone or with an address in the next field", () => {
+    const link = fake("https://bob:", "hunter2hunter2", "@git.example");
+    for (const value of [
+      { link },
+      { link, to: "ana@client.example" },
+      { body: `See ${link}`, to: "ana@client.example" },
+    ]) {
+      const text = JSON.stringify(value);
+      expect(detectSensitive(text).findings[0]).toMatchObject({
+        kind: "secret",
+        severity: "block",
+        count: 1,
+      });
+      expect(redactSecrets(text)).toBe(text.replace("hunter2hunter2", "[REDACTED]"));
+    }
+  });
+
   it("finds every secret redactSecrets would redact", () => {
     const text = [
       fake("export DB_PASSWORD=", '"hunter2hunter2"'),
@@ -336,9 +367,10 @@ describe("linear time on adversarial runs", () => {
 
 // The literals the three rewritten rules had before 07.2-04 (identical to the Local Runtime's former REDACTIONS): the
 // oracle. The rewrites only stop rescanning a run from every start position; matches, groups and offsets are the same.
+// Since then url-credentials excludes the double quote, here too.
 const ORIGINAL_RULES: Record<string, RegExp> = {
   jwt: /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g,
-  "url-credentials": /\b([a-z][a-z0-9+.-]*:\/\/)([^\s/:@]+):([^\s/@]+)@/gi,
+  "url-credentials": /\b([a-z][a-z0-9+.-]*:\/\/)([^\s/:@"]+):([^\s/@"]+)@/gi,
   "env-assignment":
     /\b([A-Z0-9_]*(?:API_KEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY)[A-Z0-9_]*)(\s*=\s*["']?)(?!\[REDACTED)[^\s"']{6,}/g,
 };
