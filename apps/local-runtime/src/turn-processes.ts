@@ -54,7 +54,8 @@ const run = (file: string, args: string[]) =>
         maxBuffer: 1 << 25,
         timeout: COMMAND_MS,
         windowsHide: true,
-        env: { ...process.env, LC_ALL: "C" },
+        // The start of a process is written in local time, and has to read the same after the computer changes zone.
+        env: { ...process.env, LC_ALL: "C", TZ: "UTC" },
       },
       // `ps` and `lsof` end with 1 when a pid they were asked about is gone; what they printed still holds.
       (err, stdout) => resolve(err && typeof err.code !== "number" ? null : stdout),
@@ -171,59 +172,146 @@ const windows: ProcessSource = {
 export const systemProcesses: ProcessSource =
   process.platform === "darwin" ? mac : process.platform === "linux" ? linux : windows;
 
+/** What a note keeps of a CLI (ADR-0205): numbers and starts of processes, and nothing that they say or work on. */
+export interface TurnRecord {
+  /** The CLI's own process; null = it was not seen yet. */
+  cli: string | null;
+  /** What ran when the message of the running turn was sent; null = no turn runs. */
+  before: string[] | null;
+  /** What the running turn has started and still runs. */
+  started: string[];
+}
+
 const key = (p: Proc) => `${p.pid}@${p.started}`;
-const inside = (cwd: string | null, folder: string) =>
-  cwd !== null && (cwd === folder || cwd.startsWith(folder.endsWith(sep) ? folder : folder + sep));
+const inside = (cwd: string | null, folder: string | null) =>
+  cwd !== null &&
+  (folder === null || cwd === folder || cwd.startsWith(folder.endsWith(sep) ? folder : folder + sep));
 
 export class TurnProcesses {
   /** What ran on this computer when the turn's message was sent; null = it could not be read. */
   private before: Set<string> | null = null;
   /** The same for the first turn of this CLI. */
   private first: Set<string> | null = null;
-  /** Seen below the CLI before it was ended, so that they are found again once nothing holds them. */
+  /** Whether `before` was read right before the message was sent. */
+  private exact = false;
+  /** No turn runs. */
+  private idle = true;
+  /** Seen below the CLI while it ran, so that they are found again once nothing holds them. */
   private readonly held = new Set<string>();
   /** The process groups of what was seen to be the CLI's. */
   private readonly groups = new Set<number>();
-  private rootPid: number | undefined;
+  private rootKey: string | null = null;
+  /** What could not be told from the person's own programs when the last search ended. */
+  private doubts: { key: string; cwd: string }[] = [];
 
   constructor(
     /** The value of `CLI_MARK` in the CLI's environment. */
     private readonly mark: string,
-    /** The session's folder, as the system writes it. */
-    private readonly folder: string,
+    /** The session's folder, as the system writes it; null = not known, so any folder may be it. */
+    private readonly folder: string | null,
     /** The process this daemon started for the CLI, once it has. */
     private readonly root: () => number | undefined,
     private readonly source: ProcessSource = systemProcesses,
     private readonly times = { term: TERM_MS, kill: KILL_MS },
   ) {}
 
+  /**
+   * The same CLI after the daemon that started it died (ADR-0205). `sure`: the numbers of the note belong to this start
+   * of the computer. Otherwise only the mark tells what is the CLI's.
+   */
+  static restore(
+    mark: string,
+    record: TurnRecord,
+    sure: boolean,
+    source: ProcessSource = systemProcesses,
+    times?: { term: number; kill: number },
+  ): TurnProcesses {
+    const of = new TurnProcesses(mark, null, () => undefined, source, times);
+    of.before = new Set(record.before ?? []);
+    of.idle = record.before === null;
+    if (sure) {
+      of.rootKey = record.cli;
+      for (const id of record.started) of.held.add(id);
+    } else if (record.cli) of.before.delete(record.cli);
+    return of;
+  }
+
   /** Before the turn's message is sent. */
   async begin(): Promise<void> {
+    this.exact = false;
     this.before = null;
+    this.idle = false;
     const now = await this.source.list();
     if (!now) return;
     this.before = new Set(now.map(key));
+    this.exact = true;
     this.first ??= this.before;
+    this.see(now);
   }
 
-  /** The CLI began a turn by itself: nobody read what ran before it. */
-  forget(): void {
+  /** The CLI began a turn by itself: nobody read what ran before it. What runs now is close enough for a note. */
+  async forget(): Promise<void> {
+    this.exact = false;
     this.before = null;
+    this.idle = false;
+    const now = await this.source.list();
+    if (!now || this.before) return;
+    this.before = new Set(now.map(key));
+    this.see(now);
+  }
+
+  /** The turn ended: what it left in the background is an earlier turn's from now on. */
+  over(): void {
+    this.idle = true;
+  }
+
+  /** Writes down what hangs from the CLI in `all`, which is every process that runs now. */
+  see(all: Proc[]): void {
+    const now = new Set(all.map(key));
+    for (const id of this.held) if (!now.has(id)) this.held.delete(id);
+    const own = this.roots(all);
+    for (const p of all) if (this.held.has(key(p)) && !this.before?.has(key(p))) own.add(p.pid);
+    for (const p of below(all, own)) this.held.add(key(p));
+  }
+
+  record(): TurnRecord {
+    const before = this.idle ? null : this.before;
+    return {
+      cli: this.rootKey,
+      before: before && [...before],
+      started: before ? [...this.held].filter((id) => !before.has(id)) : [],
+    };
   }
 
   /** Ends what the turn started and proves it. Everything older, the CLI included, stays. */
   async end(): Promise<TurnEnd> {
     const { before } = this;
-    if (!before) return "unknown";
+    if (!before || !this.exact) return "unknown";
     const fresh = (p: Proc) => !before.has(key(p));
     return this.endAll(fresh, fresh, false);
+  }
+
+  /** The CLI is gone, or nobody listens to it any more: ends it with what its running turn started. */
+  async endCut(): Promise<TurnEnd> {
+    const { before, idle } = this;
+    if (!idle && !before) return "unknown";
+    const fresh = (p: Proc) => !idle && !before?.has(key(p));
+    return this.endAll(fresh, fresh, false, true);
+  }
+
+  /** Of what the last search could not tell, what still runs in `folder`. */
+  async doubtsIn(folder: string): Promise<boolean> {
+    const near = this.doubts.filter((d) => inside(d.cwd, folder));
+    if (near.length === 0) return false;
+    const now = new Set((await this.source.list())?.map(key));
+    return near.some((d) => now.has(d.key));
   }
 
   /** What hangs from the CLI now. Called right before the CLI itself is ended. */
   async hold(): Promise<void> {
     const now = await this.source.list();
     if (!now) return;
-    for (const p of below(now, this.roots())) {
+    for (const p of below(now, this.roots(now))) {
       this.held.add(key(p));
       this.groups.add(p.pgid);
     }
@@ -242,15 +330,20 @@ export class TurnProcesses {
     );
   }
 
-  private roots(): Set<number> {
-    this.rootPid = this.root() ?? this.rootPid;
-    return new Set(this.rootPid ? [this.rootPid] : []);
+  private roots(all: Proc[]): Set<number> {
+    if (!this.rootKey) {
+      const pid = this.root();
+      const cli = pid && all.find((p) => p.pid === pid);
+      if (cli) this.rootKey = key(cli);
+    }
+    return new Set(all.filter((p) => key(p) === this.rootKey).map((p) => p.pid));
   }
 
   private async endAll(
     candidate: (p: Proc) => boolean,
     suspect: (p: Proc) => boolean,
     known: boolean,
+    withCli = false,
   ): Promise<TurnEnd> {
     const start = Date.now();
     const told = new Map<string, NodeJS.Signals>();
@@ -258,6 +351,7 @@ export class TurnProcesses {
       const found = await this.find(candidate, suspect);
       if (!found) return "unknown";
       const { ours, unsure } = found;
+      if (withCli) ours.push(...found.cli);
       if (known && ours.length === 0 && new Set(unsure.map((p) => p.pgid)).size === 1) ours.push(...unsure);
       if (ours.length === 0) return unsure.length > 0 ? "unknown" : "gone";
       const passed = Date.now() - start;
@@ -275,22 +369,27 @@ export class TurnProcesses {
   private async find(
     candidate: (p: Proc) => boolean,
     suspect: (p: Proc) => boolean,
-  ): Promise<{ ours: Proc[]; unsure: Proc[] } | null> {
+  ): Promise<{ cli: Proc[]; ours: Proc[]; unsure: Proc[] } | null> {
     const all = await this.source.list();
     if (!all) return null;
-    const roots = this.roots();
+    const roots = this.roots(all);
     const there = new Set(all.map((p) => p.pid));
     const hanging = new Set(below(all, roots));
     const fresh = all.filter((p) => p.pid !== process.pid && !roots.has(p.pid) && candidate(p));
     // Its parent ended and somebody else adopted it.
-    const loose = fresh.filter(
+    const adopted = fresh.filter(
       (p) => !hanging.has(p) && (!this.source.adoptedByInit || p.ppid <= 1 || !there.has(p.ppid)),
     );
-    const seen = await this.source.look(loose.map((p) => p.pid));
+    const older = this.source.adoptedByInit ? [] : above(all, adopted).filter((p) => !candidate(p));
+    const seen = await this.source.look([...adopted, ...older].map((p) => p.pid));
     const mark = `${CLI_MARK}=${this.mark}`;
-    const seeds = loose.filter(
-      (p) => this.held.has(key(p)) || (seen.get(p.pid)?.env ?? "").split(/\s/u).includes(mark),
+    const marked = (p: Proc) => (seen.get(p.pid)?.env ?? "").split(/\s/u).includes(mark);
+    // What a server of an earlier turn starts is the server's.
+    const theirs = new Set(
+      below(all, new Set(older.filter((p) => !roots.has(p.pid) && marked(p)).map((p) => p.pid))),
     );
+    const loose = adopted.filter((p) => !theirs.has(p));
+    const seeds = loose.filter((p) => this.held.has(key(p)) || marked(p));
     for (const p of seeds) this.groups.add(p.pgid);
     for (const p of fresh) if (hanging.has(p)) this.groups.add(p.pgid);
     // Whoever shares a process group with one of the CLI's was started by the same command. The CLI and this daemon
@@ -307,8 +406,18 @@ export class TurnProcesses {
         seen.get(p.pid)?.env === null &&
         inside(seen.get(p.pid)?.cwd ?? null, this.folder),
     );
-    return { ours, unsure };
+    this.doubts = unsure.map((p) => ({ key: key(p), cwd: String(seen.get(p.pid)?.cwd) }));
+    return { cli: all.filter((p) => roots.has(p.pid)), ours, unsure };
   }
+}
+
+/** Everything that `some` hang from, however far up. */
+function above(all: Proc[], some: Proc[]): Proc[] {
+  const byPid = new Map(all.map((p) => [p.pid, p]));
+  const found = new Set<Proc>();
+  for (const p of some)
+    for (let up = byPid.get(p.ppid); up && !found.has(up); up = byPid.get(up.ppid)) found.add(up);
+  return [...found];
 }
 
 /** The processes below `roots`, however deep, without the roots themselves. */

@@ -2,6 +2,7 @@ import {
   BACKGROUND_ENDED_MESSAGE,
   CONNECTOR_BRIDGE_SERVER,
   compareRuntimeVersions,
+  LEFTOVER_UNSURE_MESSAGE,
   MESSAGE_SKIPPED_MESSAGE,
   OCW_MCP_SERVER,
   STOP_UNPROVEN_MESSAGE,
@@ -85,6 +86,7 @@ import { AsyncQueue } from "../async-queue.js";
 import { browserMcpServer } from "../browser/claude-server.js";
 import type { SessionBrowserTools } from "../browser/manager.js";
 import { adapterCheckout, type CheckoutBinding } from "../checkout.js";
+import type { CliNotes } from "../cli-notes.js";
 import { CliRun, Halt, STOP_TIMES, type StopTimes } from "../cli-run.js";
 import { ocwHome } from "../config.js";
 import { filterEnv, findExecutable } from "../exec-path.js";
@@ -219,6 +221,8 @@ export interface ClaudeCodeRuntimeOptions extends FullAccessGateOptions {
   /** How long a resuming CLI may take to say whether it has the conversation (default 20 s). */
   resumeAnswerMs?: number;
   stopTimes?: StopTimes;
+  /** ADR-0205: what the next daemon has to know of the CLIs that this one starts. */
+  notes?: CliNotes;
   /** Whether anything of a conversation is saved on this computer, in whatever project (the SDK's own reader). */
   hasSaved?: (runtimeSessionId: string) => Promise<boolean>;
 }
@@ -525,6 +529,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
   private readonly resumeAnswerMs: number;
   private readonly hasSaved: (runtimeSessionId: string) => Promise<boolean>;
   private readonly stopTimes: StopTimes;
+  private readonly notes: CliNotes | null;
   private readonly runs = new WeakMap<Options, CliRun>();
   private catalogCache: { at: number; value: RuntimeCatalog } | null = null;
   private catalogInFlight: Promise<RuntimeCatalog | null> | null = null;
@@ -542,6 +547,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     this.ownTurnStartMs = opts.ownTurnStartMs ?? OWN_TURN_START_MS;
     this.resumeAnswerMs = opts.resumeAnswerMs ?? RESUME_ANSWER_MS;
     this.stopTimes = opts.stopTimes ?? STOP_TIMES;
+    this.notes = opts.notes ?? null;
     this.hasSaved = opts.hasSaved ?? (async (id) => (await getSessionMessages(id, { limit: 1 })).length > 0);
   }
 
@@ -967,7 +973,15 @@ export class ClaudeCodeRuntime implements AgentRuntime {
    * PreToolUse hook and canUseTool (D-04); anything else → bypass disabled outright.
    */
   private launchOptions(s: Session, mode: PermissionMode, resume: string | null): Options {
-    const run = new CliRun(s.cwd, s.checkout?.physical.git === true, this.stopTimes);
+    // A session that can only read has no supervisor, whatever folder it reads.
+    const supervised = s.checkout?.physical.git === true && !s.readOnly;
+    const run = new CliRun(
+      s.cwd,
+      supervised,
+      this.stopTimes,
+      undefined,
+      this.notes && { of: this.notes, sessionId: s.id },
+    );
     const bypass = mode === "fullAccess";
     if (bypass && !this.allowFullAccess()) {
       throw new RuntimeError("Full access is not enabled on this device", "permission_mode_rejected");
@@ -1561,7 +1575,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     if (event.type === "session.state") {
       if (s.status === event.status) return;
       s.status = event.status;
-    }
+    } else if (event.type === "command.started" || event.type === "approval.resolved") s.run?.look();
     try {
       s.sink(event);
     } catch (err) {
@@ -1951,12 +1965,22 @@ export class ClaudeCodeRuntime implements AgentRuntime {
           this.emit(s, ev);
         }
       }
-      if (s.retired.has(q)) return; // replaced by a relaunch: not the session's end
-      this.finish(s, s.stopping ? null : this.endMessage(s, "Claude Code process exited unexpectedly"));
+      await this.cliEnded(s, q, "Claude Code process exited unexpectedly");
     } catch (err) {
-      if (s.retired.has(q)) return;
-      this.finish(s, s.stopping ? null : this.endMessage(s, errorMessage(err)));
+      await this.cliEnded(s, q, errorMessage(err));
     }
+  }
+
+  /** The session ends with its CLI, once nothing runs of what the cut turn had started (ADR-0205). */
+  private async cliEnded(s: Session, q: QueryHandle, why: string): Promise<void> {
+    if (s.retired.has(q)) return; // replaced by a relaunch: not the session's end
+    const left = await s.run?.ended();
+    if (s.retired.has(q)) return;
+    if (left === "unknown" && !s.stopping)
+      this.emit(s, { type: "session.error", message: LEFTOVER_UNSURE_MESSAGE });
+    if (s.run?.lostBackground && !s.stopping)
+      this.emit(s, { type: "session.error", message: BACKGROUND_ENDED_MESSAGE });
+    this.finish(s, s.stopping ? null : this.endMessage(s, why));
   }
 
   /**
@@ -2186,6 +2210,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
 
   private async onTurnComplete(s: Session): Promise<void> {
     s.running = null;
+    s.run?.over();
     s.interruptRequested = false;
     s.halt?.end();
     s.halt = null;

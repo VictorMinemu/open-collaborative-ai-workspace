@@ -38,6 +38,7 @@ import {
   DEVICE_STEER_VERSION,
   type DeviceToServerFrame,
   DiffResultFrame,
+  LEFTOVER_UNSURE_MESSAGE,
   LocalControlCommand,
   originOf,
   PROJECT_FOLDER_UNAVAILABLE,
@@ -71,6 +72,7 @@ import { adapterCheckout, type CheckoutBinding, reserveCheckout } from "./checko
 import { ClaudeCodeRuntime } from "./claude/claude-runtime.js";
 import { ClaudeEventMapper } from "./claude/mapper.js";
 import { secretDenyReason } from "./claude/tool-policy.js";
+import { CliNotes } from "./cli-notes.js";
 import { type AppServerProcess, CodexRuntime, codexShimFor } from "./codex/codex-runtime.js";
 import { CodexEventMapper } from "./codex/mapper.js";
 import { setBrowserOptIn, setFullAccessOptIn, setIsolatedServer, setRuntimeUpdatesLevel } from "./config.js";
@@ -128,6 +130,7 @@ import { runtimeReport } from "./runtime.js";
 import * as sessionFiles from "./session-files.js";
 import { testControlHost } from "./testing-control.js";
 import { signedDeviceFixture } from "./testing-signed-device.js";
+import { CLI_MARK, TurnProcesses } from "./turn-processes.js";
 
 // Fake credential assembled at runtime so secret scanners do not flag the test.
 const LEAKY_KEY = ["sk", "ant", "api03", "abcdefghijklmnopqrstuvwxyz0123"].join("-");
@@ -10974,4 +10977,80 @@ describe("07.22-07 project.create: a folder inside the managed root, answered be
       expect(await ackOf(id)).toMatchObject({ ok: true });
     });
   });
+});
+
+describe.skipIf(process.platform === "win32")("what an earlier daemon left at work (ADR-0205)", () => {
+  /** A daemon that died in a turn: the CLI it had started goes on, with a program that nobody can tell beside it. */
+  async function leftBy(sessionId: string, folder: string) {
+    const mark = randomUUID();
+    const busy = ["-e", "setInterval(() => {}, 1e6)"];
+    const cli = spawnChild(process.execPath, busy, {
+      cwd: folder,
+      detached: true,
+      stdio: "ignore",
+      env: { ...process.env, [CLI_MARK]: mark },
+    });
+    cleanup.push(() => cli.kill("SIGKILL"));
+    const processes = new TurnProcesses(mark, folder, () => cli.pid);
+    await processes.begin();
+    const { begin } = new CliNotes(home, silentLogger).open(sessionId, mark, processes, true);
+    await begin();
+    return cli;
+  }
+  const cleanup: (() => unknown)[] = [];
+  afterEach(() => {
+    for (const undo of cleanup.splice(0)) undo();
+  });
+  const again = async () => {
+    await daemon.stop();
+    return async () => {
+      daemon = await Daemon.create({
+        home,
+        env: { CODEX_HOME: join(home, "codex-default") },
+        ...server.paired,
+        runtimes: [runtime],
+        logger: silentLogger,
+        controlSocket: socketPath(),
+        link: { backoffMinMs: 20, backoffMaxMs: 50, heartbeatMs: 60_000 },
+      });
+    };
+  };
+
+  it("ends before the daemon takes any session, though nobody opens that one again", async () => {
+    const boot = await again();
+    const cli = await leftBy(randomUUID(), project);
+    const ended = new Promise((resolve) => cli.once("exit", resolve));
+    await boot();
+    await ended;
+    expect(readdirSync(join(home, "runs"))).toEqual([]);
+  });
+
+  it.runIf(process.platform === "darwin")(
+    "starts the session beside a program it cannot tell, and says so once",
+    async () => {
+      const folder = join(home, "plain");
+      mkdirSync(folder);
+      const projectLocalId = (await daemon.registry.add(folder)).localId;
+      const boot = await again();
+      const sessionId = randomUUID();
+      await leftBy(sessionId, folder);
+      // macOS does not show the environment of its own programs.
+      const pid = Number(
+        execFileSync("/bin/sh", ["-c", "sleep 600 >/dev/null 2>&1 & echo $!"], {
+          cwd: folder,
+          encoding: "utf8",
+        }),
+      );
+      cleanup.push(() => process.kill(pid, "SIGKILL"));
+      await boot();
+      await daemon.start();
+      await server.frame("projects.sync");
+      const id = randomUUID();
+      server.send({ id, kind: "session.start", sessionId, payload: { projectLocalId } });
+      expect(await server.frame("ack", (f) => f.commandId === id, 10_000)).toMatchObject({ ok: true });
+      const told = await server.frame("event", (f) => f.event.type === "session.error");
+      expect(told).toMatchObject({ sessionId, event: { message: LEFTOVER_UNSURE_MESSAGE } });
+      process.kill(pid, 0);
+    },
+  );
 });

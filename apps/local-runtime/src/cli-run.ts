@@ -1,12 +1,20 @@
 import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
-import { CLI_MARK, type ProcessSource, systemProcesses, TurnProcesses } from "./turn-processes.js";
+import type { CliNote, CliNotes } from "./cli-notes.js";
+import {
+  CLI_MARK,
+  type ProcessSource,
+  systemProcesses,
+  type TurnEnd,
+  TurnProcesses,
+} from "./turn-processes.js";
 
 /** What this file needs of a process that an adapter started. */
 export interface CliProcess {
   readonly pid?: number | undefined;
   kill(signal: NodeJS.Signals): unknown;
   once(event: "exit", listener: () => void): unknown;
+  readonly stdout?: { once(event: "end", listener: () => void): unknown } | null;
 }
 
 export interface StopTimes {
@@ -45,6 +53,13 @@ export class CliRun {
   private readonly exit = Promise.withResolvers<void>();
   private exited = false;
   private turns = 0;
+  /** A turn runs. */
+  private open = false;
+  private closing = false;
+  private cut: Promise<TurnEnd> | null = null;
+  /** It died in a repository, where its background work cannot outlive it. */
+  lostBackground = false;
+  private readonly note: CliNote | null;
 
   constructor(
     folder: string,
@@ -52,10 +67,13 @@ export class CliRun {
     private readonly supervised: boolean,
     private readonly times: StopTimes = STOP_TIMES,
     private readonly source: ProcessSource = systemProcesses,
+    /** Where what survives this daemon is written down (ADR-0205). A supervisor needs no note. */
+    notes?: { of: CliNotes; sessionId: string } | null,
   ) {
     const mark = randomUUID();
     this.env = { [CLI_MARK]: mark };
     this.processes = new TurnProcesses(mark, physical(folder), () => this.child?.pid, source, times);
+    this.note = notes ? notes.of.open(notes.sessionId, mark, this.processes, !supervised) : null;
   }
 
   own<T extends CliProcess>(child: T): T {
@@ -63,7 +81,10 @@ export class CliRun {
     child.once("exit", () => {
       this.exited = true;
       this.exit.resolve();
+      if (!this.closing) void this.endCut();
     });
+    // A supervisor outlives its CLI for as long as anything that it started runs.
+    child.stdout?.once("end", () => void this.ended());
     return child;
   }
 
@@ -75,13 +96,68 @@ export class CliRun {
   /** Right before a turn's message is sent. */
   async begin(): Promise<void> {
     this.turns++;
-    if (this.child?.pid) await this.processes.begin();
+    if (!this.child?.pid) return;
+    await this.processes.begin();
+    await this.note?.begin();
+    this.open = true;
   }
 
   /** The CLI began a turn by itself: nobody read what ran before it. */
   beganByItself(): void {
     this.turns++;
-    this.processes.forget();
+    this.open = true;
+    void this.processes.forget().then(() => (this.open ? this.note?.begin() : undefined));
+  }
+
+  /** The turn ended by itself. */
+  over(): void {
+    if (!this.open) return;
+    this.open = false;
+    this.processes.over();
+    this.note?.over();
+  }
+
+  /** The running turn may have just started something. */
+  look(): void {
+    if (this.open) this.note?.look();
+  }
+
+  /**
+   * The CLI ended, or stopped listening, and nobody asked it to: ends what its running turn had started, and leaves what
+   * earlier turns did. Resolves once that is over.
+   */
+  async ended(): Promise<TurnEnd> {
+    if (this.cut) return this.cut;
+    if (!this.child?.pid || !this.open || this.closing) return "gone";
+    await Promise.race([this.exit.promise, sleep(SETTLE_MS)]);
+    if (this.cut) return this.cut;
+    if (this.closing) return "gone";
+    return this.supervised && !this.exited ? this.endSupervised() : this.endCut();
+  }
+
+  /** Its supervisor holds the folder until nothing of the CLI runs, whichever turn started it. */
+  private endSupervised(): Promise<TurnEnd> {
+    this.cut ??= (async () => {
+      const stuck = Promise.withResolvers<void>();
+      const closed = this.close({ force: true, stuck: stuck.resolve }).then(() => {
+        this.lostBackground = this.older;
+      });
+      await Promise.race([closed, stuck.promise]);
+      this.open = false;
+      return "gone" as const;
+    })();
+    return this.cut;
+  }
+
+  private endCut(): Promise<TurnEnd> {
+    this.cut ??= (async () => {
+      const end = this.open && !this.supervised ? await this.processes.endCut() : "gone";
+      this.open = false;
+      if (end === "alive") this.note?.stuck();
+      else await this.note?.drop();
+      return end;
+    })();
+    return this.cut;
   }
 
   /**
@@ -101,6 +177,7 @@ export class CliRun {
    */
   async close(on: { held?: () => void; stuck?: () => void; force?: boolean } = {}): Promise<void> {
     const { child } = this;
+    this.closing = true;
     if (child?.pid) await this.processes.hold();
     on.held?.();
     if (!child) return;
@@ -115,6 +192,7 @@ export class CliRun {
       await this.source.endTree(child.pid);
       child.kill("SIGKILL");
       await this.exit.promise;
+      await this.note?.drop();
       return;
     }
     child.kill(on.force ? "SIGKILL" : "SIGTERM");
@@ -125,12 +203,16 @@ export class CliRun {
       for (;;) {
         const left = await this.processes.endEverything(known);
         await Promise.race([this.exit.promise, sleep(SETTLE_MS)]);
-        if (this.exited && (this.supervised || left === "gone")) return;
+        if (this.exited && (this.supervised || left === "gone")) {
+          await this.note?.drop();
+          return;
+        }
         // The CLI has ended and its supervisor still sees something.
         known = this.supervised && left === "unknown";
         const late = Date.now() - start > this.times.term + this.times.kill;
         if (!told && (late || left === "alive" || (this.exited && left === "unknown"))) {
           told = true;
+          if (!this.exited || left === "alive") this.note?.stuck();
           on.stuck?.();
         }
         if (told) await Promise.race([...(this.exited ? [] : [this.exit.promise]), sleep(this.times.again)]);

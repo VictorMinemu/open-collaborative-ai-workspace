@@ -3,6 +3,7 @@ import {
   CONNECTOR_BRIDGE_LIMITS,
   CONNECTOR_BRIDGE_SERVER,
   compareRuntimeVersions,
+  LEFTOVER_UNSURE_MESSAGE,
   OCW_MCP_SERVER,
   STOP_UNPROVEN_MESSAGE,
 } from "@ocw/contracts";
@@ -94,6 +95,7 @@ import { KeyedLock } from "../accounts/slot-lock.js";
 import type { SessionBrowserTools } from "../browser/manager.js";
 import { adapterCheckout, type CheckoutBinding } from "../checkout.js";
 import { commandTouchesSecrets, isSecretPath } from "../claude/tool-policy.js";
+import type { CliNotes } from "../cli-notes.js";
 import { CliRun, Halt, type StopTimes } from "../cli-run.js";
 import { ocwHome } from "../config.js";
 import { filterEnv, findExecutable } from "../exec-path.js";
@@ -330,6 +332,8 @@ export interface CodexRuntimeOptions extends FullAccessGateOptions {
   /** Tests only: a shorter `CONNECTOR_START_MS`. */
   connectorStartMs?: number;
   stopTimes?: StopTimes;
+  /** ADR-0205: what the next daemon has to know of the CLIs that this one starts. */
+  notes?: CliNotes;
 }
 
 /**
@@ -1538,6 +1542,7 @@ export class CodexRuntime implements AgentRuntime {
       await Promise.race([s.run?.close({ force: true, stuck: stuck.resolve }), stuck.promise]);
       await s.exited;
     }
+    await s.run?.ended();
     s.peer.close();
     this.finish(s, null);
     this.sessions.delete(sessionId);
@@ -1613,7 +1618,13 @@ export class CodexRuntime implements AgentRuntime {
       base = mcpArgs.length > 0 ? CODEX_APP_SERVER_ARGS : null;
     }
     const args = base ? [...base, ...mcpArgs] : undefined;
-    const run = new CliRun(cwd, checkout?.physical.git === true, this.opts.stopTimes);
+    const run = new CliRun(
+      cwd,
+      checkout?.physical.git === true,
+      this.opts.stopTimes,
+      undefined,
+      this.opts.notes && { of: this.opts.notes, sessionId },
+    );
     env = { ...env, ...run.env };
     const proc = this.opts.spawnAppServer
       ? this.opts.spawnAppServer({ cwd, env, ...(args ? { args } : {}) })
@@ -1644,12 +1655,23 @@ export class CodexRuntime implements AgentRuntime {
           ? Promise.reject(new JsonRpcError("session app-server retired", -32000))
           : this.onServerRequest(s, r),
       onClose: (err) => {
-        if (s.retired.has(peer)) return;
-        this.finish(s, s.stopping ? null : err ? errorMessage(err) : "Codex app-server exited unexpectedly");
+        void this.cliEnded(s, peer, err ? errorMessage(err) : "Codex app-server exited unexpectedly");
       },
       ...(this.opts.onRpcMessage && !s.workspace && !s.connectors ? { onLine: this.opts.onRpcMessage } : {}),
     });
     s.peer = peer;
+  }
+
+  /** The session ends with its CLI, once nothing runs of what the cut turn had started (ADR-0205). */
+  private async cliEnded(s: Session, peer: JsonRpcPeer, why: string): Promise<void> {
+    if (s.retired.has(peer)) return;
+    const left = await s.run?.ended();
+    if (s.retired.has(peer) || s.finished) return;
+    if (left === "unknown" && !s.stopping)
+      this.emit(s, { type: "session.error", message: LEFTOVER_UNSURE_MESSAGE });
+    if (s.run?.lostBackground && !s.stopping)
+      this.emit(s, { type: "session.error", message: BACKGROUND_ENDED_MESSAGE });
+    this.finish(s, s.stopping ? null : why);
   }
 
   private async initialize(peer: JsonRpcPeer): Promise<void> {
@@ -2106,7 +2128,7 @@ export class CodexRuntime implements AgentRuntime {
     if (event.type === "session.state") {
       if (s.status === event.status) return;
       s.status = event.status;
-    }
+    } else if (event.type === "command.started" || event.type === "approval.resolved") s.run?.look();
     try {
       s.sink(event);
     } catch (err) {
@@ -2410,6 +2432,7 @@ export class CodexRuntime implements AgentRuntime {
 
   private onTurnComplete(s: Session): void {
     s.running = null;
+    s.run?.over();
     s.turnMode = null;
     s.compacting = false;
     s.interruptRequested = false;
