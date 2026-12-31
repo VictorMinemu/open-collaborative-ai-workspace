@@ -1,6 +1,7 @@
 # ADR-0202 · A WhatsApp sent on the person's words, read by the separate judge
 
-**Status** Proposed. Extends [ADR-0189](0189-sending-a-whatsapp-from-the-private-chat.md), where every WhatsApp waits on its
+**Status** Parked (not shipped): GPT, the subscription judge in practice, sent two cases it must not; see
+[PARKED.md](../../.planning/quick/261230-wsw-whatsapp-send-in-words/PARKED.md). Was proposed as: extends [ADR-0189](0189-sending-a-whatsapp-from-the-private-chat.md), where every WhatsApp waits on its
 card, and reuses [ADR-0181](0181-after-outside-content-a-separate-model-reads-the-words.md)'s judge for a second kind.
 [ADR-0145](0145-personal-whatsapp.md), [ADR-0150](0150-permission-given-in-the-chat.md) and ADR-0181 stand for every other
 kind.
