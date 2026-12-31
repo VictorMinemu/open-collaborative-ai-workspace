@@ -775,7 +775,7 @@ describe("sign-in forms", { concurrency: 6 }, () => {
 
   test("parts of a form: a copy of a password leaves for no other site, wherever the page put it", async () => {
     await parts("insecure_form", ["in-action", "in-name"], { option: "button::Send me a text" });
-    await parts("insecure_form", ["in-link"], { option: "link::Send me a text" });
+    await parts("insecure_form", ["in-link", "in-hash"], { option: "link::Send me a text" });
     assert.equal(await part("device", { option: "button::Send me a text" }), "sent");
     // The name to sign in with at another company is no secret.
     assert.equal(await part("hint", { option: "button::Send me a text" }), "sent");
@@ -803,6 +803,14 @@ describe("sign-in forms", { concurrency: 6 }, () => {
 
   test("parts of a form: a button that never stands still was not pressed", async () => {
     await parts("not_sent", ["moving"], { option: "button::Send me a text" });
+  });
+
+  test("parts of a form: a page that sends a code by itself was given it, whatever it does with the field", async () => {
+    const c = await open(`${SHAPE}/parts?sends-itself`);
+    const made = await card(c, { fields: { code: "textbox::Code" } });
+    assert.deepEqual(await answer(c, made.plan, { code: "111222" }, SHAPE), { ok: true });
+    assert.ok(site.shapes.state.posts.some((p) => p.code === "111222"));
+    await close(c);
   });
 
   test("parts of a form: a page however deep is read whole", async () => {
@@ -1661,27 +1669,41 @@ describe("sign-in forms", { concurrency: 6 }, () => {
   });
 });
 
-test("a secret is found in what a page sends off, however it was put there, and a longer number is none", () => {
+test("a secret is found in what a page sends off, however it was put there", () => {
   const to = "https://other.test/x";
-  const secrets = new Set(["Pass word-1é", "482913"]);
+  const latin = (x) => Buffer.from(x, "latin1");
+  const secrets = new Set(["Pass word-1é", "482913", "2026", "shop"]);
+  const digits = [..."482913"];
   for (const [url, body] of [
-    [`${to}?q=${encodeURIComponent("Pass word-1é")}`, ""],
-    [`${to}#Pass+word-1%C3%A9`, ""],
+    [`${to}?q=${encodeURIComponent("Pass word-1é")}`, null],
+    [`${to}/%/${encodeURIComponent("Pass word-1é")}`, null],
     [to, "a=1&data=p%3DPass+word-1%C3%A9"],
     [to, "Pass+word-1%C3%A9="],
+    [to, "p=Pass+word-1%E9"],
+    [to, latin("p=Pass word-1é\r\n")],
+    [to, "p=Pass+word-1%26%23233%3B"],
+    // In letters nobody can read here.
+    [to, "p=%83p%83X"],
     [to, "code=482+913"],
     [to, "a=4&b=8&token=abc&c=2&d=9&e=1&f=3"],
+    [to, "a=48&b=29&c=13"],
     [to, '--x\r\nContent-Disposition: form-data; name="p"\r\n\r\nPass word-1é\r\n--x--'],
-    [to, [..."482913"].map((d, i) => `--x\r\nname="${i}"\r\n\r\n${d}\r\n`).join("") + "--x--"],
-    [to, "p=Pass word-1é\r\n"],
-    [to, [..."482913"].map((d, i) => `d${i}=${d}\r\n`).join("")],
+    [to, `${digits.map((d, i) => `--x\r\nname="${i}"\r\n\r\n${d}\r\n`).join("")}--x--`],
+    [to, digits.map((d, i) => `d${i}=${d}\r\n`).join("")],
+    [to, "code=2026"],
+    [to, "data=p%3Dshop"],
+    [to, "a=2&b=0&c=2&d=6"],
   ])
-    assert.equal(takesAway(url, body, secrets), true, `${url} ${body}`);
+    assert.equal(takesAway([url], body, secrets), true, `${url} ${body}`);
+  assert.equal(takesAway([to, undefined, "p=Pass%20word-1%C3%A9"], null, secrets), true, "what goes along");
+  assert.equal(takesAway(["https://my-long-secret.other.test/"], null, new Set(["My-Long-Secret"])), true);
+  // On the way back from another company: a short one is in many a longer value.
   for (const [url, body] of [
-    [to, ""],
-    [`${to}?t=14829131&s=%E0%A4%A`, "login_hint=ana%40shop.test"],
+    [to, null],
+    [`${to}?RelayState=ts%3D2026-12-30T10%3A00&s=%E0%A4%A`, "login_hint=ana%40shop.test"],
+    [to, `RelayState=${encodeURIComponent("https://www.shop.test/admin")}&n=120261`],
     [to, "a=4&b=8&c=2"],
   ])
-    assert.equal(takesAway(url, body, secrets), false, `${url} ${body}`);
-  assert.equal(takesAway(`${to}?a=abc`, "", new Set(["abc"])), false);
+    assert.equal(takesAway([url], body, secrets), false, `${url} ${body}`);
+  assert.equal(takesAway([`${to}?a=abc`], null, new Set(["abc"])), false);
 });

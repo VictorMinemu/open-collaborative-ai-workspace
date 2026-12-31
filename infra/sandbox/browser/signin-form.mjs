@@ -332,14 +332,18 @@ export function installSignInWorld() {
   /** A payment, by the same account: nothing is pressed for a sign-in where one is being made. */
   const PAYMENT = /\b(cc-[a-z-]+|transaction-[a-z]+)\b/;
   /** Everything a person writes or picks in, whatever the page calls it. */
-  const questions = (el) =>
-    partsAround(el).filter(
+  const questions = (el) => {
+    const parts = partsAround(el);
+    // Without a form around it, what a page has besides the sign-in is no part of it: a search, a list of countries.
+    if (groupOf(el) === document) return parts.filter((x) => isTextInput(x) && visible(x, REAL_PX));
+    return parts.filter(
       (x) =>
         (/^(textarea|select)$/.test(x.localName) ||
           (x.localName === "input" &&
             !/^(hidden|checkbox|radio|submit|button|image|reset|file)$/.test(x.type))) &&
         visible(x, REAL_PX),
     );
+  };
   const pays = (el) => questions(el).some((x) => PAYMENT.test(autocomplete(x)));
   /** Smaller than this, a password field is a page's trap for programs, not a question. */
   const REAL_PX = 8;
@@ -952,37 +956,59 @@ export function knownFrom(text, secrets) {
     return !/^\d+$/.test(compact) && flat.some((f) => f.includes(compact));
   });
 }
-/**
- * Whether a page is being sent off (`url`, `body`) with one of `secrets` in it, however the page copied it there: in the
- * address, in a field or its name, spaced, or one character a field.
- */
-export function takesAway(url, body, secrets) {
-  const raw = [String(url), String(body ?? "")];
-  const texts = [...raw];
-  for (const text of raw) {
-    try {
-      texts.push(decodeURIComponent(text.replace(/\+/g, " ")));
-    } catch {
-      // Not an encoded text; its parts are read below.
-    }
-  }
-  const query = raw[0].includes("?") ? raw[0].slice(raw[0].indexOf("?") + 1).split("#")[0] : "";
-  const pairs = [query, raw[1]].flatMap((x) => [...new URLSearchParams(x)]);
-  const plain = [...raw[1].matchAll(/^[^\r\n=]*=(.?)\r?$/gmu)].map((m) => m[1]);
-  const parts = [...raw[1].matchAll(/\r\n\r\n([^\r\n]?)\r\n--/gu)].map((m) => m[1]);
-  // One character a field, whatever longer ones lie between them.
-  const single = [pairs.map(([, v]) => v), plain, parts].map((all) =>
-    all.filter((v) => [...v].length === 1).join(""),
-  );
-  const flat = [...texts, ...pairs.flat()].map((x) => x.replace(/\s+/g, ""));
-  return [...secrets].some((s) => {
-    const secret = s.replace(/\s+/g, "");
-    if (secret.length < SECRET_MIN) return false;
-    if (single.some((x) => x.includes(secret))) return true;
-    // Digits are in many a longer number by chance.
-    const whole = /^\d+$/.test(secret) ? new RegExp(`(?<!\\d)${secret}(?!\\d)`) : null;
-    return flat.some((x) => (whole ? whole.test(x) : x.includes(secret)));
+/** Shorter than this, a word or a number is in many an address by chance: only a whole value counts. */
+const CHANCE = { digits: 6, text: 8 };
+const windows1252 = new TextDecoder("windows-1252");
+/** The bytes of a text as one character each, and with every `%41` of it read; a broken one stays as it is. */
+const bytesOf = (x) => (Buffer.isBuffer(x) ? x : Buffer.from(String(x ?? ""))).toString("latin1");
+const unescaped = (x) =>
+  x
+    .replace(/\+/g, " ")
+    .replace(/%([0-9a-f]{2})/gi, (_, hex) => String.fromCharCode(Number.parseInt(hex, 16)));
+/** What such bytes say in the encodings a page may choose, without spaces or case: a host name has none. */
+const flat = (x) => x.replace(/\s+/g, "").toLowerCase();
+const readingsOf = (bytes) => {
+  const said = [bytes, unescaped(bytes), unescaped(unescaped(bytes))].flatMap((x) => {
+    const raw = Buffer.from(x, "latin1");
+    return [raw.toString("utf8"), windows1252.decode(raw)];
   });
+  const entities = (x) =>
+    x.replace(/&#(\d{1,7});/g, (all, n) => (Number(n) <= 0x10ffff ? String.fromCodePoint(Number(n)) : all));
+  return [...new Set(said.map((x) => flat(entities(x))))];
+};
+const isUtf8 = (bytes) =>
+  Buffer.from(Buffer.from(bytes, "latin1").toString("utf8")).toString("latin1") === bytes;
+
+/**
+ * Whether a page is being sent off (`addresses`: where to, and what else goes along as one; `body`) with one of `secrets`
+ * in it, however the page put it there: in an address, in a field or its name, spaced, in another encoding, or cut into
+ * the fields that follow each other.
+ */
+export function takesAway(addresses, body, secrets) {
+  const wanted = [...secrets].map(flat).filter((s) => s.length >= SECRET_MIN);
+  if (wanted.length === 0) return false;
+  const sent = [...addresses.filter(Boolean), body].map(bytesOf);
+  const readings = sent.flatMap(readingsOf);
+  const values = sent.map((x) => {
+    const pairs = x.split("&").map((pair) => pair.slice(pair.indexOf("=") + 1));
+    const lines = [...x.matchAll(/^[^\r\n=]*=([^\r\n]*)\r$/gm)].map((m) => m[1]);
+    const parts = [...x.matchAll(/\r\n\r\n([^\r\n]*)\r\n--/g)].map((m) => m[1]);
+    return [pairs, lines, parts].map((all) =>
+      all.filter((v) => v.length < 64).map((v) => flat(unescaped(v))),
+    );
+  });
+  // One after the other, and those of one character whatever longer ones lie between them.
+  const joined = values.flat().flatMap((all) => [all.join(""), all.filter((v) => v.length === 1).join("")]);
+  const short = (s) => s.length < (/^\d+$/.test(s) ? CHANCE.digits : CHANCE.text);
+  const whole = wanted.some(short) ? new Set(readings.flatMap((x) => x.split(/[&=?#/;]/))) : new Set();
+  const singles = joined.filter((_, i) => i % 2 === 1);
+  // Letters that this can't read may be any.
+  const unread = !isUtf8(unescaped(sent.at(-1)));
+  return wanted.some((s) =>
+    short(s)
+      ? whole.has(s) || singles.some((x) => x.includes(s))
+      : (unread && /[^\x20-\x7e]/.test(s)) || [...readings, ...joined].some((x) => x.includes(s)),
+  );
 }
 
 /** How deep one answer about the tree goes: the protocol cuts a deeper one short. */
@@ -1104,7 +1130,7 @@ export function createSignInDriver({ cdp, world, click, enter, loading }) {
    * "held": what is there is not the card's button any more, a robot check waits, or the page can't be checked: nothing was
    * pressed.
    */
-  async function press() {
+  async function press(filled) {
     const doc = await call("doc");
     const held = async () => ((await movesOn(doc)) ? null : "held");
     let waits = null;
@@ -1152,8 +1178,9 @@ export function createSignInDriver({ cdp, world, click, enter, loading }) {
       await enter();
       return null;
     }
-    // The focus is elsewhere, or a choice never stood still: unless the page goes on by itself, nothing was sent.
-    return (await movesOn(doc, 25)) ? null : "held";
+    // The page took the focus elsewhere: it goes on by itself with what was written. A choice that never stood still was
+    // not pressed.
+    return filled || (await movesOn(doc, 25)) ? null : "held";
   }
 
   async function answer(fn, args) {
@@ -1161,7 +1188,7 @@ export function createSignInDriver({ cdp, world, click, enter, loading }) {
     const done = await call(fn, args, frames);
     if (!done?.ok) return { ok: false, code: done?.code ?? "changed" };
     await sleep(200);
-    if ((await press().catch(() => null)) === "held") return { ok: false, code: "not_sent" };
+    if ((await press(fn === "fill").catch(() => null)) === "held") return { ok: false, code: "not_sent" };
     await settled(before);
     return { ok: true };
   }

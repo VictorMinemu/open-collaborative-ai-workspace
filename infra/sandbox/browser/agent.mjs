@@ -50,6 +50,8 @@ const LIMITS = {
   idleStopMs: 5 * 60_000,
   holdMs: 15 * 60_000,
   byHandMs: 60_000,
+  /** What goes out this soon after the person touched the page is their own doing. */
+  handSendsMs: 5_000,
   opTimeoutMs: 45_000,
   navigationTimeoutMs: 30_000,
   downloadMaxBytes: 52_428_800,
@@ -429,23 +431,33 @@ const signsInByHand = (ctx, url) =>
   url.startsWith("https:") &&
   (Date.now() - ctx.handAt < LIMITS.byHandMs || ctx.visited.has(hostOf(url)));
 
-/** D-13 site lock: a top-level or pop-up navigation to another host is aborted (the page stays) and reported. */
 /**
  * ADR-0188: a page or a frame is sent to another site with a secret the person gave on the card for this one. The form was
  * checked before it was sent; this is for what no check of a page can tell: where a script copied it to.
  */
 async function leaks(ctx, req) {
-  // What the person sends with their own hands is theirs.
-  if (!ctx.signingIn || ctx.takeover || ctx.given.size === 0) return false;
   const url = req.url();
-  if (!/^https?:/.test(url)) return false;
+  if (ctx.given.size === 0 || !/^https?:/.test(url)) return false;
+  // What the person sends with their own hands is theirs, and a page may send to its own host what they typed there.
+  if (ctx.takeover && Date.now() - ctx.handAt < LIMITS.handSendsMs) return false;
+  if (url.startsWith("https:") && hostOf(url) === hostOf(ctx.page.url())) return false;
   const away = [...ctx.given].filter(
     ([, at]) => !(url.startsWith("https:") && [...at].some((home) => home(url))),
   );
   if (away.length === 0) return false;
   const secrets = away.map(([secret]) => secret);
-  const body = req.postDataBuffer()?.toString("utf8") ?? "";
-  return takesAway(url, body, secrets);
+  // The other page reads what follows the # in its address, and where it was opened from.
+  const along = [ctx.fragments.get(url), (await req.allHeaders().catch(() => req.headers())).referer];
+  return takesAway([url, ...along], req.postDataBuffer(), secrets);
+}
+
+/** A request does not say what follows the # in its address: the page's own events do, before it is sent. */
+function noteFragment(ctx, url) {
+  const [address, fragment] = String(url).split(/#(.*)/s);
+  ctx.fragments.delete(address);
+  if (!fragment) return;
+  ctx.fragments.set(address, fragment);
+  for (const old of [...ctx.fragments.keys()].slice(0, -20)) ctx.fragments.delete(old);
 }
 
 async function watchNavigations(ctx) {
@@ -454,6 +466,7 @@ async function watchNavigations(ctx) {
   ctx.routed = true;
 }
 
+/** D-13 site lock: a top-level or pop-up navigation to another host is aborted (the page stays) and reported. */
 async function onRoute(ctx, route) {
   const req = route.request();
   if (!req.isNavigationRequest()) return route.fallback();
@@ -560,6 +573,7 @@ async function contextOpen(input) {
     typedCodes: new Set(),
     /** ADR-0188: each secret of a card in this sign-in, with the sites it was given for; whether one was stopped leaving. */
     given: new Map(),
+    fragments: new Map(),
     stopped: false,
     /** The fields of the last card whose answers are hidden, whatever the caller says of them. */
     secretFields: new Set(),
@@ -637,6 +651,8 @@ async function contextOpen(input) {
         ctx.answering = null;
       }
     });
+    for (const event of ["Page.frameRequestedNavigation", "Page.windowOpen"])
+      ctx.cdp.on(event, ({ url }) => noteFragment(ctx, url));
     await setWorldScript(ctx);
     phase("cdp", since);
     attachPage(ctx);
@@ -1702,9 +1718,11 @@ async function contextLock(input) {
     ctx.began = null;
     startOver(ctx);
     // A used code is worth nothing now, and hiding every number of its length would blank the page's own.
-    for (const code of ctx.typedCodes) ctx.typed.delete(code);
+    for (const code of ctx.typedCodes) {
+      ctx.typed.delete(code);
+      ctx.given.delete(code);
+    }
     ctx.typedCodes.clear();
-    ctx.given.clear();
     ctx.visited.clear();
     ctx.sentTo = null;
     ctx.typedAway = false;
