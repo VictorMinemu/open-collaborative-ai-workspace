@@ -2780,6 +2780,7 @@ async function main(): Promise<void> {
   powerMonitor.on("suspend", interrupt);
   powerMonitor.on("resume", interrupt);
   const leave = () => {
+    if (cleanedUp) return;
     powerMonitor.off("suspend", interrupt);
     powerMonitor.off("resume", interrupt);
     closePower();
@@ -2801,7 +2802,7 @@ async function main(): Promise<void> {
   });
   app.on("before-quit", (event) => {
     if (cleanedUp) return;
-    if (!quitting && Date.now() - systemEnds < SYSTEM_END_MS) {
+    if (Date.now() - systemEnds < SYSTEM_END_MS) {
       quitting = true;
       leave();
       return;

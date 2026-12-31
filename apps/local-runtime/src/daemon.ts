@@ -1950,12 +1950,10 @@ export class Daemon {
         delete answer.highSurrogate;
         answer.lost = true;
       },
+      onRenewing: () => this.renews(),
       onDisconnect: (reason) => {
-        if (reason === "renew") {
-          clearTimeout(this.renewing?.timer);
-          this.renewing = { held: [], timer: setTimeout(() => this.renewed(false), RENEWAL_MS) };
-          this.renewing.timer.unref();
-        } else if (reason === "disconnect") this.renewed(false);
+        if (reason === "renew") this.renews();
+        else if (reason === "disconnect") this.renewed(false);
         for (const active of this.sessions.values()) {
           this.flushAnswers(active);
           this.cancelApprovals(active, reason === "disconnect" ? undefined : "park");
@@ -2901,6 +2899,14 @@ export class Daemon {
       pendingApprovals.delete(approvalId);
       runtime.resolveApproval(sessionId, approvalId, "deny");
     }
+  }
+
+  /** A question asked from now on waits for the link that comes at once. */
+  private renews() {
+    clearTimeout(this.renewing?.timer);
+    const timer = setTimeout(() => this.renewed(false), RENEWAL_MS);
+    timer.unref();
+    this.renewing = { held: this.renewing?.held ?? [], timer };
   }
 
   /**

@@ -292,7 +292,9 @@ static void keep_fresh(void) {
   time_t now=time(NULL);
   if(last && now>=last && now-last<3600)return;
   last=now;
-  (void)futimens(record_fd,NULL);
+  /* When it was made stays readable: the other time is what they look at too. */
+  const struct timespec now_only[2]={{0,UTIME_NOW},{0,UTIME_OMIT}};
+  (void)futimens(record_fd,now_only);
 }
 /* Opens a record that nobody holds, under the namespace lock. */
 static int leftover(const char *base) {

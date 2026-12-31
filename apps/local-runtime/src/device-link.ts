@@ -108,6 +108,8 @@ export interface DeviceLinkOptions {
    * again with a new credential, which it already has.
    */
   onDisconnect?: (reason: "park" | "disconnect" | "renew") => void;
+  /** The link is about to close only to renew its credential: from now on nothing can be sent over it. */
+  onRenewing?: () => void;
   /** The park lost its transport, expired or was interrupted before confirmation. */
   onParkFailed?: () => void;
   /** A negotiated recovery request carries identities only. It cannot revive a delivery. */
@@ -761,6 +763,7 @@ export class DeviceLink {
         return;
       }
     }
+    if (this.next?.signed) this.opts.onRenewing?.();
     ws.close(1000, "renewing device credential");
     setTimeout(() => {
       if (this.ws === ws) ws.terminate();

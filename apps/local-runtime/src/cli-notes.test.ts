@@ -56,6 +56,7 @@ function computer(programs: Program[], adoptedByInit = true) {
           .filter((p) => pids.includes(p.pid))
           .map((p) => [p.pid, { env: p.env ?? null, cwd: p.cwd ?? null }]),
       ),
+    startedAt: () => null,
     kill(pid) {
       state.programs = state.programs.filter((p) => p.pid !== pid || p.immortal);
     },

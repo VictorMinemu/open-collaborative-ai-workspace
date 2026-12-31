@@ -82,12 +82,12 @@ export function validateCheckoutMatrix(matrix, review) {
 // These pins come from independent, repeatable builds of the checked-in C source.
 // A file supplied with --checkout-matrix cannot certify its own executable bytes.
 const reviewed = {
-  sourceSha256: "8f4b545e3f557350b9f6a83563bec424f7553b427c1f9f4e7f39706fa6e2d6f7",
+  sourceSha256: "b872d21a3ecc0e6f8397440cfa2446ea4de41c9a0a77e4dd95954f3043e0343a",
   targets: {
-    "darwin/arm64": "89f44548f258d030d93e769bade88c5d820125879d595d0dcbd6e974a3e3b532",
-    "darwin/x64": "32aa0e8ed44a68c6a1197ee1b445a45a964a497b46b71262cb2bacf4a10b2921",
-    "linux/arm64": "8a09fddeffce787390e885f01f9b3dbab300d8a32d2025b836e0824da526e164",
-    "linux/x64": "fd8c639ed0f77bdbbf89dcb7dfcf4b9a65a7c2e9ca2fc05aabb45adb1d4edb96",
+    "darwin/arm64": "2f12828ebb8773640471d52d1ed7370263a7bf853f90663b8c5c846340426267",
+    "darwin/x64": "dd365ee295f2c18fcf9835846a2fd0226141735268aceefd923fdb6e538b3653",
+    "linux/arm64": "d0a09e93c07a2e62cefe5bb20a7622a240f54d138d1940d2eacbe6aa1520257f",
+    "linux/x64": "6021ebceef8b684642c502d44c7859636e0e5cec576455651a80c96ece0701f5",
   },
 };
 const serviceInput = z.strictObject({

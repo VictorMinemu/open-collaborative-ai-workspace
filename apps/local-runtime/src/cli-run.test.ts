@@ -25,6 +25,7 @@ function computer(detached: { stays: boolean }) {
     adoptedByInit: true,
     list: async () => [...(child.alive ? [cli] : []), ...(state.began && detached.stays ? [program] : [])],
     look: async (pids) => new Map(pids.map((pid) => [pid, { env: null, cwd: FOLDER }])),
+    startedAt: () => null,
     kill: (pid) => killed.push(pid),
   };
   const run = new CliRun(FOLDER, false, TIMES, source);

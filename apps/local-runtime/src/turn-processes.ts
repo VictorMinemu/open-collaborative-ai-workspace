@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { readdir, readFile, readlink, stat } from "node:fs/promises";
+import { uptime } from "node:os";
 import { sep, win32 } from "node:path";
 
 /**
@@ -19,7 +20,23 @@ export interface Proc {
   pgid: number;
   /** When it started, as its system writes it: only compared for equality. */
   started: string;
+  /** The program's own name, where the system shows it for every process. */
+  name?: string;
 }
+
+/** What a process shows of itself. `env`: null when the system does not show it. */
+export interface Look {
+  env: string | null;
+  cwd: string | null;
+  /** macOS: the system started it as an application. */
+  application?: boolean;
+}
+/**
+ * An application that an agent opened belongs to the person: `open` hands over the whole environment, marks included,
+ * but it is the system that runs it. A browser with the person's work in it is never ended for its environment.
+ */
+export const openedApp = (p: Proc, look: Look | undefined) =>
+  look?.application === true && p.ppid <= 1 && p.pgid === p.pid;
 
 /** The mark that every process below a CLI inherits. Its value names one process of the CLI. */
 export const CLI_MARK = "OCW_CLI_RUN";
@@ -27,8 +44,9 @@ export const CLI_MARK = "OCW_CLI_RUN";
 export interface ProcessSource {
   /** Every process of this user; null where the system cannot be asked. */
   list(): Promise<Proc[] | null>;
-  /** `env`: null when the system does not show it. */
-  look(pids: number[]): Promise<Map<number, { env: string | null; cwd: string | null }>>;
+  look(pids: number[]): Promise<Map<number, Look>>;
+  /** When a process of `list` started, in milliseconds; null where that cannot be told. */
+  startedAt(p: Proc): number | null;
   kill(pid: number, signal: NodeJS.Signals): void;
   /** Whether a detached process always hangs from pid 1. Linux may give it to a session manager instead. */
   readonly adoptedByInit: boolean;
@@ -82,7 +100,7 @@ const mac: ProcessSource = {
     });
   },
   async look(pids) {
-    const seen = new Map<number, { env: string | null; cwd: string | null }>();
+    const seen = new Map<number, Look>();
     if (pids.length === 0) return seen;
     const [envs, plain, cwds] = await Promise.all([
       run("/bin/ps", ["-wwEo", "pid=,command=", "-p", pids.join(",")]),
@@ -108,10 +126,14 @@ const mac: ProcessSource = {
       const all = withEnv.get(id);
       const command = without.get(id);
       const env = all && command && all.length > command.length ? all.slice(command.length) : null;
-      seen.set(id, { env, cwd: cwd.get(id) ?? null });
+      const application =
+        /^\/.*?\.app\/Contents\/MacOS\//u.test(command ?? "") &&
+        /\sXPC_SERVICE_NAME=application\./u.test(env ?? "");
+      seen.set(id, { env, cwd: cwd.get(id) ?? null, application });
     }
     return seen;
   },
+  startedAt: (p) => Date.parse(`${p.started} UTC`) || null,
   kill: signal,
 };
 
@@ -131,7 +153,8 @@ const linux: ProcessSource = {
             // The name may hold spaces and brackets: the fields start after its last bracket.
             const f = line.slice(line.lastIndexOf(")") + 2).split(" ");
             if (f[0] === "Z") return null;
-            return { pid: Number(n), ppid: Number(f[1]), pgid: Number(f[2]), started: String(f[19]) };
+            const name = line.slice(line.indexOf("(") + 1, line.lastIndexOf(")"));
+            return { pid: Number(n), ppid: Number(f[1]), pgid: Number(f[2]), started: String(f[19]), name };
           } catch {
             return null;
           }
@@ -154,6 +177,8 @@ const linux: ProcessSource = {
     );
     return new Map(all);
   },
+  // In hundredths of a second since the system started, whatever the kernel counts in.
+  startedAt: (p) => Date.now() - uptime() * 1000 + Number(p.started) * 10,
   kill: signal,
 };
 
@@ -162,6 +187,7 @@ const windows: ProcessSource = {
   adoptedByInit: false,
   list: async () => null,
   look: async () => new Map(),
+  startedAt: () => null,
   kill: signal,
   async endTree(pid) {
     const root = process.env.SystemRoot ?? "C:\\Windows";
@@ -409,7 +435,8 @@ export class TurnProcesses {
     const older = this.source.adoptedByInit ? [] : above(all, adopted).filter((p) => !candidate(p));
     const seen = await this.source.look([...adopted, ...older].map((p) => p.pid));
     const mark = `${CLI_MARK}=${this.mark}`;
-    const marked = (p: Proc) => (seen.get(p.pid)?.env ?? "").split(/\s/u).includes(mark);
+    const marked = (p: Proc) =>
+      (seen.get(p.pid)?.env ?? "").split(/\s/u).includes(mark) && !openedApp(p, seen.get(p.pid));
     // What a server of an earlier turn starts is the server's.
     const theirs = new Set(
       below(all, new Set(older.filter((p) => !roots.has(p.pid) && marked(p)).map((p) => p.pid))),

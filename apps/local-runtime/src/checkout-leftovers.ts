@@ -2,7 +2,15 @@ import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { dirname, isAbsolute } from "node:path";
 import { type Boot, currentBoot, fromEarlierBoot } from "./boot-session.js";
-import { below, CLI_MARK, type Proc, type ProcessSource, systemProcesses } from "./turn-processes.js";
+import {
+  below,
+  CLI_MARK,
+  type Look,
+  openedApp,
+  type Proc,
+  type ProcessSource,
+  systemProcesses,
+} from "./turn-processes.js";
 
 /**
  * Folder leases whose holder is gone (ADR-0210). The helper that keeps a lease gives it back when it ends; one that was
@@ -48,9 +56,10 @@ export function parseLeftovers(text: string): Leftover[] {
   });
 }
 
+/** Dates of processes come in whole seconds, or from the clock of now, which may have been set right since. */
+const CLOCK_MS = 10_000;
 /** `settle`: a process that is just ending shows nothing of itself, so one doubt is not the answer yet. */
 const TIMES = { term: 5_000, kill: 5_000, step: 100, settle: 1_500 };
-type Seen = { env: string | null; cwd: string | null };
 
 /** The physical identity of a folder and of everything above it. */
 function chains() {
@@ -70,11 +79,14 @@ function chains() {
   return of;
 }
 
-/** Our mark (since 0.8.4), and what the CLIs themselves put into everything they run. */
-const AGENT = new RegExp(`^(?:${CLI_MARK}|CLAUDECODE|CODEX_[A-Z_]+)=`, "u");
+/** What Codex puts into the commands it runs. A person may well set `CODEX_HOME` for themselves. */
+const CODEX = "CODEX_(?:THREAD_ID|CI|SANDBOX[A-Z_]*)";
+/** Our mark (since 0.8.4), and what the CLIs have of their own: in all that they run, or in themselves. */
+const AGENT = new RegExp(`^(?:(?:${CLI_MARK}|CLAUDECODE|${CODEX})=|CLAUDE_CODE_ENTRYPOINT=sdk-)`, "u");
+const OF_CODEX = new RegExp(`^${CODEX}=`, "u");
 /** Codex can be set to give its commands almost nothing of its own environment, so they may have lost the mark. */
 const mayHaveLostMark = (names: string[]) =>
-  names.some((w) => w.startsWith("CODEX_")) &&
+  names.some((w) => OF_CODEX.test(w)) &&
   !names.some((w) => w.startsWith(`${CLI_MARK}=`) || w.startsWith("CLAUDECODE="));
 const words = (env: string | null) => (env ?? "").split(/\s/u);
 /** The folders that a shell wrote in its environment. A value may hold spaces: it ends where the next name starts. */
@@ -83,8 +95,11 @@ const visited = (env: string | null) =>
     .map((m) => m[1]!.trim())
     .filter((path) => isAbsolute(path));
 
-/** What of `records` may still be at work. `ours`: certainly that lease's. `doubt`: it cannot be told. */
-async function remains(records: Leftover[], source: ProcessSource) {
+/**
+ * What of `records` may still be at work. `ours`: certainly that lease's. `doubt`: it cannot be told. `old`: a record of
+ * an earlier start of the computer, of which only a mark could say that it is not.
+ */
+async function remains(records: Leftover[], old: (r: Leftover) => boolean, source: ProcessSource) {
   const all = await source.list();
   if (!all) return null;
   // This daemon and what it runs answer for themselves, and are never ended here.
@@ -94,24 +109,48 @@ async function remains(records: Leftover[], source: ProcessSource) {
   const byPid = new Map(all.map((p) => [p.pid, p]));
   for (let up = byPid.get(process.pid); up && up.ppid > 1 && !above.has(up.ppid); up = byPid.get(up.ppid))
     above.add(up.ppid);
-  const others = all.filter((p) => !own.has(p.pid));
-  const seen = await source.look([process.pid, ...others.map((p) => p.pid)]);
+  const strangers = all.filter((p) => !own.has(p.pid));
+  const seen = await source.look([process.pid, ...strangers.map((p) => p.pid)]);
   // A system that cannot even show this process says nothing about the others.
   if (!seen.get(process.pid)?.cwd) return null;
-  const of = (p: Proc): Seen => seen.get(p.pid) ?? { env: null, cwd: null };
+  const of = (p: Proc): Look => seen.get(p.pid) ?? { env: null, cwd: null };
+  const apps = new Set(strangers.filter((p) => openedApp(p, of(p))).map((p) => p.pid));
+  for (const p of below(all, apps)) apps.add(p.pid);
+  const others = strangers.filter((p) => !apps.has(p.pid));
+  const agent = (env: string) => words(env).some((w) => AGENT.test(w));
+  /** Who runs it is there: somebody's own agent, in their terminal or in another app. Only macOS says it for sure. */
+  const held = (p: Proc) => {
+    if (!source.adoptedByInit) return false;
+    let top = p;
+    for (let up = byPid.get(p.ppid), n = 0; up && n < 64; up = byPid.get(up.ppid), n++) {
+      const { env } = of(up);
+      if (env !== null && !agent(env)) break;
+      top = up;
+    }
+    return top.ppid > 1;
+  };
+  /** Nobody holds it. On Linux the session manager may have taken it, which has a helper of its own. */
+  const orphan = (p: Proc) =>
+    p.ppid <= 1 || (!source.adoptedByInit && byPid.get(p.ppid)?.name === "systemd" && p.name !== "(sd-pam)");
+  /** It started before the lease was made. */
+  const before = (p: Proc, madeAt: number) => {
+    const at = source.startedAt(p);
+    return at !== null && at + CLOCK_MS < madeAt;
+  };
   const chain = chains();
   const inside = async (path: string | null, root: string) =>
     path !== null && (await chain(path)).includes(root);
 
   const found = new Map<string, { ours: Proc[]; doubt: boolean }>();
-  for (const { nonce, madeAt, root } of records) {
+  for (const record of records) {
+    const { nonce, madeAt, root } = record;
     const marked = others.filter((p) => words(of(p).env).includes(`${LEASE_MARK}=${nonce}`));
     let doubt = marked.some((p) => above.has(p.pid));
     const seeds = marked.filter((p) => !above.has(p.pid));
     const tree = new Set(below(all, new Set(seeds.map((p) => p.pid))));
     const ours = others.filter((p) => !above.has(p.pid) && (seeds.includes(p) || tree.has(p)));
     for (const p of others) {
-      if (doubt) break;
+      if (doubt || old(record)) break;
       const { env, cwd } = of(p);
       if (env) {
         // The agent of a runtime from before this mark, or of a folder without Git. What an agent never started is the
@@ -119,21 +158,18 @@ async function remains(records: Leftover[], source: ProcessSource) {
         const names = words(env);
         if (!names.some((w) => AGENT.test(w)) || names.some((w) => w.startsWith(`${LEASE_MARK}=`))) continue;
         // The person's own Claude Code may work in the same folder, and leave a server there for days.
-        if ((carriesMark(nonce) && !mayHaveLostMark(names)) || before(p, madeAt)) continue;
+        if ((carriesMark(nonce) && !mayHaveLostMark(names)) || before(p, madeAt) || held(p)) continue;
         if (root === null || cwd === null) doubt = true;
         for (const path of [cwd, ...visited(env)]) doubt ||= root !== null && (await inside(path, root));
-      } else if (root !== null && (!source.adoptedByInit || p.ppid <= 1) && !before(p, madeAt))
-        // macOS hides the environment of its own programs: one that nobody holds and works there may be the agent's.
+      } else if (root !== null && orphan(p) && !before(p, madeAt))
+        // macOS hides the environment of its own programs, and Linux what keeps secrets: one that nobody holds and
+        // works there may be the agent's.
         doubt = cwd === null || (await inside(cwd, root));
     }
     found.set(nonce, { ours, doubt });
   }
   return found;
 }
-
-/** It started before the lease was made. Only macOS writes a date. */
-const before = (p: Proc, madeAt: number) =>
-  /[a-z]{3}/iu.test(p.started) && Date.parse(`${p.started} UTC`) + 1000 < madeAt;
 
 /**
  * Removes every record that is proven dead, and first ends what is certainly left of its agent: the supervisor above it
@@ -149,13 +185,16 @@ export async function clearLeftovers(
   if (found.length === 0) return { cleared: [], kept: [] };
   const now = boot();
   const old = (r: Leftover) => fromEarlierBoot({ startedAt: new Date(r.madeAt).toISOString() }, now);
-  const dead = found.filter(old);
-  let open = found.filter((r) => !old(r));
+  const dead: Leftover[] = [];
+  let open = found;
   const start = Date.now();
   const told = new Map<string, NodeJS.Signals>();
   while (open.length > 0) {
-    const left = await remains(open, source);
-    if (!left) break;
+    const left = await remains(open, old, source);
+    if (!left) {
+      dead.push(...open.filter(old));
+      break;
+    }
     const passed = Date.now() - start;
     const name = passed > times.term ? "SIGKILL" : "SIGTERM";
     const next: Leftover[] = [];

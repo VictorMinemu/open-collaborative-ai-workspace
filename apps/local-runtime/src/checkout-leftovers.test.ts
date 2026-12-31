@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { reserveCheckout } from "./checkout.js";
 import { clearLeftovers, type Leftover, newGeneration, parseLeftovers } from "./checkout-leftovers.js";
-import type { Proc, ProcessSource } from "./turn-processes.js";
+import type { Look, Proc, ProcessSource } from "./turn-processes.js";
 
 /** ADR-0210: what an app that did not close well leaves of its folders. Every case ends real processes. */
 
@@ -222,15 +222,17 @@ describe("what may still be alive", () => {
   });
   const run = async (
     procs: Proc[],
-    seen: Record<number, { env: string | null; cwd: string | null }>,
+    seen: Record<number, Look>,
     over: Partial<Leftover> = {},
+    adoptedByInit = true,
   ) => {
     const { dev, ino } = statSync(folder, { bigint: true });
     const record = { nonce, madeAt: Date.now() - 120_000, root: `${dev}:${ino}`, ...over };
     const killed: number[] = [];
     const self = { env: "A=b", cwd: "/" };
     const source: ProcessSource = {
-      adoptedByInit: true,
+      adoptedByInit,
+      startedAt: (p) => Date.parse(`${p.started} UTC`),
       list: async () => [proc(process.pid, { ppid: 8 }), ...procs].filter((p) => !killed.includes(p.pid)),
       look: async (pids) =>
         new Map(
@@ -309,13 +311,68 @@ describe("what may still be alive", () => {
     expect((await at("CODEX_THREAD_ID=x PATH=/bin")).cleared).toBe(false);
     expect((await at(`OCW_CHECKOUT_LEASE=${made}`)).killed).toEqual([10]);
   });
+  it("does not take a person's own settings for an agent, and knows one that an older runtime left", async () => {
+    const at = (env: string) => run([proc(10)], { 10: { env, cwd: folder } });
+    expect((await at("CODEX_HOME=/x PATH=/bin")).cleared).toBe(true);
+    expect((await at("CODEX_CI=1 PATH=/bin")).cleared).toBe(false);
+    expect((await at("CLAUDE_CODE_ENTRYPOINT=sdk-ts PATH=/bin")).cleared).toBe(false);
+    expect((await at("CLAUDE_CODE_ENTRYPOINT=cli PATH=/bin")).cleared).toBe(true);
+  });
+  it("does not wait for an agent that somebody runs in their own terminal", async () => {
+    const env = "CODEX_THREAD_ID=x PATH=/bin";
+    const seen = {
+      10: { env, cwd: folder },
+      9: { env, cwd: folder },
+      7: { env: null, cwd: folder },
+      6: { env: "A=b", cwd: "/" },
+    };
+    const codex = [proc(10, { ppid: 9 }), proc(9, { ppid: 7 })];
+    // Their shell belongs to a terminal that shows itself, or to one that this person cannot even see.
+    expect((await run([...codex, proc(7, { ppid: 6 }), proc(6)], seen)).cleared).toBe(true);
+    expect((await run([...codex, proc(7, { ppid: 5 })], seen)).cleared).toBe(true);
+    // Nobody holds that shell: it may be what is left of the lease's agent.
+    expect((await run([...codex, proc(7)], seen)).cleared).toBe(false);
+  });
+  it("never ends an application that the agent opened, nor what that runs (macOS)", async () => {
+    const env = `OCW_CLI_RUN=x OCW_CHECKOUT_LEASE=${nonce}`;
+    const seen = { 10: { env, cwd: folder, application: true }, 11: { env, cwd: folder } };
+    const app = [proc(10), proc(11, { ppid: 10 })];
+    expect(await run(app, seen)).toEqual({ cleared: true, killed: [] });
+    // The same program started by the agent itself is the agent's.
+    expect((await run([proc(10, { pgid: 9 })], seen)).killed).toEqual([10]);
+  });
+  it("on Linux waits for a hidden program only when nobody holds it", async () => {
+    const linux = (procs: Proc[], seen: Record<number, Look>) => run(procs, seen, {}, false);
+    const hidden = { env: null, cwd: null };
+    const manager = proc(20, { name: "systemd", started: "Thu Jan  1 2026 00:00:00" });
+    const all = { 20: hidden, 21: hidden, 22: { env: "A=b", cwd: "/" } };
+    expect((await linux([manager, proc(21, { ppid: 20, name: "(sd-pam)" })], all)).cleared).toBe(true);
+    // The connection of somebody who signed in after the lease was made.
+    expect((await linux([proc(21, { ppid: 900, name: "sshd-session" })], all)).cleared).toBe(true);
+    expect((await linux([proc(22), proc(21, { ppid: 22, name: "ssh-agent" })], all)).cleared).toBe(true);
+    expect((await linux([manager, proc(21, { ppid: 20, name: "ssh-agent" })], all)).cleared).toBe(false);
+    expect((await linux([proc(21, { name: "ssh-agent" })], all)).cleared).toBe(false);
+    const older = proc(21, { started: new Date(Date.now() - 600_000).toUTCString().replace(" GMT", "") });
+    expect((await linux([older], all)).cleared).toBe(true);
+  });
+  it("ends the lease's own processes even if the clock says that the computer started later", async () => {
+    const env = `OCW_CHECKOUT_LEASE=${nonce}`;
+    const old = { madeAt: Date.now() - 86_400_000 };
+    expect(await run([proc(10)], { 10: { env, cwd: "/" } }, old)).toEqual({ cleared: true, killed: [10] });
+  });
   it("keeps every lease when the look at the processes failed", async () => {
     expect((await run([proc(10)], { [process.pid]: { env: null, cwd: null } })).cleared).toBe(false);
   });
   it("keeps a lease when the system does not say what runs", async () => {
     const { cleared } = await clearLeftovers(
       { list: async () => [{ nonce, madeAt: Date.now(), root: "1:2" }], discard: async () => undefined },
-      { adoptedByInit: true, list: async () => null, look: async () => new Map(), kill: () => undefined },
+      {
+        adoptedByInit: true,
+        list: async () => null,
+        look: async () => new Map(),
+        startedAt: () => null,
+        kill: () => undefined,
+      },
       boot,
     );
     expect(cleared).toEqual([]);

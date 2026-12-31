@@ -3369,25 +3369,29 @@ describe("Daemon <-> Device Link", () => {
     server.cursors = [{ sessionId: cmd.sessionId, localSeq: asked.localSeq! }];
     const generation = server.connections.length;
     const gone = new Promise((resolve) => server.last.ws.once("close", resolve));
+    const ask = (approvalId: string) =>
+      runtime.sinks.get(cmd.sessionId)?.({
+        type: "approval.requested",
+        approvalId,
+        tool: "Edit",
+        summary: "Asked while the link renews",
+        paths: [],
+      });
     await renewLink();
+    // The link has said that it closes, and its close has not come back yet.
+    ask("closing");
     await gone;
     await vi.waitFor(() => expect(daemon.isConnected).toBe(false));
-    runtime.sinks.get(cmd.sessionId)?.({
-      type: "approval.requested",
-      approvalId: "between",
-      tool: "Edit",
-      summary: "Asked while the link renews",
-      paths: [],
-    });
-    await server.waitFor(() =>
-      server.connections[generation]?.frames.find(
-        (f) =>
-          f.type === "event" && f.event.type === "approval.requested" && f.event.approvalId === "between",
-      ),
-    );
+    ask("between");
+    for (const id of ["closing", "between"])
+      await server.waitFor(() =>
+        server.connections[generation]?.frames.find(
+          (f) => f.type === "event" && f.event.type === "approval.requested" && f.event.approvalId === id,
+        ),
+      );
     expect(runtime.resolved).toEqual([]);
     const resolved = vi.spyOn(runtime, "resolveApproval").mockReturnValue(true);
-    for (const approvalId of ["ap1", "between"]) {
+    for (const approvalId of ["ap1", "closing", "between"]) {
       const id = randomUUID();
       server.send({
         id,
@@ -3399,6 +3403,7 @@ describe("Daemon <-> Device Link", () => {
     }
     expect(resolved.mock.calls.map(([, id, decision]) => [id, decision])).toEqual([
       ["ap1", "once"],
+      ["closing", "once"],
       ["between", "once"],
     ]);
   });

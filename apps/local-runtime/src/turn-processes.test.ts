@@ -2,8 +2,8 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { CLI_MARK, TurnProcesses } from "./turn-processes.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CLI_MARK, systemProcesses, TurnProcesses } from "./turn-processes.js";
 
 // Real processes: what a stand-in for a CLI starts, in every way a command can leave something behind.
 
@@ -91,7 +91,8 @@ describe.runIf(supported)("the processes of one turn", () => {
     await turn.begin();
     const pid = await start(line, waits);
     expect(await turn.end()).toBe("gone");
-    expect(alive(pid)).toBe(false);
+    // On Linux an ended process keeps its number until whoever adopted it has noticed.
+    await vi.waitFor(() => expect(alive(pid)).toBe(false));
     expect(alive(earlier)).toBe(true);
     expect(alive(cli.pid as number)).toBe(true);
   });
@@ -122,6 +123,25 @@ describe.runIf(supported)("the processes of one turn", () => {
     expect(alive(pid)).toBe(true);
     expect(await turn.endEverything(true)).toBe("gone");
     expect(alive(pid)).toBe(false);
+  });
+
+  it.runIf(mac)("leaves alone an application that the turn opened", async () => {
+    // As `open` leaves it: its own group, held by the system, with all of the agent's environment.
+    const { mkdirSync, symlinkSync } = await import("node:fs");
+    const at = join(folder, "Some App.app", "Contents", "MacOS");
+    mkdirSync(at, { recursive: true });
+    symlinkSync(process.execPath, join(at, "app"));
+    await turn.begin();
+    const open = `const c=require("node:child_process").spawn(process.argv[1],["-e","${BUSY}"],{detached:true,stdio:"ignore",cwd:"/",env:{...process.env,XPC_SERVICE_NAME:"application.test.1.2"}});require("node:fs").writeFileSync(process.env.PIDFILE,String(c.pid));c.unref()`;
+    const pid = await start(`${NODE} -e '${open}' '${join(at, "app")}'`);
+    expect(await turn.end()).toBe("gone");
+    expect(alive(pid)).toBe(true);
+  });
+
+  it("knows when a process started", async () => {
+    const me = (await systemProcesses.list())?.find((p) => p.pid === cli.pid);
+    const at = systemProcesses.startedAt(me!)!;
+    expect(Math.abs(Date.now() - at)).toBeLessThan(5_000);
   });
 
   it("does not take for the turn's what somebody else runs in the same folder", async () => {

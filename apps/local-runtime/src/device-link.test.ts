@@ -209,6 +209,7 @@ describe("a link that takes its time (ADR-0210)", () => {
         return server.fixture.credential();
       },
       onOpenFrames: () => [hello()],
+      onRenewing: () => reasons.push(`renewing while ${link?.connected ? "open" : "closed"}`),
       onDisconnect: (reason) => reasons.push(reason),
       onCommand: () => {},
       // The next link does not wait for any backoff.
@@ -221,7 +222,7 @@ describe("a link that takes its time (ADR-0210)", () => {
     expect(reasons).toEqual([]);
     gate.resolve();
     await connected(2);
-    expect(reasons).toEqual(["renew"]);
+    expect(reasons).toEqual(["renewing while open", "renew"]);
     expect(asked).toBe(2);
   });
 
