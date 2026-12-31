@@ -49,7 +49,7 @@ real Chromium.
 | L5 | A saved sign-in in use is off by itself until the sign-in is proved. |
 | L6 | A user name that is a card's number is not kept nor shown. |
 
-Four independent readings of the corrections followed. What they found and could be reproduced has a test that failed
+Seven independent readings of the corrections followed. What they found and could be reproduced has a test that failed
 before its fix.
 
 | Reading | Found | Now |
@@ -58,13 +58,16 @@ before its fix.
 | Second | No high, 5 medium, 4 low. A password refused after a robot check was the one saved; a choice could send an earlier answer to another site; the proof could sign the person out; the provider's pages after signing in by hand; checks without a frame. | Fixed, except one the ADR states: a lock notice shown only on the front page. |
 | Third | No high, 3 medium, 4 low. A shortcut in the proof took a half-finished sign-in for one; ordinary buttons were taken for robot checks; the provider's pages after only pressing its button by hand. | Fixed. The shortcut is gone. |
 | Fourth | No high, 1 medium, 6 low. A sign-in that a provider had finished and the site had not could pass for one; a page that moved while the card waited; a choice's button outside its form. An automatic review of the fixes added a touch on a phone, and a lock notice beside a form that is still shown. | Fixed. |
+| Fifth | 2 high, 4 medium, 4 low. An automatic review had found that a choice in a closed shadow root was not checked. The same blind spot was in components, slots, tables, copies of an answer, and in the proof. | Fixed: one reading of what goes with a form, asked by every check. |
+| Sixth | 6 high, 5 medium, 4 low, three of them new. A box or a choice that is really a button; what a button holds or a label names; copies of a password in a link or an address. | Fixed: a press counts as all it may set off, and the browser stops a page that takes a secret to another site. |
+| Seventh | 3 high, 3 medium. Ways round that stop; and two honest cases it broke: a code page that sends itself was said not to be sent, and a short code found by chance stopped the way back from a provider. | Fixed. The ADR states what stays: the site's own script can always send what was typed there. |
 
 ## Verification
 
 - Integration, one file at a time: `signin-steps` 42, `signin-real` 5, `signin` 13, `takeover` 22, `leak-sweep` 3,
   `signin-profile` 1, `agent-channel/browser` 30. On the commit before the corrections, which have no migration: `upgrade` 56,
   `migration-order` 3.
-- Real Chromium against local sites (`infra/sandbox/test`): 64, with hostile pages, decoy fields and unknown shapes.
+- Real Chromium against local sites (`infra/sandbox/test`): 89, with hostile pages, decoy fields and unknown shapes.
   Fake broker: 55.
 - Unit (contracts, plugin, the card, the API's browser module). Types and guard clean.
 - Real model, 13 pages in several languages, again after the instructions changed: 13 of 13 with Claude and with Codex.
@@ -75,5 +78,5 @@ before its fix.
 ## Not tested
 
 - A sign-in with a real account, and what these sites do when a sign-in is sent.
-- The Playwright suite (`e2e/`): changed and type-checked, not run. It needs every image built.
+- The end-to-end suite: `browser-journey` and `sandbox-proof` run on the final commit; the results are in the pull request.
 - The phone's country code is the page's own choice, by the server's address. The agent can change it on request.
