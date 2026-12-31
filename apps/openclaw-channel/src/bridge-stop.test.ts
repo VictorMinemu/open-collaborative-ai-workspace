@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
 /**
  * 07.23 (D-09, D-17, R7): the cell half of Stop.
  *   - Task 1: every turn's dispatch runs with its own AbortController; `abortTurn(eventId)` (what the stop frame calls)
@@ -30,6 +31,7 @@ import { createMemoryCursorStore } from "./cursor-store.js";
 import { runEventStream } from "./event-stream.js";
 import { AGENT_DB_IDENTITY_ERRORS, type GatewayHeal } from "./gateway-heal.js";
 import type { MappedMention } from "./mention-mapper.js";
+import { cellDrainMs, onCellShutdown } from "./shutdown-drain.js";
 import { type FakeAgentChannelApi, startFakeAgentChannelApi } from "./testing/fake-agent-channel-api.js";
 import type { TurnAuth } from "./turn-auth.js";
 import { turnUsage } from "./usage-hook.js";
@@ -648,4 +650,57 @@ it("a done the API was away for is reported in the background, without holding t
   await done;
   expect(tries).toEqual([undefined, 300_000]);
   back.resolve();
+});
+
+describe("ADR-0192: a cell asked to stop finishes its turns, starts none and never waits for ever", () => {
+  function stopping(b: Awaited<ReturnType<typeof bridge>>, drainMs: number) {
+    const host = new EventEmitter() as unknown as NodeJS.Process;
+    const off = onCellShutdown({
+      hold: b.hold,
+      cut: () => account.abort(new Error("the cell is stopping")),
+      running: b.runningTurns,
+      drainMs,
+      log: { info: (m) => logs.push(m), warn: (m) => logs.push(m) },
+      process: host,
+    });
+    return { signal: () => (host as unknown as EventEmitter).emit("SIGTERM"), off };
+  }
+
+  it("a running turn answers; one that arrives meanwhile is not started and stays for the next cell", async () => {
+    const b = await bridge();
+    const t1 = turn(b, 1);
+    const e1 = await runOf("evt-1");
+    const stop = stopping(b, 60_000);
+    stop.signal();
+    const t2 = turn(b, 2);
+    await e1.finish(["Done in time."]);
+    await t1;
+    expect(api.messages.map((m) => m.text)).toEqual(["Done in time."]);
+    expect(port.calls).toBe(1);
+    account.abort();
+    await expect(t2).rejects.toBeDefined();
+    expect(api.messages.some((m) => m.eventId === "evt-2")).toBe(false);
+    stop.off();
+  });
+
+  it("a turn that outlives the limit is cut without a failure reply or a done report, so it is replayed", async () => {
+    const b = await bridge();
+    const t1 = turn(b, 1);
+    const e1 = await runOf("evt-1");
+    const stop = stopping(b, 20);
+    stop.signal();
+    await expect(t1).rejects.toBeDefined();
+    expect(e1.signal.aborted).toBe(true);
+    expect(api.messages).toEqual([]);
+    expect(api.turnsDone.filter((d) => d.eventId === "evt-1")).toEqual([]);
+    expect(logs.some((l) => l.includes("1 turn(s) cut short"))).toBe(true);
+    stop.off();
+  });
+
+  it("reads its limit from the environment, within what the container's stop time allows", () => {
+    expect(cellDrainMs({})).toBe(120_000);
+    expect(cellDrainMs({ OCW_CELL_DRAIN_SECONDS: "15" })).toBe(15_000);
+    for (const bad of ["-1", "301", "soon"])
+      expect(cellDrainMs({ OCW_CELL_DRAIN_SECONDS: bad })).toBe(120_000);
+  });
 });

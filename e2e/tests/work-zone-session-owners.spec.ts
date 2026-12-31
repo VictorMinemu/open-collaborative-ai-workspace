@@ -19,9 +19,11 @@ import {
 import {
   hideDetails,
   inDetails,
+  inLine,
   sessionActions,
   sessionHeader,
   showDetails,
+  showLine,
 } from "../support/session-controls";
 import { resetWorkZone } from "../support/sidebar";
 import {
@@ -107,29 +109,20 @@ async function idle(page: Page): Promise<void> {
   await expect(page.getByTestId("session-view")).toHaveAttribute("data-status", "idle", { timeout: 45_000 });
 }
 
-/** The header's owner: the chip's accessible name from 768 px, the "Owner · <name>" line below. */
+/** The session's owner, in the details behind ⋯. */
 async function expectOwner(page: Page, name: string, timeout = 10_000): Promise<void> {
-  const owner = sessionHeader(page).getByTestId("session-owner");
-  if (mobile) await inDetails(page, () => expect(owner).toContainText(`Owner · ${name}`, { timeout }));
-  else await expect(owner).toHaveAttribute("aria-label", `Owner: ${name}`, { timeout });
+  await inDetails(page, () =>
+    expect(sessionHeader(page).getByTestId("session-owner")).toContainText(name, { timeout }),
+  );
 }
 
-/** Opens the header's Session actions: a menu, or the session's sheet on a phone, whose rows a finger can hit. */
+/** Opens the header's Session actions; on a phone a finger can hit every row. */
 async function openActions(page: Page): Promise<void> {
-  if (mobile) {
-    await showDetails(page);
-    await expectTouchTargets(page, '[data-testid="session-details"]');
-    return;
-  }
-  await sessionActions(page).click();
-  await expect(page.getByRole("menu")).toBeVisible();
+  await showDetails(page);
+  await expectTouchTargets(page, '[data-testid="session-details"]');
 }
 
-async function closeMenu(page: Page): Promise<void> {
-  if (mobile) return hideDetails(page);
-  await page.keyboard.press("Escape");
-  await expect(page.getByRole("menu")).toHaveCount(0);
-}
+const closeMenu = hideDetails;
 
 /** axe on `selector` in light and dark (serious and critical fail). */
 async function axeBothThemes(page: Page, selector: string): Promise<void> {
@@ -314,7 +307,7 @@ test("Sessions by person: Ana takes over Pia's session on the shared server", as
   await captureReview(anaPage, `0713111-header-owner-${tag}`);
 
   // ---- Assign to me: what changes, no warning (Pia stays in the project's audience)
-  await showDetails(piaPage);
+  await showLine(piaPage);
   const piaChip = piaPage.getByTestId("visibility-chip");
   await piaChip.press("Enter");
   const piaPanel = piaPage.getByTestId("visibility-panel");
@@ -341,7 +334,7 @@ test("Sessions by person: Ana takes over Pia's session on the shared server", as
   await piaPage.keyboard.press("Escape");
   await expect(mobile ? sessionActions(piaPage) : piaChip).toBeFocused();
   await expectOwner(piaPage, ANA.name);
-  await inDetails(anaPage, () => expect(anaPage.getByTestId("session-share")).toContainText("Share"));
+  await inLine(anaPage, () => expect(anaPage.getByTestId("session-share")).toContainText("Share"));
   for (const page of [anaPage, piaPage]) {
     await expect(
       page

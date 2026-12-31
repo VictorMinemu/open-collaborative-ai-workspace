@@ -1,26 +1,32 @@
 import {
   type AllowedModel,
   CHAT_MODELS_MAX,
+  type DeclaredPrices,
   MODEL_PER_AUTOMATION_ENABLED,
+  type ModelFacts,
   ModelTier,
-  modelLabel,
   modelTierOf,
 } from "@ocw/contracts";
 import { agents, automations, type Tx } from "@ocw/db";
 import { and, eq, isNotNull, isNull } from "drizzle-orm";
 import type { Core } from "../../core";
+import { loadKnownModels } from "../provider-models";
 import { personalModels } from "./personal";
 import { modelRef } from "./providers";
 import { botModels } from "./service";
 
-export type ChatModel = AllowedModel & { ref: string };
+/** `facts` is what is known about the model (ADR-0187); null when nobody describes it. */
+export type ChatModel = AllowedModel & { ref: string; facts: ModelFacts | null };
 export interface ChatModels {
   defaultModel: ChatModel;
   choices: ChatModel[];
   cellRefs: string[];
+  /** Prices declared for the models no table of ours has. */
+  prices: DeclaredPrices;
 }
 const refOf = (m: Pick<AllowedModel, "provider" | "modelId">) => `${m.provider}/${m.modelId}`;
-const tier = (m: ChatModel) => ModelTier.options.indexOf(modelTierOf(m.ref));
+const tier = (m: ChatModel, prices: DeclaredPrices) =>
+  ModelTier.options.indexOf(modelTierOf(m.ref, prices[m.ref]));
 
 /** One snapshot rule for both the picker and the cell. Automation refs get the first slots, never new chat rights. */
 export async function chatModelsFor(core: Core, tx: Tx, agentId?: string): Promise<Map<string, ChatModels>> {
@@ -62,6 +68,8 @@ export async function chatModelsFor(core: Core, tx: Tx, agentId?: string): Promi
     reservations.set(r.agentId, set);
   }
   const catalog = await botModels(core, tx);
+  const known = await loadKnownModels(tx);
+  const prices = known.prices();
   const personal = bots.some((b) => b.scope === "personal")
     ? new Set((await personalModels(core, tx)).map(refOf))
     : new Set<string>();
@@ -71,12 +79,13 @@ export async function chatModelsFor(core: Core, tx: Tx, agentId?: string): Promi
     const defaultModel = {
       provider,
       modelId,
-      label: modelLabel(provider, modelId),
+      label: known.label(provider, modelId),
       isDefault: true,
       ref: refOf({ provider, modelId }),
+      facts: known.facts(provider, modelId),
     };
     const allowed = catalog
-      .map((m) => ({ ...m, ref: refOf(m), isDefault: false }))
+      .map((m) => ({ ...m, ref: refOf(m), isDefault: false, facts: known.facts(m.provider, m.modelId) }))
       .filter((m) => m.ref !== defaultModel.ref && (bot.scope !== "personal" || personal.has(m.ref)));
     const reserved = reservations.get(bot.id);
     const cell = new Set(
@@ -87,7 +96,12 @@ export async function chatModelsFor(core: Core, tx: Tx, agentId?: string): Promi
         .slice(0, CHAT_MODELS_MAX),
     );
     const choices: ChatModel[] = [defaultModel];
-    for (const model of allowed.sort((a, b) => tier(a) - tier(b) || a.ref.localeCompare(b.ref))) {
+    // The new ones go last: past the limit, what came by itself never takes the place of what was there.
+    const order = (a: ChatModel, b: ChatModel) =>
+      Number(!!a.isNew) - Number(!!b.isNew) ||
+      tier(a, prices) - tier(b, prices) ||
+      a.ref.localeCompare(b.ref);
+    for (const model of allowed.sort(order)) {
       if (choices.length >= CHAT_MODELS_MAX) break;
       if (bot.scope === "team" && !bot.chatModels.includes(model.ref)) continue;
       const ref = modelRef(model.provider, model.modelId);
@@ -96,7 +110,7 @@ export async function chatModelsFor(core: Core, tx: Tx, agentId?: string): Promi
       cell.add(ref);
       choices.push(model);
     }
-    result.set(bot.id, { defaultModel, choices, cellRefs: [...cell].sort() });
+    result.set(bot.id, { defaultModel, choices, cellRefs: [...cell].sort(), prices });
   }
   return result;
 }

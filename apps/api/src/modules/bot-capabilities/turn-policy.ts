@@ -42,7 +42,6 @@ import {
   MAX_TOOL_CALLS_PER_TURN,
   MAX_WEB_CALLS_PER_TURN,
   MINI_APP_TOOL_NAMES,
-  modelAcceptsImages,
   NOTICE_FLAGS,
   OCW_WEB_TOOL_FLAGS,
   openClawToolCount,
@@ -133,6 +132,7 @@ import {
   type PermissionService,
   type PrincipalRef,
 } from "../organization";
+import { readsImages } from "../provider-models";
 import { sandboxAvailable } from "../sandbox";
 import {
   approvalModesFor,
@@ -162,6 +162,7 @@ import {
   companyCellTools,
   connectedTools,
   servicesOwnersMayNotUse,
+  storedToolFlags,
   type TaskContinuation,
 } from "./connected-tools";
 import { delegationOffer } from "./delegation-offer";
@@ -216,6 +217,8 @@ export type CurrentTurnTools = TurnTools & {
   connectorWriteRules: ReadonlyMap<string, "always" | "when_tainted">;
   /** ADR-0166: a private default runs only with these accounts; a tool that is not here has no such limit. */
   connectorAccounts: ReadonlyMap<string, ReadonlySet<string>>;
+  /** ADR-0191: per tool, the shared accounts whose changes always ask, whatever the tool's own rule is. */
+  sharedWrites: ReadonlyMap<string, ReadonlySet<string>>;
   keys: TurnKeys;
   withheld: Withheld;
   /** Phase 07.17.1.1.2 (D-04): the bot may run long tasks on this turn (`computeTurn.longTasks`). */
@@ -413,14 +416,11 @@ const OFFERED_SANDBOX_TOOLS = SANDBOX_TOOL_NAMES;
  * `input: ["text", "image"]`; any other model would read "(tool image omitted)"). `ocw_browser_signin` (07.8-21, D-11)
  * only where the member-account audience rule allows a member's own sign-in (`signIn`).
  */
-function offeredBrowserTools(
-  bot: { modelProvider: string; modelId: string },
-  signIn: boolean,
-): BrowserToolName[] {
+function offeredBrowserTools(imageModel: boolean, signIn: boolean): BrowserToolName[] {
   return BROWSER_TOOL_NAMES.filter(
     (name) =>
       (name !== BUILTIN_TOOLS.browserSignIn || signIn) &&
-      (name !== BUILTIN_TOOLS.browserScreenshot || modelAcceptsImages(bot.modelProvider, bot.modelId)),
+      (name !== BUILTIN_TOOLS.browserScreenshot || imageModel),
   );
 }
 
@@ -626,6 +626,8 @@ interface ComputedTurn extends AssembledTools {
   readTools: ReadonlySet<string>;
   /** ADR-0166: a private default runs only with these accounts; a tool that is not here has no such limit. */
   connectorAccounts: ReadonlyMap<string, ReadonlySet<string>>;
+  /** ADR-0191: per tool, the shared accounts whose changes always ask, whatever the tool's own rule is. */
+  sharedWrites: ReadonlyMap<string, ReadonlySet<string>>;
   keys: TurnKeys;
   effective: BotCapabilityView["effective"];
   /** The bot's display name and the daily limit that applies today (D-11). */
@@ -636,7 +638,7 @@ interface ComputedTurn extends AssembledTools {
   /** The sandbox tools are offered (07.8-05): the turn carries `maxSandboxCalls`. */
   sandboxOffered: boolean;
   defaultModelRef: string;
-  /** The bot's model reads images (`modelAcceptsImages`): what a listed image's access depends on (07.15 PD-04). */
+  /** The model of the turn reads images: what a listed image's access depends on (07.15 PD-04, ADR-0187). */
   imageModel: boolean;
   /**
    * Phase 07.17.1.1.2 (D-04, PD-07): the bot may run long tasks (`loadTaskPolicy`'s rule over the policy this turn
@@ -746,6 +748,8 @@ export async function computeTurn(
      * live control) is neither offered nor listed as withheld; the sandbox family is decided exactly as for any turn.
      */
     unattended?: boolean;
+    /** The model chosen for this turn, `provider/model`; absent, the bot's own. */
+    modelRef?: string | undefined;
     taskContinuation?: TaskContinuation;
     /** ADR-0137: an unattended run its owner scheduled or started keeps their private connector tools. */
     ownerRun?: boolean;
@@ -790,6 +794,7 @@ export async function computeTurn(
   const catalog = await loadCatalog(tx, { descriptions: false });
   const connectorWriteRules = new Map<string, "always" | "when_tainted">();
   let connectorAccounts: ReadonlyMap<string, ReadonlySet<string>> = new Map();
+  let sharedWrites: ReadonlyMap<string, ReadonlySet<string>> = new Map();
   let privateDefaults: ReadonlySet<string> = new Set();
   const longTasks = taskPolicyFor({ scope: row.scope, caps, policy }).enabled;
   const grants = await loadGrants(tx, row.id);
@@ -811,6 +816,7 @@ export async function computeTurn(
     const defaults = await connectedTools(tx, row, p.humanUserId, catalog, grants, loadOffers, wake, company);
     for (const name of defaults.writes) connectorWriteRules.set(name, "always");
     connectorAccounts = defaults.accounts;
+    sharedWrites = defaults.sharedWrites;
     privateDefaults = new Set(defaults.enabled.map(toolKey));
     grants.push(...defaults.enabled);
   }
@@ -1107,6 +1113,9 @@ export async function computeTurn(
   // makes, asked again at every call. When only the organization's switch or its kill stands in the way of a bot whose
   // own switch is on, the turn says so (`withheld`), so the bot can tell people why (WINDOWS #248).
   let sandboxOffered = false;
+  const modelRef = input.modelRef ?? `${row.modelProvider}/${row.modelId}`;
+  const slash = modelRef.indexOf("/");
+  const imageModel = await readsImages(tx, modelRef.slice(0, slash), modelRef.slice(slash + 1));
   if (p.sandbox) {
     const families = [
       {
@@ -1119,7 +1128,7 @@ export async function computeTurn(
         // D-11: a member's own sign-in follows 07.4's member-account rule (their private chat with the bot); a
         // browser session has no share, so a shared conversation never offers it.
         tools: offeredBrowserTools(
-          row,
+          imageModel,
           member !== null &&
             memberAccountAllowed({
               scopeKind: member.scopeKind,
@@ -1172,10 +1181,11 @@ export async function computeTurn(
     connectorWriteRules,
     readTools,
     connectorAccounts,
+    sharedWrites,
     keys: { usable, memberAccount, unitAudience },
     sandboxOffered,
     defaultModelRef: `${row.modelProvider}/${row.modelId}`,
-    imageModel: modelAcceptsImages(row.modelProvider, row.modelId),
+    imageModel,
     longTasks,
     longTaskStarts: policy.tasks.maxRunning > 0,
     personalOwner: row.scope === "personal" && row.ownerUserId !== null && row.ownerUserId === p.humanUserId,
@@ -1280,6 +1290,7 @@ export async function currentTurn(
         toolFlags: turn.toolFlags,
         connectorWriteRules: turn.connectorWriteRules,
         connectorAccounts: turn.connectorAccounts,
+        sharedWrites: turn.sharedWrites,
         keys: turn.keys,
         withheld: turn.withheld,
         longTasks: turn.longTasks,
@@ -1289,6 +1300,7 @@ export async function currentTurn(
         toolFlags: {},
         connectorWriteRules: new Map(),
         connectorAccounts: new Map(),
+        sharedWrites: new Map(),
         keys: { usable: [], memberAccount: [], unitAudience: [] },
         withheld: [],
         longTasks: false,
@@ -1774,6 +1786,7 @@ export async function turnPolicy(
       messageId: p.messageId,
       board,
       sandbox: core.env.OCW_SANDBOX_URL !== null,
+      ...(p.chatModel?.modelRef ? { modelRef: p.chatModel.modelRef } : {}),
       unattended: p.unattended === true,
       ownerRun: p.ownerRun === true,
       // A task can continue a person's request without anyone watching a browser.
@@ -2600,7 +2613,7 @@ export async function turnPolicy(
     conversationKind: p.conversationKind,
     messageId: p.messageId,
     tools: turn.tools,
-    toolFlags: turn.toolFlags,
+    toolFlags: storedToolFlags(turn.toolFlags, !broughtNothing),
     backgroundScopeHash: turn.tools.includes(BUILTIN_TOOLS.subagentLaunch)
       ? (task?.helperScope ?? null)
       : null,

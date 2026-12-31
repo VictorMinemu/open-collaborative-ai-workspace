@@ -468,6 +468,20 @@ describe("installed workspace authentication", () => {
       expect((await first.request("POST", path, {})).status).toBe(403);
     }
   });
+  // ADR-0203: a terminal is decided before the upgrade, so even good proof of a person who has none gets a 404.
+  it("asks the same proof for a terminal, and tells its owner apart before the socket opens", async () => {
+    const first = await desktop();
+    const jwt = await first.token();
+    const cookie = first.cookieHeader;
+    const path = `/api/v1/live/work-terminal/${randomUUID()}`;
+    expect(await upgrade(cookie, jwt, { path })).toBe(404);
+    expect(await upgrade("", jwt, { path })).toBe(401);
+    expect(await upgrade(cookie, await other.token(), { path })).toBe(401);
+    expect(await upgrade(cookie, undefined, { path })).toBe(401);
+    expect(await upgrade(cookie, jwt, { path, origin: "https://foreign.invalid" })).toBe(403);
+    for (const near of [`${path}?x=1`, `${path}/`, "/api/v1/live/work-terminal"])
+      expect([403, 404], near).toContain(await upgrade(cookie, jwt, { path: near }));
+  });
   it("rechecks the exact live session after upgrade and before the first subscription", async () => {
     const client = await desktop();
     const me = MeResponse.parse((await client.request("GET", "/api/v1/me")).body);

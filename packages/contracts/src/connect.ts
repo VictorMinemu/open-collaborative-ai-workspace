@@ -2,6 +2,7 @@ import { z } from "zod";
 import { ConnectApiPreview } from "./api-connector-draft";
 import { ActionHash } from "./approvals";
 import { Id, IsoDateTime } from "./common";
+import { ACCOUNT_LIST_LIMITS, AgentChannelUsableAccount } from "./connector-accounts";
 import { ConnectorLoopback } from "./connectors";
 
 /**
@@ -228,6 +229,8 @@ export type ConnectAudienceLine = z.infer<typeof ConnectAudienceLine>;
 export const ConnectListedAccount = z.strictObject({
   label: z.string().min(1).max(CONNECT_LIMITS.labelMax),
   audience: ConnectAudienceLine.pick({ kind: true, names: true, more: true }).strict(),
+  /** ADR-0191: the person sees it because they share or manage it, but may not use it themselves. */
+  canUse: z.literal(false).optional(),
 });
 export type ConnectListedAccount = z.infer<typeof ConnectListedAccount>;
 
@@ -238,6 +241,12 @@ const refusalAnswer = z.strictObject({
   code: ConnectRefusal,
   sentence: z.string().max(300),
 });
+
+/** ADR-0191: an account behind `already_connected`; `canUse` false = the person manages it and may not use it. */
+export const ConnectUsableAccount = AgentChannelUsableAccount.extend({
+  canUse: z.literal(false).optional(),
+}).strict();
+export type ConnectUsableAccount = z.infer<typeof ConnectUsableAccount>;
 
 /** Only the has_api outcome carries the server-minted request for ocw_api_draft. */
 export const AgentChannelConnectResponse = z.union([
@@ -256,6 +265,12 @@ export const AgentChannelConnectResponse = z.union([
     service: answerService,
     label: answerLabel,
     card: ConnectWidget.optional(),
+    /** ADR-0191: with `already_connected`, the accounts to use instead of connecting another one. */
+    accounts: z
+      .array(ConnectUsableAccount)
+      .max(ACCOUNT_LIST_LIMITS.accounts + ACCOUNT_LIST_LIMITS.more)
+      .optional(),
+    accountsNotShown: z.number().int().positive().optional(),
   }),
   refusalAnswer,
 ]);
@@ -270,6 +285,10 @@ export const AgentChannelConnectionsResponse = z.discriminatedUnion("ok", [
     label: answerLabel,
     card: ConnectWidget.optional(),
     accounts: z.array(ConnectListedAccount).max(CONNECT_LIMITS.listAccountsMax).optional(),
+    /** ADR-0191: how many accounts the person sees that the list has no room for. */
+    accountsNotShown: z.number().int().positive().optional(),
+    /** Other people read this conversation: the list names only accounts all of them may use, whether or not there are more. */
+    onlyShared: z.literal(true).optional(),
   }),
   refusalAnswer,
 ]);
@@ -319,6 +338,8 @@ export type ConnectChoiceQuestion = z.infer<typeof ConnectChoiceQuestion>;
 /** A retryable or final failure the card words from the copy table (offline is the browser's own). */
 export const ConnectErrorCode = z.enum([
   "account_label_taken",
+  /** ADR-0191: the person holds as many accounts of the service as they can; one has to go first. */
+  "connector_account_cap",
   "vendor_cancel",
   "service_down",
   "key_rejected",

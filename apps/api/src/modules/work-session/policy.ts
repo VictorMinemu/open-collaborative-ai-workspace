@@ -150,6 +150,7 @@ function fromRow(row: PolicyRow | undefined): ResolvedPolicy {
     botFileMaxBytes: Number(row.botFileMaxBytes),
     // 07.13 (D-10): the organization's browser switch; the column defaults to off.
     allowBrowser: row.allowBrowser,
+    allowTerminals: row.allowTerminals,
     // 07.13.1.1 (D-08, PD-16): the organization's naming rule for session titles; null = none.
     sessionNamingRule: storedRule(row.sessionNamingRule),
     completedArchiveDays: row.completedArchiveDays,
@@ -159,6 +160,9 @@ function fromRow(row: PolicyRow | undefined): ResolvedPolicy {
     updatedAt: new Date(row.updatedAt).toISOString(),
   };
 }
+
+/** ADR-0203: the organization switched terminals on or off; the message is its id. Read by the work-terminal module. */
+export const TERMINAL_POLICY_CHANNEL = "ocw:wt:policy";
 
 export async function loadWorkZonePolicy(tx: Tx): Promise<WorkZonePolicy> {
   const [row] = await tx.select().from(workZonePolicies).limit(1);
@@ -186,6 +190,7 @@ function changedKeys(before: WorkZonePolicy, after: WorkZonePolicy): string[] {
   if (before.botSessionsMax !== after.botSessionsMax) out.push("botSessionsMax");
   if (before.botFileMaxBytes !== after.botFileMaxBytes) out.push("botFileMaxBytes");
   if ((before.allowBrowser ?? false) !== (after.allowBrowser ?? false)) out.push("allowBrowser");
+  if ((before.allowTerminals ?? false) !== (after.allowTerminals ?? false)) out.push("allowTerminals");
   // 07.13.1.1 (D-08): the key only; the audit never carries the rule's text.
   if ((before.sessionNamingRule ?? null) !== (after.sessionNamingRule ?? null)) out.push("sessionNamingRule");
   // 07.22 (D-06): order does not matter; the audit carries the added and removed host names (`cloneHostChanges`).
@@ -344,6 +349,7 @@ export async function saveWorkZonePolicy(
     botFileMaxBytes: patch.botFileMaxBytes ?? before.botFileMaxBytes ?? BOT_FILE_LIMITS.defaultMaxBytes,
     // 07.13 (D-10): absent in the request = unchanged.
     allowBrowser: patch.allowBrowser ?? before.allowBrowser ?? false,
+    allowTerminals: patch.allowTerminals ?? before.allowTerminals ?? false,
     // 07.13.1.1 (D-08): absent = unchanged; blank or null = no rule.
     sessionNamingRule:
       patch.sessionNamingRule === undefined
@@ -396,6 +402,7 @@ export async function saveWorkZonePolicy(
     ...(changed.includes("botSessionsMax") ? { botSessionsMax: next.botSessionsMax } : {}),
     ...(changed.includes("botFileMaxBytes") ? { botFileMaxBytes: next.botFileMaxBytes } : {}),
     ...(changed.includes("allowBrowser") ? { allowBrowser: next.allowBrowser } : {}),
+    ...(changed.includes("allowTerminals") ? { allowTerminals: next.allowTerminals } : {}),
     ...(changed.includes("sessionNamingRule") ? { sessionNamingRule: next.sessionNamingRule } : {}),
     ...(changed.includes("completedArchiveDays") ? { completedArchiveDays: next.completedArchiveDays } : {}),
     ...(changed.includes("scratchRetentionDays") ? { scratchRetentionDays: next.scratchRetentionDays } : {}),

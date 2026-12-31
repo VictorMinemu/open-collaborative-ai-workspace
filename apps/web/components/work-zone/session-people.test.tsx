@@ -3,7 +3,7 @@ import { aggregatePresence } from "@ocw/realtime-client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { PanelTabs, restoreSessionPanel } from "./session-panels";
-import { SessionPeople, SessionPeopleButton, sessionPeople } from "./session-people";
+import { SessionPeople, sessionPeople } from "./session-people";
 
 const session = {
   id: "session",
@@ -58,13 +58,7 @@ describe("current session People", () => {
     expect(html).toContain("Someone");
     expect(html).not.toContain("Hidden folder");
     expect(html).not.toContain("Unrelated directory entry");
-    const header = renderToStaticMarkup(
-      <SessionPeopleButton people={people} wide open={false} onOpen={() => undefined} />,
-    );
-    expect(header.match(/data-testid="presence-avatar"/g)).toHaveLength(4);
-    expect(header).not.toContain('data-user-id="self"');
-    expect(header).toContain('aria-label="People, 5 watching, 1 more"');
-    expect(header).toContain('aria-expanded="false"');
+    expect(people.viewers.map((p) => p.userId)).not.toContain("self");
   });
 
   it("never infers current activity from old authors, a sponsor, an agent or a Follow setting", () => {

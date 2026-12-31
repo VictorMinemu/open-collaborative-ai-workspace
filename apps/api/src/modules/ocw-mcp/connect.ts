@@ -43,9 +43,20 @@ function resultOf(answer: Answer): OcwMcpResult<Tool> {
       if (!answer.requestId) refuseMcp("unavailable");
       return { state: "pending", cardId: answer.requestId };
     case "listed":
-      return { state: "done", summary: listWords(language, answer.service, answer.accounts) };
+      return {
+        state: "done",
+        summary: listWords(language, answer.service, answer.accounts, answer.accountsNotShown),
+      };
     case "outcome":
-      return { state: "done", summary: outcomeWords(language, answer.outcome, answer.service) };
+      return {
+        state: "done",
+        summary: outcomeWords(
+          language,
+          answer.outcome,
+          answer.service,
+          "accounts" in answer ? answer.accounts : undefined,
+        ),
+      };
     case "refused":
       return { state: "done", summary: refusalWords(language, answer.code, answer.sentence) };
   }

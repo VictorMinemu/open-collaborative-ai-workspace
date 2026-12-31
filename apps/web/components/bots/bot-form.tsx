@@ -251,7 +251,7 @@ export function BotForm({
                   <span>{m.label}</span>
                   <span className="text-muted-foreground text-xs">
                     {providerLabel(m.provider)}
-                    {m.isDefault ? " · default" : ""}
+                    {m.isDefault ? " · default" : m.isNew ? " · new" : ""}
                   </span>
                 </span>
               </SelectItem>

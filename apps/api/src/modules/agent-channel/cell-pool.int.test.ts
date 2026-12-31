@@ -819,7 +819,14 @@ describe("Claude bots run on the pool's tokens with no Anthropic API key (07.18-
         api: "anthropic-messages",
         baseUrl: "https://api.anthropic.com",
         apiKey: null,
-        models: ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-4-5"],
+        models: [
+          "claude-sonnet-5-6",
+          "claude-opus-5-6",
+          "claude-haiku-5-5",
+          "claude-sonnet-5-5",
+          "claude-opus-5-5",
+          "claude-haiku-4-5",
+        ],
       }),
     ]);
     // No key: nothing to put last, and the audit lists the provider id only.
@@ -828,6 +835,9 @@ describe("Claude bots run on the pool's tokens with no Anthropic API key (07.18-
 
     const models = await claudeModels();
     expect(models.map((m) => m.modelId)).toEqual([
+      "claude-sonnet-5-6",
+      "claude-opus-5-6",
+      "claude-haiku-5-5",
       "claude-sonnet-5-5",
       "claude-opus-5-5",
       "claude-haiku-4-5",
@@ -895,6 +905,49 @@ describe("Claude bots run on the pool's tokens with no Anthropic API key (07.18-
     ]);
     expect(off.accountPool.claude.apiKeyLast).toBe(false);
     expect((await claudeModels()).map((m) => m.modelId)).toEqual(["claude-haiku-4-5"]);
+  });
+
+  const OWN = "https://models.acme.example";
+  const saveKey = (body: Json) =>
+    ok(
+      admin.request("POST", "/api/v1/model-providers", {
+        provider: "anthropic",
+        allowedModels: ["claude-haiku-4-5"],
+        ...body,
+      }),
+    );
+  const poolView = () => ok(admin.request("GET", "/api/v1/account-pool"));
+
+  it("ADR-0195: the address of the organization's key is not the pool's: its accounts go to Anthropic", async () => {
+    await saveKey({ apiKey: ORG_KEY, baseUrl: OWN, enabled: false });
+    const a = await addToken("ana@acme", TA);
+    const snap = await snapshot();
+    expect(anthropicOf(snap)).toEqual([
+      expect.objectContaining({
+        baseUrl: "https://api.anthropic.com",
+        apiKey: null,
+        models: ["claude-haiku-4-5"],
+      }),
+    ]);
+    expect(snap.accountPool.claude.tokens.map((t: Json) => t.accountId)).toEqual([a]);
+  });
+
+  it("ADR-0195: while the key works at its own address, bots use the key there and no pool account goes along", async () => {
+    const a = await addToken("ana@acme", TA);
+    await saveKey({ apiKey: ORG_KEY, baseUrl: OWN });
+    const own = await snapshot();
+    expect(anthropicOf(own)).toEqual([expect.objectContaining({ baseUrl: OWN, apiKey: ORG_KEY })]);
+    expect(own.accountPool.claude).toEqual({ order: null, tokens: [], apiKeyLast: true });
+    expect(JSON.stringify(own)).not.toContain(TA);
+    expect((await configReads()).at(-1)?.poolAccounts).toEqual([]);
+    // Settings says it (never silent).
+    expect((await poolView()).claudeBotsUseKey).toBe(true);
+
+    // Anthropic's own address, written out, is no other address.
+    await saveKey({ apiKey: ORG_KEY, baseUrl: "https://api.anthropic.com/" });
+    const back = await snapshot();
+    expect(back.accountPool.claude).toMatchObject({ order: [claudeTokenProfileId(a)], apiKeyLast: true });
+    expect((await poolView()).claudeBotsUseKey).toBe(false);
   });
 });
 

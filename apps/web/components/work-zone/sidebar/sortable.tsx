@@ -485,11 +485,13 @@ export function useOrderItems(list: string | undefined, id: string, name: string
 export function RowOrderMenu({
   items,
   name,
+  label = `Arrange ${name}`,
   className,
 }: {
-  /** From `useOrderItems`. */
+  /** From `useOrderItems`, after the row's own when it has any. */
   items: ReactNode;
   name: string;
+  label?: string;
   className?: string;
 }) {
   const [open, setOpen] = useState(false);
@@ -497,7 +499,7 @@ export function RowOrderMenu({
   return (
     <DropdownMenu open={open} onOpenChange={setOpen}>
       <DropdownMenuTrigger
-        aria-label={`Arrange ${name}`}
+        aria-label={label}
         data-testid="row-order-menu"
         data-row-actions=""
         onContextMenu={(e) => {

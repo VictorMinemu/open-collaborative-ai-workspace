@@ -13266,8 +13266,10 @@ BEGIN
     IF v_link IS NULL THEN RETURN; END IF;
     WITH chats AS (
       DELETE FROM app.messaging_personal_chats c WHERE c.organization_id = p_org AND c.owner_user_id = p_user
-      RETURNING c.address_id)
-    DELETE FROM app.secrets s WHERE s.organization_id = p_org AND s.id IN (SELECT address_id FROM chats);
+      RETURNING c.address_id, c.anchor_id)
+    -- ADR-0190: each chat's sealed newest-message key goes with its sealed address.
+    DELETE FROM app.secrets s WHERE s.organization_id = p_org
+       AND s.id IN (SELECT address_id FROM chats UNION ALL SELECT anchor_id FROM chats);
     DELETE FROM app.messaging_personal_aliases a WHERE a.organization_id = p_org AND a.owner_user_id = p_user;
     -- Phase 34 review WR-04: sending after approval is off again (ADR-0145 §8), so the next number never inherits it.
     UPDATE app.messaging_personal p SET suggested = NULL, history_state = 'idle', last_sync_at = NULL,
@@ -13503,6 +13505,19 @@ BEGIN
     WITH CHECK (user_id = nullif(current_setting('app.user_id', true), '')::uuid);
 END
 $sidebar_orders$;
+
+-- ADR-0203: a terminal is its owner's alone, in the same way: an admin, a teammate and a session without a user read 0
+-- rows. The Device Link acts as the device's owner.
+DO $work_terminals$
+BEGIN
+  IF to_regclass('app.work_terminals') IS NULL THEN RETURN; END IF;
+  REVOKE TRUNCATE ON app.work_terminals FROM ocw_app;
+  DROP POLICY IF EXISTS personal_owner_only ON app.work_terminals;
+  CREATE POLICY personal_owner_only ON app.work_terminals AS RESTRICTIVE FOR ALL
+    USING (user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+    WITH CHECK (user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+END
+$work_terminals$;
 
 -- ADR-0163: a company's look is one tenant row (the generic policy above). TRUNCATE ignores RLS, so the app role never
 -- truncates it. Its columns in app.person_preferences follow that table's owner backstop.
@@ -14066,3 +14081,29 @@ BEGIN
   GRANT EXECUTE ON FUNCTION app.due_work_pause_orgs(uuid) TO ocw_app;
 END
 $work_pause$;
+
+-- ADR-0187: the organizations with something to check (a provider that is on, or a Claude account in the pool) whose
+-- list was not read well in the last 20 hours. Ids only, like the listers above; the job decides everything again inside
+-- its organization's transaction. Guarded like the blocks above: upgrade tests install this file on older schemas.
+DO $model_checks$
+BEGIN
+  IF to_regclass('app.provider_model_lists') IS NULL THEN RETURN; END IF;
+  CREATE OR REPLACE FUNCTION app.due_model_checks(p_limit integer, p_now timestamptz)
+  RETURNS TABLE (organization_id uuid)
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+    SELECT DISTINCT s.organization_id FROM (
+      SELECT p.organization_id, p.provider FROM app.model_providers p
+      WHERE p.enabled AND p.provider IN ('anthropic','openai','openrouter','openai-codex')
+      UNION
+      SELECT a.organization_id, 'anthropic' FROM app.account_pool_accounts a
+      WHERE a.kind = 'token' AND a.enabled AND a.removed_at IS NULL
+    ) s
+    LEFT JOIN app.provider_model_lists l ON l.organization_id = s.organization_id AND l.provider = s.provider
+    WHERE l.last_ok_at IS NULL OR l.last_ok_at < coalesce(p_now, now()) - interval '20 hours'
+    ORDER BY s.organization_id
+    LIMIT least(greatest(p_limit, 1), 1000)
+  $fn$;
+  REVOKE ALL ON FUNCTION app.due_model_checks(integer, timestamptz) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.due_model_checks(integer, timestamptz) TO ocw_app;
+END
+$model_checks$;

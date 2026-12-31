@@ -3,6 +3,7 @@
 import {
   catalogEntry,
   MODEL_PROVIDER_CATALOG,
+  type ModelCheck,
   type ModelProvider,
   type ProviderCatalogEntry,
   UpsertModelProviderRequest,
@@ -56,6 +57,7 @@ export function ModelsSettings() {
   }
 
   const byKind = new Map((providers.data?.providers ?? []).map((p) => [p.provider, p]));
+  const checks = new Map((providers.data?.checks ?? []).map((c) => [c.provider, c]));
   const connected = [...byKind.values()].filter((p) => (p.hasKey || p.account) && p.enabled).length;
 
   return (
@@ -109,12 +111,14 @@ export function ModelsSettings() {
                   key={entry.provider}
                   entry={entry}
                   provider={byKind.get(entry.provider) ?? null}
+                  check={checks.get(entry.provider) ?? null}
                 />
               ) : (
                 <ProviderCard
                   key={entry.provider}
                   entry={entry}
                   provider={byKind.get(entry.provider) ?? null}
+                  check={checks.get(entry.provider) ?? null}
                   onConnect={() => setConnecting(entry)}
                 />
               ),
@@ -144,10 +148,12 @@ function Shell({ children }: { children: React.ReactNode }) {
 function ProviderCard({
   entry,
   provider,
+  check,
   onConnect,
 }: {
   entry: ProviderCatalogEntry;
   provider: ModelProvider | null;
+  check: ModelCheck | null;
   onConnect: () => void;
 }) {
   const upsert = useUpsertProvider();
@@ -277,6 +283,7 @@ function ProviderCard({
           <AllowedModels
             entry={entry}
             provider={provider}
+            check={check}
             onChange={(allowedModels, message) => void save({ allowedModels }, message)}
             customPlaceholder="Add a model id, e.g. claude-sonnet-5-5-20260901"
           />
@@ -375,7 +382,11 @@ function ConnectDialog({
                 id="provider-base-url"
                 label="Base URL"
                 error={errors.baseUrl}
-                hint="OpenAI-compatible endpoint"
+                hint={
+                  existing
+                    ? "The saved key only works with this address, so a new one needs its key again."
+                    : "OpenAI-compatible endpoint"
+                }
               >
                 <Input
                   id="provider-base-url"

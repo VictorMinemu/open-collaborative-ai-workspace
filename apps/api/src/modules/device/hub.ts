@@ -24,6 +24,7 @@ import {
   ConnectorRevokeFrame,
   canonicalJson,
   DEVICE_LINK_MAX_COMMAND_FRAME_BYTES,
+  type DeviceTerminalReport,
   type DiffResultFrame,
   DiffResultFrame as DiffResultFrameSchema,
   type EventFrame,
@@ -59,6 +60,8 @@ import {
   type SessionSkillsAppliedFrame,
   stripImageData,
   supportsFolderCommand,
+  TerminalFrame,
+  type TerminalReportFrame,
   type TitleResultFrame,
   type WorkspaceMcpCallFrame,
   type WorkspaceMcpCapability,
@@ -402,6 +405,18 @@ export interface DeviceSessionToolHandler {
   ): Promise<void>;
 }
 
+/**
+ * ADR-0203: the frames of the owner's terminals, registered with `hub.setTerminalHandler` by the work-terminal module.
+ * `onOutput` runs outside the JSON chain, in the order the bytes came; never log or store them.
+ */
+export interface DeviceTerminalHandler {
+  onHello(device: VerifiedDeviceSocket, report: DeviceTerminalReport): Promise<void>;
+  onReport(device: VerifiedDeviceSocket, frame: TerminalReportFrame): Promise<void>;
+  onOutput(device: VerifiedDeviceSocket, bytes: Buffer): void;
+  /** The device's own switch or component changed. */
+  onChanged(device: VerifiedDeviceSocket): Promise<void>;
+}
+
 export interface EnqueueCommand {
   /** Pre-generated id (e.g. to subscribe to a diff result before the command is delivered). */
   id?: string;
@@ -452,6 +467,8 @@ interface DeferredReplay {
   finish: () => Promise<void>;
 }
 interface LocalLink {
+  /** ADR-0203: announced at hello; the frames wait here so keystrokes keep their order through the row check. */
+  terminals?: { queue: TerminalFrame[]; sending: boolean };
   /** Bounded to the declared inventory of this signed connection. */
   deferred?: Map<string, DeferredReplay>;
   files?: SessionFileSocket;
@@ -613,6 +630,7 @@ type ControlMessage =
   | { op: "close"; code: number; reason: string }
   | { op: "config" }
   | { op: "browser"; frame: BrowserServerFrame }
+  | { op: "terminal"; frame: TerminalFrame }
   | { op: "sources" }
   | { op: "forget"; localIds: string[] };
 
@@ -692,6 +710,15 @@ export function frameFits(serialized: string, limit: number): boolean {
   return Buffer.byteLength(serialized, "utf8") <= limit;
 }
 
+/** Terminal frames waiting for one row check, at most. */
+const TERMINAL_QUEUE_MAX = 512;
+
+const terminalColumns = (report: DeviceTerminalReport | undefined) => ({
+  terminalVersion: report?.version ?? null,
+  terminalAvailable: report?.available ?? false,
+  terminalOptIn: report?.optIn ?? false,
+});
+
 /** What sending one frame on a local socket did. */
 export type SendResult = "sent" | "closed" | "too_large";
 
@@ -715,6 +742,7 @@ export class DeviceHub {
   private accounts: DeviceAccountHandler | null = null;
   private browsers: DeviceBrowserHandler | null = null;
   private sessionTools: DeviceSessionToolHandler | null = null;
+  terminalHandler: DeviceTerminalHandler | null = null;
   private workspaceFactory: DeviceWorkspaceFactory | null = null;
   private connectorsFactory: DeviceConnectorsFactory | null = null;
   private projects: DeviceProjectHandler | null = null;
@@ -771,6 +799,18 @@ export class DeviceHub {
 
   get accountHandler(): DeviceAccountHandler | null {
     return this.accounts;
+  }
+
+  /** ADR-0203: where the frames of the owner's terminals go (the work-terminal module). */
+  setTerminalHandler(handler: DeviceTerminalHandler): void {
+    this.terminalHandler = handler;
+  }
+
+  /** The computers of an organization that hold their link here and can have terminals. */
+  terminalDevices(organizationId: string): VerifiedDeviceSocket[] {
+    return [...this.links.values()]
+      .filter((l) => l.terminals && l.device.organizationId === organizationId)
+      .map((l) => l.device);
   }
 
   /** 07.13: where the device's Work Zone browser frames go (the work-browser module). */
@@ -1565,6 +1605,45 @@ export class DeviceHub {
     return result;
   }
 
+  /**
+   * ADR-0203: one terminal frame to the device, wherever its link is. Ephemeral like a browser frame: never queued in
+   * the database, never logged (it carries what a person typed). One to a device that announced no terminals is dropped.
+   */
+  async sendTerminalFrame(deviceId: string, frame: TerminalFrame): Promise<void> {
+    const parsed = TerminalFrame.parse(frame);
+    const local = this.links.get(deviceId);
+    if (local) this.sendTerminalLocal(local, parsed);
+    else await this.publishControl(deviceId, { op: "terminal", frame: parsed });
+  }
+
+  private sendTerminalLocal(link: LocalLink, frame: TerminalFrame): void {
+    const t = link.terminals;
+    if (!t || t.queue.length >= TERMINAL_QUEUE_MAX || !this.isReadySocket(link.device.deviceId, link.socket))
+      return;
+    t.queue.push(frame);
+    if (t.sending) return;
+    t.sending = true;
+    void (async () => {
+      try {
+        while (t.queue.length)
+          if (
+            !(await this.withCurrentSocket(link.device, link.socket, () => {
+              for (const f of t.queue.splice(0)) this.send(link.socket, f);
+            }))
+          )
+            break;
+      } catch (err) {
+        this.opts.log.warn(
+          { deviceId: link.device.deviceId, error: (err as Error | undefined)?.name },
+          "terminal frame not sent",
+        );
+      } finally {
+        t.queue.length = 0;
+        t.sending = false;
+      }
+    })();
+  }
+
   // ------------------------------------------------------------------ link lifecycle (used by link.ts)
 
   /** Register a socket after a valid hello. Replaces (closes) an older socket of the same device. */
@@ -1606,6 +1685,7 @@ export class DeviceHub {
       sending: Promise.resolve(),
       stopListening: async () => {},
       browser: hello.browser !== undefined,
+      ...(device.binding && hello.terminals ? { terminals: { queue: [], sending: false } } : {}),
       modelProxy: hello.modelProxy !== undefined,
       personalSetup: hello.personalSetup !== undefined,
       readOnly: hello.readOnly !== undefined,
@@ -1689,6 +1769,9 @@ export class DeviceHub {
         // Re-checked here: only a well-formed browser frame, and only to a device that announced a browser (PD-20).
         const frame = BrowserServerFrame.safeParse(control.frame);
         if (frame.success) void this.sendBrowserLocal(link, frame.data);
+      } else if (control.op === "terminal") {
+        const frame = TerminalFrame.safeParse(control.frame);
+        if (frame.success) this.sendTerminalLocal(link, frame.data);
       }
     });
 
@@ -1888,6 +1971,8 @@ export class DeviceHub {
           folderCapabilities: link.folders ?? null,
           browserVersion: hello.browser?.version ?? null,
           browserOptIn: hello.browser?.optIn ?? false,
+          // ADR-0203: likewise only from the device's own hello.
+          ...terminalColumns(device.binding ? hello.terminals : undefined),
           // ADR-0045: likewise only from the device's own hello; null never gets a prompt file.
           promptFilesVersion: hello.promptFiles ?? null,
           // 07.27 (D-23): likewise only from the device's own hello; null (an older daemon) never gets a `skills` field,
@@ -1969,6 +2054,15 @@ export class DeviceHub {
           "browser pages reconcile failed",
         ),
       );
+    if (link.terminals && hello.terminals)
+      await this.terminalHandler
+        ?.onHello(device, hello.terminals)
+        .catch((err: unknown) =>
+          this.opts.log.warn(
+            { deviceId: device.deviceId, error: (err as Error | undefined)?.name },
+            "terminals reconcile failed",
+          ),
+        );
     // Commands committed by reconciliation itself are included in this
     // first pass. An older hello must never start a replay on its replacement.
     if (!current() || !(await this.withCurrentSocket(device, socket))) return;
@@ -2107,6 +2201,7 @@ export class DeviceHub {
             isolatedServer,
             // 07.13 (PD-20): the owner's local browser opt-in, re-sent when it changes; absent leaves it as it was.
             ...(frame.browser ? { browserOptIn: frame.browser.optIn } : {}),
+            ...(device.binding && frame.terminals ? terminalColumns(frame.terminals) : {}),
             // 07.22 (R1): the project creation report again (root or git changed); absent leaves it as it was.
             ...(frame.projectCreate ? projectCreateColumns(frame.projectCreate) : {}),
           })
@@ -2127,6 +2222,7 @@ export class DeviceHub {
     // Existing sessions go through the usual opt-out authorization sweep.
     if (wasService && !folders?.service && this.links.get(device.deviceId) === link)
       await this.handler?.onFolderServiceUnavailable?.(device);
+    if (device.binding && frame.terminals) await this.terminalHandler?.onChanged(device);
     if (optedOut) await this.handler?.onAccessChanged(device, "device_opt_out");
   }
 

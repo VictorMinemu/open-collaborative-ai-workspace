@@ -51,6 +51,9 @@ export const UPDATE_SENTENCES = {
   holdTimedOut: "Sessions were still running after 30 minutes, so Tandem did not restart.",
   runtimeUnreachable: "The runtime did not answer, so Tandem did not restart.",
   externalRuntime: "A runtime started from Tandem's own folder is running. Stop it, then restart to update.",
+  runtimeChanging: "The runtime is starting or stopping. Try again in a moment.",
+  runtimeUnproven:
+    "The runtime does not answer, so Tandem did not restart. Restart this computer and try again, or download the new version.",
   upToDate: "Tandem is up to date.",
   /** ADR-0109: on Stable while a Staging build runs, and no newer stable release exists yet (no downgrade). */
   stableWaits: "Tandem stays on this staging build until a newer stable release is out.",
@@ -104,9 +107,22 @@ export type UpdateFallbackReason =
 /**
  * The app's own daemon runs (`ours`), or none needs holding (paused, stopped, or one started by hand). Review WR-03:
  * `external_install` is a daemon started by hand from the folder an update replaces (the installer or the swap would
- * kill it mid-turn), so no update installs while it runs.
+ * kill it mid-turn), so no update installs while it runs. `changing` is a start, a stop or a pairing under way.
+ * `unanswered` is a runtime that cannot be accounted for: only a click tries, and `shutdown` must prove that none runs.
  */
-export type DaemonKind = "ours" | "paused" | "stopped" | "external" | "external_install";
+export type DaemonKind =
+  | "ours"
+  | "paused"
+  | "stopped"
+  | "external"
+  | "external_install"
+  | "changing"
+  | "unanswered";
+
+/** What keeps every restart nobody asked for, and the installer itself, away. */
+function blocksInstall(daemon: DaemonKind): boolean {
+  return daemon === "external_install" || daemon === "changing" || daemon === "unanswered";
+}
 
 export type UpdateLevel = "automatic" | "notify" | "off";
 
@@ -602,11 +618,19 @@ export class AppUpdateController {
     this.notice = null;
     this.problem = null;
     const daemon = this.deps.daemon();
-    if (daemon === "external_install") {
-      this.refuse(UPDATE_SENTENCES.externalRuntime, previous);
+    const owner = this.deps.owner();
+    const refusal =
+      daemon === "external_install"
+        ? UPDATE_SENTENCES.externalRuntime
+        : daemon === "changing"
+          ? UPDATE_SENTENCES.runtimeChanging
+          : daemon === "unanswered" && (!owner || action !== this.restartAction)
+            ? UPDATE_SENTENCES.runtimeUnproven
+            : null;
+    if (refusal) {
+      this.refuse(refusal, previous);
       return this.set(previous);
     }
-    const owner = this.deps.owner();
     if (!owner) {
       this.refuse(UPDATE_SENTENCES.runtimeUnreachable, previous);
       return this.set(previous);
@@ -664,6 +688,7 @@ export class AppUpdateController {
     // An ordinary quit installs at `automatic`, and a required update wherever it may be enforced (ADR-0162).
     const mode = restart ? acting?.mode : this.enforced() ? "required" : undefined;
     let acquired: string | null = null;
+    let unproven = false;
     try {
       if (
         requested !== restart ||
@@ -684,8 +709,8 @@ export class AppUpdateController {
         (mode !== "away" || this.away()) &&
         (mode === "click" ||
           (mode === "required" ? this.enforced() : this.level === "automatic" && this.reported));
-      if (!owner || daemon === "external_install" || (acting && acting.owner !== owner) || !valid())
-        return false;
+      const blocked = blocksInstall(daemon) && !(daemon === "unanswered" && mode === "click");
+      if (!owner || blocked || (acting && acting.owner !== owner) || !valid()) return false;
       if (!restart && daemon === "ours") {
         acquired = await this.serial(async () => {
           if (!valid() || this.deps.owner() !== owner) return null;
@@ -710,8 +735,12 @@ export class AppUpdateController {
         this.readyVersion = null;
         return false;
       }
-      if (!(await this.deps.shutdown(id, valid, mode === "required" ? mode : mode !== "click")) || !valid())
+      const stopped = await this.deps.shutdown(id, valid, mode === "required" ? mode : mode !== "click");
+      if (!valid()) return false;
+      if (!stopped) {
+        unproven = mode === "click";
         return false;
+      }
       this.permission = { version, restart, epoch };
       return true;
     } catch {
@@ -719,6 +748,8 @@ export class AppUpdateController {
     } finally {
       if (!this.permission) {
         if (acquired) this.releaseHold(acquired);
+        // A click that changes nothing on the screen looks broken: say why.
+        if (unproven && acting) this.refuse(UPDATE_SENTENCES.runtimeUnproven, acting.previous);
         this.cancelWait();
         if (version && !this.readyVersion) {
           this.notice = UPDATE_SENTENCES.checkFailed;
@@ -773,7 +804,7 @@ export class AppUpdateController {
     }
     try {
       // Silent; relaunch only when the quit is the update's restart (a normal quit at `automatic` stays quit).
-      started = this.deps.daemon() !== "external_install" && updater.install(true, restart) === true;
+      started = !blocksInstall(this.deps.daemon()) && updater.install(true, restart) === true;
     } catch {
       started = false;
     }
@@ -1086,7 +1117,7 @@ export class AppUpdateController {
       this.phase.kind === "ready" &&
       !this.pending &&
       !this.acting &&
-      this.deps.daemon() !== "external_install"
+      !blocksInstall(this.deps.daemon())
     );
   }
 
@@ -1150,7 +1181,7 @@ export class AppUpdateController {
     const daemon = this.deps.daemon();
     const owner = this.deps.owner();
     const epoch = this.epoch;
-    if (daemon === "external_install" || !owner) return;
+    if (blocksInstall(daemon) || !owner) return;
     if (daemon !== "ours") return this.run(this.restartAction, this.phase, null, owner, mode);
     this.unattendedAsking = true;
     // Review CR-01: the answer is handled inside its own turn of the chain, so a click that came meanwhile sends its

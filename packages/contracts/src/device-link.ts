@@ -82,6 +82,7 @@ import {
   SessionSettleRefusal,
   SessionToolsGrantField,
 } from "./work-session-tools";
+import { DeviceTerminalReport, TerminalFrame, TerminalReportFrame } from "./work-terminals";
 import { CloneHostEntry } from "./work-zone-policy";
 
 /**
@@ -728,6 +729,8 @@ export const HelloFrame = z.object({
    * `account.sources` frame).
    */
   modelProxy: z.literal(DEVICE_MODEL_PROXY_VERSION).optional(),
+  /** ADR-0203: absent or unreadable = no terminals, and the API never sends that device a `terminal` frame. */
+  terminals: DeviceTerminalReport.optional().catch(undefined),
 });
 export type HelloFrame = z.infer<typeof HelloFrame>;
 
@@ -800,6 +803,8 @@ export const CapabilitiesFrame = z.object({
   workspaceMcp: WorkspaceMcpCapability.optional(),
   /** 07.42 (D-01): the connector bridge again, re-sent when the runtimes it can serve change. */
   connectorBridge: ConnectorBridgeCapabilityField,
+  /** ADR-0203: the terminals report again, re-sent when the local switch changes. */
+  terminals: DeviceTerminalReport.optional().catch(undefined),
 });
 export type CapabilitiesFrame = z.infer<typeof CapabilitiesFrame>;
 
@@ -1226,6 +1231,8 @@ export const SessionChildFrame = z.strictObject({
   sessionId: z.uuid(),
   promptId: z.string().min(1).max(128),
   call: SessionChildCall,
+  /** ADR-0204: this device reads `ChildSession.settled`. Sent only when the turn's grant says `children.settle`. */
+  settled: z.literal(true).optional(),
 });
 export type SessionChildFrame = z.infer<typeof SessionChildFrame>;
 
@@ -1312,6 +1319,7 @@ export const DeviceToServerFrame = z.discriminatedUnion("type", [
   ProjectCreateResultFrame,
   FoldersListResultFrame,
   SessionSkillsAppliedFrame,
+  TerminalReportFrame,
 ]);
 export type DeviceToServerFrame = z.infer<typeof DeviceToServerFrame>;
 
@@ -1626,6 +1634,7 @@ export const ServerToDeviceFrame = z.discriminatedUnion("type", [
   WorkspaceMcpRevokeFrame,
   ConnectorResultFrame,
   ConnectorRevokeFrame,
+  TerminalFrame,
 ]);
 export type ServerToDeviceFrame = z.infer<typeof ServerToDeviceFrame>;
 

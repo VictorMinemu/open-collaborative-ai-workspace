@@ -56,7 +56,7 @@ import { RedisBus } from "./lib/redis";
 import { createRerankClient } from "./lib/rerank";
 import { createEnvFileSecretStore, type SecretStore } from "./lib/secret-store";
 import { createAccountPoolModule, createDeviceAccountHandler } from "./modules/account-pool";
-import { createAgentModule, notifyCellOfPoolChange } from "./modules/agent";
+import { createAgentModule, modelCheckPorts, notifyCellOfPoolChange } from "./modules/agent";
 import {
   type BrowserBudgets,
   createAgentChannelModule,
@@ -153,6 +153,7 @@ import {
 } from "./modules/organization";
 import { createPersonalExportModule } from "./modules/personal-export";
 import { createPluginsModule } from "./modules/plugins";
+import { createProviderModelsModule } from "./modules/provider-models";
 import { createOnlineSet, createRealtimeModule, createRealtimeService } from "./modules/realtime";
 import { createSandboxModule, pushPolicy, type SandboxModule } from "./modules/sandbox";
 import { createSearchModule } from "./modules/search";
@@ -179,6 +180,7 @@ import {
   createWorkSessionModule,
   type WorkSessionModule,
 } from "./modules/work-session";
+import { createWorkTerminalModule } from "./modules/work-terminal";
 import { scrubString } from "./telemetry/redact";
 import { API_VERSION } from "./version";
 
@@ -770,6 +772,12 @@ export async function buildApp(
     ...(opts.liveGraceMs ? { graceMs: opts.liveGraceMs } : {}),
   });
   deviceModule.hub.setBrowserHandler(workBrowser.deviceHandler);
+  // ADR-0203: the owner's terminals on their own computer.
+  const workTerminal = createWorkTerminalModule(core, {
+    hub: deviceModule.hub,
+    allowedOrigins: clientOrigins,
+  });
+  deviceModule.hub.setTerminalHandler(workTerminal.deviceHandler);
   // Phase 07.8: bot sandboxes (D-02 (b), D-09, D-11); built before the Agent Channel, which serves the bots' sandbox
   // routes with its sandboxd client.
   const sandbox = createSandboxModule(core);
@@ -950,6 +958,8 @@ export async function buildApp(
       browser,
       connectors: { onBotDeleted: (tx, id) => onBotDeleted(core, tx, id) },
     }),
+    // ADR-0187: what models each provider has, checked every day
+    createProviderModelsModule(core, modelCheckPorts),
     // Phase 3.1: capabilities, bot policy, governance; 07.2-11: notes on files; 07.8-11: the Sandbox and Browser rows
     createBotCapabilitiesModule(core, { memory, sandbox: sandbox.service }),
     workspaceMcp,
@@ -1027,6 +1037,7 @@ export async function buildApp(
     // session's pool account; the work-session module answers whether a proxied session is live and on which account.
     createModelProxyModule(core, { sessions: workSession.proxyPort }),
     workBrowser.module, // Phase 07.13: the Work Zone browser (built above)
+    workTerminal.module, // ADR-0203: terminals (built above)
     workConnectors, // Phase 07.42: a prompt's connector calls, per viewer (built above)
     approvals.module, // Phase 07.2: approvals inbox and decisions (MEM-06)
     approvalsInbox, // Phase 07.24: every pending decision of the viewer, in one list (AGS2-01)

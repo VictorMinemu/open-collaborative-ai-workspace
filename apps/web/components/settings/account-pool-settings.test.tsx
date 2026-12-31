@@ -354,6 +354,10 @@ describe("strategy, scope and fallback (Task 2)", () => {
     const html = render(<PoolSections view={view()} cellClaudeTokens={false} />);
     expect(text(from(html, "pool-section-claude"))).toContain("Bots use the Anthropic API key");
     expect(text(render(<PoolSections view={view()} />))).not.toContain("Bots use the Anthropic API key");
+    // ADR-0195: the key has an address of its own.
+    const own = render(<PoolSections view={{ ...view(), claudeBotsUseKey: true }} />);
+    expect(text(from(own, "pool-section-claude"))).toContain("Bots use the Anthropic API key");
+    expect(text(from(own, "pool-section-chatgpt"))).not.toContain("Bots use the Anthropic API key");
   });
 
   it("names a ChatGPT account on a device and one in the bots runtime", () => {

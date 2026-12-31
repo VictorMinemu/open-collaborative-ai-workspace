@@ -41,6 +41,7 @@ import { and, asc, eq, inArray, notInArray } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { type ApiModule, authOf, type Core, tenant } from "../../core";
 import { badRequest, conflict, notFound } from "../../lib/errors";
+import { sameServer } from "../../lib/provider-address";
 import { removeCellProfiles } from "../account-pool";
 import { ensureDm, setAgentDmsArchived } from "../chat";
 import {
@@ -51,6 +52,7 @@ import {
   type ResourceFacts,
   unitResource,
 } from "../organization";
+import { loadLists, lockListOf, queueModelCheck, recordChoice, toModelCheck } from "../provider-models";
 import { createTeamAgent } from "./create";
 import { registerMandateRoutes } from "./mandate-routes";
 import { registerOnboardingJobs, registerOnboardingRoutes } from "./onboarding-routes";
@@ -108,6 +110,7 @@ export {
   isModelAllowed,
   listAgents,
   loadAgentUnit,
+  modelCheckPorts,
   notifyCell,
   toAgentDto,
 } from "./service";
@@ -235,6 +238,7 @@ export function createAgentModule(core: Core, deps: AgentModuleDeps): ApiModule 
             const rows = await tx.select().from(modelProviders).orderBy(asc(modelProviders.createdAt));
             return {
               providers: rows.filter((r) => r.provider !== "mock").map(toProviderDto),
+              checks: [...(await loadLists(tx)).values()].map(toModelCheck),
               mockEnabled: core.env.OCW_MODEL_PROVIDER === "mock",
             };
           }),
@@ -250,6 +254,8 @@ export function createAgentModule(core: Core, deps: AgentModuleDeps): ApiModule 
           core.db.withTenant(tenant(req), async (tx) => {
             const auth = authOf(req);
             const body = req.body;
+            // ADR-0187: the daily check takes its lock first too, so neither undoes the other.
+            await lockListOf(tx, body.provider);
             const [existing] = await tx
               .select()
               .from(modelProviders)
@@ -270,7 +276,24 @@ export function createAgentModule(core: Core, deps: AgentModuleDeps): ApiModule 
             if (catalogEntry(body.provider)?.baseUrlRequired && !baseUrl) {
               throw badRequest("A base URL is required for this provider", "base_url_required");
             }
+            // ADR-0195: the saved key belongs to the server it was entered for; at another one it is asked for again.
+            const usual = catalogEntry(body.provider)?.defaultBaseUrl ?? null;
+            if (
+              existing?.secretRef &&
+              !body.apiKey &&
+              !sameServer(existing.baseUrl || usual, baseUrl || usual)
+            ) {
+              throw badRequest("The address changed, so enter the API key again", "api_key_required");
+            }
             const allowed = [...new Set(body.allowedModels.map((m) => m.trim()))];
+            // ADR-0187: what the administrator leaves out stays out. A new provider starts from the preselected ones.
+            const offered =
+              existing?.allowedModels ??
+              (catalogEntry(body.provider)?.models ?? []).filter((m) => m.preselected).map((m) => m.id);
+            await recordChoice(tx, body.provider, offered, allowed);
+            if (body.enabled && (!existing?.enabled || body.apiKey || baseUrl !== existing.baseUrl)) {
+              await queueModelCheck(core, tx, body.provider);
+            }
 
             // The key lives behind a SecretReference (D-07); `secret_id` mirrors a `db` reference only so the
             // documented rollback of the 05-01 backfill stays possible. Nothing reads `secret_id` for resolution.

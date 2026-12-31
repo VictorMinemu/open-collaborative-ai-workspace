@@ -160,6 +160,8 @@ export const Permission = z.enum([
   // Phase 34 (34-02, D-01): a member connects their own WhatsApp to their personal agent. Appended (positions are
   // stable); the Bots module takes it away, and the organization switch and the member's opt-in gate it too.
   "messaging.personal",
+  // ADR-0203: open, see and type in a terminal on a device. Its owner only (relation), never delegable.
+  "device.terminal",
 ]);
 export type Permission = z.infer<typeof Permission>;
 
@@ -221,6 +223,7 @@ export const PERMISSION_SURFACE: Record<Permission, PermissionSurface> = {
   "device.update": "workzone",
   "device.revoke": "workzone",
   "device.maintain": "workzone",
+  "device.terminal": "workzone",
   "device.link": "runtime",
   "work_session.read": "workzone",
   "work_session.create": "workzone",
@@ -511,6 +514,7 @@ const RELATION_ONLY_NON_DELEGABLE: readonly Permission[] = [
   "device.full_access",
   "device.update",
   "device.maintain",
+  "device.terminal",
 ];
 
 /** Admin- and runtime-surface permissions plus relation-only ones: explicit allow rules can never grant these. */
@@ -657,6 +661,7 @@ export const PERMISSION_DESCRIPTIONS: Record<Permission, string> = {
   "device.update": "Rename and share your own devices",
   "device.revoke": "Revoke any device",
   "device.maintain": "Update the coding CLIs on your devices, or on any device as an admin",
+  "device.terminal": "Open a terminal on your own computer",
   "device.link": "Connect a paired device to the workspace",
   "work_session.read": "See Work Zone sessions",
   "work_session.create": "Start Work Zone sessions on a usable device",

@@ -5,6 +5,7 @@ import { ChevronRight, CloudOff, FolderGit2, FolderKanban, Hand, Plus, Users } f
 import Link from "next/link";
 import { type ReactNode, useRef, useState } from "react";
 import { sectionItemClass } from "@/components/shell/section-sidebar";
+import { DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { Tooltip } from "@/components/ui/tooltip";
 import { sessionLabels } from "@/lib/session-visibility";
 import { cn } from "@/lib/utils";
@@ -17,6 +18,7 @@ import {
   ROW_SLOT_STEP_ASIDE,
   SessionRowActions,
 } from "../session-actions/row-actions";
+import { useNewTerminalItems } from "../terminal/terminal-items";
 import { VisibilityMarker, VisibilitySrSuffix } from "../visibility/visibility-marker";
 import { needsApproval, type ProjectRowModel, type RepoRowModel, type RowFold, rowStatusText } from "./model";
 import { RepoMenu } from "./repo-menu";
@@ -124,7 +126,17 @@ export function ProjectRow({
   const plusOverPill = plus && live <= 0 && pill !== null;
   const plusOverName = plus && live <= 0 && pill === null;
   // The ⋯ takes 26 px more, only while the row is hovered or focused, or its menu is open.
-  const arrange = useOrderItems(list, id, name);
+  const order = useOrderItems(list, id, name);
+  const terminal = useNewTerminalItems(onToggle ? { teamProjectId: id } : null);
+  const arrange = terminal ? (
+    <>
+      {terminal}
+      {order ? <DropdownMenuSeparator /> : null}
+      {order}
+    </>
+  ) : (
+    order
+  );
   const link = (
     <Link
       href={projectHref(id)}
@@ -191,6 +203,7 @@ export function ProjectRow({
       <RowOrderMenu
         items={arrange}
         name={name}
+        {...(terminal ? { label: `Actions for ${name}` } : {})}
         className={cn(
           "pointer-fine:absolute pointer-fine:top-1/2 pointer-fine:-translate-y-1/2 pointer-fine:opacity-0 pointer-fine:group-hover/project:opacity-100 pointer-fine:group-has-[:focus-visible]/project:opacity-100 pointer-fine:data-popup-open:opacity-100",
           plus ? "pointer-fine:right-9" : "pointer-fine:right-2.5",
@@ -404,7 +417,10 @@ export function RepoRow({
   const rowRef = useRef<HTMLDivElement>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const share = onShare && repo.share ? { state: repo.share, onShare } : null;
-  const menu = share || arrange ? { share, arrange } : null;
+  const terminal = useNewTerminalItems(
+    onToggle && !repo.hiddenProject ? { projectId: repo.projectId } : null,
+  );
+  const menu = share || arrange || terminal ? { share, arrange, terminal } : null;
   const name = (
     <>
       <FolderGit2 aria-hidden className="size-4 shrink-0 text-muted-foreground" />

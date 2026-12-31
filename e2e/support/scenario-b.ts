@@ -865,8 +865,10 @@ async function actions(f: Pair, host: Host, started: Started) {
   const { sessionId, review } = started;
   await follow(f, started, true);
   await open(f, started, f.grantee);
+  const { showDetails } = await import("./session-controls.ts");
+  await showDetails(f.grantee);
   await expect(
-    f.grantee.getByTestId("session-header").getByRole("button", { name: "Unfollow", exact: true }),
+    f.grantee.getByTestId("session-details").getByRole("button", { name: "Unfollow", exact: true }),
   ).toBeVisible(timeout);
   await f.grantee.goto(f.sourceUrl);
   await follow(f, started, false);

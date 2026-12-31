@@ -4,6 +4,7 @@ import {
   AudiencePeople,
   AudiencePreview,
   type SessionAudienceInput,
+  type UpdateWorkSessionVisibilityRequest,
   UpdateWorkSessionVisibilityResult,
   WorkProjectDetail,
   WorkSessionVisibilityView,
@@ -23,6 +24,7 @@ import { useWorkSessionScope, type WorkSessionScope, workSessionScope, wzKeys } 
 export const visKeys = {
   view: (sessionId: string) => ["wz", "visibility", sessionId] as const,
   people: (sessionId: string, q: string) => ["wz", "visibility", sessionId, "people", q] as const,
+  audience: (projectId: string) => ["wz", "audience", projectId] as const,
   audiencePeople: (projectId: string, q: string) => ["wz", "audience", projectId, "people", q] as const,
   preview: (projectId: string, key: string) => ["wz", "audience", projectId, "preview", key] as const,
   projectTeams: (unitId: string) => ["wz", "audience", "teams", unitId] as const,
@@ -166,7 +168,7 @@ export function createAudienceUndo(qc: QueryClient, scope: WorkSessionScope) {
 export function createVisibilityWriter(qc: QueryClient, scope: WorkSessionScope) {
   let chain: Promise<unknown> = Promise.resolve();
   let latest = 0;
-  return (input: SessionAudienceInput, undoFrom?: WorkSessionVisibilityView) => {
+  return (input: UpdateWorkSessionVisibilityRequest, undoFrom?: WorkSessionVisibilityView) => {
     const ticket = ++latest;
     const run = chain
       .catch(() => undefined)
@@ -216,7 +218,7 @@ export function useUpdateSessionVisibility(sessionId: string) {
   const write = useMemo(() => createVisibilityWriter(qc, scope), [qc, scope]);
   const [pending, setPending] = useState(0);
   const update = useCallback(
-    (input: SessionAudienceInput, undoFrom?: WorkSessionVisibilityView) => {
+    (input: UpdateWorkSessionVisibilityRequest, undoFrom?: WorkSessionVisibilityView) => {
       setPending((n) => n + 1);
       return write(input, undoFrom).finally(() => setPending((n) => n - 1));
     },

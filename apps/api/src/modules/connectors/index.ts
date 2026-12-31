@@ -10,10 +10,10 @@ import { registerAdvancedWaiters } from "./advanced/waiter-routes";
 import { registerBotAccountRoutes } from "./bot-account-routes";
 
 export {
-  ACCOUNT_CHOICE_LABELS_MAX,
   type AccountCandidate,
   type AccountPick,
   type AccountPickRefusal,
+  accountCallNames,
   accountChoiceTie,
   accountName,
   type PickAccountInput,
@@ -24,10 +24,12 @@ export {
   accountAudienceOf,
   accountCandidates,
   accountCovers,
+  accountEntryFor,
   accountInAudience,
   accountOffers,
   accountPeople,
   clearAccounts,
+  describeAccounts,
   SHARED_ACCOUNT_TARGETS_MAX,
   type SharedAccountAudience,
   storeSharedAccount,
@@ -105,6 +107,7 @@ export {
   orgAccountServer,
   orgConnectionAad,
   reconnectReasonOf,
+  roomForOwnAccount,
   storeOrgConnection,
   touchConnection,
   touchCredential,

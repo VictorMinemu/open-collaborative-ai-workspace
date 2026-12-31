@@ -505,6 +505,7 @@ describe("resolveCallAccount", () => {
       reference: { id: own.accountId, serverId: SERVER, status: "connected", kind: "member" },
       status: "connected",
       several: false,
+      kept: [own],
     });
   });
 
@@ -541,13 +542,13 @@ describe("resolveCallAccount", () => {
     expect(await service.resolveCallAccount(tx, ask())).toMatchObject({ account: own, status });
   });
 
-  it("a tie names at most five labels and the same candidates", async () => {
+  it("a tie names every tied account and the same candidates", async () => {
     const own = ["F", "E", "D", "C", "B", "A"].map((l) => account(l, "owner"));
     const { service } = resolver(own);
     const got = await service.resolveCallAccount(tx, ask());
     if (!("refused" in got)) throw new Error("expected a refusal");
     expect(got.refused).toBe("account_choice_required");
-    expect(got.accounts).toEqual(["A", "B", "C", "D", "E"]);
+    expect(got.accounts).toEqual(["A", "B", "C", "D", "E", "F"]);
     expect(got.tie.map((c) => c.label)).toEqual(got.accounts);
   });
 

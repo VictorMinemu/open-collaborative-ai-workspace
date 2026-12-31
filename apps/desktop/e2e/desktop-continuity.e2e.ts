@@ -747,7 +747,7 @@ async function run(adapter: Adapter, modules: Awaited<ReturnType<typeof load>>, 
     step(162);
     const action = async (item: "rename" | "settle" | "unsettle" | "archive") => {
       await restoredView.getByRole("button", { name: "Session actions", exact: true }).click();
-      const menu = second.page.getByRole("menu");
+      const menu = second.page.getByTestId("session-details");
       await expect(menu.getByTestId(`session-${item}`)).toBeVisible(deadline);
       await expect(menu.getByTestId("session-assign")).toHaveCount(0);
       await menu.getByTestId(`session-${item}`).click();
@@ -759,12 +759,21 @@ async function run(adapter: Adapter, modules: Awaited<ReturnType<typeof load>>, 
     await expect(restoredView.getByTestId("session-title")).toHaveText(title, deadline);
     expect((await detail(waiting)).session.title).toBe(title);
     step(163);
-    const context = restoredView.getByTestId("session-context");
+    const settled = async (shown: boolean) => {
+      const more = restoredView.getByRole("button", { name: "Session actions", exact: true });
+      const context = second.page.getByTestId("session-context");
+      await expect(context).toHaveCount(0, deadline);
+      await more.click();
+      if (shown) await expect(context).toContainText("Settled", deadline);
+      else await expect(context).not.toContainText("Settled", deadline);
+      await second.page.keyboard.press("Escape");
+      await expect(context).toHaveCount(0, deadline);
+    };
     await action("settle");
-    await expect(context).toContainText("Settled", deadline);
+    await settled(true);
     expect((await detail(waiting)).session.settledAt).toEqual(expect.any(String));
     await action("unsettle");
-    await expect(context).not.toContainText("Settled", deadline);
+    await settled(false);
     expect((await detail(waiting)).session.settledAt).toBeNull();
     step(164);
     const archiveResponses: number[] = [];

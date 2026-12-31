@@ -98,6 +98,11 @@ export const RuntimeConfigSchema = z.object({
     .object({ optIn: z.boolean().default(false), sandbox: z.enum(["on", "container"]).default("on") })
     .default({ optIn: false, sandbox: "on" }),
   /**
+   * ADR-0203: the device owner's LOCAL terminals opt-in (default off). Set only on this device: the desktop Runtime
+   * menu, `ocw-runtime terminal on|off`, or `OCW_ALLOW_TERMINAL` for a headless daemon; never by the server or the web.
+   */
+  terminal: z.object({ optIn: z.boolean().default(false) }).default({ optIn: false }),
+  /**
    * 07.22 D-04: the device's managed root for member-created projects; device-only, never sent. Set only on this
    * device (`ocw-runtime projects-root <dir>|off`, `setup --projects-root`, the desktop Runtime menu, or
    * `OCW_PROJECTS_ROOT`); `resolveProjectsRoot` decides (a desktop host defaults to `~/OCW Projects`, a service host
@@ -163,6 +168,19 @@ export function resolveIsolatedServer(
   if (raw === "1" || raw === "true") return { on: true, source: "env" };
   if (raw === "0" || raw === "false") return { on: false, source: "env" };
   return { on: config.isolatedServer?.on === true, source: "config" };
+}
+
+/** ADR-0203: `OCW_ALLOW_TERMINAL` = "1"/"true" → on, "0"/"false" → off; else runtime.json, off by default. */
+export function resolveTerminal(
+  config: { terminal?: { optIn?: boolean } | undefined },
+  env: NodeJS.ProcessEnv = process.env,
+): { optIn: boolean; source: BrowserOptInSource } {
+  const raw = env.OCW_ALLOW_TERMINAL?.trim().toLowerCase();
+  if (raw === "1" || raw === "true") return { optIn: true, source: "env" };
+  if (raw === "0" || raw === "false") return { optIn: false, source: "env" };
+  return config.terminal?.optIn === true
+    ? { optIn: true, source: "config" }
+    : { optIn: false, source: "default" };
 }
 
 /** Where the effective browser opt-in comes from: the environment, runtime.json, or nothing (off, the default). */
@@ -261,6 +279,10 @@ export async function setBrowserOptIn(home: string, on: boolean): Promise<void> 
   await patchRuntimeJsonSection(home, "browser", { optIn: on });
 }
 
+export async function setTerminalOptIn(home: string, on: boolean): Promise<void> {
+  await patchRuntimeJsonSection(home, "terminal", { optIn: on });
+}
+
 /**
  * Merges `patch` into one object section of runtime.json (atomic, 0600); a malformed file is never overwritten. A key
  * patched to `undefined` is removed (JSON has no undefined). Local callers only: this module's setters and
@@ -268,7 +290,7 @@ export async function setBrowserOptIn(home: string, on: boolean): Promise<void> 
  */
 export async function patchRuntimeJsonSection(
   home: string,
-  section: "fullAccess" | "runtimeUpdates" | "isolatedServer" | "browser" | "projects",
+  section: "fullAccess" | "runtimeUpdates" | "isolatedServer" | "browser" | "terminal" | "projects",
   patch: Record<string, unknown>,
 ): Promise<void> {
   await ensureOcwHome(home);

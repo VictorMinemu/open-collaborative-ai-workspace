@@ -17,7 +17,8 @@ import {
  *    accounts, else the organization's account from before 07.40, else `account_not_found`.
  * 2. A named label (NFKD, case-insensitive, `connectorLabelKey`): "default" is reserved to the person's own default;
  *    otherwise own accounts first (by label, then by the address the provider says the account is), then shared
- *    accounts by rank; no match refuses `account_not_found`.
+ *    accounts by rank, then the name `accountCallNames` gives a shared account called like an own one (ADR-0191); no
+ *    match refuses `account_not_found`.
  * 3. The server asks (`account_choice = 'ask'`) and the person has more than one own account: `account_choice_required`.
  *    ADR-0166: a call that changes something (`mustName`) with several usable accounts and none named also refuses
  *    `account_choice_required`, with `nameIt`: the model names the account the person meant, so nothing is ever sent
@@ -25,7 +26,7 @@ import {
  *    person's (step 5).
  * 4. The person's own default. Only own (owner) accounts can be a default (R-05).
  * 5. The most specific shared account (people > units, deepest first > company: the SQL rank). A tie at the top rank
- *    refuses `account_choice_required` with the tied labels (at most 5): the model only ever sees labels, a person
+ *    refuses `account_choice_required` with the names of all the tied accounts: the model only ever sees names, a person
  *    chooses. Own accounts without a default and no shared account refuse `account_not_found`.
  *
  * The pick is never skipped because it needs reconnecting: the caller refuses then, it never falls back to the next
@@ -93,8 +94,42 @@ export function accountName(a: { label: string; address?: string | null }): {
   return address && connectorLabelKey(address) !== connectorLabelKey(name) ? { name, address } : { name };
 }
 
-/** Labels returned with a refusal (the Agent Channel listing's bound). */
-export const ACCOUNT_CHOICE_LABELS_MAX = 5;
+/**
+ * ADR-0191: the name that reaches each account in a call, by account id. It is the account's own name, except for a
+ * shared account called like one of the person's own accounts (or like its address): the plain name is theirs, and the
+ * shared one gets " (shared)", numbered while any other account answers to that name, so a name made here never reaches
+ * an account called exactly so.
+ */
+export function accountCallNames(candidates: readonly AccountCandidate[]): Map<string, string> {
+  const own = new Set(
+    candidates
+      .filter((c) => c.audienceKind === "owner")
+      .flatMap((c) => [c.label, ...(c.address ? [c.address] : [])])
+      .map(connectorLabelKey),
+  );
+  const used = new Set(
+    candidates.flatMap((c) => [c.label, ...(c.address ? [c.address] : [])]).map(connectorLabelKey),
+  );
+  const free = (name: string): string => {
+    for (let n = 1; ; n++) {
+      const suffix = n === 1 ? " (shared)" : ` (shared ${n})`;
+      const made = name.slice(0, 60 - suffix.length).trimEnd() + suffix;
+      const key = connectorLabelKey(made);
+      if (used.has(key)) continue;
+      used.add(key);
+      return made;
+    }
+  };
+  // In one order whatever list they come in, so a name means the same account in the listing and in the call.
+  const names = new Map<string, string>();
+  for (const c of [...candidates].sort((a, b) => (a.accountId < b.accountId ? -1 : 1))) {
+    const { name } = accountName({ label: c.label });
+    const taken = c.audienceKind !== "owner" && own.has(connectorLabelKey(c.label));
+    names.set(c.accountId, taken ? free(name) : name);
+  }
+  // Read in the caller's order (own first, then the most specific), which a list shown to a model keeps.
+  return new Map(candidates.map((c) => [c.accountId, names.get(c.accountId) ?? c.label]));
+}
 
 const SHARED: ReadonlySet<ConnectorAccountAudienceKind> = new Set(["company", "units", "people"]);
 const DEFAULT_SELECTOR = "default";
@@ -102,8 +137,11 @@ const DEFAULT_SELECTOR = "default";
 const byLabel = (a: AccountCandidate, b: AccountCandidate) =>
   a.label.localeCompare(b.label) || a.accountId.localeCompare(b.accountId);
 const byRank = (a: AccountCandidate, b: AccountCandidate) => b.rank - a.rank || byLabel(a, b);
-const tieOf = (cs: readonly AccountCandidate[]) => cs.slice(0, ACCOUNT_CHOICE_LABELS_MAX);
-const labelsOf = (cs: readonly AccountCandidate[]) => tieOf(cs).map((c) => c.label);
+/** Every one of them: whoever shows the names says how many it leaves out (ADR-0191). */
+const labelsOf = (cs: readonly AccountCandidate[], all = cs) => {
+  const names = accountCallNames(all);
+  return cs.map((c) => names.get(c.accountId) ?? c.label);
+};
 
 /** A pick, with the tied candidates behind an `account_choice_required` refusal (empty otherwise). */
 interface Decided {
@@ -116,7 +154,7 @@ const decided = (pick: AccountPick): Decided => ({ pick, tie: [] });
 function tieFor(tied: readonly AccountCandidate[], chosenAccountId: string | null | undefined): Decided {
   const chosen = chosenAccountId ? tied.find((c) => c.accountId === chosenAccountId) : undefined;
   if (chosen) return decided({ account: chosen });
-  return { pick: { refused: "account_choice_required", accounts: labelsOf(tied) }, tie: tieOf(tied) };
+  return { pick: { refused: "account_choice_required", accounts: labelsOf(tied) }, tie: [...tied] };
 }
 
 /** The most specific of `shared`, or the tie at the top rank (labels sorted), or nothing. */
@@ -176,7 +214,12 @@ function decide(input: PickAccountInput): Decided {
     const named =
       own.find((c) => connectorLabelKey(c.label) === key) ?? withAddress(own, key, chosenAccountId);
     if (named) return "accountId" in named ? decided({ account: named }) : named;
-    return mostSpecific(shared.filter((c) => connectorLabelKey(c.label) === key)) ?? notFound();
+    const callNames = accountCallNames(candidates);
+    return (
+      mostSpecific(shared.filter((c) => connectorLabelKey(c.label) === key)) ??
+      mostSpecific(shared.filter((c) => connectorLabelKey(callNames.get(c.accountId) ?? "") === key)) ??
+      notFound()
+    );
   }
 
   // 3. The server asks when the person has several own accounts (the person's stored choice settles it).
@@ -200,12 +243,15 @@ function decide(input: PickAccountInput): Decided {
 }
 
 export function pickAccount(input: readonly AccountCandidate[] | PickAccountInput): AccountPick {
-  return decide(isInput(input) ? input : { candidates: input }).pick;
+  const { candidates, ...rest } = isInput(input) ? input : { candidates: input };
+  const { pick, tie } = decide({ candidates, ...rest });
+  // Named as the next call will read them: beside every account, not only the tied ones.
+  return "refused" in pick && tie.length ? { ...pick, accounts: labelsOf(tie, candidates) } : pick;
 }
 
 /**
  * 07.41-22 (R-06): the candidates behind `pickAccount`'s `account_choice_required` for the same input (the ones its
- * labels name, in the same order, at most five), so a choice card offers exactly those; empty for any other answer.
+ * labels name, in the same order), so a choice card offers exactly those; empty for any other answer.
  */
 export function accountChoiceTie(input: PickAccountInput): AccountCandidate[] {
   return decide(input).tie;

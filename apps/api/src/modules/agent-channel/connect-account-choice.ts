@@ -121,6 +121,9 @@ interface ChoiceKey {
   serverId: string;
 }
 
+/** The accounts a card holds; past them the card says how many there are and that a name in the chat works too. */
+const onCard = (tie: readonly AccountCandidate[]) => tie.slice(0, CONNECT_LIMITS.storedOptionsMax);
+
 const lapsed = (row: Pick<ConnectRequestRow, "expiresAt">, now = Date.now()): boolean =>
   row.expiresAt !== null && new Date(row.expiresAt).getTime() <= now;
 
@@ -182,7 +185,9 @@ export async function planAccountChoice(
     .orderBy(desc(connectRequests.createdAt))
     .for("update");
   const waiting = mine.find((r) => !lapsed(r));
-  const wanted = p.tie.map((c) => c.accountId).sort();
+  const wanted = onCard(p.tie)
+    .map((c) => c.accountId)
+    .sort();
   const turn = await liveMarks(tx, p.turnEventId);
   if (waiting) {
     const shown = accountIdsOf(waiting.options as ConnectStoredOption[]);
@@ -245,7 +250,7 @@ export async function postAccountChoice(
   if (service.length < 2) return false;
   const requestId = randomUUID();
   const options = optionsFor(
-    p.tie.map((c) => ({
+    onCard(p.tie).map((c) => ({
       label: c.label.slice(0, 120),
       detail: c.audienceKind === "owner" ? connectText(plan.language, "account_yours") : null,
       value: { kind: "account", accountId: c.accountId },
@@ -258,7 +263,7 @@ export async function postAccountChoice(
     searchable: null,
     commit: null,
     selectedIds: [],
-    total: options.length,
+    total: p.tie.length,
   };
   const posted = await postConnectCard(core, {
     organizationId: p.organizationId,

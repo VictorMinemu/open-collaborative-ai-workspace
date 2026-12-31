@@ -1,6 +1,7 @@
 import {
   isWhatsAppAddressLike,
   type MessagingFrame,
+  PersonalAnchor,
   type PersonalChat,
   PersonalJid,
   type PersonalNameSource,
@@ -57,6 +58,35 @@ function addressBinding(l: Link, handle: string) {
     handle,
   };
 }
+/** ADR-0190: the sealed newest-message key of one chat, bound to the chat like its address. */
+export function anchorBinding(l: Pick<Link, "organizationId" | "id" | "provider">, handle: string) {
+  return {
+    organizationId: l.organizationId,
+    linkId: l.id,
+    provider: l.provider,
+    generation: 0,
+    kind: "anchor",
+    handle,
+  };
+}
+const StoredAnchor = PersonalAnchor.omit({ chat: true });
+export type StoredAnchor = { id: string; fromMe: boolean; at: number };
+/** A chat's stored newest-message key, or null when it has none or it cannot be opened. */
+export async function openAnchor(
+  tx: Tx,
+  core: Core,
+  l: Pick<Link, "organizationId" | "id" | "provider">,
+  row: { handle: string; anchorId: string | null },
+): Promise<StoredAnchor | null> {
+  if (!row.anchorId) return null;
+  try {
+    return StoredAnchor.parse(
+      JSON.parse(await openRecord(tx, core, anchorBinding(l, row.handle), row.anchorId)),
+    );
+  } catch {
+    return null;
+  }
+}
 
 /**
  * The personal-mode preconditions the controller checks with every lease decision: the owner is still an active
@@ -111,8 +141,10 @@ export async function loadPersonalScope(core: Core, link: Link): Promise<Persona
 }
 
 /**
- * Whether the worker must ask WhatsApp for the names (ADR-0180): this link never got a contact name or a group's
- * subject. Chats first seen in live traffic do not count: they carry at most the name the other person chose.
+ * Whether the worker must ask WhatsApp for the names (ADR-0180): this link never got the name of one of the member's
+ * contacts. Chats first seen in live traffic do not count (they carry at most the name the other person chose), and
+ * neither do groups: their subjects come from WhatsApp's server, the contacts only with the key the member's phone
+ * shares, which may come much later (ADR-0190). Each window asks again until one contact's name arrived.
  */
 export async function personalNamesMissing(core: Core, link: Link) {
   const l = owned(link);
@@ -120,12 +152,7 @@ export async function personalNamesMissing(core: Core, link: Link) {
     const [named] = await tx
       .select({ id: messagingPersonalChats.id })
       .from(messagingPersonalChats)
-      .where(
-        and(
-          eq(messagingPersonalChats.linkId, l.id),
-          inArray(messagingPersonalChats.nameSource, ["contact", "subject"]),
-        ),
-      )
+      .where(and(eq(messagingPersonalChats.linkId, l.id), eq(messagingPersonalChats.nameSource, "contact")))
       .limit(1);
     return !named;
   });
@@ -395,6 +422,49 @@ export async function ingestPersonal(core: Core, lease: Lease, items: PersonalTe
     return { stored, changed, dropped };
   });
   core.log.debug({ ...counts }, "messaging.personal_messages");
+  return counts;
+}
+
+/**
+ * ADR-0190: each chat's newest message key, without any text, sealed per chat. A key older than the stored one never
+ * replaces it (a page of older history comes with older keys). The chat's last activity follows it; a chat first seen
+ * here is created nameless, like one first seen in live traffic.
+ */
+export async function ingestAnchors(core: Core, lease: Lease, items: PersonalAnchor[]) {
+  const counts = await ownerTx(core, lease, async (tx, l) => {
+    const handles = items.map((a) => personalChatHandle(core, l.id, a.chat));
+    const chats = await chatsByHandle(tx, l, handles);
+    const now = Date.now();
+    let moved = 0;
+    for (const [i, a] of items.entries()) {
+      const handle = handles[i] as string;
+      const at = Math.min(now, a.at);
+      let chat = chats.get(handle);
+      if (!chat) {
+        chat = await createChat(tx, core, l, handle, {
+          jid: a.chat,
+          group: a.chat.endsWith("@g.us"),
+          name: null,
+          lastAt: at,
+        });
+        chats.set(handle, chat);
+      }
+      const known = await openAnchor(tx, core, l, chat);
+      if (known && known.at > at) continue;
+      const value = JSON.stringify({ id: a.id, fromMe: a.fromMe, at });
+      const anchorId = await putRecord(tx, core, anchorBinding(l, handle), value, chat.anchorId ?? undefined);
+      const lastAt = later(chat.lastAt, at);
+      if (anchorId !== chat.anchorId || lastAt !== chat.lastAt)
+        await tx
+          .update(messagingPersonalChats)
+          .set({ anchorId, lastAt })
+          .where(eq(messagingPersonalChats.id, chat.id));
+      chats.set(handle, { ...chat, anchorId, lastAt });
+      moved++;
+    }
+    return { moved };
+  });
+  core.log.debug({ ...counts }, "messaging.personal_anchors");
   return counts;
 }
 

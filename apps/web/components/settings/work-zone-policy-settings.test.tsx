@@ -170,6 +170,7 @@ describe("Bot sessions at once (Task 3)", () => {
       runtimeUpdates: "automatic",
       // 07.13 D-10: the default policy names the browser (off); the draft carries it through.
       allowBrowser: false,
+      allowTerminals: false,
       // 07.13.1.1 D-08: and the naming rule (none); the draft carries the API's value through.
       sessionNamingRule: null,
       // 07.22-19 D-06: never the allowed Git sites; their card saves them on its own, so Save never sends a stale list.
@@ -191,6 +192,7 @@ describe("Bot sessions at once (Task 3)", () => {
       "Permission modes",
       "Full access",
       "Browser",
+      "Terminals",
       "Models",
       "Maximum effort",
       "Fast mode",
@@ -259,6 +261,7 @@ describe("Largest file a bot moves (07.17.1.1-09 Task 1)", () => {
       allowFastMode: false,
       runtimeUpdates: "automatic",
       allowBrowser: false,
+      allowTerminals: false,
       sessionNamingRule: null,
       scratchRetentionDays: 14,
       botSessionsMax: 10,
@@ -363,6 +366,16 @@ describe("Largest file a bot moves (07.17.1.1-09 Task 1)", () => {
  * 07.13-11 (D-10): the organization's browser switch, one of the three the browser needs (org ∩ device opt-in ∩
  * capability). Off by default; saved with the rest of the policy.
  */
+describe("Allow terminals in the Work Zone (ADR-0203)", () => {
+  it("is off until somebody turns it on, for an older API too, and says who sees them", () => {
+    for (const html of [render(policy()), render(policy({ allowTerminals: undefined }))])
+      expect(tagsOf(html, "allow-terminals")[0]).toContain('aria-checked="false"');
+    const on = render(policy({ allowTerminals: true }));
+    expect(tagsOf(on, "allow-terminals")[0]).toContain('aria-checked="true"');
+    expect(on).toContain("Only that person sees it.");
+  });
+});
+
 describe("Allow the browser in Work Zone sessions (07.13-11 Task 1)", () => {
   it("renders the switch, off by default, with the one-line explanation", () => {
     const html = render(policy());

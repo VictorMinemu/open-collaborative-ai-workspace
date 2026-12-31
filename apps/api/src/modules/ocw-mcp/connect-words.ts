@@ -3,6 +3,7 @@ import {
   type ConnectListedAccount,
   type ConnectOutcome,
   type ConnectRefusal,
+  type ConnectUsableAccount,
   connectModelSentence,
   connectText,
   isSafeWorkspaceText,
@@ -26,6 +27,9 @@ const WORDS = {
     bot: "only the bot {name}",
     teams: "some teams",
     people: "some people",
+    cannot: "the person can't use it",
+    yours: "their own",
+    signIn: "needs signing in again",
   },
   es: {
     service: "ese servicio",
@@ -36,6 +40,9 @@ const WORDS = {
     bot: "solo el bot {name}",
     teams: "algunos equipos",
     people: "algunas personas",
+    cannot: "la persona no puede usarla",
+    yours: "suya",
+    signIn: "hay que volver a iniciar sesión",
   },
 } as const satisfies Record<ConnectLanguage, Record<string, string>>;
 
@@ -47,8 +54,31 @@ function withService(language: ConnectLanguage, code: ConnectOutcome | ConnectRe
     : connectModelSentence(language, code, { service: WORDS[language].service });
 }
 
-export const outcomeWords = (language: ConnectLanguage, outcome: ConnectOutcome, service: string): string =>
-  withService(language, outcome, service);
+/**
+ * An outcome's sentence and, behind `already_connected`, the accounts the person may use there, each by the name a call
+ * takes (ADR-0191). Others may read a session, so a team is never named: only that some teams share the account.
+ */
+export function outcomeWords(
+  language: ConnectLanguage,
+  outcome: ConnectOutcome,
+  service: string,
+  accounts: readonly ConnectUsableAccount[] = [],
+): string {
+  const words = WORDS[language];
+  const whose = { own: words.yours, company: words.company, teams: words.teams, people: words.people };
+  return withLines(
+    language,
+    withService(language, outcome, service),
+    accounts.map((a) =>
+      [
+        `- ${line(a.name)}`,
+        ...(a.whose ? [whose[a.whose]] : []),
+        ...(a.needsReconnect ? [words.signIn] : []),
+        ...(a.canUse === false ? [words.cannot] : []),
+      ].join(" · "),
+    ),
+  );
+}
 
 /** The refusal's own sentence, which may name what the person said, or its code's. */
 export const refusalWords = (language: ConnectLanguage, code: ConnectRefusal, sentence: string): string =>
@@ -69,23 +99,13 @@ function whoUses({ kind, names, more }: ConnectListedAccount["audience"], langua
   return connectText(language, "names_and", { first: said.slice(0, -1).join(", "), last });
 }
 
-/**
- * Who can use a service: one line per account with its label and its audience. A line that does not fit, or that the
- * answer could not carry, is left out whole and counted.
- */
-export function listWords(
-  language: ConnectLanguage,
-  service: string,
-  accounts: readonly ConnectListedAccount[],
-): string {
-  const words = WORDS[language];
-  const lines = [withService(language, "listed", service)];
-  if (accounts.length === 0) return [...lines, words.none].join("\n");
-  const moreOf = (n: number) => words.more.replace("{n}", String(n));
-  let room = SUMMARY_MAX - (lines[0]?.length ?? 0) - moreOf(accounts.length).length - 1;
-  let left = 0;
-  for (const { label, audience } of accounts) {
-    const text = `- ${line(label)} · ${whoUses(audience, language)}`;
+/** `first`, then every line that fits. One that does not, or that the answer could not carry, is counted at the end. */
+function withLines(language: ConnectLanguage, first: string, texts: readonly string[], unsaid = 0): string {
+  const moreOf = (n: number) => WORDS[language].more.replace("{n}", String(n));
+  const lines = [first];
+  let room = SUMMARY_MAX - first.length - moreOf(texts.length + unsaid).length - 1;
+  let left = unsaid;
+  for (const text of texts) {
     if (text.length + 1 > room || !isSafeWorkspaceText(text)) {
       left += 1;
       continue;
@@ -95,4 +115,25 @@ export function listWords(
   }
   if (left > 0) lines.push(moreOf(left));
   return lines.join("\n");
+}
+
+/** Who can use a service: one line per account with its label, its audience and whether the person may use it. */
+export function listWords(
+  language: ConnectLanguage,
+  service: string,
+  accounts: readonly ConnectListedAccount[],
+  unsaid = 0,
+): string {
+  const words = WORDS[language];
+  const first = withService(language, "listed", service);
+  if (accounts.length === 0) return [first, words.none].join("\n");
+  return withLines(
+    language,
+    first,
+    accounts.map(
+      ({ label, audience, canUse }) =>
+        `- ${line(label)} · ${whoUses(audience, language)}${canUse === false ? ` · ${words.cannot}` : ""}`,
+    ),
+    unsaid,
+  );
 }

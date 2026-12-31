@@ -7,6 +7,7 @@ import { NewSessionDialog } from "./new-session-dialog";
 import { NewProjectDialog } from "./projects/new-project-dialog";
 import { ShareFolderDialog } from "./projects/share-folder-dialog";
 import { SessionSidebar } from "./session-sidebar";
+import { TerminalsProvider } from "./terminal/terminals-context";
 import { type NewSessionPreselect, WorkZoneContext } from "./work-zone-context";
 
 /**
@@ -37,8 +38,10 @@ export function WorkZoneShell({ children }: { children: ReactNode }) {
   );
   return (
     <WorkZoneContext.Provider value={ctx}>
-      <SessionSidebar />
-      <div className="flex min-w-0 flex-1 flex-col">{children}</div>
+      <TerminalsProvider>
+        <SessionSidebar />
+        <div className="flex min-w-0 flex-1 flex-col">{children}</div>
+      </TerminalsProvider>
       <NewSessionDialog open={open} onOpenChange={setOpen} initialTarget={target} />
       <NewProjectDialog open={projectOpen} onOpenChange={setProjectOpen} defaultParentId={defaultParentId} />
       <ShareFolderDialog projectId={sharing} onClose={() => setSharing(null)} />

@@ -536,7 +536,10 @@ async function inspectLinked(
       (await plumbing(top, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], [1])) === null
     )
       throw unavailable();
-  } else if (ref !== `refs/heads/${branch}` || !record.includes(`branch ${ref}`)) throw unavailable();
+    // ADR-0206: the agent of a session may move its own tree to another branch. Its physical identity, checked
+    // above, is the proof; without one, only the session's branch will do.
+  } else if ((!expected && ref !== `refs/heads/${branch}`) || !record.includes(`branch ${ref}`))
+    throw unavailable();
   return { identity, headSha, ref };
 }
 

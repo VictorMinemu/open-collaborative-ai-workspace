@@ -542,6 +542,21 @@ async function projectLeads(tx: Tx, unitId: string): Promise<WorkProjectLead[]> 
   }));
 }
 
+/** ADR-0205: who adds people to a team project (its leads by name) and whether the caller may, directly. */
+export async function projectPeopleManagers(
+  req: FastifyRequest,
+  tx: Tx,
+  perms: PermissionService,
+  unitId: string,
+): Promise<{ leads: string[]; canAdd: boolean }> {
+  const { userId } = authOf(req);
+  const project = await loadProject(tx, userId, unitId);
+  const canAdd =
+    project !== null &&
+    (await perms.can(req, tx, "unit.members.manage", projectUnitResource(project.unit, userId)));
+  return { leads: (await projectLeads(tx, unitId)).map((l) => l.displayName), canAdd };
+}
+
 /** The project page's model, decided for the request's principal (`viewerCan` gates the UI only). */
 async function projectDetail(
   req: FastifyRequest,

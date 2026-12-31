@@ -1,6 +1,6 @@
-import { spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import {
   chmodSync,
   closeSync,
@@ -22,7 +22,7 @@ import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import type { Duplex } from "node:stream";
+import { type Duplex, PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { LOCAL_CONTROL_ACTION_MS, LocalControlCommand, WORK_BROWSER_TIMEOUTS_MS } from "@ocw/contracts";
 import { controlExchange } from "@ocw/contracts/local-control-proof";
@@ -115,7 +115,9 @@ it.each([false, true])(
     );
     try {
       const { reserveInstallation } = await import("./singleton.js");
-      await expect(reserveInstallation(home)).rejects.toThrow("runtime control unavailable");
+      await expect(reserveInstallation(home)).rejects.toThrow(
+        "runtime control unavailable (helper not ready)",
+      );
       expect(compile).toHaveBeenCalledTimes(1);
       expect(launch).not.toHaveBeenCalled();
       const [executable, args, options] = compile.mock.calls[0]!;
@@ -130,6 +132,81 @@ it.each([false, true])(
     }
   },
 );
+
+describe("why a control owner could not start", () => {
+  let launches = 0;
+  /** The real module with a helper process that behaves as `start` says, `times` times, and is the real one after. */
+  async function refusal(start: (child: ChildProcess) => void, times = Number.POSITIVE_INFINITY) {
+    launches = 0;
+    vi.resetModules();
+    const real = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+    vi.doMock("node:child_process", () => ({
+      ...real,
+      spawn: (...args: Parameters<typeof real.spawn>) => {
+        launches++;
+        if (times-- <= 0) return real.spawn(...args);
+        const child = Object.assign(new EventEmitter(), {
+          stdin: new PassThrough(),
+          stdout: new PassThrough(),
+          kill: () => child.emit("close", null, "SIGTERM"),
+        }) as unknown as ChildProcess;
+        setImmediate(() => start(child));
+        return child;
+      },
+    }));
+    try {
+      const { reserveInstallation } = await import("./singleton.js");
+      return await reserveInstallation(home).then(
+        (lease) => lease.close().then(() => "started"),
+        (error: Error) => error.message,
+      );
+    } finally {
+      vi.doUnmock("node:child_process");
+      vi.resetModules();
+    }
+  }
+
+  it.skipIf(process.platform === "win32")("asks again when the previous owner is just leaving", async () => {
+    expect(await refusal((c) => c.emit("close", 1, null), 1)).toBe("started");
+    expect(await refusal((c) => c.emit("close", 1, null), 3)).toBe("started");
+  });
+
+  it.skipIf(process.platform === "win32")("fails at once when it is not another owner's lock", async () => {
+    const { controlSocketPath } = await import("./singleton.js");
+    expect(await refusal((c) => c.emit("close", 2, null))).toContain("(helper exited: 2)");
+    expect(launches).toBe(1);
+    expect(await refusal((c) => c.emit("close", null, "SIGKILL"))).toContain("(helper exited: SIGKILL)");
+    expect(launches).toBe(1);
+    // The helper refuses with the same code when something it does not know is at the endpoint.
+    writeFileSync(controlSocketPath(home), "not a socket");
+    expect(await refusal(() => {}, 0)).toContain("(helper exited: 1)");
+    expect(launches).toBe(1);
+  });
+
+  it("never takes an installation from an owner that stays", async () => {
+    const { reserveInstallation } = await import("./singleton.js");
+    const first = await reserveInstallation(home);
+    await expect(reserveInstallation(home)).rejects.toThrow("runtime control unavailable (helper exited: 1)");
+    first.check();
+    await first.close();
+  });
+
+  it.skipIf(process.platform === "win32")("names the step in fixed words, never a path", async () => {
+    const error = Object.assign(new Error(`spawn ${home} EAGAIN`), { code: "EAGAIN" });
+    expect(await refusal((c) => c.emit("error", error))).toBe(
+      "runtime control unavailable (helper did not start: EAGAIN)",
+    );
+    expect(await refusal((c) => c.emit("close", 1, null))).toBe(
+      "runtime control unavailable (helper exited: 1)",
+    );
+    expect(await refusal((c) => c.emit("close", null, "SIGKILL"))).toBe(
+      "runtime control unavailable (helper exited: SIGKILL)",
+    );
+    expect(await refusal((c) => (c.stdout as PassThrough).write("something else\n"))).toBe(
+      "runtime control unavailable (unexpected helper answer)",
+    );
+  });
+});
 
 describe("authenticated management", () => {
   it("only a workspace management client confirms this nonce", async () => {

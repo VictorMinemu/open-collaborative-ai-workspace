@@ -6,7 +6,6 @@ import {
   ATTACHMENT_READ_SENTENCES,
   type AttachmentReadRefusal,
   BUILTIN_TOOLS,
-  modelAcceptsImages,
 } from "@ocw/contracts";
 import { agents, agentTurns, type Tx } from "@ocw/db";
 import { and, eq, isNull, ne, sql } from "drizzle-orm";
@@ -24,6 +23,7 @@ import {
   readAttachmentForAgent,
   untrustedFileBlock,
 } from "../artifact";
+import { readsImages } from "../provider-models";
 import { attachmentAuditFields, attachmentForTurn } from "./attachment-access";
 import { type CellPrincipal, cellOf } from "./auth";
 import { noTrigger } from "./cards";
@@ -37,6 +37,7 @@ import {
 } from "./claim";
 import { createRecordings, RECORDING_CUT, RECORDING_NOTE, type RecordingRead } from "./recordings";
 import { turnHumanOf } from "./sandbox";
+import { turnModel } from "./turn-usage";
 
 /**
  * `POST /agent-channel/v1/attachments/read` (07.15 D-03, D-07, D-08, D-16, D-17; PD-06): the API behind the plugin's
@@ -93,14 +94,10 @@ const refusedAnswer = (
   sentence: string = ATTACHMENT_READ_SENTENCES[code],
 ): ReadResponse => ({ kind: "refused", attachmentId, code, sentence });
 
-/** The bot's model sees images (`modelAcceptsImages`; fails closed for a bot that is gone). */
-async function imageModel(tx: Tx, agentId: string): Promise<boolean> {
-  const [bot] = await tx
-    .select({ provider: agents.modelProvider, modelId: agents.modelId })
-    .from(agents)
-    .where(eq(agents.id, agentId))
-    .limit(1);
-  return bot ? modelAcceptsImages(bot.provider, bot.modelId) : false;
+/** The model this turn runs on sees images (`readsImages`; fails closed for a bot that is gone). */
+async function imageModel(tx: Tx, turn: AgentTurnRow): Promise<boolean> {
+  const model = await turnModel(tx, turn);
+  return model ? readsImages(tx, model.provider, model.modelId) : false;
 }
 
 /**
@@ -207,7 +204,7 @@ export function registerAttachmentRoutes(scope: App, core: Core): void {
     if (!row) return { row: null, refusal: "not_found" };
     switch (attachmentKindOf(row)) {
       case "image":
-        if (!(await imageModel(tx, turn.agentId))) return { row, refusal: "model_no_images" };
+        if (!(await imageModel(tx, turn))) return { row, refusal: "model_no_images" };
         if (!row.hasRenditions && row.sizeBytes > EXTRACT_LIMITS.imageOriginalMaxBytes) {
           return { row, refusal: "too_large" };
         }

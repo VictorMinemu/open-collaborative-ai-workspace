@@ -128,7 +128,16 @@ It refuses to start on edited tracked files, on an older release, or on a releas
 1. `ocw backup --consistent` into `backups/pre-<tag>-<time>/`;
 2. `git checkout <tag>`, and `OCW_IMAGE_TAG=<tag>` in `.env`, so the previous release's images stay for a rollback;
 3. `ocw setup --add-missing` from the new release (new keys only; never rotates a value);
-4. `docker compose up -d --build --wait` (the one-shot migrate service upgrades the schema).
+4. `docker compose build`, then `docker compose stop openclaw` and `docker compose up -d --wait` (the one-shot migrate
+   service upgrades the schema).
+
+Before steps 1 and 4 it waits for Work Zone turns to finish, and up to three minutes for the agents' turns. A cell that
+is stopped starts no new turn and gives the running ones two minutes. Messages written meanwhile, and a turn that was
+cut, are answered when the new cell is up ([ADR-0192](../adr/0192-an-upgrade-stops-the-agents-cell-cleanly.md)).
+
+If the previous cell was killed instead (a crash, a power cut), the new one waits up to five minutes for OpenClaw's
+lease on its state to expire. `docker compose logs openclaw` says so. Do not restart it or edit its database: it starts
+by itself.
 
 If a step after the backup fails, it prints the commit, image tag and backup to go back to. The same steps by hand:
 
@@ -136,7 +145,8 @@ If a step after the backup fails, it prints the commit, image tag and backup to 
 pnpm ocw backup --consistent                  # 1. a backup of the current release
 git fetch --tags && git checkout v0.2.0      # 2. the new release
 pnpm ocw setup --add-missing                  # 3. new keys the release needs; never rotates existing values
-docker compose up -d --build --wait           # 4. new images; the one-shot migrate service upgrades the schema
+docker compose build && docker compose stop openclaw
+docker compose up -d --wait                   # 4. new images; the one-shot migrate service upgrades the schema
 ```
 
 `migrate` runs before `api` starts (`service_completed_successfully`), and the API compares the applied migrations

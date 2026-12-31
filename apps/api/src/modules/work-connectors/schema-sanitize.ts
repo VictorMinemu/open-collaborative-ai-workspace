@@ -176,26 +176,35 @@ export function sanitizeToolSchema(schema: unknown): ToolInputSchema | null {
 export const hasAccountField = ({ properties }: Json): boolean =>
   isObject(properties) && Object.hasOwn(properties, ACCOUNT_FIELD);
 
+const ACCOUNT_WORDS = "Which account to use: the person's own or one shared with them";
+
 /**
- * `schema` with an optional choice of `labels` (at most 5). `offered` false = the schema came back as it was, because the
+ * `schema` with an optional choice of `labels`. More than the bound, or than fit, are never cut in silence (ADR-0191):
+ * the argument then takes any name and says how many accounts there are. `offered` false = the schema came back as it was, because the
  * tool has its own argument of that name or the choice does not fit; without a choice, a tie between accounts is refused.
  */
 export function injectAccountChoice<S extends Json>(
   schema: S,
   labels: readonly string[],
 ): { schema: S; offered: boolean } {
-  const choices = [...new Set(labels)].slice(0, CONNECTOR_BRIDGE_LIMITS.labels);
+  const choices = [...new Set(labels)];
   if (choices.length === 0 || hasAccountField(schema)) return { schema, offered: false };
-  const next = {
-    ...schema,
-    properties: {
-      ...(isObject(schema.properties) ? schema.properties : {}),
-      [ACCOUNT_FIELD]: { type: "string", enum: choices, description: "Which of your accounts to use" },
-    },
+  const listed = { type: "string", enum: choices, description: ACCOUNT_WORDS };
+  const open = {
+    type: "string",
+    description: `${ACCOUNT_WORDS}, by its name. There are ${choices.length}.`,
   };
-  return fitsMcpBytes(next, CONNECTOR_BRIDGE_LIMITS.schemaBytes)
-    ? { schema: next, offered: true }
-    : { schema, offered: false };
+  for (const field of choices.length <= CONNECTOR_BRIDGE_LIMITS.labels ? [listed, open] : [open]) {
+    const next = {
+      ...schema,
+      properties: {
+        ...(isObject(schema.properties) ? schema.properties : {}),
+        [ACCOUNT_FIELD]: field,
+      },
+    };
+    if (fitsMcpBytes(next, CONNECTOR_BRIDGE_LIMITS.schemaBytes)) return { schema: next, offered: true };
+  }
+  return { schema, offered: false };
 }
 
 /** The arguments for the service, and the account the model named, if any. A name that is not text fits no account. */

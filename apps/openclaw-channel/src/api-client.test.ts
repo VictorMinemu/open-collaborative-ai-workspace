@@ -43,6 +43,21 @@ const CELL = {
 };
 
 describe("agent channel client", () => {
+  it("asks the WhatsApp read for every kind and the link's status, and only there (ADR-0190)", async () => {
+    const answer = { ok: false, code: "not_linked", sentence: "x" };
+    const { fetchImpl, calls } = scriptedFetch([
+      { status: 200, body: answer },
+      { status: 200, body: { ok: false, code: "not_linked", sentence: "x" } },
+    ]);
+    const client = createAgentChannelClient({ apiUrl: "http://api", token: () => "t", fetch: fetchImpl });
+    const turn = { eventId: randomUUID(), agentId: randomUUID() };
+    await client.whatsappRead({ ...turn, action: "chats", scope: "allowed" });
+    await client.whatsappDraft({ ...turn, action: "offer_link" }).catch(() => {});
+    const header = (i: number) => new Headers(calls[i]?.init.headers).get("x-ocw-whatsapp-view");
+    expect(header(0)).toBe("2");
+    expect(header(1)).toBeNull();
+  });
+
   it("sends the bearer token and the v1 path; reads the token on every request", async () => {
     let token = "t1";
     const { fetchImpl, calls } = scriptedFetch([
@@ -1699,5 +1714,36 @@ describe("choiceAskedOf: the API posted the account choice card (07.41-22 follow
     expect(choiceAskedOf(JSON.stringify({ error: { details: { asked: "true" } } }))).toBe(false);
     expect(choiceAskedOf(JSON.stringify({ error: { details: { accounts: ["a"] } } }))).toBe(false);
     expect(choiceAskedOf("not json")).toBe(false);
+  });
+});
+
+describe("the accounts a refusal names (ADR-0191)", () => {
+  const refusedWith = async (details: unknown) => {
+    const { fetchImpl } = scriptedFetch([
+      { status: 409, body: { error: { code: "account_choice_required", message: "x", details } } },
+    ]);
+    const client = createAgentChannelClient({
+      apiUrl: "http://api",
+      token: () => "synthetic",
+      fetch: fetchImpl,
+    });
+    return client
+      .callConnector({ eventId: "e", agentId: "a", connector: "m1a2b3c4d", tool: "t", arguments: {} })
+      .then(
+        () => undefined,
+        (error: unknown) => error as { accounts?: string[]; accountsNotShown?: number },
+      );
+  };
+
+  it("joins both lists and keeps the count; an API from before sends only the first", async () => {
+    expect(
+      await refusedWith({
+        accounts: ["1", "2", "3", "4", "5"],
+        moreAccounts: ["6", "7"],
+        accountsNotShown: 3,
+      }),
+    ).toMatchObject({ accounts: ["1", "2", "3", "4", "5", "6", "7"], accountsNotShown: 3 });
+    expect(await refusedWith({ accounts: ["1", "2"] })).toMatchObject({ accounts: ["1", "2"] });
+    expect((await refusedWith({ accounts: [{ name: "1" }] }))?.accounts).toBeUndefined();
   });
 });

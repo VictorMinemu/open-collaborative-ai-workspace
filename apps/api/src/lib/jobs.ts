@@ -332,6 +332,9 @@ export const JOB_QUEUES = {
   "agent_chat.title_sweep": Empty,
   // ADR-0158: a child session finished what its parent asked, or ended; its answer goes to the parent (ids only).
   "work_session.child_result": z.object({ organizationId: Id, workSessionId: Id }).strict(),
+  // ADR-0187: which models each provider has today. The tick reads `app.due_model_checks`; ids only.
+  "provider_models.tick": Empty,
+  "provider_models.check": z.object({ organizationId: Id }).strict(),
 } as const satisfies Record<JobQueueName, z.ZodType>;
 
 export type QueueName = keyof typeof JOB_QUEUES;
@@ -395,6 +398,7 @@ export type TickQueue =
   | "agent_chat.title_sweep"
   | "account_pool.keepalive_tick"
   | "account_pool.daily"
+  | "provider_models.tick"
   | "chatgpt_plan.keepalive_tick"
   | "hr.tick"
   | "hr.time_tick"

@@ -437,7 +437,10 @@ describe("calling them", () => {
     it("connect says it is connected, and a list names each account and who uses it", async () => {
       const lease = await prompt();
       expect(await connect(lease, { service: "Notion" })).toEqual(
-        done("connect", connectModelSentence("en", "already_connected", { service: "Notion" })),
+        done(
+          "connect",
+          `${connectModelSentence("en", "already_connected", { service: "Notion" })}\n- ana@private.test · their own`,
+        ),
       );
       expect(await connections(lease, { action: "list", service: "notion" })).toEqual(
         done("connections", "Here is who can use Notion.\n- ana@private.test · only you"),

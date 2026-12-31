@@ -18,10 +18,12 @@ import {
   readDaemonFullAccess,
   readDaemonProjectsRoot,
   readDaemonRuntimeUpdates,
+  readDaemonTerminal,
   writeDaemonBrowser,
   writeDaemonFullAccess,
   writeDaemonProjectsRoot,
   writeDaemonRuntimeUpdates,
+  writeDaemonTerminal,
 } from "./runtime-config";
 
 const dirs: string[] = [];
@@ -277,5 +279,23 @@ describe("checkProjectsFolder: the folder picked in Runtime â€º Projects folderâ
       ok: false,
       error: "That folder does not exist.",
     });
+  });
+});
+
+describe("daemon runtime.json terminals opt-in (ADR-0203)", () => {
+  it("is off unless the value is exactly true, and is written keeping every other key", async () => {
+    const h = home();
+    const file = join(h, "runtime.json");
+    expect(await readDaemonTerminal(h)).toBe(false);
+    writeFileSync(file, JSON.stringify({ browser: { optIn: true }, terminal: { optIn: "yes" } }));
+    expect(await readDaemonTerminal(h)).toBe(false);
+    await writeDaemonTerminal(h, true);
+    expect(await readDaemonTerminal(h)).toBe(true);
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({
+      browser: { optIn: true },
+      terminal: { optIn: true },
+    });
+    await writeDaemonTerminal(h, false);
+    expect(await readDaemonTerminal(h)).toBe(false);
   });
 });

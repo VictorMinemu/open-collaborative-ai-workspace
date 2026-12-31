@@ -550,6 +550,68 @@ describe("deliberate shutdown", () => {
     expect(h.retire).not.toHaveBeenCalled();
     expect(h.spawn).toHaveBeenCalledTimes(2);
   });
+  it("lets an update install when a runtime that did not answer turns out to be gone", async () => {
+    const h = harness({ state: "unavailable" });
+    await h.sup.start();
+    expect(h.sup.state).toBe("unavailable");
+    expect(h.sup.waitingToRestart).toBe(false);
+    h.set({ state: "absent" });
+    expect(await h.sup.stopForInstall(null)).toBe(true);
+    expect(h.sup.state).toBe("stopped");
+    await h.advance(60_000);
+    expect(h.spawn).not.toHaveBeenCalled();
+  });
+  it("lets an update install after a pairing left the runtime unavailable and unsupervised", async () => {
+    const h = harness({ state: "unavailable" });
+    await h.sup.start();
+    expect(await h.sup.reconnect()).toBe(false);
+    h.set({ state: "absent" });
+    await h.advance(60_000);
+    // Nothing asks again on its own: without the install the person would stay here.
+    expect(h.sup.state).toBe("unavailable");
+    expect(await h.sup.stopForInstall(null)).toBe(true);
+    expect(h.sup.state).toBe("stopped");
+  });
+  it("waits for a check in flight before proving that nothing runs", async () => {
+    const h = harness({ state: "unavailable" });
+    await h.sup.start();
+    const late = Promise.withResolvers<OwnerProbe>();
+    h.probe.mockImplementationOnce(() => late.promise);
+    const poll = h.sup.poll();
+    h.set({ state: "absent" });
+    const install = h.sup.stopForInstall(null);
+    late.resolve({ state: "absent" });
+    expect(await install).toBe(true);
+    await poll;
+    expect(h.claim).not.toHaveBeenCalled();
+    expect(h.sup.state).toBe("stopped");
+  });
+  it.each(["unavailable", "starting", "locked"] as const)(
+    "never installs over a runtime that may be alive (%s), and keeps asking for it",
+    async (state) => {
+      const h = harness({ state: "unavailable" });
+      await h.sup.start();
+      h.set({ state });
+      expect(await h.sup.stopForInstall(null)).toBe(false);
+      expect(h.retire).not.toHaveBeenCalled();
+      expect(h.requestStop).not.toHaveBeenCalled();
+      expect(h.sup.state).toBe(state);
+      h.set(running());
+      await h.advance(0);
+      expect(h.sup.state).toBe("running");
+      expect(h.spawn).not.toHaveBeenCalled();
+    },
+  );
+  it("leaves an unanswering process of its own alone", async () => {
+    const h = harness();
+    await h.sup.start();
+    h.set({ state: "unavailable" });
+    await h.advance(0);
+    expect(h.sup.state).toBe("unavailable");
+    expect(await h.sup.stopForInstall(null)).toBe(false);
+    expect(h.sup.pid).toBe(h.children[0]!.pid);
+    expect(h.retire).not.toHaveBeenCalled();
+  });
   it("retries at once and counts from zero, without a second process", async () => {
     const h = harness();
     await h.sup.start();

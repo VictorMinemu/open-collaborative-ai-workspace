@@ -1,9 +1,20 @@
 import type { WorkSession } from "@ocw/contracts";
-import { renderToStaticMarkup } from "react-dom/server";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { ReactElement } from "react";
+import { renderToStaticMarkup as render } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 let sessions: Partial<WorkSession>[] = [];
-vi.mock("@/lib/workzone-queries", () => ({ useWorkSessions: () => ({ data: sessions }) }));
+vi.mock("@/lib/workzone-queries", async (actual) => ({
+  ...(await actual<typeof import("@/lib/workzone-queries")>()),
+  useWorkSessions: () => ({ data: sessions }),
+}));
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: () => undefined }),
+  usePathname: () => "/work-zone",
+}));
+const renderToStaticMarkup = (node: ReactElement) =>
+  render(<QueryClientProvider client={new QueryClient()}>{node}</QueryClientProvider>);
 
 const { PromptSource, SessionFamily, SourcedBody } = await import("./child-sessions");
 
@@ -55,6 +66,35 @@ describe("SessionFamily (ADR-0158)", () => {
   it("says a stopped child stopped", () => {
     sessions = [parent, { ...child, status: "archived" }];
     expect(renderToStaticMarkup(<SessionFamily session={parent} />)).toContain("Stopped");
+  });
+});
+
+describe("settling a child from its parent's list (ADR-0204)", () => {
+  const done = { ...child, status: "idle", canRename: true } as WorkSession;
+  const settled = { ...done, title: "Old review", settledAt: "2026-12-28T11:00:00.000Z" } as WorkSession;
+
+  it("gives a child the same actions as its sidebar row, always shown on touch", () => {
+    sessions = [parent, done];
+    const html = renderToStaticMarkup(<SessionFamily session={parent} />);
+    expect(html).toContain('aria-label="Session actions for Review the parser"');
+    expect(html).toContain("pointer-coarse:size-11");
+    // Beside the link, never inside it, and the link leaves it room on touch.
+    expect(html.match(/<a [^>]*>[\s\S]*?<\/a>/)?.[0]).not.toContain("<button");
+    expect(html).toContain("pointer-coarse:pr-12");
+  });
+
+  it("stays a plain link when there is nothing to do with it", () => {
+    sessions = [parent, { ...child, status: "archived" }];
+    expect(renderToStaticMarkup(<SessionFamily session={parent} />)).not.toContain("<button");
+  });
+
+  it("says which are settled and lists them after the others; new work takes the word away", () => {
+    sessions = [parent, { ...settled, id: "33333333-3333-4333-8333-333333333333" }, done];
+    const html = renderToStaticMarkup(<SessionFamily session={parent} />);
+    expect(html.indexOf("Review the parser")).toBeLessThan(html.indexOf("Old review"));
+    expect(html.match(/>Settled</g)).toHaveLength(1);
+    sessions = [parent, { ...settled, queuedCount: 1 }];
+    expect(renderToStaticMarkup(<SessionFamily session={parent} />)).toContain("1 queued");
   });
 });
 

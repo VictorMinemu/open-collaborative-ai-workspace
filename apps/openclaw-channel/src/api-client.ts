@@ -1,4 +1,5 @@
 import {
+  ACCOUNT_LIST_LIMITS,
   AGENT_CHANNEL_BASE_PATH,
   type AgentChannelApiDraft,
   AgentChannelApiDraftResponse,
@@ -121,6 +122,7 @@ import {
   AgentChannelSubagentSendResponse,
   AgentChannelSubagentStop,
   AgentChannelSubagentStopResponse,
+  type AgentChannelSubscriptionModels,
   type AgentChannelTaskContinue,
   AgentChannelTaskContinueResponse,
   type AgentChannelTaskFinish,
@@ -185,6 +187,7 @@ import {
   SEARCH_ROUTES,
   SearchToolResponse,
   type TurnActivityReport,
+  WHATSAPP_VIEW_HEADER,
   type WhatsAppDraftRequest,
   WhatsAppDraftResponse,
   type WhatsAppReadRequest,
@@ -236,6 +239,8 @@ export class AgentChannelHttpError extends Error {
     readonly choiceAsked?: boolean,
     /** ADR-0166: the model itself names one of `accounts` and calls again (`error.details.nameIt === true`). */
     readonly nameIt?: boolean,
+    /** ADR-0191: how many accounts are not among `accounts`. */
+    readonly accountsNotShown?: number,
   ) {
     super(message);
     this.name = "AgentChannelHttpError";
@@ -301,14 +306,21 @@ export function nameItOf(body: string): boolean {
   }
 }
 
-function accountNames(body: string) {
+/** The account names a refusal carries, in both of its lists, and how many it leaves out (ADR-0191). */
+function accountNames(body: string): { names: string[]; notShown: number } | undefined {
   try {
-    const list: unknown = JSON.parse(body)?.error?.details?.accounts;
-    return Array.isArray(list) &&
-      list.length <= 5 &&
-      list.every((v) => typeof v === "string" && v.length <= 60)
-      ? (list as string[])
-      : undefined;
+    const details = JSON.parse(body)?.error?.details;
+    const namesOf = (list: unknown, max: number) =>
+      Array.isArray(list) && list.length <= max && list.every((v) => typeof v === "string" && v.length <= 60)
+        ? (list as string[])
+        : undefined;
+    const names = namesOf(details?.accounts, ACCOUNT_LIST_LIMITS.accounts);
+    if (!names) return undefined;
+    const notShown: unknown = details.accountsNotShown;
+    return {
+      names: [...names, ...(namesOf(details.moreAccounts, ACCOUNT_LIST_LIMITS.more) ?? [])],
+      notShown: typeof notShown === "number" && Number.isInteger(notShown) && notShown > 0 ? notShown : 0,
+    };
   } catch {
     return undefined;
   }
@@ -627,6 +639,8 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
             authorization: `Bearer ${opts.token()}`,
             accept: "application/json",
             ...(privateHeaders ?? consentHeader()),
+            // ADR-0190: this plugin reads every message kind and the link's status.
+            ...(path === "/whatsapp/read" ? { [WHATSAPP_VIEW_HEADER]: "2" } : {}),
             ...(body === undefined ? {} : { "content-type": "application/json" }),
           },
           body: body === undefined ? undefined : JSON.stringify(body),
@@ -669,12 +683,9 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
             errorCodeOf(fragment) ?? sentenceAnswerOf(fragment)?.code ?? undefined,
           );
         }
+        const named = accountNames(raw.slice(0, 4000));
         const detail =
-          path === "/http-requests"
-            ? ""
-            : accountNames(raw.slice(0, 4000))
-              ? "Account selection required"
-              : raw.slice(0, 200);
+          path === "/http-requests" ? "" : named ? "Account selection required" : raw.slice(0, 200);
         const err = new AgentChannelHttpError(
           res.status,
           path,
@@ -684,9 +695,10 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
           denialOf(raw.slice(0, 4_000)),
           sentenceAnswerOf(raw.slice(0, 4_000)),
           res.status === 409 ? conflictCardOf(raw.slice(0, 64_000)) : undefined,
-          res.status === 409 ? accountNames(raw.slice(0, 4000)) : undefined,
+          res.status === 409 ? named?.names : undefined,
           res.status === 409 ? choiceAskedOf(raw.slice(0, 4000)) : undefined,
           res.status === 409 ? nameItOf(raw.slice(0, 4000)) : undefined,
+          res.status === 409 ? named?.notShown : undefined,
         );
         if (!isRetryableStatus(res.status)) throw err;
         lastError = err;
@@ -929,6 +941,13 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
     /** 07.18-19 R2.2: the health of the Claude pool token profiles this cell holds (ids and flags, never a token). */
     async reportPoolHealth(report: AgentChannelPoolHealthReport, signal?: AbortSignal): Promise<void> {
       await request("POST", "/pool-health", report, signal, 3);
+    },
+    /** ADR-0187: the models of the ChatGPT plan signed in here (ids and what each declares, never a token). */
+    async reportSubscriptionModels(
+      report: AgentChannelSubscriptionModels,
+      signal?: AbortSignal,
+    ): Promise<void> {
+      await request("POST", "/subscription-models", report, signal, 3);
     },
     /**
      * 07.13.1.1.1 (D-03): the cell's self-heal after repeated agent-database identity errors, and whether the gateway

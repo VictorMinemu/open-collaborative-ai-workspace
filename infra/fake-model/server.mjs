@@ -9,7 +9,7 @@ import { createFakeBackground } from "./fake-background.mjs";
 //
 // Speaks just enough of two wire protocols for OpenClaw 2026.9.7:
 //   OpenAI-compatible:   GET /v1/models, POST /v1/chat/completions (stream + non-stream)
-//   Anthropic-compatible: POST /v1/messages (stream + non-stream)
+//   Anthropic-compatible: POST /v1/messages (stream + non-stream; one `[[call]]` per streamed turn)
 //
 // The reply is computed from the STRUCTURED identity OpenClaw puts in the prompt (the
 // "Conversation info" JSON block: sender.name / sender.id / group_members), so an e2e assertion
@@ -226,6 +226,14 @@ try {
 } catch (error) {
   if (error?.code !== "ERR_MODULE_NOT_FOUND") throw error;
   console.warn("fake-model: fake-rest-api.mjs not found, /rest routes disabled");
+}
+// And the lists of models each provider has, future ones included (ADR-0187).
+let createFakeModelLists = null;
+try {
+  ({ createFakeModelLists } = await import("./fake-models.mjs"));
+} catch (error) {
+  if (error?.code !== "ERR_MODULE_NOT_FOUND") throw error;
+  console.warn("fake-model: fake-models.mjs not found, future models disabled");
 }
 let createFakeComposio = null;
 try {
@@ -721,6 +729,8 @@ function deltas(text) {
 }
 
 const SLOW_RE = /\[\[slow\]\]/u;
+/** `[[hold:N]]`: N seconds (at most 120) of silence before the first word, as a model that thinks for long. */
+const HOLD_RE = /\[\[hold:(\d{1,3})\]\]/u;
 const CACHE_RE = /\[\[cache:(\d{1,9})\]\]/u;
 const HTTP_RE = /\[\[http:([45]\d\d)\]\]/u;
 const ECHO_MODEL_RE = /\[\[echo-model\]\]/u;
@@ -760,6 +770,7 @@ export function turnFlags(messages) {
   const text = contentText((bodyIdx === -1 ? lastUser : messages[bodyIdx])?.content);
   return {
     slow: SLOW_RE.test(text),
+    holdMs: Math.min(120, Number(HOLD_RE.exec(text)?.[1] ?? 0)) * 1000,
     cacheRead: Number(CACHE_RE.exec(text)?.[1] ?? 0),
     httpStatus: Number(HTTP_RE.exec(text)?.[1] ?? 0),
     echoModel: ECHO_MODEL_RE.test(text),
@@ -843,6 +854,7 @@ async function openAIChat(res, body, meeting, growthProbe, override) {
   chunk({ role: "assistant", content: "" });
   if (!title && flags.activityLabel) chunk({ reasoning_content: "Checking available project locations." });
   if (title && flags.slow) await sleep(4_000);
+  if (!title && flags.holdMs) await sleep(flags.holdMs);
   const slowNow = flags.slow && !title;
   for (const piece of slowNow ? slowPieces(reply) : deltas(reply)) {
     chunk({ content: piece });
@@ -901,6 +913,44 @@ function openAIToolCall(res, body, call) {
   res.end();
 }
 
+/** The first `[[call <tool> <json>]]` of the turn's user messages, when that tool is offered. A tool's result ends it. */
+function anthropicToolCall(body) {
+  const messages = Array.isArray(body.messages) ? body.messages : [];
+  const turn = messages.slice(messages.findLastIndex((m) => m.role === "assistant") + 1);
+  const results = turn.some(
+    (m) => Array.isArray(m.content) && m.content.some((p) => p?.type === "tool_result"),
+  );
+  if (results) return null;
+  const [call] = parseDirectives(turn.map((m) => userBody(contentText(m.content))).join("\n"));
+  return call && offeredToolNames(body).includes(call.tool) ? call : null;
+}
+
+function anthropicToolUse(res, body, call) {
+  res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+  const ev = (event, data) =>
+    res.write(`event: ${event}\ndata: ${JSON.stringify({ type: event, ...data })}\n\n`);
+  const usage = { input_tokens: 100, output_tokens: 0 };
+  const message = { id: `msg_fake_${counter}`, type: "message", role: "assistant", model: body.model };
+  ev("message_start", {
+    message: { ...message, content: [], stop_reason: null, stop_sequence: null, usage },
+  });
+  ev("content_block_start", {
+    index: 0,
+    content_block: { type: "tool_use", id: `toolu_fake_${counter}`, name: call.tool, input: {} },
+  });
+  ev("content_block_delta", {
+    index: 0,
+    delta: { type: "input_json_delta", partial_json: JSON.stringify(call.args) },
+  });
+  ev("content_block_stop", { index: 0 });
+  ev("message_delta", {
+    delta: { stop_reason: "tool_use", stop_sequence: null },
+    usage: { output_tokens: 10 },
+  });
+  ev("message_stop", {});
+  res.end();
+}
+
 /**
  * `opts.pingMs`: `event: ping` keep-alives every 100 ms for that long before the content (`slow_stream`); Infinity
  * holds the request open until the client goes away (`hold_open`) and calls `opts.onAborted()` then.
@@ -926,6 +976,8 @@ async function anthropicMessages(res, body, opts = {}) {
     return;
   }
   const lastUser = promptFromAnthropic(body).lastUser;
+  const call = anthropicToolCall(body);
+  if (call && body.stream && !res.headersSent) return anthropicToolUse(res, body, call);
   const purpose = growthPurpose([contentText(body.system)]);
   const growth = await fakeGrowthReply(purpose, lastUser, res);
   if (res.destroyed) return;
@@ -1126,6 +1178,7 @@ export function createFakeModelServer(opts = {}) {
   const registry =
     createFakeMcpRegistry?.({ fakeMcpUrl: opts.registryFakeMcpUrl ?? `http://fake-mcp:${PORT}/mcp` }) ?? null;
   const forge = createFakeForge?.() ?? null;
+  const modelLists = createFakeModelLists?.();
   const composio = createFakeComposio?.({ publicBase: `http://fake-mcp:${PORT}` });
   const rest = createFakeRestApi?.();
   const server = createServer(async (req, res) => {
@@ -1242,6 +1295,10 @@ export function createFakeModelServer(opts = {}) {
           return void res.end();
         }
       }
+      if (await modelLists?.(req, res, url)) {
+        if (req.method === "GET") report("models", req, url.pathname, null, { query: url.search });
+        return;
+      }
       if (req.method === "GET" && url.pathname === "/v1/models") {
         const anthropicModelsRequest = Boolean(req.headers["anthropic-version"]);
         const dead =
@@ -1294,6 +1351,7 @@ export function createFakeModelServer(opts = {}) {
       if (req.method === "POST" && url.pathname === "/v1/responses" && fakeResponses) {
         const raw = await readRawBody(req);
         const body = parseJson(raw);
+        capture("responses", body);
         const entry = report("responses", req, url.pathname, body, {
           rawBodySha256: createHash("sha256").update(raw).digest("hex"),
           query: url.search,

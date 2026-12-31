@@ -1,10 +1,11 @@
-import { AgentChannelChatTitleResult, estimateCostMicros, Id } from "@ocw/contracts";
+import { AgentChannelChatTitleResult, declaredPrice, estimateCostMicros, Id } from "@ocw/contracts";
 import { agents, aiUsageRecords, type Tx } from "@ocw/db";
 import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { App, Core } from "../../core";
 import { notFound } from "../../lib/errors";
 import { applyCellChatTitle } from "../ai-chat";
+import { modelFactsOf } from "../provider-models";
 import { cellOf } from "./auth";
 import { usageBackend } from "./turn-usage";
 
@@ -62,7 +63,13 @@ async function recordTitleUsage(
   const backend = await usageBackend(tx, bot.provider);
   const price =
     backend === "org_key" || backend === "mock"
-      ? estimateCostMicros(backend, bot.provider, bot.modelId, counts)
+      ? estimateCostMicros(
+          backend,
+          bot.provider,
+          bot.modelId,
+          counts,
+          declaredPrice(await modelFactsOf(tx, bot.provider, bot.modelId)),
+        )
       : { costMicrosUsd: null, priceRef: null };
   await tx
     .insert(aiUsageRecords)

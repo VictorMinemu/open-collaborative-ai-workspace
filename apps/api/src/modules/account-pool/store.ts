@@ -24,6 +24,7 @@ import {
 } from "@ocw/db";
 import { and, asc, count, eq, inArray, isNull, max, sql } from "drizzle-orm";
 import { badRequest, conflict, notFound } from "../../lib/errors";
+import { ANTHROPIC_UPSTREAM, sameServer } from "../../lib/provider-address";
 import type { AuditService } from "../audit";
 import type { SecretsService } from "../secrets";
 import { type PoolHealthPorts, setCredentialHealth } from "./health";
@@ -195,6 +196,12 @@ async function namesChats(tx: Tx, rows: PoolAccountRow[], claude: PoolPolicy): P
   return key !== undefined;
 }
 
+/** ADR-0195: a working Anthropic key with an address of its own serves the bots there, without the pool's accounts. */
+async function claudeBotsUseKey(tx: Tx): Promise<boolean> {
+  const [row] = await tx.select().from(modelProviders).where(eq(modelProviders.provider, "anthropic"));
+  return !!row?.enabled && !!row.secretRef && !!row.baseUrl && !sameServer(row.baseUrl, ANTHROPIC_UPSTREAM);
+}
+
 /** Settings › Account pool (D-10): both providers, each with its policy and its accounts in order. */
 export async function loadPoolView(tx: Tx, now: Date): Promise<AccountPoolView> {
   const rows = await listPoolAccounts(tx);
@@ -208,7 +215,11 @@ export async function loadPoolView(tx: Tx, now: Date): Promise<AccountPoolView> 
     };
   };
   const view = { claude: pool("claude"), chatgpt: pool("chatgpt") };
-  return { ...view, namesChats: await namesChats(tx, rows, view.claude.policy) };
+  return {
+    ...view,
+    namesChats: await namesChats(tx, rows, view.claude.policy),
+    claudeBotsUseKey: await claudeBotsUseKey(tx),
+  };
 }
 
 /** Serializes the writes of one provider's pool in the organization (priority, the 20-account cap, the order). */

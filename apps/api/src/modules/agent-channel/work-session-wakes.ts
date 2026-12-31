@@ -423,6 +423,7 @@ async function decide(
       permissionMode: s.permissionMode,
       projectId: s.projectId,
       deviceId: s.deviceId,
+      checkoutConflict: s.checkoutConflict,
     },
     { turn, pendingApprovals: approvals.length },
   );

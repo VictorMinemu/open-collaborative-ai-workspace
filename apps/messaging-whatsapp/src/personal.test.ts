@@ -1,6 +1,6 @@
-import type { MessagingFrame, PersonalScope } from "@ocw/contracts";
+import type { MessagingFrame, PersonalScope, PersonalTrace } from "@ocw/contracts";
 import { describe, expect, it } from "vitest";
-import { historyFrames, PersonalFilter, personalFrames } from "./personal";
+import { forApi, historyFrames, PersonalFilter, personalFrames } from "./personal";
 import { historySet, personalRow } from "./testing";
 
 const DAY = 86_400_000;
@@ -96,6 +96,8 @@ describe("personal filter", () => {
       ["add", expect.any(String), "photo", "Foto", false],
       ["add", expect.any(String), "video", "", false],
       ["add", expect.any(String), "file", "Doc", false],
+      // ADR-0190: a voice note is kept by its kind alone.
+      ["add", expect.any(String), "audio", "", false],
     ]);
     // The canonical lid is the participant and the phone id its alias, both from the envelope.
     expect(items.slice(0, 2).map((i) => [i.participant, i.participantAlias])).toEqual([
@@ -196,5 +198,232 @@ describe("personal filter", () => {
       [100, true],
       [5, false],
     ]);
+  });
+
+  it("counts why each decrypted message was not kept, by fixed words only (ADR-0190)", () => {
+    const words: PersonalTrace[] = [];
+    const note = (w: PersonalTrace) => void words.push(w);
+    const f = new PersonalFilter(scope("chosen", [A]));
+    const items = f.observe(
+      live(
+        personalRow(A, { text: "Mío", fromMe: true }),
+        personalRow(B, { text: "Otro chat" }),
+        personalRow(A, { text: "Viejo", at: Date.now() - 20 * DAY }),
+        personalRow(A, { message: { reactionMessage: { text: "👍", key: { id: "X" } } } }),
+        personalRow(A, { message: { audioMessage: { seconds: 4, url: "https://x" } } }),
+        personalRow(A, { message: { stickerMessage: { url: "https://x" } } }),
+        personalRow(A, {
+          message: { locationMessage: { degreesLatitude: 1, degreesLongitude: 2, name: "Here" } },
+        }),
+      ),
+      true,
+      none,
+      note,
+    );
+    // A voice note, a sticker and a location are kept by kind with no content at all.
+    expect(items.map((i) => [i.kind, i.text, i.fromMe])).toEqual([
+      ["text", "Mío", true],
+      ["audio", "", false],
+      ["sticker", "", false],
+      ["other", "", false],
+    ]);
+    expect(words.sort()).toEqual(
+      ["before_window", "kept", "kept", "kept", "kept", "no_text", "out_of_scope", "own"].sort(),
+    );
+    expect(JSON.stringify(items)).not.toMatch(/https|Here|👍/);
+  });
+
+  it("holds the history of chats not allowed yet in memory and lets it go when the member allows them (ADR-0190)", () => {
+    const set = historySet([A, B, G], 30, { days: 10 });
+    const f = new PersonalFilter(scope("chosen"));
+    const words: PersonalTrace[] = [];
+    const first = f.history(set, none, (w) => void words.push(w));
+    expect(first?.items).toEqual([]);
+    expect(words.filter((w) => w === "held")).toHaveLength(30);
+    f.setScope(scope("chosen", [B]));
+    const released = f.release();
+    expect(released.length).toBe(10);
+    expect(released.every((m) => m.chat === B && m.source === "history")).toBe(true);
+    expect(released.map((m) => m.at)).toEqual([...released.map((m) => m.at)].sort((a, b) => b - a));
+    // Released once; the others stay held until they are allowed, and a narrower window drops the old ones.
+    expect(f.release()).toEqual([]);
+    f.setScope(scope("all", [], Date.now() - 5 * DAY));
+    const rest = f.release();
+    expect(new Set(rest.map((m) => m.chat))).toEqual(new Set([A, G]));
+    expect(rest.every((m) => m.at >= Date.now() - 5 * DAY)).toBe(true);
+    expect(f.release()).toEqual([]);
+  });
+
+  it("never releases a held message the sender deleted, and releases a held one as it was last edited (ADR-0190)", () => {
+    const lid = "90002@lid",
+      member = "34600000004@s.whatsapp.net",
+      author = "90003@lid",
+      authorPhone = "34600000005@s.whatsapp.net";
+    const aliases = new Map([
+      [lid, member],
+      [member, lid],
+      [author, authorPhone],
+      [authorPhone, author],
+    ]);
+    const f = new PersonalFilter(scope("chosen"));
+    const at = Date.now() - DAY;
+    f.history(
+      {
+        ...historySet([], 0),
+        messages: [
+          personalRow(lid, { id: "3EB0GONE", text: "Borrado", at }),
+          personalRow(G, { id: "3EB0EDIT", text: "Antes", at, participant: author }),
+          personalRow(G, { id: "3EB0KEEP", text: "Otro autor", at, participant: "90004@lid" }),
+        ],
+      },
+      aliases,
+    );
+    // The delete arrives under the chat's phone id, the edit under the author's phone id; an edit by someone else
+    // with the same message id changes nothing.
+    f.observe(
+      live(
+        personalRow(member, { message: { protocolMessage: { type: 0, key: { id: "3EB0GONE" } } } }),
+        personalRow(G, {
+          participant: authorPhone,
+          message: {
+            protocolMessage: {
+              type: 14,
+              key: { id: "3EB0EDIT" },
+              editedMessage: { conversation: "Después" },
+            },
+          },
+        }),
+        personalRow(G, {
+          participant: authorPhone,
+          message: { protocolMessage: { type: 0, key: { id: "3EB0KEEP" } } },
+        }),
+      ),
+      true,
+      aliases,
+    );
+    f.setScope(scope("all"));
+    expect(
+      f
+        .release()
+        .map((m) => [m.id, m.text])
+        .sort(),
+    ).toEqual([
+      ["3EB0EDIT", "Después"],
+      ["3EB0KEEP", "Otro autor"],
+    ]);
+    expect(JSON.stringify(f.release())).not.toContain("Borrado");
+  });
+
+  it("does not hold history of a message deleted or edited before its history arrived (ADR-0190)", () => {
+    const f = new PersonalFilter(scope("chosen"));
+    const at = Date.now() - DAY;
+    f.observe(
+      live(
+        personalRow(A, { message: { protocolMessage: { type: 0, key: { id: "3EB0LATE" } } } }),
+        personalRow(B, {
+          message: {
+            protocolMessage: { type: 14, key: { id: "3EB0LEDIT" }, editedMessage: { conversation: "Nuevo" } },
+          },
+        }),
+      ),
+      true,
+      none,
+    );
+    const words: PersonalTrace[] = [];
+    f.history(
+      {
+        ...historySet([], 0),
+        messages: [
+          personalRow(A, { id: "3EB0LATE", text: "Borrado", at }),
+          personalRow(B, { id: "3EB0LEDIT", text: "Viejo", at }),
+        ],
+      },
+      none,
+      (w) => void words.push(w),
+    );
+    expect(words).toEqual(["held"]);
+    f.setScope(scope("all"));
+    expect(f.release().map((m) => [m.chat, m.text])).toEqual([[B, "Nuevo"]]);
+  });
+
+  it("never stores a message deleted while its chat was not allowed, once the chat is allowed (ADR-0190)", () => {
+    const f = new PersonalFilter(scope("chosen"));
+    const at = Date.now() - DAY;
+    f.observe(
+      live(personalRow(A, { message: { protocolMessage: { type: 0, key: { id: "3EB0DEL" } } } })),
+      true,
+      none,
+    );
+    f.setScope(scope("chosen", [A]));
+    const page = f.history(
+      { ...historySet([], 0), messages: [personalRow(A, { id: "3EB0DEL", text: "Borrado", at })] },
+      none,
+    );
+    expect(page?.items).toEqual([]);
+    expect(f.release()).toEqual([]);
+  });
+
+  it("drops a held message whose edit would pass the memory cap, and remembers an oversized edit as a delete (ADR-0190)", () => {
+    const f = new PersonalFilter(scope("chosen"), { heldChars: 20, lateChars: 10 });
+    const at = Date.now() - DAY;
+    f.history(
+      { ...historySet([], 0), messages: [personalRow(A, { id: "3EB0BIG", text: "0123456789", at })] },
+      none,
+    );
+    const edit = (chat: string, id: string, text: string) =>
+      personalRow(chat, {
+        message: { protocolMessage: { type: 14, key: { id }, editedMessage: { conversation: text } } },
+      });
+    f.observe(live(edit(A, "3EB0BIG", "x".repeat(30)), edit(B, "3EB0LONG", "y".repeat(11))), true, none);
+    f.history(
+      { ...historySet([], 0), messages: [personalRow(B, { id: "3EB0LONG", text: "Viejo", at })] },
+      none,
+    );
+    f.setScope(scope("all"));
+    expect(f.release()).toEqual([]);
+  });
+
+  it("keeps to what an API from before ADR-0190 reads, and sends a current API everything (ADR-0190)", () => {
+    // One moment for every item: read twice, the clock can move between the two.
+    const at = Date.now();
+    const item = (kind: "text" | "audio" | "sticker" | "other") => ({
+      op: "add" as const,
+      chat: A,
+      id: `3EB0${kind.toUpperCase()}`,
+      fromMe: false,
+      at,
+      source: "live" as const,
+      kind,
+      text: kind === "text" ? "Hola" : "",
+    });
+    const personal: MessagingFrame = {
+      kind: "personal",
+      items: [item("text"), item("audio"), item("sticker")],
+    };
+    const anchors: MessagingFrame = {
+      kind: "anchors",
+      items: [{ chat: A, id: "3EB0A", fromMe: false, at: 1 }],
+    };
+    const trace: MessagingFrame = { kind: "trace", counts: { messages: 2, held: 1, undecrypted_phone: 1 } };
+    expect(forApi(personal, undefined)).toEqual({ kind: "personal", items: [item("text")] });
+    expect(forApi({ kind: "personal", items: [item("other")] }, undefined)).toBeUndefined();
+    expect(forApi(anchors, undefined)).toBeUndefined();
+    expect(forApi(trace, undefined)).toEqual({ kind: "trace", counts: { messages: 2 } });
+    expect(forApi({ kind: "trace", counts: { held: 1 } }, undefined)).toBeUndefined();
+    for (const f of [personal, anchors, trace]) expect(forApi(f, 2)).toBe(f);
+  });
+
+  it("reports each chat's newest message once it moves, without any text (ADR-0190)", () => {
+    const f = new PersonalFilter(scope("none"));
+    f.history(historySet([A, G], 6, { days: 2 }), none);
+    const anchors = f.takeAnchors();
+    expect(anchors.map((a) => a.chat).sort()).toEqual([A, G].sort());
+    expect(anchors.every((a) => Object.keys(a).sort().join() === "at,chat,fromMe,id")).toBe(true);
+    expect(f.takeAnchors()).toEqual([]);
+    f.observe(live(personalRow(A, { text: "Nuevo", id: "3EB0NEW" })), true, none);
+    expect(f.takeAnchors()).toMatchObject([{ chat: A, id: "3EB0NEW" }]);
+    // An older message does not move it.
+    f.observe(live(personalRow(A, { text: "Antes", at: Date.now() - DAY })), true, none);
+    expect(f.takeAnchors()).toEqual([]);
   });
 });

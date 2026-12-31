@@ -131,7 +131,8 @@ describe("turn flags for tools with an approval rule (07.5-11, D-01)", () => {
     const row = (
       await f.su.query("select tool_flags from app.agent_turns where event_id = $1", [sam.eventId])
     ).rows[0];
-    expect(row.tool_flags).toEqual(sam.turn.toolFlags);
+    // With what the delivery brought, which only the ledger keeps (ADR-0191).
+    expect(row.tool_flags).toEqual({ ...sam.turn.toolFlags, "turn:delivery": { broughtOutside: false } });
 
     const dana = await turnOf(f.dana, danaDm);
     expect(dana.turn.toolFlags[WRITE]).toMatchObject({ approval: "always" });

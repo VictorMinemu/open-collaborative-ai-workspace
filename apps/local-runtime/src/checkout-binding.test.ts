@@ -165,6 +165,13 @@ it("reopens the verified linked tree without a runtime id, including after detac
   expect(next.admission).toEqual({ kind: "commit", baseSha });
   expect(next.report).toBeUndefined();
   await next.lease.release();
+  // ADR-0206: the agent left the session's own branch for another one.
+  git("-C", path, "switch", "-qc", "feat/work");
+  git("-C", path, "commit", "--allow-empty", "-qm", "C");
+  const moved = await bind({ commandId: randomUUID(), capture: false, worktree: true });
+  expect(moved.cwd).toBe(path);
+  expect(moved.admission).toEqual({ kind: "commit", baseSha });
+  await moved.lease.release();
   await expect(bind({ capture: false })).rejects.toThrow("checkout_unavailable");
   renameSync(path, join(project, "moved"));
   await expect(bind({ capture: false, worktree: true })).rejects.toThrow("checkout_unavailable");

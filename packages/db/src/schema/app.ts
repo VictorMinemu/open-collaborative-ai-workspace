@@ -1832,6 +1832,33 @@ export const modelProviders = appSchema.table(
   (t) => [uniqueIndex("model_providers_org_provider_uq").on(t.organizationId, t.provider)],
 );
 
+/**
+ * What each provider of an organization listed at its last good check (ADR-0187): models with the facts it declares.
+ * No row in `model_providers` is needed (Claude may serve bots through the account pool alone). Never a key, never a
+ * prompt: ids, names, limits and dates.
+ */
+export const providerModelLists = appSchema.table(
+  "provider_model_lists",
+  {
+    organizationId: orgId(),
+    provider: text("provider", { enum: ["anthropic", "openai", "openrouter", "openai-codex"] }).notNull(),
+    /** `ProviderModel[]` (contracts), validated on every read. */
+    models: jsonb("models").$type<unknown[]>().notNull().default(sql`'[]'::jsonb`),
+    /** New models are turned on by themselves. */
+    autoAdd: boolean("auto_add").notNull().default(true),
+    lastOkAt: ts("last_ok_at"),
+    lastTryAt: ts("last_try_at"),
+    /** Why the last try failed (`ModelCheckError`); null after a good one. */
+    error: text("error"),
+    /** ChatGPT plan: the question the bots' runtime has to answer. */
+    requestId: uuid("request_id"),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organizationId, t.provider] }),
+    check("provider_model_lists_models_ck", sql`jsonb_typeof(${t.models}) = 'array'`),
+  ],
+);
+
 // ---------------------------------------------------------------- devices & projects
 
 /** The permission mode ladder (P-03); every mode column carries this check. */
@@ -1911,6 +1938,13 @@ export const devices = appSchema.table(
      * hello/capabilities.
      */
     browserVersion: integer("browser_version"),
+    /**
+     * ADR-0203: terminals on this device: the version its daemon speaks (null = none), whether its terminal component
+     * loads, and the owner's local switch. Written only from the device's own hello/capabilities, never from a web route.
+     */
+    terminalVersion: integer("terminal_version"),
+    terminalAvailable: boolean("terminal_available").notNull().default(false),
+    terminalOptIn: boolean("terminal_opt_in").notNull().default(false),
     /**
      * ADR-0045: the prompt-files version the daemon supports (`hello.promptFiles`); null = a daemon that would drop a
      * prompt's `files`, so it never gets one ("Update this device to attach files"). Written only from the device's
@@ -2076,6 +2110,8 @@ export const workZonePolicies = appSchema.table(
      * session gets it only where this and the device's own opt-in (`devices.browser_opt_in`) both allow it.
      */
     allowBrowser: boolean("allow_browser").notNull().default(false),
+    /** ADR-0203: people may open terminals on their own computers, where the computer's own switch allows it too. */
+    allowTerminals: boolean("allow_terminals").notNull().default(false),
     /**
      * Phase 07.13.1.1 (D-08, PD-16; ADR-0047): the organization's session naming rule (at most 600 characters), used by
      * the automatic title call and shown to every session's agent with its rename tool, before a project's rule.
@@ -2111,6 +2147,44 @@ export const workZonePolicies = appSchema.table(
     ),
     check("work_zone_policies_session_naming_rule_ck", sql`char_length(${t.sessionNamingRule}) <= 600`),
     check("work_zone_policies_allowed_clone_hosts_ck", sql`cardinality(${t.allowedCloneHosts}) <= 50`),
+  ],
+);
+
+/**
+ * ADR-0203: a terminal its owner has open on their own computer. Their own row only (RESTRICTIVE `personal_owner_only` in
+ * post-migrate.sql). Ids, the name they typed, the state and the exit code: never output, input, a path or a title a
+ * program announced. A closed terminal has no row; the audit log keeps that it existed.
+ */
+export const workTerminals = appSchema.table(
+  "work_terminals",
+  {
+    id: id(),
+    organizationId: orgId(),
+    userId: uuid("user_id").notNull(),
+    deviceId: uuid("device_id")
+      .notNull()
+      .references(() => devices.id, { onDelete: "cascade" }),
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    /** The session whose folder it opened in; the terminal outlives it. */
+    workSessionId: uuid("work_session_id").references(() => workSessions.id, { onDelete: "set null" }),
+    name: text("name").notNull(),
+    state: text("state", { enum: ["starting", "running", "exited"] })
+      .notNull()
+      .default("starting"),
+    exitCode: bigint("exit_code", { mode: "number" }),
+    /** A program is running in it, never which one. */
+    busy: boolean("busy").notNull().default(false),
+    createdAt: createdAt(),
+    /** When it was last asked to start: an unanswered start is given up after `startTimeoutMs`. */
+    startedAt: ts("started_at").notNull().defaultNow(),
+  },
+  (t) => [
+    index("work_terminals_owner_idx").on(t.organizationId, t.userId, t.createdAt),
+    index("work_terminals_device_idx").on(t.deviceId),
+    check("work_terminals_state_ck", sql`${t.state} in ('starting','running','exited')`),
+    check("work_terminals_name_ck", sql`char_length(${t.name}) between 1 and 60`),
   ],
 );
 
@@ -13989,6 +14063,11 @@ export const messagingPersonalChats = appSchema.table(
     allowed: boolean("allowed").notNull().default(false),
     allowedAt: ts("allowed_at"),
     lastAt: ts("last_at"),
+    /**
+     * ADR-0190: the chat's newest message key (id, own or not, time), sealed (`kind: anchor`), never its text. The phone
+     * sends older messages of a chat only when asked from one of its messages, so a chat allowed later can get them.
+     */
+    anchorId: uuid("anchor_id"),
     createdAt: createdAt(),
   },
   (t) => [
@@ -13997,6 +14076,11 @@ export const messagingPersonalChats = appSchema.table(
     foreignKey({
       name: "messaging_personal_chats_address_fk",
       columns: [t.organizationId, t.addressId],
+      foreignColumns: [secrets.organizationId, secrets.id],
+    }),
+    foreignKey({
+      name: "messaging_personal_chats_anchor_fk",
+      columns: [t.organizationId, t.anchorId],
       foreignColumns: [secrets.organizationId, secrets.id],
     }),
     unique("messaging_personal_chat_handle").on(t.organizationId, t.linkId, t.handle),
@@ -14035,7 +14119,7 @@ export const messagingPersonalMessages = appSchema.table(
     senderName: text("sender_name"),
     /** HMAC of a group sender's id (never the id or a number): edits and deletes must come from the same author. */
     senderHandle: text("sender_handle"),
-    kind: text("kind", { enum: ["text", "photo", "video", "file"] }).notNull(),
+    kind: text("kind", { enum: ["text", "photo", "video", "file", "audio", "sticker", "other"] }).notNull(),
     body: text("body"),
     sentAt: ts("sent_at").notNull(),
     source: text("source", { enum: ["live", "offline", "history"] }).notNull(),
@@ -14069,7 +14153,7 @@ export const messagingPersonalMessages = appSchema.table(
     index("messaging_personal_messages_expiry_idx").on(t.expiresAt).where(sql`body is not null`),
     check(
       "messaging_personal_message_check",
-      sql`${t.providerKey} ~ '^[0-9a-f]{64}$' and ${t.kind} in ('text','photo','video','file')
+      sql`${t.providerKey} ~ '^[0-9a-f]{64}$' and ${t.kind} in ('text','photo','video','file','audio','sticker','other')
         and ${t.source} in ('live','offline','history')
         and (${t.body} is null or char_length(${t.body}) <= 4096)
         and (${t.senderName} is null or char_length(${t.senderName}) between 1 and 80)
