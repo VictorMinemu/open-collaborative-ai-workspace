@@ -2235,6 +2235,13 @@ export class WorkSessionService implements DeviceSessionHandler {
     await this.setStartWait(tx, s, wait);
     await this.setStatus(tx, s, "provisioning", { lastError: s.lastError });
     this.offerReturns(tx, s);
+    // Sooner than the minute's scan, which finds the row whatever happens to this process meanwhile.
+    const { organizationId, deviceId } = s;
+    const soon = Date.parse(wait.at!) - Date.now();
+    if (soon < 60_000)
+      tenantOf(tx).afterCommit(() => {
+        setTimeout(() => this.queueReturns(organizationId, deviceId), soon + 50).unref();
+      });
     return true;
   }
 

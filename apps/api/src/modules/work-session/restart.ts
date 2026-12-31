@@ -49,9 +49,12 @@ const CUT_WINDOW_MS = 60 * 60_000;
 /** Minutes before each new try of a start that failed for a moment; the last one repeats. */
 const START_DELAY_MINUTES = [1, 2, 5, 10, 20, 30] as const;
 const MAX_STARTS = 8;
-/** ADR-0210: the folder is only taken for now. It is free again when somebody else ends, so a long wait says nothing. */
+/**
+ * ADR-0210: the folder is only taken for now. After a crash the agent of before gives it back within seconds, so the
+ * first tries come soon; later it is free when somebody else ends, and a long wait says nothing.
+ */
 const BUSY: ReadonlySet<string> = new Set([CHECKOUT_BUSY, SESSION_STILL_RUNNING]);
-const MAX_BUSY_MINUTES = 10;
+const BUSY_DELAY_SECONDS = [3, 10, 30, 60, 120, 300, 600] as const;
 /** ADR-0210: reasons that end by themselves one day. The session says which one it is, and never fails for it. */
 const LASTING: ReadonlySet<string> = new Set([...BUSY, PROJECT_FOLDER_UNAVAILABLE, RUNTIME_NOT_READY]);
 /** A start of the platform's own that failed for a reason that nobody knows. */
@@ -104,11 +107,11 @@ export function startRetry(s: SessionRow, error: string | null): StartWait | nul
   if (!s.startWait && (!known || s.lastLocalSeq <= 0)) return null;
   const count = (s.startWait?.count ?? 0) + 1;
   if (!LASTING.has(error) && count >= (known ? MAX_STARTS : MAX_UNKNOWN_STARTS)) return null;
-  const delay = START_DELAY_MINUTES[Math.min(count, START_DELAY_MINUTES.length) - 1]!;
-  const minutes = BUSY.has(error) ? Math.min(delay, MAX_BUSY_MINUTES) : delay;
+  const nth = (delays: readonly number[]) => delays[Math.min(count, delays.length) - 1]!;
+  const seconds = BUSY.has(error) ? nth(BUSY_DELAY_SECONDS) : nth(START_DELAY_MINUTES) * 60;
   return {
     count,
-    at: new Date(Date.now() + minutes * 60_000).toISOString(),
+    at: new Date(Date.now() + seconds * 1000).toISOString(),
     code: known ? error : START_FAILED,
   };
 }

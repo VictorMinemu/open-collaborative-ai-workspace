@@ -971,14 +971,18 @@ describe("a start that fails for a moment", () => {
         },
       });
       expect(JSON.stringify(s)).not.toContain(code);
-      expect(Date.parse(s.resuming!.until!) - Date.now()).toBeGreaterThan(30_000);
+      const wait = Date.parse(s.resuming!.until!) - Date.now();
       await quiet(c, "session.start");
-
-      await su.query(
-        `update app.work_sessions set start_wait=jsonb_set(start_wait,'{at}',to_jsonb((now()-interval '1 second')::text)) where id=$1`,
-        [id],
-      );
-      await sweep();
+      // A folder in use is free within seconds after a crash, so it is asked soon, without the minute's scan.
+      if (code === CHECKOUT_BUSY || code === SESSION_STILL_RUNNING) expect(wait).toBeLessThan(3_000);
+      else {
+        expect(wait).toBeGreaterThan(30_000);
+        await su.query(
+          `update app.work_sessions set start_wait=jsonb_set(start_wait,'{at}',to_jsonb((now()-interval '1 second')::text)) where id=$1`,
+          [id],
+        );
+        await sweep();
+      }
       await up(c, id);
       expect((await take(c, id)).promptId).toBe(promptId);
       await finish(c, id, promptId);
