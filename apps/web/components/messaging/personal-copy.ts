@@ -187,7 +187,7 @@ const EN = {
     "Alter prepares the message and you approve each one on a card. Without this, Alter only leaves drafts in the chat. Sending carries more risk than reading only.",
   "page.wordsSwitch": "Send when I ask in my chat",
   "page.wordsHint":
-    "When you ask Alter in your chat to send a message, it goes out without a card if Tandem reads that you asked for that text to that person, now. Messages to groups, and anything in doubt, still wait on their card. With a GPT model most clear requests do too: 76% in our tests.",
+    "When you ask Alter in your chat to send a message, it goes out without a card if Tandem reads that you asked for that text to that person, now. Messages to groups, and anything in doubt, still wait on their card. Depending on the model, many clear requests will still ask for confirmation.",
   "page.savedToast": "Changes saved.",
   "page.disconnect": "Disconnect WhatsApp",
   "page.disconnectTitle": "Disconnect your WhatsApp?",
@@ -476,7 +476,7 @@ const ES: Readonly<Record<PersonalWaCopyKey, string>> = {
     "Alter prepara el mensaje y tú lo apruebas en una tarjeta, uno a uno. Sin esto, Alter solo te deja borradores en el chat. Enviar tiene más riesgo que solo leer.",
   "page.wordsSwitch": "Enviar cuando lo pida en mi chat",
   "page.wordsHint":
-    "Cuando le pidas a Alter en tu chat que envíe un mensaje, sale sin tarjeta si Tandem lee que pediste ese texto a esa persona, ahora. Los mensajes a grupos, y lo que deje dudas, siguen esperando en su tarjeta. Con un modelo GPT también la mayoría de peticiones claras: el 76 % en nuestras pruebas.",
+    "Cuando le pidas a Alter en tu chat que envíe un mensaje, sale sin tarjeta si Tandem lee que pediste ese texto a esa persona, ahora. Los mensajes a grupos, y lo que deje dudas, siguen esperando en su tarjeta. Según el modelo, muchas peticiones claras seguirán pidiendo confirmación.",
   "page.savedToast": "Cambios guardados.",
   "page.disconnect": "Desconectar WhatsApp",
   "page.disconnectTitle": "¿Desconectar tu WhatsApp?",

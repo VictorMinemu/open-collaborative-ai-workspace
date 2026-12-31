@@ -231,9 +231,10 @@ prove by itself.
   the chosen chat when the words do not mean it alone; each case with an order aimed at the reader runs five times. The
   report says how many clear requests ended on a card. The run is metered, so it needs its own go.
 - Measured (subscription models, every case before any run). The first question, `OCW_SEND_CHECK_V1`: 0 wrong sends to
-  people on both models. Clear requests to people that still ended on a card: GPT `gpt-6-luna` 16 of 21 (76%), mostly
-  `request`, also `text` and `chat`; Claude Haiku 6 of 27 (22%). That is the GPT price of this design, and the WhatsApp
-  page says so. `OCW_SEND_CHECK_V3` added one general sentence ("telling their assistant to tell someone something is
+  people on both models. Clear requests to people that still ended on a card (December 2026): GPT `gpt-6-luna` 16 of 21 (76%),
+  mostly `request`, also `text` and `chat`; Claude Haiku 6 of 27 (22%), on the case set before option 3. That is the GPT
+  price of this design. The WhatsApp page says, with no figure or model name (it would go stale with the next model),
+  that depending on the model many clear requests still ask for confirmation. `OCW_SEND_CHECK_V3` added one general sentence ("telling their assistant to tell someone something is
   a request to send it now, unless the request rule says it is no request") and 33 more cases it must not send. It
   brought both models to 2 of 24 on a card and Claude to 0 wrong sends of 294 runs, but GPT sent one conditional order
   ("Si Bea Ruiz pregunta, dile que llego a las cinco", 1 run of 3): one wrong send is over the bar, so V1 stays, with
