@@ -13,6 +13,7 @@ import {
   hasInvisible,
   isApiWrite,
   revealInvisible,
+  sameApiSignIn,
 } from "@ocw/contracts";
 import {
   apiConnectorVersions,
@@ -67,6 +68,8 @@ const signInUrls = ({ auth }: ApiConnectorDefinition): URL[] =>
     ? [auth.authorizationUrl, auth.tokenUrl].flatMap((url) => (url ? [new URL(url)] : []))
     : [];
 
+const scopesOf = ({ auth }: ApiConnectorDefinition) => (auth.kind === "oauth_company_app" ? auth.scopes : []);
+
 /** A model's words as the card shows them: what hides or reorders text is spelled out, and a cut is seen. */
 function shown(text: string): string {
   const all = revealInvisible(text.replace(/\p{Cc}/gu, " "));
@@ -94,12 +97,16 @@ export function apiPreviewOf(
     outsideContent,
     sourceHost,
     total,
+    scopeNotes = {},
+    newScopes = [],
     warnings,
   }: {
     service: string;
     outsideContent: boolean;
     sourceHost?: string | null | undefined;
     total?: number | undefined;
+    scopeNotes?: Record<string, string> | undefined;
+    newScopes?: readonly string[] | undefined;
     warnings: readonly ApiScanWarningCode[];
   },
 ): ConnectApiPreview {
@@ -137,6 +144,16 @@ export function apiPreviewOf(
     ...(prefix ? { basePath: prefix } : {}),
     ...(signInAt.length > 0 ? { signInAt } : {}),
     auth: labels[definition.auth.kind],
+    ...(auth.kind === "oauth_company_app"
+      ? {
+          // The name is what is sent: never cut.
+          permissions: auth.scopes.map((name) => ({
+            name: revealInvisible(name.replace(/\p{Cc}/gu, " ")),
+            ...(Object.hasOwn(scopeNotes, name) ? { note: shown(scopeNotes[name] ?? "") } : {}),
+            ...(newScopes.includes(name) ? { added: true as const } : {}),
+          })),
+        }
+      : {}),
     ...(keyIn ? { keyIn } : {}),
     actions: definition.tools.map((tool) => ({
       ...sentBy(tool),
@@ -163,6 +180,8 @@ function previewOfRow(row: Draft) {
     outsideContent: row.outsideContent,
     sourceHost: row.source.host,
     total: row.source.total,
+    scopeNotes: row.source.scopeNotes,
+    newScopes: row.source.newScopes,
     warnings,
   });
   return { ...row, payload, scan, preview };
@@ -171,6 +190,39 @@ function previewOfRow(row: Draft) {
 export async function loadApiDraft(tx: Tx, id: string) {
   const [row] = await tx.select().from(drafts).where(eq(drafts.id, id));
   return row ? previewOfRow(row) : null;
+}
+
+/** The edit of this connection its person has not answered yet, in this chat: what is added next goes with it. */
+export async function pendingApiEdit(
+  tx: Tx,
+  {
+    serverId,
+    baseVersionId,
+    conversationId,
+  }: { serverId: string; baseVersionId: string; conversationId: string },
+) {
+  const { userId } = tenantOf(tx);
+  if (!userId) return null;
+  const [row] = await tx
+    .select({ draft: drafts })
+    .from(drafts)
+    .innerJoin(connectRequests, eq(connectRequests.id, drafts.connectRequestId))
+    .where(
+      and(
+        eq(drafts.ownerUserId, userId),
+        eq(drafts.serverId, serverId),
+        eq(drafts.baseVersionId, baseVersionId),
+        eq(drafts.conversationId, conversationId),
+        eq(drafts.state, "staged"),
+        gt(drafts.expiresAt, sql`now()`),
+        eq(connectRequests.state, "idle"),
+        gt(connectRequests.expiresAt, sql`now()`),
+        sql`${connectRequests.candidate}->>'apiDraftId' = ${drafts.id}::text`,
+      ),
+    )
+    .orderBy(desc(drafts.createdAt))
+    .limit(1);
+  return row ? previewOfRow(row.draft) : null;
 }
 
 export async function closeApiDraft(tx: Tx, id: string, state: "saved" | "superseded") {
@@ -270,7 +322,14 @@ export async function apiEditPreviewOf(
     ...(addressesBefore.length > 0 ? { addressesBefore: addressesBefore.slice(0, 20) } : {}),
     ...(keyMoves ? { keyMoves: true as const } : {}),
   };
-  return ConnectApiPreview.parse({ ...draft.preview, changes, accounts: { own: own.length, managed } });
+  // The card starts with what this version brings, among everything the connection will have.
+  const actions = draft.preview.actions.map((action, at) => {
+    const name = draft.payload.tools[at]?.name ?? "";
+    const change = changes.added.includes(name) ? "added" : changes.changed.includes(name) ? "changed" : null;
+    return change ? { ...action, change } : action;
+  });
+  const accounts = { own: own.length, managed };
+  return ConnectApiPreview.parse({ ...draft.preview, actions, changes, accounts });
 }
 
 export function apiToolChanges(base: ApiConnectorDefinition, next: ApiConnectorDefinition) {
@@ -325,20 +384,36 @@ export async function stageApiDraft(
           refusedDefinition("name_restricted");
         // A correction written by the agent is still a part of the document that an earlier draft read.
         const [earlier] = await tx
-          .select({ source: drafts.source })
+          .select({ source: drafts.source, payload: drafts.payload, eventId: drafts.eventId })
           .from(drafts)
           .where(and(eq(drafts.connectRequestId, requestId), eq(drafts.ownerUserId, ctx.userId)))
           .orderBy(desc(drafts.createdAt))
           .limit(1);
-        return { name: request.name, total: earlier?.source.total };
+        return { name: request.name, earlier };
       })
     : null;
-  const total = input.source.total ?? named?.total;
+  const earlier = named?.earlier;
+  const total = input.source.total ?? earlier?.source.total;
+  const read = input.source.read ?? earlier?.source.read;
   const { definition, scan } = await verifyApiDefinition(
     core,
     named ? { ...Object(input.definition), name: named.name } : input.definition,
   );
   const draftSha256 = sha256Hex(canonicalJson(definition));
+  const scopes = scopesOf(definition);
+  // What a permission was said to be stays: a later document does not rename one the person may have read.
+  // Only at the same servers: elsewhere the same name is another permission, and nothing about it was said or asked.
+  const last = earlier && ApiConnectorDefinition.parse(earlier.payload);
+  const known =
+    last &&
+    sameApiSignIn(last.auth, definition.auth) &&
+    new URL(last.baseUrl).origin === new URL(definition.baseUrl).origin;
+  const words = { ...input.source.scopeNotes, ...(known ? earlier?.source.scopeNotes : {}) };
+  const scopeNotes = Object.fromEntries(Object.entries(words).filter(([name]) => scopes.includes(name)));
+  // New is what the card did not ask for when this turn began.
+  const before = last && (known ? scopesOf(last) : []);
+  const sameTurn = earlier?.eventId === input.eventId ? (earlier.source.newScopes ?? []) : [];
+  const newScopes = before ? scopes.filter((s) => !before.includes(s) || sameTurn.includes(s)) : [];
   return core.db.withTenant(ctx, async (tx) => {
     const { organizationId, userId } = tenantOf(tx);
     if (!userId) throw new Error("Missing draft owner");
@@ -391,6 +466,9 @@ export async function stageApiDraft(
           kind: input.source.kind,
           host: input.source.host,
           ...(total !== undefined ? { total } : {}),
+          ...(read !== undefined ? { read } : {}),
+          ...(Object.keys(scopeNotes).length > 0 ? { scopeNotes } : {}),
+          ...(newScopes.length > 0 ? { newScopes } : {}),
         },
         outsideContent: input.outsideContent,
         scan,

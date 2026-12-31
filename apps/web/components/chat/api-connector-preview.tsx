@@ -61,6 +61,55 @@ export function ApiConnectorConfirm({
   );
 }
 
+/** What the sign-in asks the service for. The words are the document's; what is new is never behind "Show all". */
+function ApiPermissions({
+  permissions,
+  language,
+}: {
+  permissions: NonNullable<ConnectApiPreview["permissions"]>;
+  language: ConnectLanguage;
+}) {
+  const id = useId();
+  const [all, setAll] = useState(false);
+  const n = permissions.length;
+  if (n === 0) return <p data-testid="api-permissions">{connectText(language, "api_permissions_none")}</p>;
+  const added = permissions.filter((p) => p.added);
+  const sorted = [...added, ...permissions.filter((p) => !p.added)];
+  const first = Math.max(VISIBLE, added.length);
+  return (
+    <div data-testid="api-permissions" className="grid min-w-0 gap-1">
+      <p>{copyNodes(language, "api_permissions", { n })}</p>
+      <ul id={id} className={cn("grid min-w-0 gap-1", all && LONG_LIST)}>
+        {(all ? sorted : sorted.slice(0, first)).map((p) => (
+          <li key={p.name} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+            <UntrustedText mono text={p.name} className="min-w-0 break-all" />
+            {p.added ? (
+              <Badge variant="secondary">{connectText(language, "api_permission_new")}</Badge>
+            ) : null}
+            {p.note ? (
+              <span className="min-w-0 text-muted-foreground">
+                <UntrustedText text={p.note} />
+              </span>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+      {n > first ? (
+        <Button
+          type="button"
+          variant="link"
+          className={DISCLOSURE}
+          aria-expanded={all}
+          aria-controls={id}
+          onClick={() => setAll(!all)}
+        >
+          {connectText(language, all ? "api_show_less" : "api_permissions_all", { n })}
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
 /** Render only the server's per-viewer preview. Action names and descriptions come from outside the workspace. */
 export function ApiConnectorPreview({
   api,
@@ -72,7 +121,12 @@ export function ApiConnectorPreview({
   const id = useId();
   const [all, setAll] = useState(false);
   const [details, setDetails] = useState(false);
-  const { actions, accounts, changes } = api;
+  const { accounts, changes } = api;
+  // An update starts with what stops being as it was, then what it brings; the rest is there already.
+  const marked = api.actions.some((a) => a.change);
+  const actions = marked
+    ? (["changed", "added", undefined] as const).flatMap((c) => api.actions.filter((a) => a.change === c))
+    : api.actions;
   const n = actions.length;
   const w = actions.filter((a) => a.changesData).length;
   const [prefix, suffix] =
@@ -91,11 +145,15 @@ export function ApiConnectorPreview({
           {copyNodes(language, "api_sign_in_at", { host: api.signInAt.join(", ") })}
         </p>
       ) : null}
+      {api.permissions ? <ApiPermissions permissions={api.permissions} language={language} /> : null}
       {api.keyCheck ? (
         <p data-testid="api-key-check">
           {connectText(language, "api_key_check")} <UntrustedText text={api.keyCheck.title} />{" "}
           <UntrustedText mono text={sentAs("GET", api.keyCheck)} />
         </p>
+      ) : null}
+      {changes ? (
+        <p data-testid="api-update-total">{copyNodes(language, "api_update_total", { n })}</p>
       ) : null}
       <p data-testid="api-counts" className="flex flex-wrap gap-x-4 gap-y-1">
         <span>{copyNodes(language, "api_reads", { n: n - w })}</span>
@@ -111,6 +169,9 @@ export function ApiConnectorPreview({
             className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"
           >
             <UntrustedText text={action.title} className="min-w-0" />
+            {action.change ? (
+              <Badge variant="secondary">{connectText(language, `api_badge_${action.change}`)}</Badge>
+            ) : null}
             {action.changesData ? (
               <Badge variant="warning">{connectText(language, "api_badge")}</Badge>
             ) : null}
@@ -181,7 +242,7 @@ export function ApiConnectorPreview({
       {changes?.keyMoves ? <p className="font-medium">{connectText(language, "api_key_moves")}</p> : null}
       {changes
         ? (["added", "removed", "changed"] as const).map((kind) =>
-            changes[kind].length ? (
+            changes[kind].length && (kind !== "added" || !marked) ? (
               <p key={kind}>
                 <span className="font-medium">{connectText(language, `api_${kind}`)}</span>{" "}
                 <UntrustedText text={changes[kind].join(", ")} />

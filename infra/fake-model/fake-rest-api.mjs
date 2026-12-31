@@ -8,6 +8,11 @@ const fixtures = new Set([
   "external-ref.json",
   "ref-cycle.json",
   "swagger2.json",
+  "orders.json",
+  "oauth-items.json",
+  "oauth-orders.json",
+  "split.json",
+  "split-items.json",
   "cookie-auth.json",
   "docs.html",
 ]);
@@ -144,7 +149,7 @@ export function createFakeRestApi(options = {}) {
     if (mode === "bigBody") {
       res.writeHead(200, { "content-type": "application/json" });
       res.write('{"data":"');
-      for (let i = 0; i < (spec === undefined ? 64 : 320); i++) res.write("x".repeat(16384));
+      for (let i = 0; i < (spec === undefined ? 64 : 1100); i++) res.write("x".repeat(16384));
       return res.end('"}');
     }
     if (mode === "binary") return send(res, 200, Buffer.from([0, 17, 255]), "application/octet-stream");

@@ -43,16 +43,27 @@ describe("the API drafting boundary", () => {
   it("binds each draft to exactly one target and keeps the current read for edits", () => {
     expect(apiOperationKey("get", "/v1/items")).toEqual(key);
     expect(API_DRAFT_LIMITS).toEqual({
-      stagedPerTurn: 3,
+      stagedPerTurn: 6,
       perDay: 30,
-      indexCallsPerTurn: 3,
+      indexCallsPerTurn: 8,
       indexRows: 500,
       indexBytes: 32768,
+      areas: 60,
+      signIns: 8,
       include: 200,
-      callsPerTurn: 12,
+      callsPerTurn: 16,
       droppedListed: 40,
-      specBytes: 4194304,
+      specBytes: 16777216,
       specMs: 20000,
+      files: 120,
+      fileBytes: 2097152,
+      fileHosts: 3,
+      fileRounds: 5,
+      filesAtOnce: 4,
+      filesMs: 20000,
+      fileMs: 4000,
+      fileRetryMs: 500,
+      documentsAtOnce: 3,
       draftTtlDays: 14,
     });
     for (const source of [index, include, { kind: "definition", definition: { unknown: true } }]) {

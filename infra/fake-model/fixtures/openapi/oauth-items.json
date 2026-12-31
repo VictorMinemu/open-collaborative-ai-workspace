@@ -1,0 +1,40 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Fake Items",
+    "version": "1.0.0"
+  },
+  "servers": [
+    {
+      "url": "/rest"
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "app": {
+        "type": "oauth2",
+        "flows": {
+          "clientCredentials": {
+            "tokenUrl": "https://fake-rest/oauth/token",
+            "scopes": {
+              "items.read": "Read the items",
+              "items.write": "Change the items"
+            }
+          }
+        }
+      }
+    }
+  },
+  "paths": {
+    "/v1/items": {
+      "get": {
+        "operationId": "listItems",
+        "security": [
+          {
+            "app": ["items.read"]
+          }
+        ]
+      }
+    }
+  }
+}

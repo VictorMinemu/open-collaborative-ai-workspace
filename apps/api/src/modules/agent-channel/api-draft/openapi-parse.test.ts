@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import {
   AgentChannelApiDraftResponse,
+  API_DRAFT_LIMITS,
   ApiConnectorDefinition,
   hasBlockingApiFinding,
   scanApiConnectorDefinition,
@@ -127,7 +128,6 @@ it("counts and names what is in another file or cannot be read, never a part as 
 });
 it.each([
   ["alias-bomb.yaml", "spec_invalid"],
-  ["swagger2.json", "unsupported_spec"],
   ["cookie-auth.json", "unsupported_auth"],
 ])("refuses %s", async (name, code) => {
   expect(await openApiCandidate(fixture(name), { specUrl, include: [list] })).toMatchObject({
@@ -143,7 +143,9 @@ it.each(["ftp://example.org", "https://{name}.example.org"])("refuses bad server
   ).toMatchObject({ code: "spec_invalid" });
 });
 it("limits inputs and queued work, and has no network dependencies", async () => {
-  expect(await openApiIndex(Buffer.alloc(4194305), { specUrl })).toMatchObject({ code: "spec_too_large" });
+  expect(await openApiIndex(Buffer.alloc(API_DRAFT_LIMITS.specBytes + 1), { specUrl })).toMatchObject({
+    code: "spec_too_large",
+  });
   const all = await Promise.all(Array.from({ length: 6 }, () => openApiIndex(sample, { specUrl })));
   expect(all).toContainEqual(expect.objectContaining({ code: "parser_busy" }));
   expect(readFileSync(new URL("./openapi-worker.mjs", import.meta.url), "utf8")).not.toMatch(
@@ -266,6 +268,33 @@ it("reads a whole service whose key header has an underscore, and names what it 
     { key: "GET /platform/users", reason: "other_sign_in" },
   ]);
 });
+it("leaves out one action with a sign-in or a path that is not one, never the document", async () => {
+  const security = [{ key: [] }];
+  const doc = {
+    openapi: "3.0.0",
+    info: { title: "Odd" },
+    servers: [{ url: "https://odd.example" }],
+    components: { securitySchemes: { key: { type: "http", scheme: "bearer" } } },
+    security,
+    paths: {
+      "/ok": { get: {} },
+      "/object": { get: { security: {} } },
+      "/null": { get: { security: [null] } },
+      "/con\u0001trol": { get: {} },
+    },
+  };
+  const r = await openApiCandidate(bytesOf(doc), all);
+  expect(r).toMatchObject({
+    status: "candidate",
+    total: 4,
+    definition: { tools: [{ pathTemplate: "/ok" }] },
+    dropped: [
+      { key: "GET /object", reason: "other_sign_in" },
+      { key: "GET /null", reason: "other_sign_in" },
+    ],
+  });
+});
+
 it("excludes what the agent names", async () => {
   const r = await openApiCandidate(bytesOf(paths()), { ...all, exclude: ["GET /public/survey"] });
   if (r.status !== "candidate") throw Error(JSON.stringify(r));

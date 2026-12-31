@@ -18588,7 +18588,17 @@ export const apiConnectorDrafts = appSchema.table(
     draftSha256: text("draft_sha256").notNull(),
     scan: jsonb("scan").notNull().default([]),
     source: jsonb("source")
-      .$type<{ kind: "openapi" | "docs" | "manual"; host: string | null; total?: number }>()
+      .$type<{
+        kind: "openapi" | "docs" | "manual";
+        host: string | null;
+        /** How many actions the documents it was made from have, together. */
+        total?: number;
+        /** Those documents, as digests of their addresses: one read again is not counted again. */
+        read?: string[];
+        /** The documents' words for the permissions of the sign-in, and those the card did not ask for before. */
+        scopeNotes?: Record<string, string>;
+        newScopes?: string[];
+      }>()
       .notNull(),
     outsideContent: boolean("outside_content").notNull(),
     state: text("state", { enum: ["staged", "saved", "superseded", "expired"] })

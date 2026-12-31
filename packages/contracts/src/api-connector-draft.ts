@@ -6,17 +6,30 @@ import { ConnectorSafeName, jsonBytes } from "./connectors";
 
 /** 07.44 D-02. The agent may select operations. Only the person can save them. */
 export const API_DRAFT_LIMITS = {
-  stagedPerTurn: 3,
+  stagedPerTurn: 6,
   perDay: 30,
-  indexCallsPerTurn: 3,
+  indexCallsPerTurn: 8,
   indexRows: 500,
   indexBytes: 32768,
+  areas: 60,
+  signIns: 8,
   include: API_CONNECTOR_LIMITS.tools,
   /** Refused attempts and index reads of one turn, together. */
-  callsPerTurn: 12,
+  callsPerTurn: 16,
   droppedListed: 40,
-  specBytes: 4194304,
+  specBytes: 16777216,
   specMs: 20000,
+  /** A document split over files (ADR-0204): how many, from how many hosts, in how many rounds and how long in all. */
+  files: 120,
+  fileBytes: 2097152,
+  fileHosts: 3,
+  fileRounds: 5,
+  filesAtOnce: 4,
+  filesMs: 20000,
+  fileMs: 4000,
+  fileRetryMs: 500,
+  /** Documents held in memory at the same time, in the whole installation. */
+  documentsAtOnce: 3,
   draftTtlDays: 14,
 } as const;
 const draftText = (max: number, min = 1) =>
@@ -51,7 +64,11 @@ const selection = z
     url: specUrl,
     /** Exact keys, or "all" for every operation of the document (the first `include` of them). */
     include: z.union([z.literal("all"), z.array(operationKey).min(1).max(API_DRAFT_LIMITS.include)]),
+    /** Adds to the draft of this request, or to the connection, what it does not have. Nothing it has changes. */
+    add: z.literal(true).optional(),
     exclude: z.array(operationKey).max(API_DRAFT_LIMITS.include).optional(),
+    /** With "all": only the actions of these areas of the index. */
+    areas: z.array(draftText(80)).min(1).max(API_DRAFT_LIMITS.areas).optional(),
     /** How the key travels, from the documentation, when the document does not say it. */
     auth: z.record(z.string(), z.unknown()).optional(),
     /** The service's own address, when it is not the one in the document (self-hosted). The person confirms it. */
@@ -64,7 +81,10 @@ const selection = z
     title: draftText(120).optional(),
   })
   .refine((v) => {
+    // A connection keeps its name and its kind of key.
+    if (v.add && (v.auth !== undefined || v.title !== undefined)) return false;
     if (v.include === "all") return true;
+    if (v.areas) return false;
     const selected = new Set(v.include);
     return (
       selected.size === v.include.length &&
@@ -82,6 +102,10 @@ export const ApiDraftSource = z.union([
     mode: z.literal("index"),
     url: specUrl,
     filter: draftText(100, 0).optional(),
+    /** One of the areas the index named, exactly. */
+    area: draftText(80).optional(),
+    /** The last operation of the page before: the index goes on from there. */
+    after: operationKey.optional(),
   }),
   selection,
   z.strictObject({ kind: z.literal("definition"), definition: inlineDefinition }),
@@ -116,6 +140,9 @@ export const ApiDraftRefusal = z.enum([
   "spec_invalid",
   "parser_busy",
   "edit_conflict",
+  "nothing_new",
+  "connection_full",
+  "other_service",
   "not_in_turn",
 ]);
 export type ApiDraftRefusal = z.infer<typeof ApiDraftRefusal>;
@@ -127,8 +154,9 @@ export const API_DRAFT_REFUSAL_SENTENCES = {
   api_definition_invalid: "Correct the listed fields, then draft again in this turn.",
   api_definition_refused: "The draft failed a safety check. Remove secrets and check the service address.",
   spec_unreachable: "The document was unreachable. Ask for its final public address.",
-  spec_too_large: "Ask for a smaller document.",
-  unsupported_spec: "Ask for an OpenAPI 3 document or read the service documentation.",
+  spec_too_large:
+    "The document is too large to read. Look for one per area, or read the service documentation.",
+  unsupported_spec: "Ask for an OpenAPI 3 or Swagger 2.0 document, or read the service documentation.",
   unsupported_auth:
     "The document does not say a sign-in this workspace can use. Read how the key is sent in the documentation and pass it as auth.",
   address_unknown:
@@ -136,6 +164,11 @@ export const API_DRAFT_REFUSAL_SENTENCES = {
   spec_invalid: "The document is invalid. Ask for a corrected document.",
   parser_busy: "The document reader is busy. Try again later.",
   edit_conflict: "The connection changed. Read the current version and try again.",
+  nothing_new: "The connection already has every one of those actions that can be used.",
+  connection_full:
+    "The connection holds as many actions as one can. Start another connection for this area, or leave some out with a full definition.",
+  other_service:
+    "The document answers at another address than this connection. If this is the connection's own server, pass its baseUrl. If not, start another connection.",
   not_in_turn: "Drafting a connection is unavailable on this turn.",
 } as const satisfies Record<ApiDraftRefusal, string>;
 export const ApiOperation = z.strictObject({
@@ -153,6 +186,7 @@ export const ApiDropReason = z.enum([
   "file_upload",
   "header_parameter",
   "other_sign_in",
+  "other_permission",
   "other_address",
   "unsafe_text",
   "too_large",
@@ -160,6 +194,16 @@ export const ApiDropReason = z.enum([
 export type ApiDropReason = z.infer<typeof ApiDropReason>;
 export const ApiDropped = z.strictObject({ key: operationKey, reason: ApiDropReason });
 export type ApiDropped = z.infer<typeof ApiDropped>;
+/** A group of actions as the document names it, with how many it has. */
+export const ApiArea = z.strictObject({ name: draftText(80), count: z.int().positive() });
+/** A way to sign in the document describes, in its words. The agent knows which key the person has. */
+export const ApiSignIn = z.strictObject({
+  kind: z.enum(["api_key_header", "api_key_query", "bearer", "basic", "oauth_company_app"]),
+  name: draftText(64).optional(),
+  note: draftText(200).optional(),
+  used: z.literal(true).optional(),
+});
+export type ApiSignIn = z.infer<typeof ApiSignIn>;
 const draftCode = z.string().regex(/^[a-z0-9_]{1,80}$/u);
 const draftWarnings = z.array(ApiScanWarningCode).max(256);
 export const AgentChannelApiDraftResponse = z.discriminatedUnion("status", [
@@ -169,6 +213,7 @@ export const AgentChannelApiDraftResponse = z.discriminatedUnion("status", [
       operations: z.array(ApiOperation).max(API_DRAFT_LIMITS.indexRows),
       total: z.int().nonnegative(),
       truncated: z.boolean(),
+      areas: z.array(ApiArea).max(API_DRAFT_LIMITS.areas).optional(),
     })
     .refine((v) => jsonBytes(v) <= API_DRAFT_LIMITS.indexBytes),
   z.strictObject({
@@ -184,6 +229,10 @@ export const AgentChannelApiDraftResponse = z.discriminatedUnion("status", [
     total: z.int().positive().optional(),
     dropped: z.array(ApiDropped).max(API_DRAFT_LIMITS.droppedListed).optional(),
     droppedCount: z.int().nonnegative().optional(),
+    /** Of an addition: how many are new, and how many the connection already had. */
+    added: z.int().positive().optional(),
+    already: z.int().nonnegative().optional(),
+    signIns: z.array(ApiSignIn).max(API_DRAFT_LIMITS.signIns).optional(),
   }),
   z.strictObject({ status: z.literal("same_draft"), draftId: Id }),
   z.strictObject({
@@ -224,6 +273,18 @@ export const ConnectApiPreview = z.strictObject({
   /** Where else a credential goes: the addresses (host and path) of an OAuth sign-in. The person confirms them too. */
   signInAt: z.array(draftText(2400)).min(1).max(2).optional(),
   auth: z.enum(["header_key", "query_key", "bearer", "basic", "company_sign_in"]),
+  /** What a company sign-in asks for, by the service's own names, with the document's words for it. */
+  permissions: z
+    .array(
+      z.strictObject({
+        name: draftText(2400),
+        note: draftText(200).optional(),
+        /** The card did not ask for it before. */
+        added: z.literal(true).optional(),
+      }),
+    )
+    .max(API_CONNECTOR_LIMITS.scopes)
+    .optional(),
   /** The header or the query parameter ("?token=") that carries the key, when the definition chooses it. */
   keyIn: draftText(66).optional(),
   actions: z
@@ -234,6 +295,8 @@ export const ConnectApiPreview = z.strictObject({
         method: ApiMethod,
         path: sentPath,
         headers: sentHeaders,
+        /** In an edit: what this version brings. The rest was there and stays as it is. */
+        change: z.enum(["added", "changed"]).optional(),
         /** What a call may add to the address: a name, with its values when they are few ("status: open | closed"). */
         inputs: z.array(draftText(260)).min(1).max(API_CONNECTOR_LIMITS.properties).optional(),
       }),

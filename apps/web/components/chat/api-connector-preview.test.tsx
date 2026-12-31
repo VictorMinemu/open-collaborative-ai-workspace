@@ -76,6 +76,56 @@ describe("declarative actions preview", () => {
     );
     expect(confirm({ host: api.host })).toContain("items.example.org is the right address");
   });
+  it("starts an update with what changes and what is new, marked, and says how many actions there will be", () => {
+    const old = Array.from({ length: 6 }, (_, i) => ({ ...action, title: `Old ${i}`, path: `/old/${i}` }));
+    const actions = [
+      ...old,
+      { ...action, title: "Edited", path: "/edited", change: "changed" },
+      { ...action, title: "Fresh", path: "/fresh", method: "DELETE", changesData: true, change: "added" },
+    ];
+    const changes = { added: ["fresh"], removed: ["gone"], changed: ["edited"] };
+    const out = words(render({ actions, changes }));
+    expect(out).toContain("With this update the connection has 8 actions:");
+    expect(out).toMatch(/Edited\s*Changed.*Fresh\s*New\s*Changes data.*Old 0.*Old 2/u);
+    expect(out).not.toContain("Old 3");
+    expect(out).toContain("Removed gone");
+    // What is new is marked in the list. What stops being as it was is always named, however long the list is.
+    expect(out).not.toContain("Added fresh");
+    expect(out).toContain("Changed edited");
+    const many = Array.from({ length: 9 }, (_, i) => ({
+      ...action,
+      title: `New ${i}`,
+      path: `/new/${i}`,
+      change: "added",
+    }));
+    const hidden = words(render({ actions: [...many, ...actions], changes }));
+    expect(hidden).toMatch(/Edited\s*Changed.*New 0/u);
+    expect(hidden).toContain("Changed edited");
+    expect(words(render({ actions, changes }, "es"))).toContain(
+      "Con este cambio la conexión tiene 8 acciones:",
+    );
+    expect(words(render())).not.toContain("With this update");
+  });
+  it("says which permissions the sign-in asks for, the new ones first and all of them in sight", () => {
+    const permissions = [
+      ...Array.from({ length: 7 }, (_, i) => ({ name: `old.${i}`, note: `Words ${i}` })),
+      ...Array.from({ length: 6 }, (_, i) => ({ name: `new.${i}`, added: true })),
+    ];
+    const asks = { auth: "company_sign_in", permissions };
+    const out = words(render(asks));
+    expect(out).toContain("Permissions it asks for: 13");
+    expect(out).toMatch(/new\.0\s*New.*new\.5\s*New/u);
+    expect(out).not.toContain("old.0");
+    expect(out).toContain("Show all 13");
+    const few = words(render({ ...asks, permissions: permissions.slice(0, 2) }, "es"));
+    expect(few).toMatch(/Permisos que pide: 2.*old\.0.*Words 0.*old\.1/u);
+    expect(few).not.toContain("Ver los");
+    expect(words(render({ ...asks, permissions: [] }))).toContain("the service decides which ones it gives");
+    expect(words(render())).not.toContain("ermissions");
+    // Its words are from outside: text, never markup.
+    const html = render({ ...asks, permissions: [{ name: "x", note: "<b>safe</b>" }] });
+    expect(html).toContain("&lt;b&gt;safe");
+  });
   it("says when an update sends the saved keys somewhere else, or in another way", () => {
     const changes = { added: [], removed: [], changed: ["List orders"] };
     const moved = words(

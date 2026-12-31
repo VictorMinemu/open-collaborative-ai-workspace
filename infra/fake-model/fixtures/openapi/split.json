@@ -1,0 +1,31 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Fake Split",
+    "version": "1.0.0"
+  },
+  "servers": [
+    {
+      "url": "/rest"
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "headerKey": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Api-Key"
+      }
+    }
+  },
+  "security": [
+    {
+      "headerKey": []
+    }
+  ],
+  "paths": {
+    "/v1/items": {
+      "$ref": "split-items.json"
+    }
+  }
+}
