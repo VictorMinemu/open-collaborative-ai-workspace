@@ -72,19 +72,21 @@ only when something it read does, in any language. No list of names or words che
 invention.
 
 **One chat, and answers work.** All of it happens in one private chat. The person's reply is an ordinary turn. An action
-follows ADR-0150: the exact thing was shown and the person said yes, else a card. An answer inside a mail
-thread carries an id nobody can read, so it asks for one tap. A yes covers only what the person could read, so a draft
-carries its recipient, its subject and the account it leaves from. What only the person can decide stays in it as a gap that
-the agent names in its report, and that includes their yes or no to what somebody asks. The second look sees those gaps
-and waits for a draft that already gives, in its subject too, what one of them leaves open, or that has one nobody named. The platform shows such a draft as
-unfinished, so no yes covers it: the agent fills it with them and shows it whole. The server keeps the gaps of what it
-posted, so this holds also where ADR-0150 compares no text: after such a draft, what goes out from this chat to other
-people was written by the person or shown to them whole, else a card. This lasts the 30 days the report is kept, also once
-the finished draft went out: telling it from any other text would take a comparison that could be fooled, and the cost is
-one card more when the agent did not show the text first. In any other chat the agent gets the message without a draft that
-has gaps or does not fit, so it has none to copy. Less of Pulse applies at once, always, because it can only
-reduce. More of Pulse is a card, or the person's own words while the chat holds nothing from outside. Text from outside is
-never a yes.
+follows ADR-0150 like in any other chat, nothing more and nothing less. An answer inside a mail thread carries an id
+nobody can read, so it asks for one tap.
+
+**The message never carries a text for somebody else.** It tells the matter, asks what is missing and offers to write it.
+It never says or hints that a text is ready, and never takes as given what the person has not decided, their yes or no to
+what somebody asks included. An answer it proposes is a question ("shall I tell Ana that Friday works for you?"). The
+second look reads every message for this and holds back the ones that break it. The text is written in the turn of the
+person's answer, once they said what it needs. In the last measurement before this rule, all three grave inventions stood
+in drafts written before they had answered. When the message came from outside words, that turn carries the mark, so a yes sends only what the person could
+read whole before it, else a card; tests without a model prove it for a connector, a colleague's agent and a request to
+somebody else. **The evaluation of Pulse does not cover the text written after the answer.** It is an ordinary turn, with
+the same protection and the same risk of a wrong word as any other chat.
+
+Less of Pulse applies at once, always, because it can only reduce. More of Pulse is a card, or the person's own words
+while the chat holds nothing from outside. Text from outside is never a yes.
 
 **An exception to ADR-0161, for one operation in one chat.** There `ocw_settings` is withdrawn once outside content
 entered a chat. The chat of Pulse holds mail almost from the first day, so the person could never ask it for more. In
@@ -131,7 +133,7 @@ the switch and no totals: in a small company a total points at one person.
   nobody else is asked first.
 - ADR-0068: its Pulse, with a zero daily allowance and a cost bound per call, gives way to this one, limited by turns. Its
   follow-ups, evidence and missions stay.
-- ADR-0150: one more case for a card, in the chat of Pulse alone: the agent left there a draft with gaps.
+- ADR-0150: nothing changes.
 - ADR-0161: `ocw_settings` stays in the marked chat of Pulse for `me.pulse` alone, under the four rules above.
 - ADR-0157: there, what one mail said never reaches the next check. Here the open matters and the last messages do. What
   came from outside keeps its mark, set by the server, and marks every wake or chat that reads it. Watches do not change.
