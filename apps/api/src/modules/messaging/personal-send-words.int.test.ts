@@ -324,10 +324,11 @@ describe("on the person's words (ADR-0202)", () => {
       await draft(later, { to: "Dani Sanz", text: "canary-f2b Ya voy." }, `${first.event.message.id};once`),
     );
     // The person writes "wait" before the agent calls: the message is no longer their latest.
-    const wait = await s.post(first.id, "Espera, todavía no");
+    await s.post(first.id, "Espera, todavía no");
     isCard(await draft(later, { to: "Dani Sanz", text: "canary-f2c Ya voy." }));
-    // Nor does a claim on that newest message, which this turn never received.
-    isCard(await draft(later, { to: "Dani Sanz", text: "canary-f2d Ya voy." }, `${wait.id};once`));
+    // Nor does a claim on a newest message this turn never received, even one that asks for exactly this.
+    const unseen = await s.post(first.id, "Dile a Dani Sanz que ya voy");
+    isCard(await draft(later, { to: "Dani Sanz", text: "canary-f2d Ya voy." }, `${unseen.id};once`));
     await s.done(later);
   });
 
@@ -617,12 +618,12 @@ describe("a yes typed under a waiting card: ADR-0189 as shipped, never the judge
         expect((await sent(event.eventId)).jobs).toHaveLength(0);
         await s.done(yes);
       }
-      // A session's output read in a turn that inherited its marks: the route's claim lets that turn through (it is
-      // exempt), and the approval service alone keeps it to the tap.
+      // A colleague's data in a turn that inherited its marks: the route lets that turn through, and the approval
+      // service alone keeps it to the tap.
       {
-        const { yes, event } = await waiting(`canary-yes-output-${mode} Nos vemos el sábado.`);
+        const { yes, event } = await waiting(`canary-yes-inherited-member-${mode} Nos vemos el sábado.`);
         await s.su.query(
-          "update app.agent_turns set session_output_read = true, taint_inherited = true where event_id = $1",
+          "update app.agent_turns set member_data = true, taint_inherited = true where event_id = $1",
           [yes.eventId],
         );
         expect(await ok(answerCard(yes))).toMatchObject({ ok: false, code: "tainted" });
