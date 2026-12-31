@@ -1764,6 +1764,33 @@ describe("a project folder missing at start (a disk mounted after the daemon)", 
     expect(runtime.started.map((s) => s.cwd)).toEqual([project]);
   });
 
+  it.each([
+    ["gave up when the link went", 5],
+    ["still waits", 1_000],
+  ])("the same start runs again on the next link when the first %s (ADR-0210)", async (_name, step) => {
+    const projectLocalId = await folderDaemon(60_000, step);
+    const away = `${project}-unmounted`;
+    renameSync(project, away);
+    const start = {
+      kind: "session.start" as const,
+      sessionId: randomUUID(),
+      id: randomUUID(),
+      payload: { projectLocalId, resumeRuntimeSessionId: "runtime-1" },
+    };
+    server.send(start);
+    await new Promise((r) => setTimeout(r, 100));
+    server.last.ws.terminate();
+    await server.waitFor(() =>
+      server.connections.length === 2 && server.last.frames.some((f) => f.type === "projects.sync")
+        ? true
+        : undefined,
+    );
+    renameSync(away, project);
+    server.send(start);
+    expect(await server.frame("ack", (f) => f.commandId === start.id, 10_000)).toMatchObject({ ok: true });
+    expect(runtime.started.map((s) => s.cwd)).toEqual([project]);
+  });
+
   it("fails a start whose folder never comes back with the path-free code", async () => {
     const projectLocalId = await folderDaemon(150);
     rmSync(project, { recursive: true, force: true });
@@ -3293,6 +3320,73 @@ describe("Daemon <-> Device Link", () => {
     },
   );
 
+  it("connects without waiting for an agent that is slow to list its models (ADR-0210)", async () => {
+    await signedDaemon();
+    const gate = Promise.withResolvers<void>();
+    const list = runtime.catalog.bind(runtime);
+    vi.spyOn(runtime, "catalog").mockImplementation(async () => {
+      await gate.promise;
+      return list();
+    });
+    await daemon.start();
+    await server.frame("projects.sync");
+    await vi.waitFor(() => expect(daemon.isConnected).toBe(true));
+    expect(server.allFrames.some((f) => f.type === "capabilities")).toBe(false);
+    gate.resolve();
+    expect((await server.frame("capabilities")).catalogs.map((c) => c.runtime)).toEqual(["claude-code"]);
+    await server.frame("accounts.sync");
+  });
+
+  /** The link gets its next credential now, as it does each few minutes. */
+  function renewLink() {
+    const { link } = daemon as unknown as {
+      link: { ws: unknown; signed: unknown; renew: (ws: unknown, signed: unknown) => unknown };
+    };
+    return link.renew(link.ws, link.signed);
+  }
+
+  it("a question waits while the link only renews its credential, before or in the middle of it (ADR-0210)", async () => {
+    await signedDaemon();
+    const cmd = await runningPrompt();
+    server.send(cmd);
+    const asked = await server.frame("event", (f) => f.event.type === "approval.requested");
+    server.cursors = [{ sessionId: cmd.sessionId, localSeq: asked.localSeq! }];
+    const generation = server.connections.length;
+    const gone = new Promise((resolve) => server.last.ws.once("close", resolve));
+    await renewLink();
+    await gone;
+    await vi.waitFor(() => expect(daemon.isConnected).toBe(false));
+    runtime.sinks.get(cmd.sessionId)?.({
+      type: "approval.requested",
+      approvalId: "between",
+      tool: "Edit",
+      summary: "Asked while the link renews",
+      paths: [],
+    });
+    await server.waitFor(() =>
+      server.connections[generation]?.frames.find(
+        (f) =>
+          f.type === "event" && f.event.type === "approval.requested" && f.event.approvalId === "between",
+      ),
+    );
+    expect(runtime.resolved).toEqual([]);
+    const resolved = vi.spyOn(runtime, "resolveApproval").mockReturnValue(true);
+    for (const approvalId of ["ap1", "between"]) {
+      const id = randomUUID();
+      server.send({
+        id,
+        kind: "approval.resolve",
+        sessionId: cmd.sessionId,
+        payload: { approvalId, decision: "once" },
+      });
+      expect(await server.frame("ack", (f) => f.commandId === id)).toMatchObject({ ok: true });
+    }
+    expect(resolved.mock.calls.map(([, id, decision]) => [id, decision])).toEqual([
+      ["ap1", "once"],
+      ["between", "once"],
+    ]);
+  });
+
   it("denies outstanding callbacks on link loss and rejects delayed approval after reconnect", async () => {
     await signedDaemon();
     const cmd = await runningPrompt();
@@ -3713,12 +3807,11 @@ describe("Daemon <-> Device Link", () => {
         : undefined,
     );
     const types = server.last.frames.map((f) => (f.type === "event" ? f.event.type : f.type));
-    expect(types.slice(0, 7)).toEqual([
+    // ADR-0210: capabilities and accounts follow once they are collected, whatever else goes out meanwhile.
+    expect(types.filter((type) => type !== "capabilities" && type !== "accounts.sync")).toEqual([
       "hello",
       "resume",
       "projects.sync",
-      "capabilities",
-      "accounts.sync",
       "tool.started",
       "tool.completed",
     ]);
@@ -9983,6 +10076,30 @@ describe("ADR-0045 prompt files: copied into the tree before the turn, listed in
     // Kept out of the runtime's commits by the repository's own exclude file (never the tracked .gitignore).
     expect(readFileSync(join(project, ".git", "info", "exclude"), "utf8")).toContain("\n/OCW-Uploads/\n");
     expect(existsSync(join(project, ".gitignore"))).toBe(false);
+  });
+
+  it("a link that drops while a file is copied neither loses the message nor asks for the file twice (ADR-0210)", async () => {
+    await fileDaemon();
+    const sessionId = randomUUID();
+    server.cursors = [];
+    await activeSession(sessionId);
+    const bytes = Buffer.from("one copy");
+    server.fileBody = bytes;
+    const cmd = promptCmd(sessionId, "Read it", [{ path: ".ocw/uploads/once.txt", bytes }]);
+    server.onFileRequest = async () => {
+      server.last.ws.terminate();
+      await vi.waitFor(() => expect(daemon.isConnected).toBe(false), { interval: 1 });
+    };
+    const generation = server.connections.length;
+    server.send(cmd);
+    await server.waitFor(() =>
+      server.connections[generation]?.frames.find((f) => f.type === "projects.sync"),
+    );
+    server.send(cmd);
+    expect(await fileAck(cmd.id)).toMatchObject({ ok: true });
+    expect(server.fileRequests).toHaveLength(1);
+    expect(runtime.prompts).toHaveLength(1);
+    expect(runtime.prompts[0]!.text).toContain("- OCW-Uploads/once.txt");
   });
 
   it("a Word upload from an older server can be copied with a normal project command", async () => {

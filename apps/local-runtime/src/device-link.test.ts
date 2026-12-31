@@ -168,6 +168,84 @@ it("requires a signed source even if an obsolete caller supplies a connection cr
   expect(open).not.toHaveBeenCalled();
 });
 
+describe("a link that takes its time (ADR-0210)", () => {
+  it("prepares before it opens a socket, so the server never waits for it", async () => {
+    server.automaticWelcome = welcome();
+    const gate = Promise.withResolvers<void>();
+    const open = vi.fn(() => [hello()]);
+    link = new DeviceLink({
+      url: server.url,
+      getSignedCredential: server.fixture.credential,
+      prepare: () => gate.promise,
+      onOpenFrames: open,
+      onCommand: () => {},
+      backoffMinMs: 10,
+      backoffMaxMs: 20,
+    });
+    link.start();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(server.sockets).toHaveLength(0);
+    gate.resolve();
+    await connected(1);
+    expect(open).toHaveBeenCalledOnce();
+  });
+
+  /** A credential that the link renews `ms` after it got it. */
+  const brief = async (ms: number) => ({
+    ...(await server.fixture.credential()),
+    refreshAtMs: Date.now() + ms,
+  });
+
+  it("gets the next credential before it closes, and says that it is only that", async () => {
+    server.automaticWelcome = welcome();
+    const gate = Promise.withResolvers<void>();
+    const reasons: string[] = [];
+    let asked = 0;
+    link = new DeviceLink({
+      url: server.url,
+      getSignedCredential: async () => {
+        if (++asked === 1) return brief(50);
+        await gate.promise;
+        return server.fixture.credential();
+      },
+      onOpenFrames: () => [hello()],
+      onDisconnect: (reason) => reasons.push(reason),
+      onCommand: () => {},
+      // The next link does not wait for any backoff.
+      backoffMinMs: 60_000,
+    });
+    link.start();
+    await connected(1);
+    await server.waitFor(() => asked === 2 || undefined);
+    expect(link.connected).toBe(true);
+    expect(reasons).toEqual([]);
+    gate.resolve();
+    await connected(2);
+    expect(reasons).toEqual(["renew"]);
+    expect(asked).toBe(2);
+  });
+
+  it("keeps a working link when the next credential fails", async () => {
+    server.automaticWelcome = welcome();
+    let asked = 0;
+    link = new DeviceLink({
+      url: server.url,
+      getSignedCredential: async () => {
+        if (++asked === 1) return brief(50);
+        throw new Error("no answer");
+      },
+      onOpenFrames: () => [hello()],
+      onCommand: () => {},
+    });
+    link.start();
+    await connected(1);
+    await server.waitFor(() => asked === 2 || undefined);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(link.connected).toBe(true);
+    expect(server.sockets).toHaveLength(1);
+  });
+});
+
 describe("connection authority", () => {
   it("isolates a failed artifact ACK from replay, a replacement socket and the final drain", async () => {
     const clients: WebSocket[] = [];
