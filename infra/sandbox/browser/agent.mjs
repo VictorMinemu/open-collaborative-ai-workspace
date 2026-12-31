@@ -32,7 +32,14 @@ import { maskedScreenshot, startScreencast } from "./capture.mjs";
 import { allowPublicOutput, privateStep } from "./private-signin.mjs";
 import { buttonNow, composerState, holds, unwritten, writtenIn } from "./publication.mjs";
 import { backendIdFromRef, isSensitive, isSensitiveField, serializeSnapshot } from "./redact.mjs";
-import { createSignInDriver, installSignInWorld, knownFrom, scrubTyped, takesAway } from "./signin-form.mjs";
+import {
+  carriers,
+  createSignInDriver,
+  installSignInWorld,
+  knownFrom,
+  scrubTyped,
+  takesAway,
+} from "./signin-form.mjs";
 import { proveSignIn } from "./signin-proof.mjs";
 import { domainMatch, filterStateForScope, hostInSite, parseStorageState } from "./site.mjs";
 import { createWorld, replaceWorldScript } from "./world.mjs";
@@ -441,28 +448,25 @@ async function leaks(ctx, req) {
   // What the person sends with their own hands is theirs, and a page may send to its own host what they typed there.
   if (ctx.takeover && Date.now() - ctx.handAt < LIMITS.handSendsMs) return false;
   if (url.startsWith("https:") && hostOf(url) === hostOf(ctx.page.url())) return false;
-  const away = [...ctx.given].filter(
-    ([, at]) => !(url.startsWith("https:") && [...at].some((home) => home(url))),
-  );
-  if (away.length === 0) return false;
-  const secrets = away.map(([secret]) => secret);
+  const secrets = notFor(ctx, url);
+  if (secrets.length === 0) return false;
   // The other page reads what follows the # in its address, and where it was opened from.
-  const along = [
-    ...(ctx.fragments.get(url) ?? []),
-    (await req.allHeaders().catch(() => req.headers())).referer,
-  ];
-  return takesAway([url, ...along], req.postDataBuffer(), secrets);
+  if (ctx.carrying.has(url)) return true;
+  const { referer } = await req.allHeaders().catch(() => req.headers());
+  return takesAway([url, referer], req.postDataBuffer(), secrets);
 }
+
+/** The secrets of a card that were given for other sites than the one of this address. */
+const notFor = (ctx, url) =>
+  [...ctx.given]
+    .filter(([, at]) => !(url.startsWith("https:") && [...at].some((home) => home(url))))
+    .map(([secret]) => secret);
 
 /** A request does not say what follows the # in its address: the page's own events do, before it is sent. */
 function noteFragment(ctx, url) {
   const [address, fragment] = String(url).split(/#(.*)/s);
-  if (!fragment) return;
-  // All of them: a page can ask for the same address twice.
-  const same = ctx.fragments.get(address) ?? new Set();
-  ctx.fragments.delete(address);
-  ctx.fragments.set(address, same.add(fragment));
-  for (const old of [...ctx.fragments.keys()].slice(0, -20)) ctx.fragments.delete(old);
+  if (!fragment || ctx.given.size === 0 || !/^https?:/.test(address)) return;
+  if (takesAway([fragment], null, notFor(ctx, address))) ctx.carrying.add(address);
 }
 
 async function watchNavigations(ctx) {
@@ -578,7 +582,7 @@ async function contextOpen(input) {
     typedCodes: new Set(),
     /** ADR-0188: each secret of a card in this sign-in, with the sites it was given for; whether one was stopped leaving. */
     given: new Map(),
-    fragments: new Map(),
+    carrying: carriers(),
     stopped: false,
     /** The fields of the last card whose answers are hidden, whatever the caller says of them. */
     secretFields: new Set(),

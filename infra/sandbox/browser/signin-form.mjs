@@ -1000,17 +1000,40 @@ export function takesAway(addresses, body, secrets) {
   // One after the other, and those of one character whatever longer ones lie between them.
   const joined = values.flat().flatMap((all) => [all.join(""), all.filter((v) => v.length === 1).join("")]);
   const short = (s) => s.length < (/^\d+$/.test(s) ? CHANCE.digits : CHANCE.text);
-  // Cut at the lines before their ends are lost, and what is left at every mark of an address or a list.
-  const pieces = () => sent.flatMap((x) => x.split(/\r?\n/)).flatMap(readingsOf);
-  const whole = new Set(wanted.some(short) ? pieces().flatMap((x) => x.split(/[&=?#/;:,"]/)) : []);
+  // Cut at the lines before their ends are lost. Whole: between two marks of an address or a list, whatever it holds.
+  const lines = wanted.some(short) ? sent.flatMap((x) => x.split(/\r?\n/)).flatMap(readingsOf) : [];
+  const edge = (c) => c === undefined || '&=?#/;:,"'.includes(c);
+  const whole = (s) =>
+    lines.some((x) => {
+      for (let i = x.indexOf(s); i >= 0; i = x.indexOf(s, i + 1))
+        if (edge(x[i - 1]) && edge(x[i + s.length])) return true;
+      return false;
+    });
   const singles = joined.filter((_, i) => i % 2 === 1);
   // Letters that this can't read may be any. Of the body only: an honest address on the way back may hold a broken one.
   const unread = !isUtf8(unescaped(sent.at(-1)));
   return wanted.some((s) =>
     short(s)
-      ? whole.has(s) || singles.some((x) => x.includes(s))
+      ? whole(s) || singles.some((x) => x.includes(s))
       : (unread && /[^\x20-\x7e]/.test(s)) || [...readings, ...joined].some((x) => x.includes(s)),
   );
+}
+
+/**
+ * Addresses a page was sent to with a secret after their `#`, which their request does not say. A page can ask for any
+ * number of them, of any length: past a few, every address counts as one.
+ */
+export function carriers() {
+  const known = new Set();
+  let any = false;
+  return {
+    add(address) {
+      if (known.size < 200 && address.length <= 2_048) known.add(address);
+      else any = true;
+    },
+    has: (address) => any || known.has(address),
+    size: () => known.size,
+  };
 }
 
 /** How deep one answer about the tree goes: the protocol cuts a deeper one short. */

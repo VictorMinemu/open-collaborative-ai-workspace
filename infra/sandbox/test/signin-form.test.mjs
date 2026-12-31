@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { after, before, describe, test } from "node:test";
-import { knownFrom, scrubTyped, takesAway } from "../browser/signin-form.mjs";
+import { carriers, knownFrom, scrubTyped, takesAway } from "../browser/signin-form.mjs";
 import { SHAPES, SHAPES_CODE, SHAPES_PASSWORD } from "./login-shapes.mjs";
 import { APP, CODE, EVIL, ID, PASSWORD, PROVIDER, PROVIDER_MAIL, startLoginSite } from "./login-site.mjs";
 import { NativeAgent } from "./native-agent.mjs";
@@ -1712,4 +1712,40 @@ test("a secret is found in what a page sends off, however it was put there", () 
   ])
     assert.equal(takesAway([url], body, secrets), false, `${url} ${body}`);
   assert.equal(takesAway([`${to}?a=abc`], null, new Set(["abc"])), false);
+});
+
+test("a short password with an address's own marks in it is found too, and only when it is whole", () => {
+  const to = "https://other.test/x";
+  const part = (v) => `--x\r\nContent-Disposition: form-data; name="p"\r\n\r\n${v}\r\n--x--`;
+  for (const secret of ["pa:ss1", "a,b12", 'x"y12', "a&b=1", "a#/?1", ":ab1;", "x+y12", "50%41a"]) {
+    const secrets = new Set([secret]);
+    for (const [url, body] of [
+      [`${to}?p=${encodeURIComponent(secret)}&n=1`, null],
+      [`${to}/${encodeURIComponent(encodeURIComponent(secret))}`, null],
+      [to, `n=1&p=${encodeURIComponent(secret)}`],
+      [to, part(secret)],
+      [to, `n=1\r\np=${secret}\r\n`],
+    ])
+      assert.equal(takesAway([url], body, secrets), true, `${secret}: ${url} ${body}`);
+    for (const [url, body] of [
+      [`${to}?p=z${encodeURIComponent(secret)}z`, null],
+      [to, part(`z${secret}z`)],
+    ])
+      assert.equal(takesAway([url], body, secrets), false, `${secret}: ${url} ${body}`);
+  }
+  // Once inside a longer value and once whole.
+  assert.equal(takesAway([`${to}?a=zpa:ss1z&b=pa:ss1`], null, new Set(["pa:ss1"])), true);
+});
+
+test("the addresses that carry a secret after their # are few, and past that every address counts", () => {
+  const some = carriers();
+  for (let i = 0; i < 199; i++) some.add(`https://other.test/${i}`);
+  assert.equal(some.has("https://other.test/7"), true);
+  assert.equal(some.has("https://other.test/"), false);
+  for (let i = 0; i < 5_000; i++) some.add(`https://other.test/more/${i}`);
+  assert.equal(some.has("https://another.test/"), true);
+  assert.ok(some.size() <= 201);
+  const long = carriers();
+  long.add(`https://other.test/${"x".repeat(100_000)}`);
+  assert.equal(long.has("https://another.test/"), true);
 });

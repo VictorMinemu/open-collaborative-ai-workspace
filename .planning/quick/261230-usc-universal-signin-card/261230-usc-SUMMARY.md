@@ -67,7 +67,7 @@ before its fix.
 - Integration, one file at a time: `signin-steps` 42, `signin-real` 5, `signin` 13, `takeover` 22, `leak-sweep` 3,
   `signin-profile` 1, `agent-channel/browser` 30. On the commit before the corrections, which have no migration: `upgrade` 56,
   `migration-order` 3.
-- Real Chromium against local sites (`infra/sandbox/test`): 89, with hostile pages, decoy fields and unknown shapes.
+- Real Chromium against local sites (`infra/sandbox/test`): 91, with hostile pages, decoy fields and unknown shapes.
   Fake broker: 55.
 - Unit (contracts, plugin, the card, the API's browser module). Types and guard clean.
 - Real model, 13 pages in several languages, again after the instructions changed: 13 of 13 with Claude and with Codex.
