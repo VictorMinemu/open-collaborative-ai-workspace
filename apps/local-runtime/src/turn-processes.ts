@@ -426,7 +426,7 @@ function above(all: Proc[], some: Proc[]): Proc[] {
 }
 
 /** The processes below `roots`, however deep, without the roots themselves. */
-function below(all: Proc[], roots: Set<number>): Proc[] {
+export function below(all: Proc[], roots: Set<number>): Proc[] {
   const children = new Map<number, Proc[]>();
   for (const p of all) children.set(p.ppid, [...(children.get(p.ppid) ?? []), p]);
   const found: Proc[] = [];

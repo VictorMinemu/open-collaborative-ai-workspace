@@ -1,0 +1,161 @@
+import { stat } from "node:fs/promises";
+import { dirname, isAbsolute } from "node:path";
+import { type Boot, currentBoot, fromEarlierBoot } from "./boot-session.js";
+import { below, CLI_MARK, type Proc, type ProcessSource, systemProcesses } from "./turn-processes.js";
+
+/**
+ * Folder leases whose holder is gone (ADR-0210). The helper that keeps a lease gives it back when it ends; one that was
+ * killed cannot, and its record then refuses the folder to everybody. The kernel says that nobody holds the record any
+ * more. That alone does not free the folder: the agent below that helper may still write. So every process of this user
+ * is looked at, and the record goes only once nothing of it can be alive.
+ */
+
+/** What every process below a repository's supervisor inherits: the generation of its lease. */
+export const LEASE_MARK = "OCW_CHECKOUT_LEASE";
+
+export interface Leftover {
+  nonce: string;
+  /** When the record was made, in milliseconds. */
+  madeAt: number;
+  /** The physical identity of the folder; null = the record cannot be read. */
+  root: string | null;
+}
+
+/** The two verbs of the native helper. */
+export interface LeaseRecords {
+  /** Every record that nobody holds. */
+  list(): Promise<Leftover[]>;
+  /** Removes those that nobody holds still. Answers which. */
+  discard(nonces: string[]): Promise<string[]>;
+}
+
+/** One line of the helper: generation, seconds, `volume:file`. */
+export function parseLeftovers(text: string): Leftover[] {
+  return text.split("\n").flatMap((line) => {
+    const m = /^([0-9a-f]{32}) (\d{1,15}) (\d+:\d+)$/u.exec(line);
+    return m ? [{ nonce: m[1]!, madeAt: Number(m[2]) * 1000, root: m[3] === "0:0" ? null : m[3]! }] : [];
+  });
+}
+
+/** `settle`: a process that is just ending shows nothing of itself, so one doubt is not the answer yet. */
+const TIMES = { term: 5_000, kill: 5_000, step: 100, settle: 1_500 };
+type Seen = { env: string | null; cwd: string | null };
+
+/** The physical identity of a folder and of everything above it. */
+function chains() {
+  const known = new Map<string, Promise<string[]>>();
+  const of = (path: string): Promise<string[]> => {
+    let chain = known.get(path);
+    if (!chain) {
+      chain = (async () => {
+        const entry = await stat(path, { bigint: true }).catch(() => null);
+        const up = dirname(path);
+        return [...(entry ? [`${entry.dev}:${entry.ino}`] : []), ...(up === path ? [] : await of(up))];
+      })();
+      known.set(path, chain);
+    }
+    return chain;
+  };
+  return of;
+}
+
+const words = (env: string | null) => (env ?? "").split(/\s/u);
+/** The folders that a shell wrote in its environment. A value may hold spaces: it ends where the next name starts. */
+const visited = (env: string | null) =>
+  [...(env ?? "").matchAll(/(?:^|\s)(?:OLD)?PWD=(.*?)(?=\s[A-Za-z_][A-Za-z0-9_]*=|$)/gsu)]
+    .map((m) => m[1]!.trim())
+    .filter((path) => isAbsolute(path));
+
+/** What of `records` may still be at work. `ours`: certainly that lease's. `doubt`: it cannot be told. */
+async function remains(records: Leftover[], source: ProcessSource) {
+  const all = await source.list();
+  if (!all) return null;
+  // This daemon and what it runs answer for themselves. An agent may even have started it from its terminal.
+  const own = new Set([process.pid, ...below(all, new Set([process.pid])).map((p) => p.pid)]);
+  const byPid = new Map(all.map((p) => [p.pid, p]));
+  for (let up = byPid.get(process.pid); up && up.ppid > 1; up = byPid.get(up.ppid)) own.add(up.ppid);
+  const others = all.filter((p) => !own.has(p.pid));
+  const seen = await source.look(others.map((p) => p.pid));
+  const of = (p: Proc): Seen => seen.get(p.pid) ?? { env: null, cwd: null };
+  const chain = chains();
+  const inside = async (path: string | null, root: string) =>
+    path !== null && (await chain(path)).includes(root);
+
+  const found = new Map<string, { ours: Proc[]; doubt: boolean }>();
+  for (const { nonce, madeAt, root } of records) {
+    const seeds = others.filter((p) => words(of(p).env).includes(`${LEASE_MARK}=${nonce}`));
+    const tree = new Set(below(all, new Set(seeds.map((p) => p.pid))));
+    const ours = others.filter((p) => seeds.includes(p) || tree.has(p));
+    let doubt = false;
+    for (const p of others) {
+      if (doubt) break;
+      const { env, cwd } = of(p);
+      if (env) {
+        // The agent of a runtime from before this mark, or of a folder without Git.
+        const names = words(env);
+        if (
+          !names.some((w) => w.startsWith(`${CLI_MARK}=`)) ||
+          names.some((w) => w.startsWith(`${LEASE_MARK}=`))
+        )
+          continue;
+        if (root === null || cwd === null) doubt = true;
+        for (const path of [cwd, ...visited(env)]) doubt ||= root !== null && (await inside(path, root));
+      } else if (root !== null && (!source.adoptedByInit || p.ppid <= 1) && !before(p, madeAt))
+        // macOS hides the environment of its own programs: one that nobody holds and works there may be the agent's.
+        doubt = await inside(cwd, root);
+    }
+    found.set(nonce, { ours, doubt });
+  }
+  return found;
+}
+
+/** It started before the lease was made. Only macOS writes a date. */
+const before = (p: Proc, madeAt: number) =>
+  /[a-z]{3}/iu.test(p.started) && Date.parse(`${p.started} UTC`) + 1000 < madeAt;
+
+/**
+ * Removes every record that is proven dead, and first ends what is certainly left of its agent: the supervisor above it
+ * is gone, so nobody can stop it or read it any more, and a session that closes ends all of it too (ADR-0207).
+ */
+export async function clearLeftovers(
+  records: LeaseRecords,
+  source: ProcessSource = systemProcesses,
+  boot: () => Boot = currentBoot,
+  times = TIMES,
+): Promise<{ cleared: string[]; kept: string[] }> {
+  const found = await records.list();
+  if (found.length === 0) return { cleared: [], kept: [] };
+  const now = boot();
+  const old = (r: Leftover) => fromEarlierBoot({ startedAt: new Date(r.madeAt).toISOString() }, now);
+  const dead = found.filter(old);
+  let open = found.filter((r) => !old(r));
+  const start = Date.now();
+  const told = new Map<string, NodeJS.Signals>();
+  while (open.length > 0) {
+    const left = await remains(open, source);
+    if (!left) break;
+    const passed = Date.now() - start;
+    const name = passed > times.term ? "SIGKILL" : "SIGTERM";
+    const next: Leftover[] = [];
+    for (const record of open) {
+      const { ours, doubt } = left.get(record.nonce)!;
+      if (ours.length === 0) {
+        if (!doubt) dead.push(record);
+        else if (passed < times.settle) next.push(record);
+        continue;
+      }
+      next.push(record);
+      for (const p of ours) {
+        const id = `${p.pid}@${p.started}`;
+        if (told.get(id) === name) continue;
+        told.set(id, name);
+        source.kill(p.pid, name);
+      }
+    }
+    open = next;
+    if (passed > times.term + times.kill) break;
+    if (open.length > 0) await new Promise((resolve) => setTimeout(resolve, times.step));
+  }
+  const cleared = dead.length > 0 ? await records.discard(dead.map((r) => r.nonce)) : [];
+  return { cleared, kept: found.map((r) => r.nonce).filter((n) => !cleared.includes(n)) };
+}

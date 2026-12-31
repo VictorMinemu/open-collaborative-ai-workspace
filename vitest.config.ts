@@ -9,6 +9,8 @@ const ROOT = dirname(fileURLToPath(import.meta.url));
 const isolated = findIsolatedTestFiles(ROOT);
 const split = resolveProjectSplitMode();
 const intWorkers = integrationWorkers();
+// Helpers that tests build keep their folder leases apart from those of the app on this computer.
+process.env.OCW_CHECKOUT_TEST_SPACE ??= "ocw-checkout-test-v1";
 
 const webCommon = {
   // apps/web components rendered to static markup (renderToStaticMarkup, no DOM). Vite 8 transforms with

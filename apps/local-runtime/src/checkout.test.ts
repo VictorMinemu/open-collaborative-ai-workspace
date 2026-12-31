@@ -12,7 +12,6 @@ import {
   rmdirSync,
   rmSync,
   symlinkSync,
-  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { devNull, tmpdir } from "node:os";
@@ -606,6 +605,7 @@ function contender(cwd: string) {
         HOME: home,
         OCW_HOME: join(home, "profile"),
         OCW_FIXTURE_DIR: cwd,
+        OCW_CHECKOUT_TEST_SPACE: process.env.OCW_CHECKOUT_TEST_SPACE,
       },
       stdio: ["ignore", "ignore", "ignore", "ipc"],
     },
@@ -709,9 +709,7 @@ it("uses physical identity for the actual volume's case behavior", async () => {
   }
 }, 30000);
 
-// The disposable holder has no adapter descendants. Remove only this test's
-// exact, pinned record after its process has exited and the refusal is observed.
-it("refuses an unresolved native owner after the guard is killed", async () => {
+it("clears the record of a guard that was killed, and nobody else's folder", async () => {
   git("init", "-q", "-b", "main");
   const directory = join(root, "native");
   const metadata = JSON.parse(
@@ -723,7 +721,10 @@ it("refuses an unresolved native owner after the guard is killed", async () => {
   const base =
     process.platform === "win32"
       ? join(process.env.LOCALAPPDATA!, "ocw-checkout-v1")
-      : join(process.platform === "darwin" ? "/private/tmp" : "/tmp", `ocw-checkout-v1-${process.getuid!()}`);
+      : join(
+          process.platform === "darwin" ? "/private/tmp" : "/tmp",
+          `${process.env.OCW_CHECKOUT_TEST_SPACE}-${process.getuid!()}`,
+        );
   const existed = existsSync(base);
   const record = join(base, `lease-${nonce}`);
   expect(existsSync(record)).toBe(false);
@@ -749,17 +750,9 @@ it("refuses an unresolved native owner after the guard is killed", async () => {
   expect(bytes.includes(Buffer.from(nonce))).toBe(true);
   held.kill("SIGKILL");
   await stopped;
-  try {
-    await expect(reserveCheckout(project)).rejects.toThrow(/^checkout_busy$/);
-  } finally {
-    const after = lstatSync(record, { bigint: true });
-    expect(after.isFile() && after.nlink === 1n && before.ino === after.ino && before.dev === after.dev).toBe(
-      true,
-    );
-    expect(readFileSync(record).equals(bytes)).toBe(true);
-    unlinkSync(record);
-  }
+  // Nothing of it is alive, which is looked at before the folder is given to somebody else (ADR-0210).
   const next = await reserveCheckout(project);
+  expect(existsSync(record)).toBe(false);
   await next.release();
   // A pre-existing directory is never ours to remove, even if empty.
   expect(existsSync(base)).toBe(true);

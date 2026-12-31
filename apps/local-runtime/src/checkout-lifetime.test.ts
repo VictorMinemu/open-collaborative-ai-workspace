@@ -13,7 +13,6 @@ import {
   realpathSync,
   renameSync,
   rmSync,
-  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -224,6 +223,7 @@ it.each(["pending", "running", "inherited"])(
           HOME: project,
           PATH: process.env.PATH,
           OCW_FIXTURE_DIR: project,
+          OCW_CHECKOUT_TEST_SPACE: process.env.OCW_CHECKOUT_TEST_SPACE,
           OCW_PENDING: phase === "pending" ? "1" : "0",
           OCW_INHERIT: phase === "inherited" ? "1" : "0",
         },
@@ -383,7 +383,7 @@ async function rawOwner() {
       const generation = nonce();
       const record = join(
         process.platform === "darwin" ? "/private/tmp" : "/tmp",
-        `ocw-checkout-v1-${process.getuid!()}`,
+        `${process.env.OCW_CHECKOUT_TEST_SPACE}-${process.getuid!()}`,
         `lease-${generation}`,
       );
       expect(existsSync(record)).toBe(false);
@@ -502,7 +502,7 @@ it("requires a matching, locked generation and never trusts a pid or reused iden
   await takeOver();
 });
 
-it("keeps an unresolved private record when a supervisor dies with an independent writer", async () => {
+it("keeps the record of a supervisor that died until its independent writer has ended", async () => {
   const parent = await rawOwner();
   const writer = parent.offer();
   let closed = false;
@@ -513,7 +513,15 @@ it("keeps an unresolved private record when a supervisor dies with an independen
     expect(record.mode & 0o777n).toBe(0o600n);
     expect(bytes.includes(Buffer.from(writer.generation))).toBe(true);
     const data = Buffer.from(
-      [`A${process.execPath}`, "A-e", `A${descendant}`, "E", `VHOME=${project}`, ""].join("\0"),
+      [
+        `A${process.execPath}`,
+        "A-e",
+        `A${descendant}`,
+        "E",
+        `VHOME=${project}`,
+        "VOCW_CLI_RUN=earlier",
+        "",
+      ].join("\0"),
     );
     const length = Buffer.alloc(4);
     length.writeUInt32LE(data.length);
@@ -524,9 +532,6 @@ it("keeps an unresolved private record when a supervisor dies with an independen
     await parent.close();
     closed = true;
     await expect(reserveCheckout(project)).rejects.toThrow("checkout_busy");
-    writeFileSync(join(project, "allow-exit"), "");
-    await historyIncludes("last-write");
-    await expect(reserveCheckout(project)).rejects.toThrow("checkout_busy");
     const after = lstatSync(writer.record, { bigint: true });
     expect(
       after.dev === record.dev &&
@@ -535,7 +540,13 @@ it("keeps an unresolved private record when a supervisor dies with an independen
         after.isFile() &&
         readFileSync(writer.record).equals(bytes),
     ).toBe(true);
-    unlinkSync(writer.record);
+    writeFileSync(join(project, "allow-exit"), "");
+    await historyIncludes("last-write");
+    await vi.waitFor(async () => (await reserveCheckout(project)).release(), {
+      timeout: 10_000,
+      interval: 500,
+    });
+    expect(existsSync(writer.record)).toBe(false);
   } finally {
     writeFileSync(join(project, "allow-exit"), "");
     writer.control.destroy();
