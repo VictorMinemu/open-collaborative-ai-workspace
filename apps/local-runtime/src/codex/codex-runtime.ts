@@ -94,6 +94,7 @@ import { KeyedLock } from "../accounts/slot-lock.js";
 import type { SessionBrowserTools } from "../browser/manager.js";
 import { adapterCheckout, type CheckoutBinding } from "../checkout.js";
 import { commandTouchesSecrets, isSecretPath } from "../claude/tool-policy.js";
+import type { CliNotes } from "../cli-notes.js";
 import { CliRun, Halt, type StopTimes } from "../cli-run.js";
 import { ocwHome } from "../config.js";
 import { filterEnv, findExecutable } from "../exec-path.js";
@@ -330,6 +331,8 @@ export interface CodexRuntimeOptions extends FullAccessGateOptions {
   /** Tests only: a shorter `CONNECTOR_START_MS`. */
   connectorStartMs?: number;
   stopTimes?: StopTimes;
+  /** ADR-0205: where the next daemon finds the CLIs that this one started. */
+  notes?: CliNotes;
 }
 
 /**
@@ -1538,6 +1541,7 @@ export class CodexRuntime implements AgentRuntime {
       await Promise.race([s.run?.close({ force: true, stuck: stuck.resolve }), stuck.promise]);
       await s.exited;
     }
+    await s.run?.left();
     s.peer.close();
     this.finish(s, null);
     this.sessions.delete(sessionId);
@@ -1613,7 +1617,8 @@ export class CodexRuntime implements AgentRuntime {
       base = mcpArgs.length > 0 ? CODEX_APP_SERVER_ARGS : null;
     }
     const args = base ? [...base, ...mcpArgs] : undefined;
-    const run = new CliRun(cwd, checkout?.physical.git === true, this.opts.stopTimes);
+    const notes = this.opts.notes && { of: this.opts.notes, sessionId };
+    const run = new CliRun(cwd, checkout?.physical.git === true, this.opts.stopTimes, undefined, notes);
     env = { ...env, ...run.env };
     const proc = this.opts.spawnAppServer
       ? this.opts.spawnAppServer({ cwd, env, ...(args ? { args } : {}) })

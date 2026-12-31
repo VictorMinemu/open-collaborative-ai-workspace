@@ -54,7 +54,8 @@ const run = (file: string, args: string[]) =>
         maxBuffer: 1 << 25,
         timeout: COMMAND_MS,
         windowsHide: true,
-        env: { ...process.env, LC_ALL: "C" },
+        // `ps` writes a start in the local time, which a journey or a change of the clock moves.
+        env: { ...process.env, LC_ALL: "C", TZ: "UTC" },
       },
       // `ps` and `lsof` end with 1 when a pid they were asked about is gone; what they printed still holds.
       (err, stdout) => resolve(err && typeof err.code !== "number" ? null : stdout),
@@ -171,7 +172,7 @@ const windows: ProcessSource = {
 export const systemProcesses: ProcessSource =
   process.platform === "darwin" ? mac : process.platform === "linux" ? linux : windows;
 
-const key = (p: Proc) => `${p.pid}@${p.started}`;
+export const key = (p: Proc) => `${p.pid}@${p.started}`;
 const inside = (cwd: string | null, folder: string) =>
   cwd !== null && (cwd === folder || cwd.startsWith(folder.endsWith(sep) ? folder : folder + sep));
 
@@ -312,7 +313,7 @@ export class TurnProcesses {
 }
 
 /** The processes below `roots`, however deep, without the roots themselves. */
-function below(all: Proc[], roots: Set<number>): Proc[] {
+export function below(all: Proc[], roots: Set<number>): Proc[] {
   const children = new Map<number, Proc[]>();
   for (const p of all) children.set(p.ppid, [...(children.get(p.ppid) ?? []), p]);
   const found: Proc[] = [];

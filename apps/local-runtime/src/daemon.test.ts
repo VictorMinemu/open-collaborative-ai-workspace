@@ -39,6 +39,7 @@ import {
   type DeviceToServerFrame,
   DiffResultFrame,
   LocalControlCommand,
+  OLD_CLI_CLOSED_MESSAGE,
   originOf,
   PROJECT_FOLDER_UNAVAILABLE,
   PromptPayload,
@@ -47,6 +48,7 @@ import {
   type RuntimeCatalog,
   type RuntimeId,
   type RuntimeInfo,
+  SESSION_STILL_RUNNING,
   type ServerToDeviceFrame,
   SessionArtifactAck,
   type SessionBrowserGrant,
@@ -71,6 +73,7 @@ import { adapterCheckout, type CheckoutBinding, reserveCheckout } from "./checko
 import { ClaudeCodeRuntime } from "./claude/claude-runtime.js";
 import { ClaudeEventMapper } from "./claude/mapper.js";
 import { secretDenyReason } from "./claude/tool-policy.js";
+import { CliNotes } from "./cli-notes.js";
 import { type AppServerProcess, CodexRuntime, codexShimFor } from "./codex/codex-runtime.js";
 import { CodexEventMapper } from "./codex/mapper.js";
 import { setBrowserOptIn, setFullAccessOptIn, setIsolatedServer, setRuntimeUpdatesLevel } from "./config.js";
@@ -128,6 +131,7 @@ import { runtimeReport } from "./runtime.js";
 import * as sessionFiles from "./session-files.js";
 import { testControlHost } from "./testing-control.js";
 import { signedDeviceFixture } from "./testing-signed-device.js";
+import { CLI_MARK } from "./turn-processes.js";
 
 // Fake credential assembled at runtime so secret scanners do not flag the test.
 const LEAKY_KEY = ["sk", "ant", "api03", "abcdefghijklmnopqrstuvwxyz0123"].join("-");
@@ -10973,5 +10977,86 @@ describe("07.22-07 project.create: a folder inside the managed root, answered be
       server.send(createCmd(id, { source: { kind: "folder", folder: offered.folder } }));
       expect(await ackOf(id)).toMatchObject({ ok: true });
     });
+  });
+});
+
+describe.skipIf(process.platform === "win32")("the CLI of a daemon that died (ADR-0205)", () => {
+  const cleanup: (() => unknown)[] = [];
+  afterEach(() => {
+    vi.restoreAllMocks();
+    for (const undo of cleanup.splice(0)) undo();
+  });
+
+  /** A CLI at work, written down as its daemon does it. */
+  async function leftBy(sessionId: string) {
+    const mark = randomUUID();
+    const cli = spawnChild(process.execPath, ["-e", "setInterval(() => {}, 1e6)"], {
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true,
+      env: { ...process.env, [CLI_MARK]: mark },
+    });
+    cleanup.push(() => cli.kill("SIGKILL"));
+    expect(await new CliNotes(home, silentLogger).write(sessionId, mark, cli.pid!)).toBe(true);
+    return cli;
+  }
+  /** The next daemon of this computer, with one folder without Git. */
+  async function next(before: () => Promise<unknown> = async () => undefined) {
+    const folder = join(home, "plain");
+    mkdirSync(folder);
+    const projectLocalId = (await daemon.registry.add(folder)).localId;
+    await daemon.stop();
+    await before();
+    daemon = await Daemon.create({
+      home,
+      env: { CODEX_HOME: join(home, "codex-default") },
+      ...server.paired,
+      runtimes: [runtime],
+      logger: silentLogger,
+      controlSocket: socketPath(),
+      link: { backoffMinMs: 20, backoffMaxMs: 50, heartbeatMs: 60_000 },
+    });
+    return async (sessionId: string) => {
+      const id = randomUUID();
+      server.send({ id, kind: "session.start", sessionId, payload: { projectLocalId } });
+      return server.frame("ack", (f) => f.commandId === id, 10_000);
+    };
+  }
+  const online = async () => {
+    await daemon.start();
+    await server.frame("projects.sync");
+  };
+
+  it("has ended before the daemon takes any session, though nobody opens its own again", async () => {
+    let ended: Promise<unknown> | undefined;
+    await next(async () => {
+      const cli = await leftBy(randomUUID());
+      ended = new Promise((resolve) => cli.once("exit", resolve));
+    });
+    await ended;
+    expect(readdirSync(join(home, "runs"))).toEqual([]);
+  });
+
+  it("is told once, in its own session", async () => {
+    const sessionId = randomUUID();
+    const start = await next(() => leftBy(sessionId));
+    await online();
+    expect(await start(randomUUID())).toMatchObject({ ok: true });
+    expect(await start(sessionId)).toMatchObject({ ok: true });
+    const told = await server.frame("event", (f) => f.event.type === "session.error");
+    expect(told).toMatchObject({ sessionId, event: { message: OLD_CLI_CLOSED_MESSAGE } });
+  });
+
+  it("holds back only its own session while it does not end", async () => {
+    const sessionId = randomUUID();
+    const admit = vi
+      .spyOn(CliNotes.prototype, "admit")
+      .mockImplementation(async (id) => (id === sessionId ? "alive" : "none"));
+    const start = await next();
+    await online();
+    expect(await start(sessionId)).toMatchObject({ ok: false, error: SESSION_STILL_RUNNING });
+    expect(await start(randomUUID())).toMatchObject({ ok: true });
+    admit.mockResolvedValue("ended");
+    expect(await start(sessionId)).toMatchObject({ ok: true });
   });
 });

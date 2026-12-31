@@ -1,6 +1,8 @@
 import {
   type ConnectorBridgeCapability,
   OCW_MCP_PROTOCOL,
+  OLD_CLI_CLOSED_MESSAGE,
+  SESSION_STILL_RUNNING,
   type WorkspaceMcpCapability,
 } from "@ocw/contracts";
 import { ConnectorBridgeRelay } from "./connectors/relay.js";
@@ -173,6 +175,7 @@ import {
 } from "./checkout.js";
 import { bindCheckout, type CheckoutReport, readCheckout } from "./checkout-binding.js";
 import { ClaudeCodeRuntime } from "./claude/claude-runtime.js";
+import { CliNotes } from "./cli-notes.js";
 import {
   type CodexBrowserShim,
   CodexRuntime,
@@ -533,6 +536,8 @@ export interface RuntimeFactoryContext {
    * home the browser manager and the session tool relay write the shims' tokens under).
    */
   codexShim: CodexBrowserShim;
+  /** ADR-0205: where the adapters write down the CLIs they start. */
+  notes: CliNotes;
 }
 
 /**
@@ -1187,6 +1192,7 @@ export class Daemon {
     codexSlots: CodexSlotStore,
     private readonly lease: InstallationLease,
     private readonly management: LocalControlAuthority | null,
+    private readonly notes: CliNotes,
   ) {
     this.usageOutbox = new UsageOutbox(home);
     this.registry = new ProjectRegistry(home);
@@ -1305,6 +1311,10 @@ export class Daemon {
     const config = { ...loaded, ...opts.config };
     const log = opts.logger ?? createLogger(config.logLevel);
     lease.check();
+    // ADR-0205: only this daemon starts CLIs now, so one that an earlier daemon left works for nobody.
+    const notes = new CliNotes(home, log);
+    await notes.sweep();
+    lease.check();
     const { keys, legacy, folder, control } = await daemonIdentity(
       home,
       config,
@@ -1343,6 +1353,7 @@ export class Daemon {
     const ctx: RuntimeFactoryContext = {
       codexCatalogHome: () => firstSignedInSlotHome(codexSlots),
       codexShim: codexShimFor(home),
+      notes,
     };
     const runtimes = (typeof opts.runtimes === "function"
       ? opts.runtimes(allowFullAccess, ctx)
@@ -1357,18 +1368,32 @@ export class Daemon {
           logger: log,
           useApiKey: config.claude.useApiKey,
           allowFullAccess,
+          notes,
           ...(config.claude.path ? { claudePath: config.claude.path } : {}),
         }),
         new CodexRuntime({
           logger: log,
           useApiKey: config.codex.useApiKey,
           allowFullAccess,
+          notes,
           catalogHome: ctx.codexCatalogHome,
           browserShim: ctx.codexShim,
           ...(config.codex.path ? { codexPath: config.codex.path } : {}),
         }),
       ];
-    const daemon = new Daemon(home, config, runtimes, log, opts, env, gate, codexSlots, lease, management);
+    const daemon = new Daemon(
+      home,
+      config,
+      runtimes,
+      log,
+      opts,
+      env,
+      gate,
+      codexSlots,
+      lease,
+      management,
+      notes,
+    );
     try {
       daemon.keys = keys;
       daemon.legacy = legacy;
@@ -4838,6 +4863,7 @@ export class Daemon {
     let leaseLost = false;
     let terminal = false;
     let starting = true;
+    let closedOld = false;
     const checkAdmission = async () => {
       checkOwner();
       if (!checkout) return this.requireMode(runtime, payload.permissionMode, true);
@@ -4853,6 +4879,9 @@ export class Daemon {
         throw new Error("checkout_unavailable");
     };
     try {
+      const old = await this.notes.admit(cmd.sessionId);
+      if (old === "alive") throw new Error(SESSION_STILL_RUNNING);
+      closedOld = old === "ended";
       await checkout?.arm(
         () => {
           leaseLost = true;
@@ -4981,6 +5010,8 @@ export class Daemon {
         return;
       }
       await checkout?.assertCurrent();
+      if (closedOld)
+        this.forwardEvent(cmd.sessionId, { type: "session.error", message: OLD_CLI_CLOSED_MESSAGE });
       if (payload.skills) {
         const state = this.sessionSkills.get(cmd.sessionId);
         if (state && skills) state.inEffect = skills.key;

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
+import type { CliNotes } from "./cli-notes.js";
 import { CLI_MARK, type ProcessSource, systemProcesses, TurnProcesses } from "./turn-processes.js";
 
 /** What this file needs of a process that an adapter started. */
@@ -44,7 +45,14 @@ export class CliRun {
   private child: CliProcess | null = null;
   private readonly exit = Promise.withResolvers<void>();
   private exited = false;
+  private closing = false;
   private turns = 0;
+  private readonly mark = randomUUID();
+  /**
+   * Whether the next daemon would find this CLI (ADR-0205). A supervised one needs no note: its supervisor holds the
+   * folder until it has ended, so no other starts beside it.
+   */
+  private noted: Promise<boolean> = Promise.resolve(true);
 
   constructor(
     folder: string,
@@ -52,10 +60,10 @@ export class CliRun {
     private readonly supervised: boolean,
     private readonly times: StopTimes = STOP_TIMES,
     private readonly source: ProcessSource = systemProcesses,
+    private readonly notes?: { of: CliNotes; sessionId: string } | undefined,
   ) {
-    const mark = randomUUID();
-    this.env = { [CLI_MARK]: mark };
-    this.processes = new TurnProcesses(mark, physical(folder), () => this.child?.pid, source, times);
+    this.env = { [CLI_MARK]: this.mark };
+    this.processes = new TurnProcesses(this.mark, physical(folder), () => this.child?.pid, source, times);
   }
 
   own<T extends CliProcess>(child: T): T {
@@ -63,8 +71,28 @@ export class CliRun {
     child.once("exit", () => {
       this.exited = true;
       this.exit.resolve();
+      if (!this.closing) void this.forget();
     });
+    this.noted = this.note();
     return child;
+  }
+
+  private async note(): Promise<boolean> {
+    const pid = this.child?.pid;
+    if (!this.notes || this.supervised || !pid || this.exited) return true;
+    return this.notes.of.write(this.notes.sessionId, this.mark, pid);
+  }
+
+  /** After a CLI that was asked to end: its note is gone too, unless it still runs. */
+  async left(): Promise<void> {
+    if (!this.child?.pid) return;
+    await Promise.race([this.exit.promise, sleep(SETTLE_MS)]);
+    if (this.exited && !this.closing) await this.forget();
+  }
+
+  private async forget(): Promise<void> {
+    await this.noted;
+    if (!this.supervised) await this.notes?.of.drop(this.mark);
   }
 
   /** Whether an earlier turn of this process may have left something in the background. */
@@ -75,7 +103,9 @@ export class CliRun {
   /** Right before a turn's message is sent. */
   async begin(): Promise<void> {
     this.turns++;
-    if (this.child?.pid) await this.processes.begin();
+    if (!this.child?.pid) return;
+    if (!(await this.noted)) this.noted = this.note();
+    await Promise.all([this.noted, this.processes.begin()]);
   }
 
   /** The CLI began a turn by itself: nobody read what ran before it. */
@@ -101,6 +131,7 @@ export class CliRun {
    */
   async close(on: { held?: () => void; stuck?: () => void; force?: boolean } = {}): Promise<void> {
     const { child } = this;
+    this.closing = true;
     if (child?.pid) await this.processes.hold();
     on.held?.();
     if (!child) return;
@@ -115,6 +146,7 @@ export class CliRun {
       await this.source.endTree(child.pid);
       child.kill("SIGKILL");
       await this.exit.promise;
+      await this.forget();
       return;
     }
     child.kill(on.force ? "SIGKILL" : "SIGTERM");
@@ -125,7 +157,10 @@ export class CliRun {
       for (;;) {
         const left = await this.processes.endEverything(known);
         await Promise.race([this.exit.promise, sleep(SETTLE_MS)]);
-        if (this.exited && (this.supervised || left === "gone")) return;
+        if (this.exited && (this.supervised || left === "gone")) {
+          await this.forget();
+          return;
+        }
         // The CLI has ended and its supervisor still sees something.
         known = this.supervised && left === "unknown";
         const late = Date.now() - start > this.times.term + this.times.kill;

@@ -85,6 +85,7 @@ import { AsyncQueue } from "../async-queue.js";
 import { browserMcpServer } from "../browser/claude-server.js";
 import type { SessionBrowserTools } from "../browser/manager.js";
 import { adapterCheckout, type CheckoutBinding } from "../checkout.js";
+import type { CliNotes } from "../cli-notes.js";
 import { CliRun, Halt, STOP_TIMES, type StopTimes } from "../cli-run.js";
 import { ocwHome } from "../config.js";
 import { filterEnv, findExecutable } from "../exec-path.js";
@@ -219,6 +220,8 @@ export interface ClaudeCodeRuntimeOptions extends FullAccessGateOptions {
   /** How long a resuming CLI may take to say whether it has the conversation (default 20 s). */
   resumeAnswerMs?: number;
   stopTimes?: StopTimes;
+  /** ADR-0205: where the next daemon finds the CLIs that this one started. */
+  notes?: CliNotes;
   /** Whether anything of a conversation is saved on this computer, in whatever project (the SDK's own reader). */
   hasSaved?: (runtimeSessionId: string) => Promise<boolean>;
 }
@@ -525,6 +528,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
   private readonly resumeAnswerMs: number;
   private readonly hasSaved: (runtimeSessionId: string) => Promise<boolean>;
   private readonly stopTimes: StopTimes;
+  private readonly notes: CliNotes | undefined;
   private readonly runs = new WeakMap<Options, CliRun>();
   private catalogCache: { at: number; value: RuntimeCatalog } | null = null;
   private catalogInFlight: Promise<RuntimeCatalog | null> | null = null;
@@ -542,6 +546,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     this.ownTurnStartMs = opts.ownTurnStartMs ?? OWN_TURN_START_MS;
     this.resumeAnswerMs = opts.resumeAnswerMs ?? RESUME_ANSWER_MS;
     this.stopTimes = opts.stopTimes ?? STOP_TIMES;
+    this.notes = opts.notes;
     this.hasSaved = opts.hasSaved ?? (async (id) => (await getSessionMessages(id, { limit: 1 })).length > 0);
   }
 
@@ -967,7 +972,10 @@ export class ClaudeCodeRuntime implements AgentRuntime {
    * PreToolUse hook and canUseTool (D-04); anything else → bypass disabled outright.
    */
   private launchOptions(s: Session, mode: PermissionMode, resume: string | null): Options {
-    const run = new CliRun(s.cwd, s.checkout?.physical.git === true, this.stopTimes);
+    // A session that can only read has no supervisor, whatever folder it reads.
+    const supervised = s.checkout?.physical.git === true && !s.readOnly;
+    const notes = this.notes && { of: this.notes, sessionId: s.id };
+    const run = new CliRun(s.cwd, supervised, this.stopTimes, undefined, notes);
     const bypass = mode === "fullAccess";
     if (bypass && !this.allowFullAccess()) {
       throw new RuntimeError("Full access is not enabled on this device", "permission_mode_rejected");
@@ -1524,6 +1532,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       }
     }
     if (q && s.retired.has(q)) this.finish(s, null);
+    await s.run?.left();
     s.browserUnsubscribe();
     s.servers = {};
     s.workspaceUnsubscribe();
