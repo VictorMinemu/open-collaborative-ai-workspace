@@ -1,5 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { API_CONNECTOR_LIMITS, ApiConnectorDefinition, canonicalJson } from "@ocw/contracts";
+import {
+  API_CONNECTOR_LIMITS,
+  API_DRAFT_LIMITS,
+  ApiConnectorDefinition,
+  canonicalJson,
+} from "@ocw/contracts";
 import { apiConnectorDrafts } from "@ocw/db";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
@@ -62,10 +67,11 @@ it("uses the PostgreSQL jsonb byte boundary for both drafts and publications", a
         .rows[0].bytes,
     );
   const first = definition.tools[0]!;
-  definition.tools = Array.from({ length: 64 }, (_, i) => ({
+  definition.tools = Array.from({ length: API_CONNECTOR_LIMITS.tools }, (_, i) => ({
     ...first,
     name: `list_${i}`,
     description: 'List items: café, "☕". ',
+    inputSchema: { ...first.inputSchema, description: "What to list. ".repeat(20) },
   }));
   definition.tools[0]!.inputSchema = {
     ...first.inputSchema,
@@ -178,11 +184,11 @@ it.each(["tokenUrl", "authorizationUrl"])(
     }
   },
 );
-it("retains the full tool template when the combined path exceeds the card limit", () => {
+it("shows a long address whole", () => {
   const { definition } = draft();
   definition.baseUrl += `/${"path/".repeat(106)}`;
   const preview = apiPreviewOf(definition, { service: definition.name, outsideContent: false, warnings: [] });
-  expect(preview.actions[1]?.path).toBe("/v1/items/{id}");
+  expect(preview.actions[1]?.path).toBe(`${new URL(definition.baseUrl).pathname}v1/items/{id}`);
 });
 it("stages one canonical definition for 14 days and computes a preview from the saved payload", async () => {
   const input = draft();
@@ -215,6 +221,11 @@ it("serializes concurrent staging, deduplicates retries and limits each turn", a
   const [a, b] = await Promise.all([stage(input), stage(input)]);
   expect(a.draftId).toBe(b.draftId);
   expect([a.status, b.status].sort()).toEqual(["same_draft", "staged"]);
+  // A draft may be corrected, up to the limit of the turn.
+  for (let i = 1; i < API_DRAFT_LIMITS.stagedPerTurn; i++) {
+    input.definition.name = `Corrected items ${i}`;
+    await expect(stage(input)).resolves.toMatchObject({ status: "staged" });
+  }
   input.definition.name = "Other items";
   await expect(stage(input)).rejects.toMatchObject({ code: "api_draft_turn_limit" });
 });
@@ -285,7 +296,8 @@ it("links a private draft to an existing connect request from its owner's turn",
   expect(await read(result.draftId, f.benId)).toBeNull();
   expect(await read(result.draftId, s.victorId)).toBeNull();
 });
-it("allows ten drafts per owner in 24 hours then refuses the next", async () => {
-  for (let i = 0; i < 10; i++) expect((await stage(draft(), s.alexId)).status).toBe("staged");
+it("allows the daily limit of drafts per owner then refuses the next", async () => {
+  for (let i = 0; i < API_DRAFT_LIMITS.perDay; i++)
+    expect((await stage(draft(), s.alexId)).status).toBe("staged");
   await expect(stage(draft(), s.alexId)).rejects.toMatchObject({ code: "api_draft_daily_limit" });
 });

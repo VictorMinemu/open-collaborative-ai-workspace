@@ -35,6 +35,11 @@ allowBuilds:
   # Windows-only installer helper pulled by electron-builder; its postinstall is not needed on macOS/Linux.
   electron-winstaller: false
 
+# ADR-0197: one reviewed patch on the messaging release (a cap on inflated history). infra/messaging/release.json binds
+# its sha256; changing it needs a fresh review.
+patchedDependencies:
+  "@whiskeysockets/baileys@7.1.0": patches/@whiskeysockets__baileys@7.1.0.patch
+
 # The package manager itself is pinned via packageManager and reviewed separately.
 minimumReleaseAgeExclude:
   - pnpm

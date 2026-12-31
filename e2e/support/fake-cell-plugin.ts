@@ -1525,7 +1525,7 @@ function renderBrowser(tool: BrowserTool, b: Loose): string {
     case "ocw_browser_wait":
       return `waited ${b.ok ? "ok" : "not found"} on ${b.host}`;
     case "ocw_browser_signin":
-      return `sign-in requested for ${b.host}`;
+      return b.status === "posted" ? `sign-in requested for ${b.host}` : `${b.status} at ${b.host}`;
     case "ocw_browser_close":
       return "closed";
   }

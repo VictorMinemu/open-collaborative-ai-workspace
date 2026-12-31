@@ -222,6 +222,9 @@ export function WhatsAppSendBody({
   // 34 security review, finding 1: the server's warnings about the recipient shown (bound into the hash it approves).
   const warnings = recipientKnown && open ? view.recipientWarnings : [];
   const warningId = `${ids}-recipient-warning`;
+  // ADR-0189: with sending off, this press also turns it on; the risk is shown before it, in the page's own words.
+  const turnsOn = open && view.turnsOnSending === true;
+  const turnsOnId = `${ids}-turns-on`;
   const sending = state === "sending";
   const ChatIcon = view.group ? Users : User;
   const [before, after] = c["send.to"].split("{chat}");
@@ -250,6 +253,12 @@ export function WhatsAppSendBody({
             <span className="text-muted-foreground">{before?.trim()}</span>
             <ChatIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
             <span className="min-w-0 truncate font-semibold">{untrustedNodes(view.chatName ?? "")}</span>
+            {/* ADR-0189: a group says so in words, not only by its icon, before anyone says yes to it. */}
+            {view.group ? (
+              <span data-testid="whatsapp-send-group" className="shrink-0 text-muted-foreground">
+                {`· ${c["picker.group"]}`}
+              </span>
+            ) : null}
             {after?.trim() ? <span>{after.trim()}</span> : null}
           </p>
         ) : (
@@ -275,6 +284,20 @@ export function WhatsAppSendBody({
                 <span>{c[RECIPIENT_WARNING[w]]}</span>
               </p>
             ))}
+          </div>
+        ) : null}
+        {turnsOn ? (
+          <div
+            id={turnsOnId}
+            data-testid="whatsapp-send-turns-on"
+            role="note"
+            className={cn(BODY, "grid gap-1 rounded-lg bg-muted/60 px-3 py-2.5")}
+          >
+            <p className="flex items-start gap-2">
+              <TriangleAlert aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+              <span>{c["send.turnsOn"]}</span>
+            </p>
+            <p className="pl-6 text-muted-foreground">{c["risk.unofficial"]}</p>
           </div>
         ) : null}
         {plate && editing ? (
@@ -393,6 +416,7 @@ export function WhatsAppSendBody({
                     [
                       !recipientKnown ? unknownId : null,
                       warnings.length ? warningId : null,
+                      turnsOn ? turnsOnId : null,
                       clamped && !expanded ? hintId : null,
                     ]
                       .filter(Boolean)
@@ -402,7 +426,7 @@ export function WhatsAppSendBody({
                   onClick={onSend}
                 >
                   {sending ? <Spinner /> : <Send />}
-                  {sending ? c["send.sending"] : c["send.send"]}
+                  {sending ? c["send.sending"] : turnsOn ? c["send.turnOnAndSend"] : c["send.send"]}
                 </Button>
               </>
             )}

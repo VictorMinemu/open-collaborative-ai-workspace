@@ -159,6 +159,44 @@ describe("sync windows", () => {
     expect((await windowAudits(ref.linkId)).at(-1)).toMatchObject({ trace: { kept: 1, no_notice: 1 } });
   });
 
+  it("says in the window's audit what the API stored and why it dropped the rest, as counts only", async () => {
+    const owner = await person();
+    const { ref, identity } = await idleLink(owner.userId);
+    expect(await windows().sync(ref, "follow_up")).toBe("opened");
+    const { peer } = await f.handshake(ref.linkId, identity);
+    const chosen = "90031@lid",
+      notChosen = "90032@lid",
+      unknown = "90033@lid";
+    await peer.emit({
+      kind: "chats",
+      items: [
+        { jid: chosen, group: false, name: "Chosen", lastAt: null },
+        { jid: notChosen, group: false, name: "Not chosen", lastAt: null },
+      ],
+    });
+    await f.allow(ref.linkId, chosen);
+    // Stored; a chat not allowed; a chat with no row (never announced, or known only under its other id); a group
+    // message without its author; history older than the window.
+    expect(
+      await peer.emit({
+        kind: "personal",
+        items: [
+          item(chosen, { fromMe: false, text: "canary-kept" }),
+          item(notChosen, { fromMe: false }),
+          item(unknown, { fromMe: false }),
+          item(team, { fromMe: false }),
+          item(chosen, { source: "history", at: Date.now() - 40 * 86_400_000 }),
+        ],
+      }),
+    ).toEqual({ kind: "ack" });
+    await windows().close(ref.linkId);
+    const audit = (await windowAudits(ref.linkId)).at(-1);
+    expect(audit).toMatchObject({
+      ingest: { stored: 1, not_allowed: 1, no_chat: 2, before_window: 1 },
+    });
+    expect(JSON.stringify(audit)).not.toMatch(/lid|whatsapp\.net|g\.us|canary/);
+  });
+
   it("a later window without history keeps what the pairing brought", async () => {
     const owner = await person();
     const link = await f.link(owner.userId);
@@ -250,8 +288,12 @@ describe("sync windows", () => {
     expect(after.epoch).toBeGreaterThan(link.epoch);
     expect((await personalRow(link.linkId)).last_sync_at).not.toBeNull();
     const [audit] = await windowAudits(link.linkId);
-    expect(Object.keys(audit ?? {}).sort()).toEqual(["chats", "keyBatches", "messages", "seconds"]);
+    // ADR-0201: what the API did with what arrived, as counts per fixed word (`ingest`).
+    expect(Object.keys(audit ?? {}).sort()).toEqual(["chats", "ingest", "keyBatches", "messages", "seconds"]);
     expect(audit).toMatchObject({ chats: 1, messages: 2, keyBatches: 1 });
+    expect(Object.values((audit as { ingest: Record<string, unknown> }).ingest).every(Number.isInteger)).toBe(
+      true,
+    );
     expect(JSON.stringify(audit)).not.toMatch(/\d{7}|whatsapp\.net|export feature|Nacho/);
     expect(windows().live()).toBe(0);
     // The fenced lease refuses a late frame from that worker: the wire is closed and the lease is stale.

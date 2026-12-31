@@ -5,6 +5,7 @@ import {
   type AutomationWatch,
   BackgroundFailureCause,
   composeNoticeTitle,
+  inertMarkdown,
   inQuietHours,
   WATCH_LIMITS,
   type WatchItem,
@@ -27,7 +28,7 @@ import { markChatTainted } from "../chat";
 import type { AutomationRow, RunRow } from "./actions";
 import { localDate, localDayStart, writeAutomationNotice } from "./budget";
 import { externalKeyHash, itemKeySecret } from "./fan-out";
-import { defuseMentions, inertMarkdown } from "./inbound-card";
+import { defuseMentions } from "./inbound-card";
 import { localWallTime, storedSchedule } from "./schedule";
 import { type AnchorDeps, isRefusal, privateChatFor, type RunAnchor } from "./targets";
 import { isSummaryRun } from "./watch-clock";

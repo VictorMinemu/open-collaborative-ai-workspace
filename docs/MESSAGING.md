@@ -12,6 +12,10 @@ dependencies. Its digest covers every reachable lockfile entry, optional platfor
 The image verifies this receipt before installation. A changed digest, unknown license, missing review or
 unapproved age flag stops the build. Never substitute another transport or relax the seven-day floor.
 
+The release runs with one reviewed patch, `patches/@whiskeysockets__baileys@7.1.0.patch` (ADR-0197): a history is
+refused once it passes 64 MiB inflated, before it is decoded. The receipt binds the patch's sha256, the lockfile must
+record that patch and no other, and the image copies it before the review. Changing the patch needs a fresh review.
+
 From the checkout root on the pinned Node and pnpm versions, run the following checks before deployment.
 The image build needs the pinned Node base available locally, network access to the package registry on
 the builder and a local Docker daemon. Only the isolated rehearsal needs the local test harness.

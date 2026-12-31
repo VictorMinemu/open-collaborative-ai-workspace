@@ -20,6 +20,7 @@ import {
   type SandboxdContextOpen,
   type SandboxdContextResize,
   type SandboxdContextSignIn,
+  type SandboxdContextSnapshot,
   type SandboxdContextTakeover,
   type SandboxdContextWait,
   type SandboxdDownloadContent,
@@ -264,7 +265,7 @@ export interface Browsers {
   ensure(target: SandboxdTarget): Promise<SandboxdBrowserStatus>;
   open(input: SandboxdContextOpen): Promise<{ contextId: string }>;
   navigate(input: SandboxdContextNavigate): Promise<SandboxdNavigateResult>;
-  snapshot(input: { target: SandboxdTarget; contextId: string }): Promise<SnapshotResult>;
+  snapshot(input: SandboxdContextSnapshot): Promise<SnapshotResult>;
   act(input: SandboxdContextAct): Promise<SandboxdActResult>;
   screenshot(input: { target: SandboxdTarget; contextId: string }): Promise<ScreenshotResult>;
   wait(input: SandboxdContextWait): Promise<SandboxdWaitResult>;
@@ -696,7 +697,8 @@ export function createBrowsers(options: BrowsersOptions): Browsers {
       return onContext<SandboxdNavigateResult>(input, "contextNavigate", body);
     },
 
-    snapshot: (input) => onContext<SnapshotResult>(input, "contextSnapshot", {}),
+    snapshot: (input) =>
+      onContext<SnapshotResult>(input, "contextSnapshot", input.signIn ? { signIn: true } : {}),
 
     act(input) {
       const { target: _t, contextId: _c, ...rest } = input;
@@ -733,7 +735,7 @@ export function createBrowsers(options: BrowsersOptions): Browsers {
       const { target: _t, contextId: _c, ...rest } = input;
       // Looking again while a phone approval waits is not use either; the hold keeps the page.
       return onContext<SandboxdSignInResult>(input, "contextSignIn", rest, {
-        activity: input.action !== "check",
+        activity: input.action !== "watch",
       });
     },
 
@@ -756,7 +758,7 @@ export function createBrowsers(options: BrowsersOptions): Browsers {
       await onContext<unknown>(
         input,
         "contextHold",
-        { hold: input.hold, reason: input.reason },
+        { hold: input.hold, reason: input.reason, ...(input.site ? { site: input.site } : {}) },
         { activity: false },
       );
       return { held: ctx.holdUntil > now };

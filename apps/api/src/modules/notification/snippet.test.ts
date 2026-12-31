@@ -17,6 +17,10 @@ describe("snippetOf (inbox snippets are one line of plain text)", () => {
     );
     expect(snippetOf("```ts\nconst a = 1;\n```")).toBe("const a = 1;");
     expect(snippetOf("snake_case_name stays")).toBe("snake_case_name stays");
+    // Outside text a bot posts is escaped (`inertMarkdown`): the reader sees what was written, not the escapes.
+    expect(snippetOf("**3\\*4 a\\_b \\[x\\]\\(y\\)**: C:\\\\dir - \\& more")).toBe(
+      "3*4 a_b [x](y): C:\\dir - & more",
+    );
   });
 
   it("is at most SNIPPET_MAX characters and never splits an emoji", () => {

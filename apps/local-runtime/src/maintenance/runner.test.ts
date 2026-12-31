@@ -24,6 +24,7 @@ import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { currentBoot } from "../boot-session.js";
 import { type InstallResolution, resolveInstall } from "./install-method.js";
 import {
   InstallLock,
@@ -356,6 +357,26 @@ describe("runUpdate (Phase 07.11, PD-11)", () => {
     });
     const result = await runUpdate({ resolution, candidate: "2.1.300", lockDir: lockDir(), home, env });
     expect(result.outcome).toBe("succeeded");
+    expect(readdirSync(lockDir())).toEqual([]);
+  });
+
+  it("takes over a lock of another start of the system only when the lock names it (ADR-0199)", async () => {
+    const locks = new InstallLock(lockDir());
+    const first = await locks.acquire("/an/install");
+    if (first === "busy") throw new Error("busy");
+    const file = join(lockDir(), readdirSync(lockDir())[0]!);
+    const owner = JSON.parse(readFileSync(file, "utf8"));
+    expect(owner.boot).toBe(currentBoot().session);
+    // This very process is alive under that number.
+    expect(await locks.acquire("/an/install")).toBe("busy");
+    writeFileSync(file, JSON.stringify({ ...owner, boot: undefined, startedAt: "2020-01-01T00:00:00.000Z" }));
+    expect(await locks.acquire("/an/install")).toBe("busy");
+    writeFileSync(file, JSON.stringify({ ...owner, installerPid: process.pid, boot: "another-start" }));
+    const next = await locks.acquire("/an/install");
+    // Windows only counts its starts: not proof enough where nothing else guards two installers.
+    if (process.platform === "win32") return expect(next).toBe("busy");
+    if (next === "busy") throw new Error("still busy");
+    await next.release();
     expect(readdirSync(lockDir())).toEqual([]);
   });
 

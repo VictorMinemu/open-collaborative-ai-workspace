@@ -622,6 +622,62 @@ function cacheTrace(qc: QueryClient) {
 
 const CONSOLE = ["log", "info", "warn", "error", "debug"] as const;
 
+describe("connect secret: the company's own connection (ADR-0194)", () => {
+  const own = (over: Partial<Secret> = {}) =>
+    secret({
+      confirm: true,
+      audience: { kind: "teams", names: ["Soporte"], more: 0, people: 4 },
+      api: {
+        service: "Helpdesk",
+        host: "support.example.com",
+        auth: "header_key",
+        actions: [
+          { title: "List conversations", changesData: false, method: "GET", path: "/conversations" },
+          { title: "Send a reply", changesData: true, method: "POST", path: "/messages" },
+        ],
+        total: 5,
+        outsideContent: true,
+        warnings: [],
+      },
+      ...over,
+    });
+  const tap = () => (control("connect-secret-submit").onClick as () => void)();
+
+  it("names the address and who it is for next to the box, and sends no key until it is ticked", () => {
+    vi.mocked(api.post).mockClear();
+    h.field = { value: "sk-own-CANARY" } as unknown as HTMLInputElement;
+    const out = render(own());
+    expect(tagsOf(out, "api-confirm")).toHaveLength(1);
+    const words = text(out);
+    expect(words).toContain("I checked: support.example.com is the right address");
+    expect(words.indexOf("Soporte")).toBeLessThan(words.indexOf("I checked"));
+    expect(control("connect-secret-submit").disabled).toBe(true);
+    tap();
+    expect(api.post).not.toHaveBeenCalled();
+    // The key stays where the person pasted it.
+    expect(h.field?.value).toBe("sk-own-CANARY");
+  });
+
+  it("says so to the server once ticked, for exactly what the card says now", async () => {
+    vi.mocked(api.post).mockClear().mockResolvedValue({ ok: true });
+    h.field = { value: "sk-own-CANARY" } as unknown as HTMLInputElement;
+    h.seeds.set("", HASH);
+    render(own());
+    tap();
+    await vi.waitFor(() => expect(api.post).toHaveBeenCalled());
+    expect(vi.mocked(api.post).mock.calls[0]?.[1]).toMatchObject({
+      body: { actionHash: HASH, value: "sk-own-CANARY", confirmed: true },
+    });
+    // A new draft on the same card is another address: ticked again.
+    vi.mocked(api.post).mockClear();
+    h.field = { value: "sk-own-CANARY" } as unknown as HTMLInputElement;
+    h.seeds.set("", HASH);
+    render(own({ actionHash: "b".repeat(64) }));
+    tap();
+    expect(api.post).not.toHaveBeenCalled();
+  });
+});
+
 describe("connect secret: the sealed field (W3)", () => {
   it.each(["success", "error"] as const)(
     "clears the advanced key immediately and excludes it from cache, toasts and live regions on %s",

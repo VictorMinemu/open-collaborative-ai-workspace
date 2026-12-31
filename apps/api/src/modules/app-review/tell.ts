@@ -1,7 +1,7 @@
-import { composeNoticeTitle } from "@ocw/contracts";
+import { composeNoticeTitle, inertMarkdown } from "@ocw/contracts";
 import { agents, appWork, automationRuns, type Tx } from "@ocw/db";
 import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
-import { defuseMentions, inertMarkdown, privateChatFor } from "../automation";
+import { defuseMentions, privateChatFor } from "../automation";
 import { change, type Live, type ReviewDeps } from "./night";
 import { markRows, type Work } from "./rows";
 

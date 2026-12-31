@@ -535,6 +535,21 @@ The runtime itself follows the same level on servers: the **Tandem runtime** row
 build your workspace serves ([SERVER.md › Updates](SERVER.md#updates)). On a desktop, the runtime ships inside the
 app and changes when you install a new app release.
 
+## Open the desktop app at login
+
+After a restart, the Work Zone sessions of a computer can go on only while the app is open there. **Open at login**, in
+the tray and the Runtime menu on macOS and Windows, opens it by itself: in the menu bar or the system tray, without a
+window.
+
+- It is off until somebody turns it on. The app asks once, after pairing or at the first start after a restart that did
+  not open it.
+- The setting belongs to the system. Turning it off in System Settings (General, Login Items) or in Task Manager turns
+  it off in the menu too, and the app does not turn it on again.
+- The macOS app has a new signature with every version. If an update loses the setting, the app asks whether to turn it
+  on again.
+- On a Mac running from the disk image, move the app to Applications first. Linux has no such item: add the app to your
+  desktop's own startup list.
+
 ## Desktop app updates and the Staging channel
 
 The desktop app installed from a GitHub release updates itself from later releases: the tray and the Runtime menu show
@@ -553,6 +568,9 @@ A release can say that older versions must update ([ADR-0162](adr/0162-visible-a
 The app downloads it, warns, counts down five minutes (**Later** waits an hour, three times) and restarts once no
 Work Zone turn runs and nobody has unsent text. Where updates are **Off**, for the organization or on that computer, it
 only says that the update is required.
+
+The tray and the Runtime menu show it too, with the time of the restart and **Later**, so it can wait even with no
+window open. An app that had no window open comes back without one after an update.
 
 To require one, set the oldest version that may stay in `apps/desktop/update-policy.json`, in the commit you release:
 

@@ -1,8 +1,11 @@
 import {
+  BACKGROUND_ENDED_MESSAGE,
   CONNECTOR_BRIDGE_LIMITS,
   CONNECTOR_BRIDGE_SERVER,
   compareRuntimeVersions,
+  LEFTOVER_UNSURE_MESSAGE,
   OCW_MCP_SERVER,
+  STOP_UNPROVEN_MESSAGE,
 } from "@ocw/contracts";
 import {
   assertWorkerLaunch,
@@ -92,6 +95,8 @@ import { KeyedLock } from "../accounts/slot-lock.js";
 import type { SessionBrowserTools } from "../browser/manager.js";
 import { adapterCheckout, type CheckoutBinding } from "../checkout.js";
 import { commandTouchesSecrets, isSecretPath } from "../claude/tool-policy.js";
+import type { CliNotes } from "../cli-notes.js";
+import { CliRun, Halt, type StopTimes } from "../cli-run.js";
 import { ocwHome } from "../config.js";
 import { filterEnv, findExecutable } from "../exec-path.js";
 import { errorMessage, type Logger, silentLogger } from "../logger.js";
@@ -152,6 +157,8 @@ export const CODEX_APPROVAL_TIMEOUT_MS = 10 * 60 * 1000;
 /** How long a collected `model/list` catalog is reused. */
 export const CODEX_CATALOG_TTL_MS = 10 * 60 * 1000;
 const STOP_GRACE_MS = 3_000;
+/** How long `interrupt` waits for a Codex that does not answer. The Stop itself goes on. */
+const STOP_ANSWER_MS = 1_000;
 
 /**
  * Arguments of every `codex app-server` the daemon spawns. The CLI's own startup update check is off (07.11 D-12,
@@ -284,6 +291,7 @@ function approveAnswers(questions: unknown): Record<string, { answers: string[] 
 }
 
 export interface AppServerProcess {
+  readonly pid?: number | undefined;
   stdin: Writable;
   stdout: Readable;
   stderr?: Readable | null;
@@ -323,6 +331,9 @@ export interface CodexRuntimeOptions extends FullAccessGateOptions {
   browserShim?: CodexBrowserShim;
   /** Tests only: a shorter `CONNECTOR_START_MS`. */
   connectorStartMs?: number;
+  stopTimes?: StopTimes;
+  /** ADR-0209: what the next daemon has to know of the CLIs that this one starts. */
+  notes?: CliNotes;
 }
 
 /**
@@ -421,6 +432,8 @@ interface ConfiguredSettings {
   permissionMode: CodexPolicyMode;
 }
 
+type TurnCompleted = Extract<SessionEvent, { type: "prompt.completed" }>;
+
 interface Session {
   checkout?: CheckoutBinding;
   folder?: FolderAdapterGrant;
@@ -458,6 +471,10 @@ interface Session {
    */
   steering: Map<string, SteerEntry>;
   interruptRequested: boolean;
+  /** The app-server and what hangs from it (ADR-0207). */
+  run: CliRun | null;
+  /** The Stop at work; null while nobody pressed it. */
+  halt: Halt<TurnCompleted> | null;
   approvals: Map<string, (o: Outcome, comment?: string) => void>;
   status: WorkSessionStatus | null;
   stopping: boolean;
@@ -541,7 +558,7 @@ interface SteerEntry {
 }
 
 /** A steer's own `prompt.completed`: zero usage (the running turn's asker pays, D-06) and the turn's end flags. */
-function steerCompleted(promptId: string, end: TurnEnd): SessionEvent {
+function steerCompleted(promptId: string, end: TurnEnd): TurnCompleted {
   return {
     type: "prompt.completed",
     promptId,
@@ -652,6 +669,8 @@ export class CodexRuntime implements AgentRuntime {
   }
 
   private readonly sessions = new Map<string, Session>();
+  /** Sessions whose `start` is not over. */
+  private readonly starting = new Map<string, Session>();
   private readonly log: Logger;
   /** Re-resolved by `refreshInstall()` (an update may install the CLI where none was found at start). */
   private codexPath: string | null;
@@ -662,6 +681,7 @@ export class CodexRuntime implements AgentRuntime {
   private catalogInFlight: Promise<RuntimeCatalog | null> | null = null;
   /** 07.18-19 R1.7: app-servers of one slot start one at a time (`accounts/slot-lock.ts`). */
   private readonly slotLocks = new KeyedLock();
+  private readonly runs = new WeakMap<AppServerProcess, CliRun>();
   /** 07.18.1 (D-12): the pool's catalog credential while the pool serves Codex here (memory only), else null. */
   private catalogCredential: ProxyCredential | null = null;
   /** Review clients WR-04: the server says the pool serves Codex on this device (`account.sources`). */
@@ -955,6 +975,8 @@ export class CodexRuntime implements AgentRuntime {
       running: null,
       steering: new Map(),
       interruptRequested: false,
+      run: null,
+      halt: null,
       approvals: new Map(),
       status: null,
       stopping: false,
@@ -986,6 +1008,7 @@ export class CodexRuntime implements AgentRuntime {
     } as Omit<Session, "peer" | "exited"> as Session;
     this.attach(session, proc);
 
+    this.starting.set(session.id, session);
     try {
       await this.initialize(session.peer);
       const threadParams = codexThreadParams(
@@ -1052,6 +1075,8 @@ export class CodexRuntime implements AgentRuntime {
       throw err instanceof RuntimeError
         ? err
         : new RuntimeError(`codex app-server failed to start: ${errorMessage(err)}`, "runtime_unavailable");
+    } finally {
+      this.starting.delete(session.id);
     }
   }
 
@@ -1145,7 +1170,8 @@ export class CodexRuntime implements AgentRuntime {
     this.validatePromptMode(prompt);
     if (s.checkout) await s.checkout.assertCurrent();
     const turnId = s.mapper.currentTurnId;
-    if (!s.running || !turnId || s.compacting || this.slashCommand(prompt))
+    // ADR-0207: a turn that is being stopped takes nothing more; what is sent now runs after it.
+    if (!s.running || !turnId || s.compacting || s.interruptRequested || this.slashCommand(prompt))
       return this.prompt(sessionId, prompt);
     // P-07: input capped below the running turn's mode must not run inside it; it gets its own turn.
     const cap = minMode(s.configured.permissionMode, prompt.permissionMode ?? s.configured.permissionMode);
@@ -1283,19 +1309,80 @@ export class CodexRuntime implements AgentRuntime {
     for (const resolve of s.skillsWaiters.splice(0)) resolve();
   }
 
+  /**
+   * ADR-0207: the turn ends once nothing it started runs. This answers as soon as Codex took the question, or after a
+   * moment when it does not: the turn's end says the rest. Asked again meanwhile, it closes the whole app-server.
+   */
   async interrupt(sessionId: string): Promise<void> {
     const s = this.get(sessionId);
     if (!s.running) return;
+    if (s.halt) {
+      s.halt.force();
+      return;
+    }
     s.interruptRequested = true;
     s.endConnectorWait?.();
     this.settleAll(s, "deny", "Interrupted");
+    const halt = new Halt<TurnCompleted>();
+    s.halt = halt;
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, STOP_ANSWER_MS);
+      const ask = () =>
+        void this.askToStop(s).finally(() => {
+          clearTimeout(timer);
+          resolve();
+        });
+      void halt
+        .drive(ask, () => this.closeStopped(s, halt), this.opts.stopTimes)
+        .catch((err: unknown) =>
+          this.log.error("stop failed", { sessionId: s.id, error: errorMessage(err) }),
+        );
+    });
+  }
+
+  /** Codex can only be asked once the turn has an id. */
+  private async askToStop(s: Session): Promise<void> {
     const turnId = s.mapper.currentTurnId;
     if (!turnId) return;
     try {
-      await s.peer.request("turn/interrupt", { threadId: s.threadId, turnId }, 15_000);
+      await s.peer.request("turn/interrupt", { threadId: s.threadId, turnId }, STOP_GRACE_MS);
     } catch (err) {
-      this.log.warn("codex interrupt failed", { sessionId, error: errorMessage(err) });
+      this.log.warn("codex interrupt failed", { sessionId: s.id, error: errorMessage(err) });
     }
+  }
+
+  /**
+   * Codex did not end the turn, or what the turn left cannot be told apart: all of it is closed, and the turn ends only
+   * once nothing of it runs. The next message wakes the session with its thread.
+   */
+  private async closeStopped(s: Session, halt: Halt<TurnCompleted>): Promise<void> {
+    const prompt = s.running;
+    let older = false;
+    // A process that was on its way when Stop was pressed is closed as well.
+    for (let run = s.run; run; run = s.run === run ? null : s.run) {
+      older ||= run.older;
+      const { peer } = s;
+      s.retired.add(peer);
+      await Promise.all([s.workspaceShim?.close(), s.connectorShim?.close()]);
+      await run.close({
+        held: halt.held,
+        stuck: () => {
+          this.log.warn("something of a stopped turn may still run", { sessionId: s.id });
+          this.emit(s, { type: "session.error", message: STOP_UNPROVEN_MESSAGE });
+        },
+      });
+      peer.close();
+    }
+    if (s.stopping || s.finished || s.running !== prompt || !prompt) return;
+    s.dormant = true;
+    this.settleSkills(s);
+    s.mapper.currentPromptId = null;
+    s.mapper.currentTurnId = null;
+    if (older) this.emit(s, { type: "session.error", message: BACKGROUND_ENDED_MESSAGE });
+    this.completeTurn(
+      s,
+      halt.completed ?? steerCompleted(prompt.promptId, { isError: true, interrupted: true }),
+    );
   }
 
   resolveApproval(
@@ -1422,14 +1509,25 @@ export class CodexRuntime implements AgentRuntime {
   }
 
   async stop(sessionId: string): Promise<void> {
+    // `start` waits for this process: without it, it ends there.
+    void this.starting.get(sessionId)?.run?.close({ force: true });
     const s = this.sessions.get(sessionId);
     if (!s) return;
     s.stopping = true;
     await Promise.all([s.workspaceShim?.close(), s.connectorShim?.close()]);
     s.queue.length = 0;
     this.settleSkills(s);
-    if (s.running) await this.interrupt(sessionId);
     this.settleAll(s, "deny", "Session stopped");
+    // A frozen app-server answers nothing, so nothing here waits for it longer than the grace.
+    const grace = new Promise<false>((r) => setTimeout(() => r(false), STOP_GRACE_MS).unref());
+    const { halt } = s;
+    if (halt?.closing) await Promise.race([s.exited, grace]);
+    else if (halt) halt.end();
+    else if (s.running) {
+      s.interruptRequested = true;
+      s.endConnectorWait?.();
+      await Promise.race([this.askToStop(s), grace]);
+    }
     if (s.dormant) {
       // No process to kill: the retired one is already gone.
       this.finish(s, null);
@@ -1438,22 +1536,20 @@ export class CodexRuntime implements AgentRuntime {
     }
     s.proc.stdin.end();
     s.proc.kill("SIGTERM");
-    const exited = await Promise.race([
-      s.exited.then(() => true),
-      new Promise<boolean>((r) => setTimeout(() => r(false), STOP_GRACE_MS).unref()),
-    ]);
-    if (!exited) {
-      s.proc.kill("SIGKILL");
-      // Sending a signal is insufficient evidence for a retirement receipt.
+    if (!(await Promise.race([s.exited.then(() => true), grace]))) {
+      // Sending a signal is insufficient evidence for a retirement receipt. What it had started may outlive it.
+      const stuck = Promise.withResolvers<void>();
+      await Promise.race([s.run?.close({ force: true, stuck: stuck.resolve }), stuck.promise]);
       await s.exited;
     }
+    await s.run?.ended();
     s.peer.close();
     this.finish(s, null);
     this.sessions.delete(sessionId);
   }
 
   async stopAll(): Promise<void> {
-    await Promise.all([...this.sessions.keys()].map((id) => this.stop(id)));
+    await Promise.all([...this.starting.keys(), ...this.sessions.keys()].map((id) => this.stop(id)));
   }
 
   // -------------------------------------------------------------------------------------------
@@ -1522,9 +1618,19 @@ export class CodexRuntime implements AgentRuntime {
       base = mcpArgs.length > 0 ? CODEX_APP_SERVER_ARGS : null;
     }
     const args = base ? [...base, ...mcpArgs] : undefined;
+    const run = new CliRun(
+      cwd,
+      checkout?.physical.git === true,
+      this.opts.stopTimes,
+      undefined,
+      this.opts.notes && { of: this.opts.notes, sessionId },
+    );
+    env = { ...env, ...run.env };
     const proc = this.opts.spawnAppServer
       ? this.opts.spawnAppServer({ cwd, env, ...(args ? { args } : {}) })
       : this.spawnReal(cwd, env, args, checkout);
+    this.runs.set(proc, run);
+    run.own(proc);
     proc.stderr?.setEncoding("utf8");
     // Codex may write a bridge's tools, arguments or answers there.
     const bridged = (a: string) => /^mcp_servers\.(?:ocw|ocw_connectors)[.=]/.test(a);
@@ -1536,6 +1642,7 @@ export class CodexRuntime implements AgentRuntime {
   /** Connects the session to `proc`; a retired peer's traffic and end are ignored (07.11 D-03a). */
   private attach(s: Session, proc: AppServerProcess): void {
     s.proc = proc;
+    s.run = this.runs.get(proc) ?? null;
     s.exited = new Promise<void>((resolve) => proc.once("exit", () => resolve()));
     const start = Promise.withResolvers<void>();
     s.connectorStart = s.connectorShim ? { settled: start.promise, settle: start.resolve } : null;
@@ -1548,12 +1655,23 @@ export class CodexRuntime implements AgentRuntime {
           ? Promise.reject(new JsonRpcError("session app-server retired", -32000))
           : this.onServerRequest(s, r),
       onClose: (err) => {
-        if (s.retired.has(peer)) return;
-        this.finish(s, s.stopping ? null : err ? errorMessage(err) : "Codex app-server exited unexpectedly");
+        void this.cliEnded(s, peer, err ? errorMessage(err) : "Codex app-server exited unexpectedly");
       },
       ...(this.opts.onRpcMessage && !s.workspace && !s.connectors ? { onLine: this.opts.onRpcMessage } : {}),
     });
     s.peer = peer;
+  }
+
+  /** The session ends with its CLI, once nothing runs of what the cut turn had started (ADR-0209). */
+  private async cliEnded(s: Session, peer: JsonRpcPeer, why: string): Promise<void> {
+    if (s.retired.has(peer)) return;
+    const left = await s.run?.ended();
+    if (s.retired.has(peer) || s.finished) return;
+    if (left === "unknown" && !s.stopping)
+      this.emit(s, { type: "session.error", message: LEFTOVER_UNSURE_MESSAGE });
+    if (s.run?.lostBackground && !s.stopping)
+      this.emit(s, { type: "session.error", message: BACKGROUND_ENDED_MESSAGE });
+    this.finish(s, s.stopping ? null : why);
   }
 
   private async initialize(peer: JsonRpcPeer): Promise<void> {
@@ -1609,6 +1727,7 @@ export class CodexRuntime implements AgentRuntime {
     try {
       if (s.checkout) await s.checkout.waitForWriter();
       if (s.stopping) throw new RuntimeError("session is stopping", "invalid_state");
+      if (s.halt?.closing) throw new RuntimeError("the turn was stopped", "invalid_state");
       proc = this.spawnSessionServer(
         s.id,
         s.cwd,
@@ -1655,14 +1774,18 @@ export class CodexRuntime implements AgentRuntime {
       this.assertAuthorized(s, mode);
       // A thread that never ran a turn has no rollout to resume (a restart before the first turn, e.g. for workspace
       // tools): it starts afresh with the same settings. An account switch or renewal keeps A-02 (never a new thread).
-      const fresh = s.turnless && !s.switching;
+      let fresh = s.turnless && !s.switching;
+      const start = () => peer.request<ThreadStartResponse>("thread/start", params, 60_000);
       const resp = fresh
-        ? await peer.request<ThreadStartResponse>("thread/start", params, 60_000)
-        : await peer.request<ThreadStartResponse>(
-            "thread/resume",
-            { ...params, threadId: s.threadId },
-            60_000,
-          );
+        ? await start()
+        : await peer
+            .request<ThreadStartResponse>("thread/resume", { ...params, threadId: s.threadId }, 60_000)
+            .catch((err: unknown) => {
+              // ADR-0207: its first turn was stopped before Codex wrote it.
+              if (s.switching || !isMissingRollout(err)) throw err;
+              fresh = true;
+              return start();
+            });
       this.checkThreadResponse(s, mode, resp);
       if (fresh) {
         s.threadId = resp.thread.id;
@@ -2005,7 +2128,7 @@ export class CodexRuntime implements AgentRuntime {
     if (event.type === "session.state") {
       if (s.status === event.status) return;
       s.status = event.status;
-    }
+    } else if (event.type === "command.started" || event.type === "approval.resolved") s.run?.look();
     try {
       s.sink(event);
     } catch (err) {
@@ -2042,13 +2165,14 @@ export class CodexRuntime implements AgentRuntime {
       const { mode } = this.turnOverrides(s, prompt);
       await this.prepareTurn(s, mode);
       if (s.checkout) await s.checkout.assertCurrent();
+      if (await this.stoppedBeforeSending(s, prompt)) return;
       this.assertAuthorized(s, mode);
       s.turnMode = mode;
       await s.peer.request("thread/compact/start", {
         threadId: s.threadId,
       } satisfies ThreadCompactStartParams);
     } catch (err) {
-      if (s.running?.promptId !== prompt.promptId) return;
+      if (s.running?.promptId !== prompt.promptId || s.halt?.closing) return;
       this.emit(s, {
         type: "session.error",
         message: err instanceof AccountSwitchError ? err.message : `compaction failed: ${errorMessage(err)}`,
@@ -2058,10 +2182,27 @@ export class CodexRuntime implements AgentRuntime {
         promptId: prompt.promptId,
         usage: { inputTokens: 0, outputTokens: 0 },
         isError: true,
+        ...(s.interruptRequested ? { interrupted: true } : {}),
       });
       s.mapper.currentPromptId = null;
       this.onTurnComplete(s);
     }
+  }
+
+  /** The last look before Codex gets the turn (ADR-0207): stopped until now, it is never sent. */
+  private async stoppedBeforeSending(s: Session, prompt: PromptPayload): Promise<boolean> {
+    await s.run?.begin();
+    if (s.running?.promptId !== prompt.promptId || s.halt?.closing) return true; // it ended meanwhile
+    if (!s.interruptRequested) return false;
+    this.emit(s, {
+      type: "prompt.completed",
+      promptId: prompt.promptId,
+      usage: { inputTokens: 0, outputTokens: 0 },
+      interrupted: true,
+    });
+    s.mapper.currentPromptId = null;
+    this.onTurnComplete(s);
+    return true;
   }
 
   private async dispatch(s: Session, prompt: PromptPayload): Promise<void> {
@@ -2079,20 +2220,9 @@ export class CodexRuntime implements AgentRuntime {
       await this.prepareTurn(s, mode);
       if (s.connectorStart) {
         await this.connectorsStarted(s);
-        if (s.running?.promptId !== prompt.promptId) return; // the process ended, and the prompt with it
-        if (s.interruptRequested) {
-          this.emit(s, {
-            type: "prompt.completed",
-            promptId: prompt.promptId,
-            usage: { inputTokens: 0, outputTokens: 0 },
-            interrupted: true,
-          });
-          s.mapper.currentPromptId = null;
-          this.onTurnComplete(s);
-          return;
-        }
       }
       if (s.checkout) await s.checkout.assertCurrent();
+      if (await this.stoppedBeforeSending(s, prompt)) return;
       this.assertAuthorized(s, mode);
       s.policyMode = mode;
       s.turnMode = mode;
@@ -2105,7 +2235,10 @@ export class CodexRuntime implements AgentRuntime {
       } satisfies TurnStartParams);
       s.turnless = false;
       if (s.running?.promptId !== prompt.promptId) return;
+      if (s.halt?.closing || s.halt?.confirmed) return;
       if (!s.mapper.currentTurnId && resp?.turn?.id) s.mapper.currentTurnId = resp.turn.id;
+      // Pressed while Codex was taking the message.
+      if (s.halt) void this.askToStop(s);
       // Settings can arrive before the turn id. Interrupt once an id is available, without synthesizing success.
       if (s.policyRejected) {
         await this.interrupt(s.id);
@@ -2124,7 +2257,7 @@ export class CodexRuntime implements AgentRuntime {
       };
       this.emitSettings(s, codexSettingsEvent(s.applied));
     } catch (err) {
-      if (s.running?.promptId !== prompt.promptId) return;
+      if (s.running?.promptId !== prompt.promptId || s.halt?.closing) return;
       this.emit(s, {
         type: "session.error",
         message: err instanceof AccountSwitchError ? err.message : `turn/start failed: ${errorMessage(err)}`,
@@ -2134,6 +2267,7 @@ export class CodexRuntime implements AgentRuntime {
         promptId: prompt.promptId,
         usage: { inputTokens: 0, outputTokens: 0 },
         isError: true,
+        ...(s.interruptRequested ? { interrupted: true } : {}),
       });
       s.mapper.currentPromptId = null;
       this.onTurnComplete(s);
@@ -2155,24 +2289,40 @@ export class CodexRuntime implements AgentRuntime {
         continue;
       }
       if (ev.type === "prompt.completed") {
-        this.emit(s, ev);
-        // 07.13.1.1.4 (D-03, D-04): steers Codex took into this turn end with it; one whose request has not answered
-        // yet keeps the turn's end and settles when it answers (joined → completed then; refused → the next turn).
-        const end: TurnEnd = { isError: ev.isError === true, interrupted: ev.interrupted === true };
-        for (const [promptId, entry] of s.steering) {
-          if (entry.into !== ev.promptId) continue;
-          if (!entry.confirmed) {
-            entry.ended = end;
-            continue;
-          }
-          s.steering.delete(promptId);
-          this.emit(s, steerCompleted(promptId, end));
+        const { halt } = s;
+        if (halt?.closing) return;
+        if (!halt || s.stopping) {
+          this.completeTurn(s, ev);
+          continue;
         }
-        this.onTurnComplete(s);
+        halt.confirmed = true;
+        void halt.unlessForced(s.run?.endTurn() ?? Promise.resolve(true)).then((gone) => {
+          if (s.halt !== halt || s.finished) return;
+          if (gone) return this.completeTurn(s, ev);
+          halt.completed = ev;
+          halt.force();
+        });
         continue;
       }
       this.emit(s, ev);
     }
+  }
+
+  private completeTurn(s: Session, ev: TurnCompleted): void {
+    this.emit(s, ev);
+    // 07.13.1.1.4 (D-03, D-04): steers Codex took into this turn end with it; one whose request has not answered
+    // yet keeps the turn's end and settles when it answers (joined → completed then; refused → the next turn).
+    const end: TurnEnd = { isError: ev.isError === true, interrupted: ev.interrupted === true };
+    for (const [promptId, entry] of s.steering) {
+      if (entry.into !== ev.promptId) continue;
+      if (!entry.confirmed) {
+        entry.ended = end;
+        continue;
+      }
+      s.steering.delete(promptId);
+      this.emit(s, steerCompleted(promptId, end));
+    }
+    this.onTurnComplete(s);
   }
 
   /**
@@ -2282,9 +2432,12 @@ export class CodexRuntime implements AgentRuntime {
 
   private onTurnComplete(s: Session): void {
     s.running = null;
+    s.run?.over();
     s.turnMode = null;
     s.compacting = false;
     s.interruptRequested = false;
+    s.halt?.end();
+    s.halt = null;
     const next = s.queue.shift();
     if (next && !s.stopping) void this.dispatch(s, next);
     else {
@@ -2316,6 +2469,8 @@ export class CodexRuntime implements AgentRuntime {
       });
       s.running = null;
     }
+    s.halt?.end();
+    s.halt = null;
     // 07.13.1.1.4, review WR-01: a steer Codex took ends with the session (failed, like its turn). One it never confirmed
     // ends with no event: the session's end puts it back in the API's queue, like any prompt sent but never started.
     for (const [promptId, entry] of s.steering) {

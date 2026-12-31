@@ -26,6 +26,8 @@ import {
   actionHashOf,
   auditTargetOf,
   ConnectStoredCandidate,
+  confirmFirst,
+  isOwnApiRequest,
   loadAnyConnectRequest,
   serverWideningOf,
   transition,
@@ -41,6 +43,7 @@ import { statedHostHolds } from "./public-list";
  *    character (else 400 `invalid_key`, the same answer for every shape; nothing reaches the service).
  * 2. One tenant transaction as the caller: the request (404 when not theirs: owner-only RLS), the secret widget in
  *    state idle or failed and the same hash (else 409 `card_not_decidable`), not expired (else 409 `card_expired`),
+ *    the address and audience confirmed for the company's own connection (ADR-0194; else 400 `confirm_first`),
  *    `connector.connect` decided again, the server still at the host the card showed (07.41 review ME-04,
  *    `statedHostHolds`: else the card fails and 409 `changed_since`, nothing is sent), and the card's audience decided
  *    again (`decideTap`: a team, people or the
@@ -214,6 +217,7 @@ export function registerConnectSecretRoute(
         }
         if (!row.actionHash || row.actionHash !== actionHash || (!row.serverId && !row.candidate?.apiDraftId))
           throw notDecidable();
+        if (isOwnApiRequest(row) && req.body.confirmed !== true) throw confirmFirst();
         // 07.41-21 review: the hash must bind everything the card states and the save does (the audience, a server
         // widening, a public-list host), so a widening the card never showed, or a stale one, is refused.
         if (actionHash !== statedHashOf(row)) {

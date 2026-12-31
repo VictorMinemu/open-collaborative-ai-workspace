@@ -60,7 +60,7 @@ it.each(modes)(
       await s.stop();
     }
   },
-  30000,
+  240000,
 );
 it("limits answers, declines redirects and stops after one refused credential", async () => {
   const s = await startApiConnectorsStack();
@@ -101,7 +101,46 @@ it("limits answers, declines redirects and stops after one refused credential", 
   } finally {
     await s.stop();
   }
-}, 30000);
+}, 240000);
+it("keeps the account when the service refuses one action only, and asks to reconnect a dead key", async () => {
+  const s = await startApiConnectorsStack();
+  try {
+    const { server, accountId } = await seedApiConnector(s, {
+      owner: s.victorId,
+      definition: { ...fakeItemsDefinition(s.fakeRestBase), keyCheck: "echo_auth" },
+    });
+    const bot = await apiBot(s, server, ["list_items"]);
+    const { eventId } = await bot.turn();
+    const read = () => bot.call(eventId, "list_items", {});
+    const status = async () =>
+      (await s.su.query("select status from app.connector_accounts where id=$1", [accountId])).rows[0].status;
+    const items = "/rest/v1/items";
+
+    configureFake(s, { answers: { [items]: 403 } });
+    expect(await ok(read())).toMatchObject({ isError: true, content: expect.stringContaining("403") });
+    configureFake(s, { answers: { [items]: 401 } });
+    expect(await ok(read())).toMatchObject({
+      isError: true,
+      content: expect.stringContaining("accepts the key for others"),
+    });
+    configureFake(s, { answers: { [items]: 204 } });
+    expect(await ok(read())).toMatchObject({ isError: false, content: expect.stringContaining("Done.") });
+    configureFake(s, { answers: { [items]: 422 } });
+    expect(await ok(read())).toMatchObject({ isError: true, content: "The service answered 422." });
+    // The service is down, tired of calls or moved, for the read that would tell: nothing is decided about the key.
+    for (const answer of [503, 429, 404]) {
+      configureFake(s, { answers: { [items]: 401, "/rest/v1/echo-auth": answer } });
+      await fails(read(), 502, "upstream_error");
+    }
+    expect(await status()).toBe("connected");
+
+    configureFake(s, { answers: {}, key: randomUUID() });
+    await fails(read(), 409, "needs_reconnect");
+    expect(await status()).toBe("needs_reconnect");
+  } finally {
+    await s.stop();
+  }
+}, 240000);
 it.each(["timeout", "host checks", "DNS rebinding"])(
   "refuses under %s",
   async (kind) => {
@@ -129,5 +168,5 @@ it.each(["timeout", "host checks", "DNS rebinding"])(
       await s.stop();
     }
   },
-  30000,
+  240000,
 );

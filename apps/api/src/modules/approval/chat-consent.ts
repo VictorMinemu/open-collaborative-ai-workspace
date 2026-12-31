@@ -135,6 +135,8 @@ export interface ConsentProof {
   outside: "never" | "earlier" | "turn";
   /** ADR-0181: `turn` only by marks it started with; it read nothing from outside itself. */
   inherited: boolean;
+  /** What was claimed: the decision proves it again once it holds its locks (the person's last word). */
+  claim: ChatConsentClaim;
 }
 
 export type Proved = { ok: true; proof: ConsentProof } | { ok: false; reason: ChatConsentRefusal };
@@ -281,6 +283,7 @@ export async function proveConsent(tx: Tx, claim: ChatConsentClaim): Promise<Pro
       current: messageId === joined,
       outside: await outsideOf(tx, turn),
       inherited: turn.taintInherited,
+      claim,
     },
   };
 }
@@ -670,6 +673,8 @@ export async function personNamed(tx: Tx, p: ConsentProof, host: string, answere
       and(
         eq(browserSigninRequests.requesterUserId, p.turn.userId),
         eq(browserSigninRequests.status, "signed_in"),
+        // Ended without a proof: whose site it is stays open.
+        isNull(browserSigninRequests.endNote),
       ),
     )
     .limit(500);

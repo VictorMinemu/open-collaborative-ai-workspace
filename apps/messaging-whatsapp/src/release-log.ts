@@ -42,6 +42,8 @@ function failure(error: unknown) {
   if (Number(fields(e.output).statusCode) >= 400 && fields(e.data).url) return "failed_http";
   for (let depth = 0; depth < 5 && Object.hasOwn(e, "message"); depth++) {
     if (e.message === "WhatsApp transport refused") return "failed_refused";
+    // ADR-0197: the patched release refuses a history past 64 MiB once inflated, before decoding it.
+    if (e.ocwHistoryTooLarge === true) return "refused_size";
     if (e.message === "fetch failed" || /^(?:UND_ERR|ECONN|EPIPE|ETIMEDOUT)/.test(String(e.code ?? "")))
       return "failed_network";
     if (!e.cause) break;
@@ -61,14 +63,13 @@ export function releaseLog(watch: PersonalWatch): ReleaseLog {
       if (message === RELEASE_LINES.decrypting) {
         watch.trace("undecrypted");
         // ADR-0190: by kind only. The member's own phone sends the history and the keys of the synced collections.
-        const { messageType, author, isSessionRecordError } = fields(context);
+        const { key, messageType, author, isSessionRecordError } = fields(context);
+        const own = watch.own(author);
         watch.trace(
-          watch.own(author)
-            ? "undecrypted_phone"
-            : messageType === "skmsg"
-              ? "undecrypted_group"
-              : "undecrypted_direct",
+          own ? "undecrypted_phone" : messageType === "skmsg" ? "undecrypted_group" : "undecrypted_direct",
         );
+        // ADR-0201: its sender is asked to send it again; if it then decrypts, the session counts it as recovered.
+        if (!own) watch.undecrypted(key);
         if (isSessionRecordError === true) watch.trace("undecrypted_session");
       }
       if (message !== RELEASE_LINES.handling) return;

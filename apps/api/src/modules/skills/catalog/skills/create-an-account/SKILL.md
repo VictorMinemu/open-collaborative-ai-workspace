@@ -39,8 +39,8 @@ Do not ask for a password or a code in the chat.
    free plan unless they said otherwise. If they already said all that, go ahead without asking again.
 5. Fill in only the required fields with `ocw_browser_act`, using their real details. Leave marketing messages, data
    sharing and other optional boxes off.
-6. For a password or a code on the page, call `ocw_browser_signin`. The person answers in a private card or in the live
-   view, and you never see what they type. Never invent a password, write one in the chat or save one.
+6. To choose the password of the new account, call `ocw_browser_signin` with `next` `page`: the person types it in the live
+   view. For a code, call it with that field: they answer in a private card. You never see what they type. Never invent a password, write one in the chat or save one.
 7. Stop and hand over at any of these, saying exactly what is needed and leaving the page open:
    - a captcha or any check that a person is there: never solve it, avoid it or look for another way in;
    - an identity check, a document, a selfie or a phone number they did not give you;

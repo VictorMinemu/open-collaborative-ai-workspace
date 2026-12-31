@@ -84,6 +84,13 @@ function followAuthorizeUrl(raw: string): string {
   return target;
 }
 
+/** One tap on a card. `confirmed`: the person ticked the address and who it is for (ADR-0194). */
+export interface ConnectTap {
+  requestId: string;
+  actionHash: string;
+  confirmed?: true;
+}
+
 /**
  * The sign-in tap (R-03: the tap is the consent to exactly the audience the hash binds): `POST …/sign-in {actionHash}`,
  * then the vendor's page: the whole page on the web, the system browser from the installed app (ADR-0169), where the
@@ -93,8 +100,8 @@ function followAuthorizeUrl(raw: string): string {
 export function useConnectSignIn(host: ConnectHost) {
   const refresh = useRefreshConnectCard(host);
   return useMutation({
-    mutationFn: ({ requestId, actionHash }: { requestId: string; actionHash: string }) =>
-      cardSignIn().start(requestId, actionHash),
+    mutationFn: ({ requestId, actionHash, confirmed }: ConnectTap) =>
+      cardSignIn().start(requestId, actionHash, confirmed),
     onSuccess: (how) => {
       if (how === "installed") refresh();
     },
@@ -225,12 +232,12 @@ export function useConnectSecretSubmit(host: ConnectHost) {
   const slot = useRef<string | null>(null);
   const mutation = useMutation({
     gcTime: 0,
-    mutationFn: async ({ requestId, actionHash }: { requestId: string; actionHash: string }) => {
+    mutationFn: async ({ requestId, actionHash, confirmed }: ConnectTap) => {
       const value = slot.current;
       slot.current = null;
       if (!value) throw new Error("empty_secret");
       return api.post(connectRoute(requestId, "secret"), {
-        body: { actionHash, value },
+        body: { actionHash, value, ...(confirmed ? { confirmed } : {}) },
         schema: ConnectDecisionAnswer,
       });
     },
@@ -238,7 +245,7 @@ export function useConnectSecretSubmit(host: ConnectHost) {
   });
   const { mutate } = mutation;
   const submit = useCallback(
-    (value: string, target: { requestId: string; actionHash: string }) => {
+    (value: string, target: ConnectTap) => {
       if (!value) return;
       slot.current = value;
       mutate(target);

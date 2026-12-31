@@ -39,6 +39,7 @@ import {
   type DeviceToServerFrame,
   DiffResultFrame,
   decodeWorkTerminalOutput,
+  LEFTOVER_UNSURE_MESSAGE,
   LocalControlCommand,
   originOf,
   PROJECT_FOLDER_UNAVAILABLE,
@@ -74,6 +75,7 @@ import { adapterCheckout, type CheckoutBinding, reserveCheckout } from "./checko
 import { ClaudeCodeRuntime } from "./claude/claude-runtime.js";
 import { ClaudeEventMapper } from "./claude/mapper.js";
 import { secretDenyReason } from "./claude/tool-policy.js";
+import { CliNotes } from "./cli-notes.js";
 import { type AppServerProcess, CodexRuntime, codexShimFor } from "./codex/codex-runtime.js";
 import { CodexEventMapper } from "./codex/mapper.js";
 import {
@@ -137,6 +139,7 @@ import { runtimeReport } from "./runtime.js";
 import * as sessionFiles from "./session-files.js";
 import { testControlHost } from "./testing-control.js";
 import { signedDeviceFixture } from "./testing-signed-device.js";
+import { CLI_MARK, TurnProcesses } from "./turn-processes.js";
 
 // Fake credential assembled at runtime so secret scanners do not flag the test.
 const LEAKY_KEY = ["sk", "ant", "api03", "abcdefghijklmnopqrstuvwxyz0123"].join("-");
@@ -1544,7 +1547,7 @@ describe("verified Git projections", () => {
     const { projectLocalId, sessionId, cwd, stop } = await admitted(true);
     await stop();
     const dir = join(home, "checkout-bindings");
-    unlinkSync(join(dir, readdirSync(dir)[0]!));
+    for (const name of readdirSync(dir)) unlinkSync(join(dir, name));
     const moved = `${cwd}-moved`;
     renameSync(cwd, moved);
     await request(sessionId, projectLocalId, false);
@@ -1557,7 +1560,7 @@ describe("verified Git projections", () => {
     const { projectLocalId, sessionId, stop } = await admitted(false);
     await stop();
     const dir = join(home, "checkout-bindings"),
-      record = join(dir, readdirSync(dir)[0]!);
+      record = join(dir, readdirSync(dir).find((name) => name.endsWith(".json"))!);
     const unrelated = JSON.stringify({
       ...JSON.parse(readFileSync(record, "utf8")),
       subject: "0".repeat(64),
@@ -1633,7 +1636,7 @@ describe("checkout recovery", () => {
     vi.spyOn(runtime, "start").mockImplementationOnce(async (options, sink) => {
       before =
         existsSync(join(home, "checkout-bindings")) &&
-        readdirSync(join(home, "checkout-bindings")).length === 1;
+        readdirSync(join(home, "checkout-bindings")).filter((name) => name.endsWith(".json")).length === 1;
       return original(options, sink);
     });
     await daemon.start();
@@ -1663,7 +1666,14 @@ describe("checkout recovery", () => {
     expect(await server.frame("ack", (f) => f.commandId === later, 10_000)).toMatchObject({ ok: true });
     expect(runtime.started.map((s) => s.cwd)).toEqual([join(project, ".ocw-worktrees", sessionId)]);
     const saved = JSON.parse(
-      readFileSync(join(home, "checkout-bindings", readdirSync(join(home, "checkout-bindings"))[0]!), "utf8"),
+      readFileSync(
+        join(
+          home,
+          "checkout-bindings",
+          readdirSync(join(home, "checkout-bindings")).find((name) => name.endsWith(".json"))!,
+        ),
+        "utf8",
+      ),
     );
     expect(saved.admission).toBeNull();
   }, 20_000);
@@ -1680,7 +1690,7 @@ describe("checkout recovery", () => {
     expect(await server.frame("ack", (f) => f.commandId === failed)).toMatchObject({ ok: false });
     const dir = join(home, "checkout-bindings");
     expect(existsSync(dir)).toBe(true);
-    const record = join(dir, readdirSync(dir)[0]!);
+    const record = join(dir, readdirSync(dir).find((name) => name.endsWith(".json"))!);
     const before = readFileSync(record);
     const retry = randomUUID();
     server.send({ kind: "session.start", sessionId, id: retry, payload });
@@ -10155,6 +10165,56 @@ describe("07.13.1.1.4 steer: announced per runtime, a prompt with files is never
     expect((await daemon.status()).sessions).toEqual([]);
   });
 
+  it("a message stopped while it is on its way is never sent, and the next one runs (ADR-0207)", async () => {
+    const sessionId = randomUUID();
+    await activeSession(sessionId);
+    const prompts = () => runtime.calls.filter((c) => c.startsWith("prompt:")).length;
+    const before = prompts();
+    // Its account takes a moment on this computer.
+    const entered = Promise.withResolvers<void>();
+    const proceed = Promise.withResolvers<void>();
+    runtime.useAccount = async () => {
+      entered.resolve();
+      await proceed.promise;
+    };
+    const controlTarget = { promptId: randomUUID(), attemptId: randomUUID() };
+    const account = {
+      kind: "token",
+      accountId: randomUUID(),
+      label: "Team",
+      oauthToken: ["sk", "ant", "oat01", "A".repeat(32)].join("-"),
+    };
+    const id = randomUUID();
+    server.send({
+      id,
+      sessionId,
+      kind: "prompt",
+      payload: { promptId: controlTarget.promptId, text: "never", controlTarget, account },
+    });
+    await entered.promise;
+    const other = randomUUID();
+    server.send({
+      id: other,
+      kind: "interrupt",
+      sessionId,
+      payload: { controlTarget: { ...controlTarget, attemptId: randomUUID() } },
+    });
+    expect(await fileAck(other)).toMatchObject({ ok: false });
+    const stop = randomUUID();
+    server.send({ id: stop, kind: "interrupt", sessionId, payload: { controlTarget } });
+    expect(await fileAck(stop)).toMatchObject({ ok: true });
+    const end = await server.frame(
+      "event",
+      (f) => f.event.type === "prompt.completed" && f.event.promptId === controlTarget.promptId,
+    );
+    expect(end.event).toMatchObject({ interrupted: true });
+    proceed.resolve();
+    expect(await fileAck(id)).toMatchObject({ ok: true });
+    expect(prompts()).toBe(before);
+    await beginTarget(sessionId);
+    expect(prompts()).toBe(before + 1);
+  });
+
   it("receipts for targeted stops never issue work or acknowledge a different attempt", async () => {
     const sessionId = randomUUID();
     await activeSession(sessionId);
@@ -11122,4 +11182,80 @@ describe.runIf(process.platform !== "win32")("the owner's terminals, with a real
     op({ op: "open", terminalId: T, projectLocalId: "nowhere", sessionId: null, ...size });
     await report("ended", "failed");
   });
+});
+
+describe.skipIf(process.platform === "win32")("what an earlier daemon left at work (ADR-0209)", () => {
+  /** A daemon that died in a turn: the CLI it had started goes on, with a program that nobody can tell beside it. */
+  async function leftBy(sessionId: string, folder: string) {
+    const mark = randomUUID();
+    const busy = ["-e", "setInterval(() => {}, 1e6)"];
+    const cli = spawnChild(process.execPath, busy, {
+      cwd: folder,
+      detached: true,
+      stdio: "ignore",
+      env: { ...process.env, [CLI_MARK]: mark },
+    });
+    cleanup.push(() => cli.kill("SIGKILL"));
+    const processes = new TurnProcesses(mark, folder, () => cli.pid);
+    await processes.begin();
+    const { begin } = new CliNotes(home, silentLogger).open(sessionId, mark, processes, true);
+    await begin();
+    return cli;
+  }
+  const cleanup: (() => unknown)[] = [];
+  afterEach(() => {
+    for (const undo of cleanup.splice(0)) undo();
+  });
+  const again = async () => {
+    await daemon.stop();
+    return async () => {
+      daemon = await Daemon.create({
+        home,
+        env: { CODEX_HOME: join(home, "codex-default") },
+        ...server.paired,
+        runtimes: [runtime],
+        logger: silentLogger,
+        controlSocket: socketPath(),
+        link: { backoffMinMs: 20, backoffMaxMs: 50, heartbeatMs: 60_000 },
+      });
+    };
+  };
+
+  it("ends before the daemon takes any session, though nobody opens that one again", async () => {
+    const boot = await again();
+    const cli = await leftBy(randomUUID(), project);
+    const ended = new Promise((resolve) => cli.once("exit", resolve));
+    await boot();
+    await ended;
+    expect(readdirSync(join(home, "runs"))).toEqual([]);
+  });
+
+  it.runIf(process.platform === "darwin")(
+    "starts the session beside a program it cannot tell, and says so once",
+    async () => {
+      const folder = join(home, "plain");
+      mkdirSync(folder);
+      const projectLocalId = (await daemon.registry.add(folder)).localId;
+      const boot = await again();
+      const sessionId = randomUUID();
+      await leftBy(sessionId, folder);
+      // macOS does not show the environment of its own programs.
+      const pid = Number(
+        execFileSync("/bin/sh", ["-c", "sleep 600 >/dev/null 2>&1 & echo $!"], {
+          cwd: folder,
+          encoding: "utf8",
+        }),
+      );
+      cleanup.push(() => process.kill(pid, "SIGKILL"));
+      await boot();
+      await daemon.start();
+      await server.frame("projects.sync");
+      const id = randomUUID();
+      server.send({ id, kind: "session.start", sessionId, payload: { projectLocalId } });
+      expect(await server.frame("ack", (f) => f.commandId === id, 10_000)).toMatchObject({ ok: true });
+      const told = await server.frame("event", (f) => f.event.type === "session.error");
+      expect(told).toMatchObject({ sessionId, event: { message: LEFTOVER_UNSURE_MESSAGE } });
+      process.kill(pid, 0);
+    },
+  );
 });

@@ -2,8 +2,8 @@ import { SNIPPET_MAX } from "@ocw/contracts";
 
 /**
  * The inbox snippet of a message body (CHAT-08, Pitfall 9: computed at read time, never stored): one line of plain
- * text with the Markdown markup dropped (emphasis, links, code marks, headings, quotes, list markers) and @mentions
- * kept, at most SNIPPET_MAX UTF-16 units, never splitting a code point.
+ * text with the Markdown markup dropped (emphasis, links, code marks, headings, quotes, list markers, escapes) and
+ * @mentions kept, at most SNIPPET_MAX UTF-16 units, never splitting a code point.
  *
  * It runs on every inbox read, over bodies any member writes, so every rule is linear: the fence, link and strong
  * rules are scans (their regexes rescanned a run from every start position, quadratic on a hostile body), the rest
@@ -13,7 +13,9 @@ export function snippetOf(body: string): string {
   const plain = unwrapStrong(unwrapLinks(dropFenceLines(body)))
     .replace(/(^|[\s(])[*_](?=\S)([^*_\n]+?)(?<=\S)[*_](?=$|[\s).,!?:;])/gm, "$1$2")
     .replace(/`([^`\n]*)`/g, "$1")
-    .replace(/^[ \t]{0,3}(#{1,6}[ \t]+|>[ \t]?|[-*+][ \t]+|\d+[.)][ \t]+)/gm, "");
+    .replace(/^[ \t]{0,3}(#{1,6}[ \t]+|>[ \t]?|[-*+][ \t]+|\d+[.)][ \t]+)/gm, "")
+    // An escaped mark is that character: `3\*4` reads 3*4, as in the chat.
+    .replace(/\\([!-/:-@[-`{-~])/g, "$1");
   const line = plain.replace(/\s+/g, " ").trim();
   if (line.length <= SNIPPET_MAX) return line;
   let out = "";

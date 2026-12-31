@@ -1,0 +1,27 @@
+{
+  "get": {
+    "operationId": "listItems",
+    "summary": "List items",
+    "parameters": [
+      {
+        "$ref": "#/fields/limit"
+      }
+    ]
+  },
+  "post": {
+    "operationId": "createItem",
+    "summary": "Create an item",
+    "requestBody": {
+      "$ref": "missing.json"
+    }
+  },
+  "fields": {
+    "limit": {
+      "name": "limit",
+      "in": "query",
+      "schema": {
+        "type": "integer"
+      }
+    }
+  }
+}

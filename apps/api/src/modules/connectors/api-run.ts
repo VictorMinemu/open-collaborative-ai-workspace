@@ -2,10 +2,12 @@ import {
   type ApiAuth,
   ApiConnectorDefinition,
   type ApiRequest,
+  type ApiScanFinding,
   type ApiTool,
   buildApiRequest,
   CONNECTOR_TOOL_LIMITS,
   HTTP_TOOL_LIMITS,
+  scanApiConnectorDefinition,
 } from "@ocw/contracts";
 import { apiConnectorVersions, connectorAccounts, type Tx } from "@ocw/db";
 import { and, eq } from "drizzle-orm";
@@ -28,7 +30,48 @@ export type PreparedApiConnectorCall = PreparedDefinition & {
   serverId: string;
   versionId: string;
   versionSha256: string;
+  /** Another read, which tells a refused key from one refused action (`keyStanding`); null when there is none. */
+  keyCheck: PreparedDefinition | null;
 };
+
+/**
+ * ADR-0194: the read a key is tried with, ready to run: the one the agent named after reading the documentation
+ * (`keyCheck`: a GET without inputs), stated on the card. Null when the draft named none, or one the scan warns about
+ * (`get_looks_like_write`). The server never picks one itself: what a read does is not something its name proves.
+ */
+export function apiKeyCheck(definition: ApiConnectorDefinition): PreparedDefinition | null {
+  const at = definition.tools.findIndex((t) => t.name === definition.keyCheck);
+  const warned = (f: ApiScanFinding) => f.code === "get_looks_like_write" && f.tool === at;
+  if (!definition.keyCheck || scanApiConnectorDefinition(definition).some(warned)) return null;
+  const built = prepareApiDefinitionCall(definition, definition.keyCheck, {});
+  return built.ok ? built.prepared : null;
+}
+
+/**
+ * What the service makes of a key, by that read (its answer is dropped): `accepted`; `known` = it knows the key, which
+ * only lacks the right (403); `refused` (401); `down` = no usable answer; `unknown` = one that says nothing about it.
+ */
+export type KeyStanding = "accepted" | "known" | "refused" | "unknown" | "down";
+export async function keyStanding(
+  core: Core,
+  p: {
+    check: PreparedDefinition;
+    credential: string;
+    additionalSecrets?: readonly string[];
+    signal?: AbortSignal | undefined;
+  },
+): Promise<KeyStanding> {
+  const { httpStatus } = await runApiConnectorCall(core, {
+    prepared: p.check,
+    credential: p.credential,
+    ...(p.additionalSecrets ? { additionalSecrets: p.additionalSecrets } : {}),
+    signal: p.signal,
+  });
+  // Too many calls says nothing about the key, and it ends by itself.
+  if (httpStatus === null || httpStatus >= 500 || httpStatus === 429) return "down";
+  if (httpStatus >= 200 && httpStatus < 300) return "accepted";
+  return httpStatus === 401 ? "refused" : httpStatus === 403 ? "known" : "unknown";
+}
 
 /** Resolve the mapping before claiming a call. An API setup test uses the same mapper with no account yet. */
 export function prepareApiDefinitionCall(
@@ -86,6 +129,7 @@ export async function prepareApiConnectorCall(
     serverId,
     versionId: version.versionId,
     versionSha256: version.versionSha256,
+    keyCheck: parsed.data.keyCheck === toolName ? null : apiKeyCheck(parsed.data),
   };
   return { ok: true, prepared } as const;
 }
@@ -120,6 +164,11 @@ function inject(auth: ApiAuth, key: string, url: URL, headers: Record<string, st
   headers[header.name] = value;
   return secretParts(secret, value);
 }
+
+const FORBIDDEN_ANSWER =
+  "The service refused this action (403): the key has no permission for it there. The account stays connected and " +
+  "other actions may work: tell the person which permission is missing. Only if every action is refused may the key " +
+  "no longer be valid.";
 
 type RunResult = { httpStatus: number | null; bytes: number } & (
   | { ok: true; answer: ConnectorCallAnswer }
@@ -167,19 +216,27 @@ export async function runApiConnectorCall(
     const type = res.headers.get("content-type");
     let text: string;
     let truncated = false;
-    if (res.status === 401 || res.status === 403 || redirect || !type || !TEXTUAL.test(type)) {
+    // A 403 is an answer about this action, never about the key (ADR-0194).
+    const about = res.ok ? "" : res.status === 403 ? FORBIDDEN_ANSWER : `The service answered ${res.status}.`;
+    if (res.status === 401) {
       await res.body?.cancel().catch(() => {});
-      if (res.status === 401 || res.status === 403)
-        return { ok: false, code: "unauthorized", httpStatus, bytes };
+      return { ok: false, code: "unauthorized", httpStatus, bytes };
+    }
+    if (redirect || (type && !TEXTUAL.test(type))) {
+      await res.body?.cancel().catch(() => {});
       const host = redirectHostOf(res.headers.get("location"), url);
       text = redirect
         ? host
           ? "Redirect refused to " + host
           : "Redirect refused"
-        : "Non-text response withheld.";
+        : [about, "Non-text response withheld."].filter(Boolean).join("\n");
     } else {
       ({ text, truncated } = await readCapped(res, maxBytes));
       bytes = Buffer.byteLength(text);
+      if (bytes === 0) text = about || `Done. The service answered ${res.status} without content.`;
+      // Text without a declared type may be anything.
+      else if (!type) text = [about, "Non-text response withheld."].filter(Boolean).join("\n");
+      else if (about) text = `${about}\n${text}`;
     }
     const clean = redact(text, parts);
     const capped = capUtf8(clean, CONNECTOR_TOOL_LIMITS.contentBytes);

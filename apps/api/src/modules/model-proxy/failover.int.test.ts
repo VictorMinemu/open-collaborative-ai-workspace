@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { TEST_SETUP_TOKEN, TestClient } from "../../testing";
-import { eventually, FakeDevice } from "../../testing-device";
+import { eventually, FakeDevice, sentAgain } from "../../testing-device";
 import { type ModelProxyStack, startModelProxyStack } from "../../testing-model-proxy";
 import { invite, pairDevice } from "../../testing-workzone";
 import { serverChatgptAccessToken } from "../account-pool";
@@ -450,7 +450,10 @@ describe("after the first byte, throttles, dead credentials and the switch cap (
       usage: { inputTokens: 0, outputTokens: 0 },
     });
     const again = await device.command("prompt", id);
-    expect(again.payload).toMatchObject({ promptId, text: expect.stringContaining("from where it stopped") });
+    expect(again.payload).toMatchObject({
+      promptId: sentAgain(promptId),
+      text: expect.stringContaining("from where it stopped"),
+    });
     expect((await sessionRow(id)).pool_account_id).toBe(h);
     device.ack(again.id);
     device.event(id, { type: "prompt.started", promptId });

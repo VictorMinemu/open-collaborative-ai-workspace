@@ -12,6 +12,7 @@ import type {
   ApprovalSummary,
   BotTaskWakeReason,
   CardActionComputer,
+  CardActionSignInStatus,
   ConnectLanguage,
   CoordinationBrief,
   QuestionAnswerRequest,
@@ -274,10 +275,10 @@ export interface CardAction {
    */
   resultCode?: string | undefined;
   /**
-   * Phase 07.8 (07.8-21): a sign-in card's outcome for the requester (`cardAction.signIn`). The turn's sentence says
-   * it in words ("Sam signed in to panel.example"); the host only, never a cookie or anything typed.
+   * Phase 07.8 (07.8-21), ADR-0188: what the requester did on a sign-in card (`cardAction.signIn`). The turn's sentence
+   * says it in words ("Sam signed in to panel.example"); the host only, never a cookie or anything typed.
    */
-  signIn?: { status: "signed_in" | "skipped"; host: string } | undefined;
+  signIn?: { status: CardActionSignInStatus; host: string } | undefined;
   /**
    * Phase 07.41 (D-02 station 8): the asker finished connecting through a `connect` card (`cardAction.connected`). The
    * turn's sentence says it in words ("Ana connected Notion"); the service and the account label only.
@@ -287,7 +288,7 @@ export interface CardAction {
   /** ADR-0185: their computer connected, or the folder they chose on it was added (`cardAction.computer`). */
   computer?: CardActionComputer | undefined;
   /** A completed audience choice can resume drafting without claiming a connection was saved. */
-  apiDraft?: { requestId: string; language: ConnectLanguage };
+  apiDraft?: { requestId: string; language: ConnectLanguage; unreviewed?: number };
   connected?:
     | { service: string; label: string | null; language?: ConnectLanguage; chose?: boolean }
     | undefined;

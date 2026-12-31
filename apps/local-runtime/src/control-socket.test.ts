@@ -11,6 +11,7 @@ import {
   mkdirSync,
   mkdtempSync,
   openSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -1071,6 +1072,70 @@ describe.runIf(process.platform !== "win32")("Unix endpoint identity", () => {
     });
     await successor.server.close();
     expect(existsSync(path)).toBe(false);
+  });
+  describe("a crash followed by a restart that renumbered the disks (ADR-0199)", () => {
+    /** The two names a killed owner leaves, the second one with the number the disk had then. */
+    async function leftover(alive = false) {
+      const bound = join(home, "stale.sock");
+      const foreign = createServer((s) => s.end());
+      await new Promise<void>((resolve) => foreign.listen(bound, resolve));
+      chmodSync(bound, 0o600);
+      renameSync(bound, path);
+      const { dev, ino } = lstatSync(path, { bigint: true });
+      const witness = join(home, `.ocw-control-v1-${(dev + 1n).toString(16)}-${ino.toString(16)}`);
+      linkSync(path, witness);
+      const close = () => new Promise<void>((resolve) => foreign.close(() => resolve()));
+      if (!alive) await close();
+      return { witness, ino, close };
+    }
+    it("starts by itself and removes its own leftover", async () => {
+      const { witness } = await leftover();
+      const next = owner("next");
+      await next.server.listen();
+      expect(existsSync(witness)).toBe(false);
+      expect(await controlRequest(path, { cmd: "status" })).toMatchObject({
+        ok: true,
+        result: { owner: "next" },
+      });
+      expect(readdirSync(home).filter((name) => name.startsWith(".ocw-control-v1-"))).toHaveLength(1);
+      await next.server.close();
+      expect(readdirSync(home).filter((name) => /ocw-control|runtime/.test(name))).toEqual([]);
+    });
+    it("tells a client that the runtime is not running, without touching anything", async () => {
+      const { witness } = await leftover();
+      await expect(controlRequest(path, { cmd: "status" })).rejects.toMatchObject({ code: "ECONNREFUSED" });
+      expect(existsSync(witness)).toBe(true);
+      expect(existsSync(path)).toBe(true);
+    });
+    it("neither takes nor talks to a socket somebody listens on", async () => {
+      const { witness, ino, close } = await leftover(true);
+      try {
+        await expect(owner("rival").server.listen()).rejects.toThrow();
+        await expect(controlRequest(path, { cmd: "status" })).rejects.toThrow("runtime unreachable");
+        expect(existsSync(witness)).toBe(true);
+        expect(lstatSync(path, { bigint: true }).ino).toBe(ino);
+      } finally {
+        await close();
+      }
+    });
+    it.each(["third name", "other socket", "open mode"])("leaves a pair with %s alone", async (kind) => {
+      const { witness, ino } = await leftover();
+      if (kind === "third name") linkSync(path, join(home, "third"));
+      if (kind === "open mode") chmodSync(path, 0o660);
+      if (kind === "other socket") {
+        rmSync(witness);
+        const other = createServer();
+        const bound = join(home, "other.sock");
+        await new Promise<void>((resolve) => other.listen(bound, resolve));
+        chmodSync(bound, 0o600);
+        renameSync(bound, witness);
+        await new Promise<void>((resolve) => other.close(() => resolve()));
+      }
+      await expect(owner("rival").server.listen()).rejects.toThrow();
+      await expect(controlRequest(path, { cmd: "status" })).rejects.toThrow("runtime unreachable");
+      expect(lstatSync(path, { bigint: true }).ino).toBe(ino);
+      expect(existsSync(witness)).toBe(true);
+    });
   });
   it("ignores a failed probe when there is no matching private link", async () => {
     const orphan = join(home, "stale.sock");

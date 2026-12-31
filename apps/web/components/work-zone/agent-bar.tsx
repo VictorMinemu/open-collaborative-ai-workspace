@@ -7,24 +7,29 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { errorMessage } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import { type ActiveTurn, useInterrupt } from "@/lib/workzone-queries";
+import { type ActiveTurn, type StopTarget, useInterrupt } from "@/lib/workzone-queries";
 
 const WORKING: ReadonlyArray<WorkSession["status"]> = ["provisioning", "running", "waiting_approval"];
 
 const barButton =
   "inline-flex h-7 items-center gap-1.5 rounded-md px-2 font-medium text-[13px] outline-none transition-colors hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-50";
 
-/** The turn this viewer may stop now, if any (the server re-checks). */
-export function stoppableTurn(
-  status: WorkSession["status"],
+/**
+ * What this viewer may stop now, if anything (the server re-checks): the running turn or, while the agent starts, the
+ * message that waits for it (ADR-0207). A turn that a restart cut has its own Stop while it waits (`SessionWaiting`).
+ */
+export function stoppable(
+  { status, queuedCount, resuming }: Pick<WorkSession, "status" | "queuedCount" | "resuming">,
   canInterrupt: boolean,
   target: ActiveTurn | undefined,
-): ActiveTurn | null {
-  return canInterrupt && target && WORKING.includes(status) && status !== "provisioning" ? target : null;
+): StopTarget | null {
+  if (!canInterrupt || !WORKING.includes(status)) return null;
+  if (status !== "provisioning") return target ?? null;
+  return queuedCount > 0 && (!resuming?.promptId || resuming.state === "continuing") ? {} : null;
 }
 
 /** The phone's Stop: it takes Send's place in the composer while there is nothing to send. */
-export function StopTurnButton({ sessionId, turn }: { sessionId: string; turn: ActiveTurn }) {
+export function StopTurnButton({ sessionId, turn }: { sessionId: string; turn: StopTarget }) {
   const interrupt = useInterrupt(sessionId);
   return (
     <Button
@@ -67,7 +72,7 @@ export function AgentBar({
     : session.status === "provisioning"
       ? "1 agent starting"
       : "1 agent working";
-  const canStop = stoppableTurn(session.status, canInterrupt, target);
+  const canStop = stoppable(session, canInterrupt, target);
   return (
     <div
       data-testid="agent-bar"

@@ -22,6 +22,7 @@ import {
   type BotFileLimit,
   type BotTaskWakeReason,
   BROWSER_TOOL_NAMES,
+  type CARD_SIGNIN_STATUSES,
   type CellAgent,
   CONNECTOR_LOGICAL_TOOL,
   EMPTY_TURN,
@@ -1663,6 +1664,16 @@ function resultCodeOf(raw: string | undefined): string | undefined {
   return typeof raw === "string" && /^[a-z][a-z0-9_]{0,63}$/u.test(raw) ? raw : undefined;
 }
 
+/** ADR-0188: the sentence for each outcome of a sign-in card. */
+const SIGNIN_TURNS = {
+  signed_in: "signedIn",
+  skipped: "skipped",
+  answered: "answered",
+  changed: "changed",
+  handed_back: "handedBack",
+  look: "look",
+} as const satisfies Record<(typeof CARD_SIGNIN_STATUSES)[number], keyof typeof SIGNIN_SENTENCES>;
+
 /** A sign-in card's host as the model reads it: a lower-case host only, anything else is "that site" (07.8-21). */
 function signInHost(raw: string): string {
   return /^[a-z0-9.\-[\]:]{1,260}$/u.test(raw) ? raw : "that site";
@@ -1716,10 +1727,10 @@ export function mapCardAction(event: AgentCardActionEvent, bot: CellAgent | unde
       `${by} approved “${sanitizeCardTitle(cardAction.title)}”, but it failed: ${reason}. ` +
       `Don't retry on your own; tell ${requester} what went wrong.`;
   } else if (cardAction.signIn) {
-    // 07.8-21: a sign-in card's outcome, in the UI-SPEC's model-facing words (the host only, never anything typed).
+    // 07.8-21, ADR-0188: what happened on a sign-in card (the host only, never anything typed).
     label = "Sign-in";
     const host = signInHost(cardAction.signIn.host);
-    instruction = SIGNIN_SENTENCES[cardAction.signIn.status === "signed_in" ? "signedIn" : "skipped"]
+    instruction = SIGNIN_SENTENCES[SIGNIN_TURNS[cardAction.signIn.status]]
       .replaceAll("{requester}", requester)
       .replaceAll("{host}", host);
   } else if (cardAction.computer) {

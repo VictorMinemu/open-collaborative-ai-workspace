@@ -17,6 +17,7 @@ import {
   type SessionSkillsDelivery,
 } from "../runtime.js";
 import { SessionToolRelay } from "../session-tools/relay.js";
+import { CLI_MARK } from "../turn-processes.js";
 import {
   type AppServerProcess,
   CODEX_APP_SERVER_ARGS,
@@ -260,6 +261,8 @@ const SANDBOX_TYPES: Record<string, string> = {
   "danger-full-access": "dangerFullAccess",
 };
 
+/** The mark that everything below a CLI inherits (ADR-0207). */
+const MARK = { [CLI_MARK]: expect.any(String) as string };
 const wait = (ms = 5) => new Promise((r) => setTimeout(r, ms));
 /** One completed turn: Codex has written the thread's rollout, so a later wake-up resumes the thread (not a new one). */
 async function ranTurn(runtime: CodexRuntime, sessionId: string, server: FakeAppServer | undefined) {
@@ -636,6 +639,46 @@ describe("CodexRuntime — turns and approvals", () => {
     expect(runtime.resolveApproval("s1", timedOut.id, "once")).toBe(false);
     expect(runtime.resolveApproval("s1", fresh.id, "once")).toBe(true);
     expect((await fresh.response).result).toEqual({ decision: "accept" });
+    await runtime.stop("s1");
+  });
+
+  // ADR-0200. The real CLI: scripts/probe-resume-approvals.ts.
+  it("asks again in a resumed thread for what was allowed for the session", async () => {
+    const { events, runtime, start, servers, cwd } = setup();
+    const ask = async (server: FakeAppServer) => {
+      const before = events.length;
+      const response = server.request("item/commandExecution/requestApproval", {
+        threadId: "thread-1",
+        turnId: "turn-1",
+        itemId: "synthetic",
+        command: "pnpm test",
+        cwd,
+        proposedExecpolicyAmendment: ["pnpm", "test"],
+      });
+      await wait();
+      const request = events.slice(before).find((e) => e.type === "approval.requested");
+      if (request?.type !== "approval.requested") throw new Error("nobody was asked");
+      expect(runtime.resolveApproval("s1", request.approvalId, "session")).toBe(true);
+      return (await response).result;
+    };
+    const first = await start();
+    await runtime.prompt("s1", { promptId: "p1", text: "Synthetic turn" });
+    // Never `acceptForSession` nor an amendment that Codex would write to its own rules.
+    expect(await ask(first)).toEqual({ decision: "accept" });
+    await runtime.stop("s1");
+    await runtime.start(
+      { sessionId: "s1", cwd, permissionMode: "default", resumeRuntimeSessionId: "thread-1" },
+      (e) => events.push(e),
+    );
+    const resumed = servers.at(-1)!;
+    expect(resumed.received.find((m) => m.method === "thread/resume")?.params).toMatchObject({
+      threadId: "thread-1",
+      approvalPolicy: "untrusted",
+      approvalsReviewer: "user",
+      sandbox: "read-only",
+    });
+    await runtime.prompt("s1", { promptId: "p2", text: "Go on" });
+    expect(await ask(resumed)).toEqual({ decision: "accept" });
     await runtime.stop("s1");
   });
 
@@ -2438,7 +2481,7 @@ describe("CodexRuntime — a session on a ChatGPT account slot (07.18 D-02, PD-0
     expect(server.env.CODEX_HOME).toBe(account.codexHome);
     expect(server.env.OPENAI_API_KEY).toBeUndefined();
     expect(server.env.CODEX_API_KEY).toBeUndefined();
-    expect(Object.keys(server.env).filter((k) => k.startsWith("OCW_"))).toEqual([]);
+    expect(Object.keys(server.env).filter((k) => k.startsWith("OCW_"))).toEqual(Object.keys(MARK));
     expect(server.received.map((m) => m.method).slice(0, 3)).toEqual([
       "initialize",
       "initialized",
@@ -2451,11 +2494,11 @@ describe("CodexRuntime — a session on a ChatGPT account slot (07.18 D-02, PD-0
     process.env.OCW_DEVICE_TOKEN = "device-secret";
     const { start } = poolSetup();
     const server = await start(undefined);
-    expect(server.env).toEqual(codexChildEnv(process.env, false));
+    expect(server.env).toEqual({ ...codexChildEnv(process.env, false), ...MARK });
     expect(server.env.CODEX_HOME).toBe("/parent/codex-home");
     const nullAccount = poolSetup();
     const other = await nullAccount.start(null);
-    expect(other.env).toEqual(codexChildEnv(process.env, false));
+    expect(other.env).toEqual({ ...codexChildEnv(process.env, false), ...MARK });
   });
 
   it("a retired slot session wakes under the same slot home", async () => {
@@ -2814,7 +2857,7 @@ describe("CodexRuntime — useAccount moves the thread to another slot between t
     await runtime.prompt("s1", { promptId: "p1", text: "on my login" });
     await wait();
     expect(servers).toHaveLength(2);
-    expect(servers[1]?.env).toEqual(codexChildEnv(process.env, false));
+    expect(servers[1]?.env).toEqual({ ...codexChildEnv(process.env, false), ...MARK });
     expect(methods(servers[1])).toEqual(["initialize", "initialized", "thread/resume", "turn/start"]);
     await runtime.stopAll();
   });
@@ -3434,7 +3477,7 @@ describe("CodexRuntime — a proxied session (07.18.1 D-04, D-07)", () => {
     const server = await start(proxyAccount());
     await wait();
     expect(server.args).toEqual(codexProxyArgs(OPENAI_PROXY_BASE));
-    expect(server.env).toEqual(codexProxyEnv(process.env, PROXY_TOKEN));
+    expect(server.env).toEqual({ ...codexProxyEnv(process.env, PROXY_TOKEN), ...MARK });
     expect(server.env.CODEX_OCW_PROXY_TOKEN).toBe(PROXY_TOKEN);
     expect(server.env.CODEX_HOME).toBeUndefined();
     expect(server.env.OPENAI_API_KEY).toBeUndefined();
@@ -3503,12 +3546,16 @@ describe("CodexRuntime — a proxied session (07.18.1 D-04, D-07)", () => {
     const account = slotAccount(SLOT_A);
     const slotServer = await slot.start(account);
     expect(slotServer.args).toEqual(CODEX_SLOT_APP_SERVER_ARGS);
-    expect(slotServer.env).toEqual({ ...codexChildEnv(process.env, false), CODEX_HOME: account.codexHome });
+    expect(slotServer.env).toEqual({
+      ...codexChildEnv(process.env, false),
+      CODEX_HOME: account.codexHome,
+      ...MARK,
+    });
     await slot.runtime.stopAll();
     const own = poolSetup();
     const ownServer = await own.start(null);
     expect(ownServer.args).toEqual([]);
-    expect(ownServer.env).toEqual(codexChildEnv(process.env, false));
+    expect(ownServer.env).toEqual({ ...codexChildEnv(process.env, false), ...MARK });
     expect(ownServer.env.CODEX_OCW_PROXY_TOKEN).toBeUndefined();
     await own.runtime.stopAll();
   });
@@ -3547,7 +3594,7 @@ describe("CodexRuntime — proxy credential renewal and account transitions betw
     expect(a.killed).toEqual(["SIGTERM"]);
     expect(servers).toHaveLength(2);
     const b = servers[1] as FakeAppServer;
-    expect(b.env).toEqual(codexProxyEnv(process.env, PROXY_TOKEN_2));
+    expect(b.env).toEqual({ ...codexProxyEnv(process.env, PROXY_TOKEN_2), ...MARK });
     expect(b.args).toEqual(codexProxyArgs(OPENAI_PROXY_BASE));
     expect(methods(b)).toEqual(["initialize", "initialized", "thread/resume", "turn/start"]);
     expect(b.received.find((m) => m.method === "thread/resume")?.params).toEqual({
@@ -3647,7 +3694,7 @@ describe("CodexRuntime — proxy credential renewal and account transitions betw
     await runtime.prompt("s1", { promptId: "p1", text: "on my login" });
     await wait();
     expect(servers).toHaveLength(2);
-    expect(servers[1]?.env).toEqual(codexChildEnv(process.env, false));
+    expect(servers[1]?.env).toEqual({ ...codexChildEnv(process.env, false), ...MARK });
     expect(servers[1]?.args).toEqual([]);
     expect(methods(servers[1])).toEqual(["initialize", "initialized", "thread/resume", "turn/start"]);
     servers[1]?.completeTurn();
@@ -3657,7 +3704,7 @@ describe("CodexRuntime — proxy credential renewal and account transitions betw
     await runtime.prompt("s1", { promptId: "p2", text: "on the pool" });
     await wait();
     expect(servers).toHaveLength(3);
-    expect(servers[2]?.env).toEqual(codexProxyEnv(process.env, PROXY_TOKEN_2));
+    expect(servers[2]?.env).toEqual({ ...codexProxyEnv(process.env, PROXY_TOKEN_2), ...MARK });
     expect(servers[2]?.args).toEqual(codexProxyArgs(OPENAI_PROXY_BASE));
     expect(methods(servers[2])).toEqual(["initialize", "initialized", "thread/resume", "turn/start"]);
     await runtime.stopAll();

@@ -234,6 +234,23 @@ export async function saveSettings(
   body: PersonalSettingsPatch,
   statusOf: PersonalStatusOf,
 ): Promise<PersonalWhatsAppStatus> {
+  await applySettings(d, tx, l, userId, body);
+  return statusOf(tx, userId);
+}
+
+/**
+ * The switch's own change (`saveSettings` without the answer). ADR-0189: approving a send that turns sending on calls it
+ * too, at the revision it reads under the same lock, so the change is the page's, with its checks and its audit.
+ * `context` adds ids to that audit (the approval that asked). Returns whether anything changed.
+ */
+export async function applySettings(
+  d: Deps,
+  tx: Tx,
+  l: Link,
+  userId: string,
+  body: PersonalSettingsPatch,
+  context: Record<string, string> = {},
+): Promise<boolean> {
   const p = await lockedSettings(tx, l, body.expectedRevision);
   const retentionDays = body.retentionDays ?? p.retentionDays;
   if (body.historyDays !== undefined && body.historyDays > retentionDays)
@@ -242,7 +259,7 @@ export async function saveSettings(
   const allowSend = body.allowSend ?? p.allowSend;
   const next = { historyDays, retentionDays, allowSend };
   const fields = (["historyDays", "retentionDays", "allowSend"] as const).filter((k) => next[k] !== p[k]);
-  if (!fields.length) return statusOf(tx, userId);
+  if (!fields.length) return false;
   const widening =
     historyDays > p.historyDays || retentionDays > p.retentionDays || (allowSend && !p.allowSend);
   if (widening) {
@@ -258,7 +275,17 @@ export async function saveSettings(
     action: "messaging.personal_settings_changed",
     resourceType: "messaging_link",
     resourceId: l.id,
-    metadata: { fields, ...Object.fromEntries(fields.map((k) => [k, next[k]])) },
+    metadata: { ...context, fields, ...Object.fromEntries(fields.map((k) => [k, next[k]])) },
   });
-  return statusOf(tx, userId);
+  return true;
+}
+
+/** The settings revision a change made now would expect (read under the settings row's lock). */
+export async function settingsRevision(tx: Tx, l: Link): Promise<number | null> {
+  const [p] = await tx
+    .select({ revision: messagingPersonal.revision })
+    .from(messagingPersonal)
+    .where(eq(messagingPersonal.linkId, l.id))
+    .for("update");
+  return p?.revision ?? null;
 }

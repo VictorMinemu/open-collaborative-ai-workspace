@@ -143,6 +143,7 @@ describe("ocw_connect and ocw_connections: thin, closed callers of /connect and 
       "for",
       "language",
       "workspace",
+      "way",
     ]);
     expect(c.parameters.required).toEqual(["service"]);
     expect(c.parameters.properties.language?.enum).toEqual(["es", "en"]);

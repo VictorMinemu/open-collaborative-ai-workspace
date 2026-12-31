@@ -1131,7 +1131,7 @@ export class AppUpdateController {
       const later = view?.kind === "countdown" && view.canPostpone;
       this.deps.notify(
         "A required update is ready",
-        `Tandem restarts in 5 minutes to install v${this.readyVersion}, once no session is running.${later ? " You can postpone it from the title bar." : ""}`,
+        `Tandem restarts in 5 minutes to install v${this.readyVersion}, once no session is running.${later ? " You can postpone it from the title bar or the Tandem menu." : ""}`,
       );
     }
     if (next === "due") void this.requiredDue();
@@ -1284,7 +1284,13 @@ export class AppUpdateController {
   }
 }
 
-export type AppUpdateMenuAction = "check" | "restart" | "cancelWait" | "openRelease" | "moveToApplications";
+export type AppUpdateMenuAction =
+  | "check"
+  | "restart"
+  | "cancelWait"
+  | "postpone"
+  | "openRelease"
+  | "moveToApplications";
 
 export interface AppUpdateMenuItem {
   label: string;
@@ -1322,8 +1328,21 @@ function restartingLabel(view: AppUpdateView): string {
   return view.version ? `Restarting to update to v${view.version}…` : "Restarting…";
 }
 
+/** An open menu does not count down, so it names the time. */
+function requiredLabel(schedule: RequiredScheduleView, clock: (at: number) => string): string {
+  if (schedule.kind !== "waiting") return `Required update: Tandem restarts at ${clock(schedule.at)}`;
+  if (schedule.waitingFor === "unsent") return "Required update: waiting for text you have not sent";
+  if (schedule.waitingFor === "runtime_update")
+    return "Required update: waiting for a runtime update to finish";
+  const n = schedule.running;
+  if (n === 1) return "Required update: waiting for 1 session to finish";
+  return `Required update: waiting for ${n > 1 ? `${n} ` : ""}sessions to finish`;
+}
+
+const localClock = (at: number) => new Date(at).toLocaleTimeString([], { timeStyle: "short" });
+
 /** The tray's and the Runtime menu's update lines, top to bottom (fixed sentences, versions, counts; no path). */
-export function appUpdateMenuModel(view: AppUpdateView): AppUpdateMenuItem[] {
+export function appUpdateMenuModel(view: AppUpdateView, clock = localClock): AppUpdateMenuItem[] {
   const items: AppUpdateMenuItem[] = [];
   if (view.notice) items.push({ label: view.notice, enabled: false });
   switch (view.phase) {
@@ -1334,7 +1353,11 @@ export function appUpdateMenuModel(view: AppUpdateView): AppUpdateMenuItem[] {
       items.push({ label: `Downloading v${view.version}… ${view.percent ?? 0}%`, enabled: false });
       break;
     case "ready":
+      // With no window open, this is the only place that shows it.
+      if (view.schedule) items.push({ label: requiredLabel(view.schedule, clock), enabled: false });
       items.push({ label: `Restart to update to v${view.version}`, enabled: true, action: "restart" });
+      if (view.schedule && view.schedule.kind !== "postponed" && view.schedule.canPostpone)
+        items.push({ label: "Later", enabled: true, action: "postpone" });
       break;
     case "waiting":
       items.push({ label: waitingLabel(view), enabled: false });

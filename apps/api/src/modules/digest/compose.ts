@@ -1,4 +1,4 @@
-import { AUTOMATION_LIMITS, type DigestSection } from "@ocw/contracts";
+import { AUTOMATION_LIMITS, type DigestSection, unlinkAddresses } from "@ocw/contracts";
 
 /**
  * The digest message (07.6-13; AUTO-05, D-05, UI-SPEC § Copy › Digest DM headings). Pure: the same items, date and
@@ -48,18 +48,14 @@ export const NOTHING_NEW = "Nothing new since your last digest.";
 
 /**
  * One line of untrusted text as inert Markdown: whitespace (newlines included) collapsed, cut to `max` characters, and
- * every character that could start Markdown or HTML escaped with a backslash. GFM's autolink literals are broken the
- * same way (07.6 review C LO-02: the web's `safeUrl` keeps http, https and mailto, so a bare `https://…`, `www.…` or
- * `name@host` would otherwise be a clickable link in a message the person's bot posts); they still read as typed.
+ * every character that could start Markdown or HTML escaped with a backslash. A bare `https://…`, `www.…` or
+ * `name@host` is broken by `unlinkAddresses` (07.6 review C LO-02: the web's `safeUrl` keeps http, https and mailto, so
+ * it would be a clickable link in a message the person's bot posts); they still read as typed.
  */
 export function escapeMarkdown(text: string, max: number): string {
   const flat = text.replace(/\s+/g, " ").trim();
   const cut = flat.length > max ? `${flat.slice(0, max - 1).trimEnd()}…` : flat;
-  return cut
-    .replace(/[\\`*_{}[\]()<>#!|~&]/g, "\\$&")
-    .replace(/\b(https?):(?=\/\/)/gi, "$1\\:")
-    .replace(/\b(www)\./gi, "$1\\.")
-    .replace(/@/g, "\\@");
+  return unlinkAddresses(cut.replace(/[\\`*_{}[\]()<>#!|~&]/g, "\\$&"));
 }
 
 /** A same-origin relative path: `/` then anything but a second slash or a backslash (never `//host`, never a scheme). */

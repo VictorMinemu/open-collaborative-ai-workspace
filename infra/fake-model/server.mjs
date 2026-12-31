@@ -710,8 +710,8 @@ function anthropicModels() {
 }
 
 /** The title reply when the instructions ask for a short title (05-10), else null. */
-function titleOf(instructionTexts, lastUserText) {
-  if (!fakeResponses?.isTitleRequest(instructionTexts)) return null;
+function titleOf(instructionTexts, lastUserText, tools) {
+  if (!fakeResponses?.isTitleRequest(instructionTexts, tools)) return null;
   return fakeResponses.titleReply(lastUserText, instructionTexts);
 }
 
@@ -821,7 +821,7 @@ async function openAIChat(res, body, meeting, growthProbe, override) {
   await growthProbe?.observe(purpose, lastUser);
   const growth = await fakeGrowthReply(purpose, lastUser, res);
   if (res.destroyed) return;
-  const title = titleOf(instructionTexts, lastUser);
+  const title = titleOf(instructionTexts, lastUser, body.tools);
   const attributed = title || step?.reply ? null : attributedOf(instructionTexts, lastUser);
   const reply =
     meeting ??
@@ -981,7 +981,7 @@ async function anthropicMessages(res, body, opts = {}) {
   const purpose = growthPurpose([contentText(body.system)]);
   const growth = await fakeGrowthReply(purpose, lastUser, res);
   if (res.destroyed) return;
-  const title = titleOf([contentText(body.system)], lastUser);
+  const title = titleOf([contentText(body.system)], lastUser, body.tools);
   const attributed = title ? null : attributedOf([contentText(body.system)], lastUser);
   const reply =
     growth ??

@@ -1,0 +1,47 @@
+diff --git a/lib/Utils/history.js b/lib/Utils/history.js
+index c273264a50bbc853e7a423c8553eda0315c55f3b..159e676305ece371a63945f09267215a88a99ff4 100644
+--- a/lib/Utils/history.js
++++ b/lib/Utils/history.js
+@@ -8,6 +8,10 @@ import { toNumber } from './generics.js';
+ import { normalizeMessageContent } from './messages.js';
+ import { downloadContentFromMessage } from './messages-media.js';
+ const inflatePromise = promisify(inflate);
++// OCW (ADR-0197): a history is refused past 64 MiB once inflated, before it is decoded (GHSA-9xf3-r85r-v86j,
++// GHSA-mxpf-29q3-gxf6). The worker has 384 MiB; the release's own cap (7.3.1) is 256 MB.
++export const OCW_HISTORY_INFLATED_BYTES = 64 * 1024 * 1024;
++const ocwTooLarge = () => Object.assign(new Error('History too large once inflated'), { ocwHistoryTooLarge: true });
+ const extractPnFromMessages = (messages) => {
+     for (const msgItem of messages) {
+         const message = msgItem.message;
+@@ -29,7 +33,16 @@ export const downloadHistory = async (msg, options, host) => {
+     // This avoids allocating an intermediate buffer for the compressed data
+     const inflater = createInflate();
+     const chunks = [];
+-    inflater.on('data', (chunk) => chunks.push(chunk));
++    let inflated = 0;
++    inflater.on('data', (chunk) => {
++        inflated += chunk.length;
++        if (inflated > OCW_HISTORY_INFLATED_BYTES) {
++            chunks.length = 0;
++            inflater.destroy(ocwTooLarge());
++            return;
++        }
++        chunks.push(chunk);
++    });
+     await pipeline(stream, inflater);
+     const buffer = Buffer.concat(chunks);
+     const syncData = proto.HistorySync.decode(buffer);
+@@ -119,7 +132,12 @@ export const processHistoryMessage = (item, logger) => {
+ export const downloadAndProcessHistorySyncNotification = async (msg, options, logger, host) => {
+     let historyMsg;
+     if (msg.initialHistBootstrapInlinePayload) {
+-        historyMsg = proto.HistorySync.decode(await inflatePromise(msg.initialHistBootstrapInlinePayload));
++        const inflated = await inflatePromise(msg.initialHistBootstrapInlinePayload, {
++            maxOutputLength: OCW_HISTORY_INFLATED_BYTES
++        }).catch((error) => {
++            throw error?.code === 'ERR_BUFFER_TOO_LARGE' ? ocwTooLarge() : error;
++        });
++        historyMsg = proto.HistorySync.decode(inflated);
+     }
+     else {
+         historyMsg = await downloadHistory(msg, options, host);

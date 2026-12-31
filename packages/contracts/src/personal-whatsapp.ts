@@ -234,6 +234,15 @@ const DraftBody = z
 const Digest = z.string().regex(/^[0-9a-f]{64}$/);
 
 /** The `whatsapp.send` card body, owner only (UI-SPEC § 6). */
+/**
+ * ADR-0145 point 11: the fixed risk sentence. ADR-0189: a card that turns sending on shows it, and the agent tells it to
+ * its owner before they agree.
+ */
+export const WHATSAPP_RISK_SENTENCE = {
+  en: "This uses an unofficial WhatsApp Web connection. WhatsApp may restrict your number; reading only is lower risk than sending.",
+  es: "Usa una conexión no oficial de WhatsApp Web. WhatsApp puede restringir tu número; solo leer es menos arriesgado que enviar.",
+} as const;
+
 export const PersonalRecipientWarning = z.enum(["self_named", "group_named", "name_changed", "same_name"]);
 export type PersonalRecipientWarning = z.infer<typeof PersonalRecipientWarning>;
 export const PersonalSendView = z.strictObject({
@@ -254,6 +263,11 @@ export const PersonalSendView = z.strictObject({
    * normalized (`nameSkeleton`).
    */
   recipientWarnings: z.array(PersonalRecipientWarning).max(4),
+  /**
+   * ADR-0189: sending was off when the agent drafted it, so approving it also turns sending on (the page's switch) and
+   * the card says so with the risk sentence. Absent on older answers.
+   */
+  turnsOnSending: z.boolean().optional(),
 });
 export type PersonalSendView = z.infer<typeof PersonalSendView>;
 /**

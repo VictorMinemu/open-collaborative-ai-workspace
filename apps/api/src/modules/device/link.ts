@@ -33,6 +33,7 @@ import {
   DeviceAuthorityLost,
   isVerifiedDeviceSocket,
 } from "./auth";
+import { eventDeliveryId } from "./delivery-id";
 import { secure } from "./device-grant";
 import { verifySocketProof } from "./device-proof";
 import type { DeviceHub } from "./hub";
@@ -236,7 +237,7 @@ export function registerDeviceLink(app: App, core: Core, hub: DeviceHub): void {
         if (Date.now() - lastFrameAt > IDLE_TIMEOUT_MS) socket.terminate();
       }, 15_000);
 
-      const handle = async (json: unknown, receivedAt: number) => {
+      const handle = async (json: unknown, receivedAt: number, deliveryId?: string) => {
         if (socket.readyState !== socket.OPEN || (helloDone && !hub.isCurrentSocket(device.deviceId, socket)))
           return;
         if (helloDone && !(await hub.withCurrentSocket(device, socket))) return;
@@ -348,8 +349,11 @@ export function registerDeviceLink(app: App, core: Core, hub: DeviceHub): void {
             return;
           }
           case "event":
-            await hub.onEvent(device, frame, socket);
-            if (frame.event.type === "prompt.completed") {
+            await hub.onEvent(device, frame, socket, deliveryId);
+            if (
+              frame.event.type === "prompt.completed" &&
+              !(await hub.isEarlierDelivery(device, frame.sessionId, frame.event.promptId, deliveryId))
+            ) {
               hub.workspaceOn(device.deviceId, socket)?.retire(frame.sessionId, true, frame.event.promptId);
               hub.connectorsOn(device.deviceId, socket)?.retire(frame.sessionId, true, frame.event.promptId);
             }
@@ -592,8 +596,11 @@ export function registerDeviceLink(app: App, core: Core, hub: DeviceHub): void {
         }
         const raw = data.toString();
         let decoded: unknown;
+        let deliveryId: string | undefined;
         try {
           decoded = JSON.parse(raw);
+          deliveryId = eventDeliveryId(decoded);
+          hub.readPromptIds(device, socket, decoded);
         } catch {
           /* Preserve ordered invalid-frame handling. */
         }
@@ -608,7 +615,7 @@ export function registerDeviceLink(app: App, core: Core, hub: DeviceHub): void {
         // 07.13.1.1 (IN-03): when the frame arrived, before it waits behind the frames ahead of it.
         const receivedAt = lastFrameAt;
         chain = chain
-          .then(() => handle(decoded, receivedAt))
+          .then(() => handle(decoded, receivedAt, deliveryId))
           .catch((err) => {
             if (err instanceof DeviceAuthorityLost) return socket.close(err.code, "device authority lost");
             if (!helloDone) {

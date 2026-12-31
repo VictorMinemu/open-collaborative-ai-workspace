@@ -5,6 +5,7 @@ import {
   type AgentChannelConversationOpenResponse,
   type ConversationOpenItemResult,
   fanOutLabel,
+  inertMarkdown,
   ORIGIN_DEFAULT_EMOJI,
 } from "@ocw/contracts";
 import {
@@ -32,7 +33,7 @@ import type { PermissionService } from "../organization";
 import type { AutomationSeamDeps } from "./actions";
 import { localDayStart } from "./budget";
 import { escalationFor } from "./escalation";
-import { boardDescription, defuseMentions, inertMarkdown, textFence } from "./inbound-card";
+import { boardDescription, defuseMentions, textFence } from "./inbound-card";
 import { isRefusal, refusalReason } from "./targets";
 
 /**

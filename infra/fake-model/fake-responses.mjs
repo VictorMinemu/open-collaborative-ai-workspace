@@ -24,8 +24,8 @@
 //                                `Fake result for <query>`, as the fake SearXNG names it). Without the tool the
 //                                directive is stripped like any other (a plain echo).
 //
-// Title requests (05-10): when the instructions (`instructions`, a developer/system item) ask for a "short title",
-// the reply is `Title: <first three words of the user text>` (the text inside `<request>…</request>` when present,
+// Title requests (05-10): when the instructions (`instructions`, a developer/system item) ask for a "short title"
+// and the request offers no tool, the reply is `Title: <first three words of the user text>` (the text inside `<request>…</request>` when present,
 // directives stripped); `[[title:<text>]]` in the user text forces the reply to exactly <text>. With `[[slow]]` the
 // title arrives after the same 4 s, unchanged. server.mjs applies
 // the same rule to chat completions (system/developer message) and Anthropic (`system`).
@@ -217,8 +217,12 @@ const TITLE_REQUEST_RE = /\bshort title\b/iu;
 const FORCED_TITLE_RE = /\[\[title:([^\]]*)\]\]/u;
 const REQUEST_BLOCK_RE = /<request>\s*([\s\S]*?)\s*<\/request>/u;
 
-/** True when any of these instruction texts asks for a short title (the API's title prompt, 05-10). */
-export function isTitleRequest(instructionTexts) {
+/**
+ * True when any of these instruction texts asks for a short title (the API's title prompt, 05-10). Never with `tools`:
+ * naming a chat is one plain completion, and an agent's own instructions speak of the short titles of its panels.
+ */
+export function isTitleRequest(instructionTexts, tools) {
+  if (Array.isArray(tools) && tools.length > 0) return false;
   return instructionTexts.some((t) => typeof t === "string" && TITLE_REQUEST_RE.test(t));
 }
 
@@ -560,7 +564,7 @@ export async function handleResponses(req, res, body, ctx = {}) {
     res,
   );
   if (growth === "") return;
-  const title = isTitleRequest(responsesInstructions(body));
+  const title = isTitleRequest(responsesInstructions(body), body.tools);
   // The offline sample has the same two-call trace as explicit directives. Keep the human's message readable.
   // Resolve only our own local fixture pages, independent of the Host header or any model-provided URL.
   const compare = !title && userText.trim() === SAMPLE_READ_QUESTION && req.socket.localPort;
