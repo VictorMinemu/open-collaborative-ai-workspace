@@ -14252,6 +14252,11 @@ export const messagingPersonalDrafts = appSchema.table(
     /** sha256 of the canonical text the approval is bound to. */
     digest: text("digest").notNull(),
     tainted: boolean("tainted").notNull().default(false),
+    /**
+     * ADR-0189: drafted while sending was off, so approving it also turns sending on (the page's switch). Bound into
+     * the approval hash; the card says so with the risk sentence, and the message that asked for it never approves it.
+     */
+    enableSend: boolean("enable_send").notNull().default(false),
     providerId: text("provider_id"),
     attemptId: uuid("attempt_id").unique(),
     attemptedAt: ts("attempted_at"),

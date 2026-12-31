@@ -42,6 +42,10 @@ export function permissionGuidance(tools: readonly string[]): string | null {
     lines.push(
       "When the person has several accounts of one service, their words are permission only for the account they chose. If they said another one, use that one. If they did not say, pick it from what you know and call without allowed_by_message, or ask them when you cannot tell.",
     );
+  if (tools.includes("ocw_whatsapp_draft"))
+    lines.push(
+      "ocw_whatsapp_draft: when the person asks you to send or answer a WhatsApp, call reply with to (the chat's name as they wrote it) and the text, one call per chat, without reading or listing chats first. Every message waits on its card, which shows the chat and the whole text; it goes out when they tap it or say yes to it. When they correct the text first, call again with the new text: it replaces the waiting one. Never send the same message again.",
+    );
   if (tools.includes("ocw_settings"))
     lines.push(
       "ocw_settings: asking for a change of the person's own settings is permission. For Human resources and company settings it is only when every figure, date and name you set is in their words or in a draft you showed them and they accepted. When you fill in some values yourself, show them first in one short draft with figures and dates written out, and apply it when they agree. Put pay in a separate call: who pays, routes, commissions, currency, how missed time counts, ladders and new groups always show a card.",

@@ -581,15 +581,21 @@ describe("live conditions", () => {
     expect((await decide(group.approval.id, group.approval.action_hash, "denied")).status).toBe(200);
   });
 
-  it("answers draft_only, with no card and no draft row, while sending after approval is off", async () => {
+  it("keeps the draft on a card that turns sending on while sending after approval is off", async () => {
     await s.su.query("update app.messaging_personal set allow_send = false where link_id = $1", [
       link.linkId,
     ]);
     try {
       const { event } = await s.open("Draft with sending off");
       const answer = await draftOf(event, chats.team, "canary-off");
-      expect(answer).toMatchObject({ ok: true, status: "draft_only", text: "canary-off" });
-      expect(await draftRow(event.eventId)).toBeUndefined();
+      // ADR-0189: nothing is sent; the card says that approving it turns sending on, with the risk sentence.
+      expect(answer).toMatchObject({ ok: true, status: "card_posted" });
+      const draft = await draftRow(event.eventId);
+      expect(draft).toMatchObject({ state: "pending", enable_send: true, body: "canary-off" });
+      const approval = await approvalOf(draft.id);
+      expect((await sendView(approval.id)).view).toMatchObject({ state: "pending", turnsOnSending: true });
+      expect(await sendJobs(draft.id)).toHaveLength(0);
+      expect((await decide(approval.id, approval.action_hash, "denied")).status).toBe(200);
       await s.done(event);
     } finally {
       await s.su.query("update app.messaging_personal set allow_send = true where link_id = $1", [

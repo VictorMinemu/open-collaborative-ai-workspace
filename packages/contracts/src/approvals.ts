@@ -65,6 +65,9 @@ export const SETTINGS_CHANGE_KIND = "settings.change";
 export const APP_SHARE_KIND = "app.share";
 export const APP_COMPANY_KIND = "app.company";
 
+/** ADR-0145, ADR-0189: one message from a member's own WhatsApp, decided by the member alone, on the card or in words. */
+export const WHATSAPP_SEND_KIND = "whatsapp.send";
+
 /** The full action inbox is one fixed filter, shared by the page and its nav badge. */
 export const ACTION_APPROVAL_KINDS = [
   "tool.call",

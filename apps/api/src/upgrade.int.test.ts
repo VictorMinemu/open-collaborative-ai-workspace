@@ -281,6 +281,8 @@ const PROVIDER_MODELS = "20270205090000_provider_model_lists";
 const WHATSAPP_ANCHORS = "20270207100000_personal_whatsapp_anchors";
 /** ADR-0194: two size checks grow (every stored definition already fits). */
 const API_CONNECTION_SIZE = "20270208090000_api_connection_size";
+/** ADR-0189: a WhatsApp draft that also turns sending on (one column, false on every upgraded row). */
+const WHATSAPP_SEND_FROM_CHAT = "20270209090000_whatsapp_send_from_chat";
 /** ADR-0201: undecrypted incoming messages not told to the owner yet (one column, 0 on every upgraded row). */
 const WHATSAPP_UNDECRYPTED = "20270209100000_personal_whatsapp_undecrypted";
 /** ADR-0200: cut turns and refused starts wait (a wider check, one nullable column, one switch that is on). */
@@ -456,6 +458,7 @@ const HEAD_ONLY = [
   PROVIDER_MODELS,
   WHATSAPP_ANCHORS,
   API_CONNECTION_SIZE,
+  WHATSAPP_SEND_FROM_CHAT,
   WHATSAPP_UNDECRYPTED,
   WORK_ZONE_RESTART,
   WORK_TERMINALS,
@@ -2762,6 +2765,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         PROVIDER_MODELS,
         WHATSAPP_ANCHORS,
         API_CONNECTION_SIZE,
+        WHATSAPP_SEND_FROM_CHAT,
         WHATSAPP_UNDECRYPTED,
         WORK_ZONE_RESTART,
         WORK_TERMINALS,

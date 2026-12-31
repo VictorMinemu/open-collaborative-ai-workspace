@@ -5,6 +5,7 @@ import {
   WHATSAPP_LIMITS,
   WHATSAPP_MESSAGE_KINDS_V1,
   WHATSAPP_READ_FLAGS,
+  WHATSAPP_RISK_SENTENCE,
   WHATSAPP_SENTENCES,
   WHATSAPP_VIEW_HEADER,
   type WhatsAppChatView,
@@ -44,7 +45,7 @@ import {
   readStatus,
   searchMessages,
 } from "../messaging/personal-read";
-import { proposePersonalSend } from "../messaging/personal-send";
+import { chatNamed, proposePersonalSend } from "../messaging/personal-send";
 import { loadPersonalLink, personalAccess, requestPersonalSync } from "../messaging/personal-state";
 import {
   PersonalBusy,
@@ -573,6 +574,23 @@ async function read(
 const POSTED_SENTENCE = "The WhatsApp card is in this chat for your owner to decide. Nothing was sent.";
 const SEND_CARD_SENTENCE =
   "The draft is in a card in this chat for your owner to review. Nothing is sent unless they approve it there.";
+/** ADR-0189: sending is off. The card turns it on and sends; the agent tells the risk before the owner agrees. */
+const SEND_OFF_SENTENCE = `Sending is off; nothing was sent. The card turns it on and sends this. Tell your owner, in their language: "${WHATSAPP_RISK_SENTENCE.en}"`;
+/** ADR-0189: quoting needs the quoted author's WhatsApp id, which Tandem does not keep; the reply is a new message. */
+const NOT_QUOTED = " It goes as a new message, not a quoted reply.";
+/** The same text to the same chat in this turn, already approved on its card: the same send, never a second one. */
+const ALREADY_SENTENCE =
+  "Your owner already approved this message to this chat on its card. It is the same send: do not send it again.";
+/**
+ * Every sentence a draft answer can carry, with the reply note when it applies. A plugin from before ADR-0189 parses
+ * them with its own contract, at most 300 characters, so none may be longer (`personal-whatsapp.test.ts`).
+ */
+export const DRAFT_SENTENCES = [
+  POSTED_SENTENCE,
+  SEND_CARD_SENTENCE,
+  SEND_OFF_SENTENCE,
+  ALREADY_SENTENCE,
+].flatMap((s) => [s, s + NOT_QUOTED]);
 
 /** Whether `chatRef` is a chat of the link the agent may read now (scope `all`, or `chosen` and chosen). */
 async function allowedChat(tx: Tx, linkId: string, chatRef: string) {
@@ -669,8 +687,16 @@ async function draftCall(
   if (!link && p.action !== "offer_link") return refuse("not_linked");
 
   if (p.action === "reply") {
-    if (!link || !(await allowedChat(tx, link.id, p.chatRef))) return refuse("chat_not_allowed");
-    if (p.replyTo && !(await visibleMessageOf(tx, link.id, p.chatRef, p.replyTo))) return refuse("expired");
+    if (!link) return refuse("not_linked");
+    // ADR-0189: a chat named by the owner is found here, so the model reads nothing from WhatsApp to send to it.
+    let chatId: string;
+    if (p.to !== undefined) {
+      const named = await chatNamed(tx, link.id, p.to);
+      if (!named.ok) return refuse(named.code);
+      chatId = named.chatId;
+    } else if (p.chatRef && (await allowedChat(tx, link.id, p.chatRef))) chatId = p.chatRef;
+    else return refuse("chat_not_allowed");
+    if (p.replyTo && !(await visibleMessageOf(tx, link.id, chatId, p.replyTo))) return refuse("expired");
     const admit = async () => {
       const claimed = await claim(null);
       if (!claimed.allowed) throw unknown();
@@ -679,31 +705,37 @@ async function draftCall(
       .select({ allowSend: messagingPersonal.allowSend })
       .from(messagingPersonal)
       .where(eq(messagingPersonal.linkId, link.id));
-    // 34-16 (D-03): with "send after my approval" on, the draft becomes one private, hash-bound `whatsapp.send` card
-    // only the owner decides. Nothing is sent by this call.
-    const proposed = settings?.allowSend
-      ? await proposePersonalSend(tx, core, {
-          turn: {
-            eventId: turn.eventId,
-            agentId: turn.agentId,
-            userId: turn.userId,
-            conversationId: turn.conversationId,
-            messageId: turn.messageId,
-            tainted: turn.tainted,
-          },
-          linkId: link.id,
-          chatId: p.chatRef,
-          text: p.text,
-          admit,
-        })
-      : null;
+    // 34-16 (D-03): the draft becomes one private, hash-bound `whatsapp.send` card only the owner decides, by a tap or
+    // a yes typed under it (ADR-0189), never by the call. With sending off, the same card also turns it on.
+    const enableSend = !settings?.allowSend;
+    const proposed = await proposePersonalSend(tx, core, {
+      turn: {
+        eventId: turn.eventId,
+        agentId: turn.agentId,
+        userId: turn.userId,
+        conversationId: turn.conversationId,
+        messageId: turn.messageId,
+        tainted: turn.tainted,
+      },
+      linkId: link.id,
+      chatId,
+      text: p.text,
+      enableSend,
+      admit,
+    });
     if (proposed && !proposed.ok) return refuse(proposed.code);
     if (!proposed) await admit();
     await auditDraft(tx, core, cell, turn, { action: "reply", chats: 1, chars: [...p.text].length });
+    const quote = p.replyTo ? NOT_QUOTED : "";
     if (proposed)
-      return { ok: true, status: "card_posted", messageId: proposed.messageId, sentence: SEND_CARD_SENTENCE };
-    // Sending after approval off (the default): nothing is posted or sent; the agent shows the draft in chat and the
-    // owner sends it themselves.
+      return {
+        ok: true,
+        status: "card_posted",
+        messageId: proposed.messageId,
+        sentence:
+          (proposed.sent ? ALREADY_SENTENCE : enableSend ? SEND_OFF_SENTENCE : SEND_CARD_SENTENCE) + quote,
+      };
+    // No send kind on this core (sending is not wired): nothing is posted or sent; the agent shows the draft in chat.
     return { ok: true, status: "draft_only", text: p.text, sentence: WHATSAPP_SENTENCES.send_disabled };
   }
 

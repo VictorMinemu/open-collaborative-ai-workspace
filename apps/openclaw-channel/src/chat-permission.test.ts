@@ -201,6 +201,24 @@ describe("the claim", () => {
   });
 });
 
+describe("ocw_whatsapp_draft (ADR-0189)", () => {
+  const WA = "ocw_whatsapp_draft";
+
+  it("never carries the person's permission: every message waits on its card", () => {
+    expect(CHAT_PERMISSION_TOOLS).not.toContain(WA);
+    const { properties } = setup([], { tools: [WA] });
+    expect(properties(WA)).not.toHaveProperty("allowed_by_message");
+  });
+
+  it("the guidance sends by the chat's name without reading first, and says the card decides", () => {
+    const guidance = permissionGuidance([WA]) ?? "";
+    expect(guidance).toMatch(/reply with to .* without reading or listing chats first/u);
+    expect(guidance).toMatch(/Every message waits on its card/u);
+    expect(guidance).not.toMatch(/their permission/u);
+    expect(guidance).toMatch(/Never send the same message again/u);
+  });
+});
+
 describe("ocw_settings (ADR-0161)", () => {
   const change = { action: "change", changes: [{ op: "hr.time_off", values: { daysPerYear: 23 } }] };
   const answer = (status: string) => ({ ok: true, action: "change", status, approvalId });

@@ -795,6 +795,17 @@ describe("personal WhatsApp tools (Phase 34, D-03)", () => {
       false,
     );
     expect(okDraft({ ...turn, action: "reply", chatRef: CHAT, text: "hi", to: "+34600111222" })).toBe(false);
+    // ADR-0189: a reply names its chat by the owner's words (to) or by a chatRef from a read, never both or neither.
+    expect(okDraft({ ...turn, action: "reply", to: "Equipo producto", text: "Llego a las cinco." })).toBe(
+      true,
+    );
+    expect(okDraft({ ...turn, action: "reply", to: "Equipo producto", chatRef: CHAT, text: "hi" })).toBe(
+      false,
+    );
+    expect(okDraft({ ...turn, action: "reply", text: "hi" })).toBe(false);
+    expect(okDraft({ ...turn, action: "reply", to: "  ", text: "hi" })).toBe(false);
+    expect(okDraft({ ...turn, action: "reply", to: "x".repeat(101), text: "hi" })).toBe(false);
+    expect(okDraft({ ...turn, action: "reply", to: "Ana\u0000", text: "hi" })).toBe(false);
     expect(okDraft({ ...turn, action: "propose_chats", chatRefs: [CHAT] })).toBe(true);
     const many = Array.from(
       { length: 500 },
@@ -828,6 +839,8 @@ describe("personal WhatsApp tools (Phase 34, D-03)", () => {
       "already_linked",
       "hidden_characters",
       "action_unavailable",
+      "no_chat_named",
+      "several_chats",
     ]);
     expect(WhatsAppRefusal.options).toEqual([...WHATSAPP_REFUSALS]);
     expect(Object.keys(WHATSAPP_SENTENCES).sort()).toEqual([...WHATSAPP_REFUSALS].sort());
@@ -964,6 +977,9 @@ describe("personal WhatsApp tools (Phase 34, D-03)", () => {
     expect(WhatsAppDraftResponse.safeParse({ ...draft, text: "x".repeat(4_097) }).success).toBe(false);
     expect(WhatsAppDraftResponse.safeParse({ ...draft, messageId: MSG }).success).toBe(false);
     expect(WhatsAppDraftResponse.safeParse({ ...posted, status: "sent" }).success).toBe(false);
+    // ADR-0189: every send waits on its card, so a draft answer never says it is going out.
+    expect(WhatsAppDraftResponse.safeParse({ ...posted, status: "sending" }).success).toBe(false);
+    expect(WhatsAppDraftResponse.safeParse({ ...posted, sentence: "x".repeat(301) }).success).toBe(false);
     expect(
       WhatsAppDraftResponse.safeParse({
         ok: false,

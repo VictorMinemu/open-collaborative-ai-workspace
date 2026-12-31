@@ -26,6 +26,7 @@ import {
   START_ANSWER_SENTENCES,
   START_CHECK_REASONS,
   TOOL_CALL_KIND,
+  WHATSAPP_SEND_KIND,
 } from "@ocw/contracts";
 import { approvalRequests, messageCards, messages, type Tx, tenantOf, withSavepoint } from "@ocw/db";
 import { and, asc, desc, eq, inArray, isNull, lt, ne, type SQL, sql } from "drizzle-orm";
@@ -402,6 +403,12 @@ const CONSENT_KINDS: ReadonlySet<string> = new Set([
   // ADR-0173: one of their own mini apps, with somebody they named.
   APP_SHARE_KIND,
 ]);
+
+/**
+ * ADR-0189: cards a yes typed under them may answer (`answerable` decides), though the call that made them is never
+ * approved by the person's words: a WhatsApp always waits on its card.
+ */
+const ANSWERED_KINDS: readonly string[] = [TOOL_CALL_KIND, ...CONSENT_KINDS, WHATSAPP_SEND_KIND];
 
 /** Their text is read again in later turns, or runs on its own. */
 const STORED_TEXT_KINDS: ReadonlySet<string> = new Set([
@@ -876,7 +883,7 @@ export function createApprovalService(
       .innerJoin(messageCards, eq(messageCards.messageId, messages.id))
       .where(
         and(
-          inArray(approvalRequests.kind, [TOOL_CALL_KIND, ...CONSENT_KINDS]),
+          inArray(approvalRequests.kind, ANSWERED_KINDS),
           eq(approvalRequests.status, "pending"),
           sql`${approvalRequests.expiresAt} > clock_timestamp()`,
           eq(approvalRequests.requestedForUserId, proof.turn.userId),

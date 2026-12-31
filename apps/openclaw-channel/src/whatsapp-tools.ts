@@ -2,7 +2,8 @@
  * Phase 34 (D-03): `ocw_whatsapp_read` and `ocw_whatsapp_draft`, thin relays to `POST /whatsapp/read` and
  * `POST /whatsapp/draft`. The API decides every call (personal agent, the owner's turns and the follow-up runs they
  * created, the owner's allowed chats, the limits). The plugin only validates the shape, sends the trusted turn's ids,
- * wraps every read as untrusted content and marks the turn tainted after a successful read. Drafting never sends.
+ * wraps every read as untrusted content and marks the turn tainted after a successful read. A reply goes out only
+ * from its card, by the owner's tap or a yes they type under it (ADR-0189).
  */
 import type { OpenClawAgentTool, OpenClawPluginApi } from "openclaw/plugin-sdk/channel-core";
 import {
@@ -29,7 +30,7 @@ export type WhatsAppToolContext = ConfinedToolContext;
 const READ_USAGE =
   "Use action chats (scope allowed or names), read (a chatRef), search (a query, optionally a chatRef) or new (optionally since, an ISO time), with refs from an earlier answer.";
 const DRAFT_USAGE =
-  "Use action reply (a chatRef and text up to 4096 characters), propose_chats (chatRefs from an earlier answer) or offer_link.";
+  "Use action reply (to, the chat's name as your owner wrote it, or a chatRef, and text up to 4096 characters), propose_chats (chatRefs from an earlier answer) or offer_link.";
 const READ_UNAVAILABLE = "WhatsApp is not available right now. Try again later.";
 const DRAFT_UNAVAILABLE = "The draft could not be prepared right now. Try again later.";
 
@@ -72,9 +73,19 @@ const DRAFT_PARAMETERS = {
   additionalProperties: false,
   properties: {
     action: { type: "string", enum: [...WHATSAPP_DRAFT_ACTIONS] },
-    chatRef: { ...REF, description: "For reply: the chat to reply in." },
+    to: {
+      type: "string",
+      minLength: 1,
+      maxLength: 100,
+      description: "For reply: the chat's name as your owner wrote it. Use it or chatRef, not both.",
+    },
+    chatRef: { ...REF, description: "For reply: a chatRef from an earlier read, instead of to." },
     text: { type: "string", minLength: 1, maxLength: WHATSAPP_LIMITS.draftMax, description: "For reply." },
-    replyTo: { ...REF, description: "For reply: a messageRef to quote." },
+    replyTo: {
+      ...REF,
+      description:
+        "For reply: the messageRef you answer. It must still be readable; the reply goes as a new message.",
+    },
     chatRefs: {
       type: "array",
       items: REF,
