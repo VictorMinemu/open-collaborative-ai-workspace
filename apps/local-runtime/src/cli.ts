@@ -876,6 +876,8 @@ async function startOwner(home: string, lost: AbortSignal): Promise<void> {
   };
   process.on("SIGINT", () => shutdown("SIGINT"));
   process.on("SIGTERM", () => shutdown("SIGTERM"));
+  // The terminal it was started from closed, or the person signed out (ADR-0210).
+  process.on("SIGHUP", () => shutdown("SIGHUP"));
   lost.addEventListener("abort", () => shutdown("control lease lost", 1), { once: true });
   try {
     lost.throwIfAborted();

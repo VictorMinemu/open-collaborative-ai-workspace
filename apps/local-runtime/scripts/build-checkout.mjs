@@ -8,6 +8,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const source = fileURLToPath(new URL("../native/checkout/main.c", import.meta.url));
 const windows = fileURLToPath(new URL("../native/checkout/windows.c", import.meta.url));
+// Set by the test configuration only. A package never carries it.
+const testSpace = /^ocw-checkout-test[a-z0-9-]{0,20}$/u.exec(process.env.OCW_CHECKOUT_TEST_SPACE ?? "")?.[0];
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
 // Service and Unix builds retain their reviewed single input. Only the Windows
@@ -76,6 +78,7 @@ export function buildCheckoutHelper(out) {
           // status byte on purpose, and changing it would invalidate the reviewed service artifacts.
           ...(platform === "linux" ? ["-Wno-unused-result"] : []),
           `-DOCW_CHECKOUT_BUILD="${marker}"`,
+          ...(testSpace ? [`-DOCW_CHECKOUT_SPACE="${testSpace}"`] : []),
           source,
           "-o",
           binary,

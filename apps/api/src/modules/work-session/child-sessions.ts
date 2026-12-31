@@ -155,9 +155,11 @@ const stateOf = (s: SessionRow, waiting: boolean): ChildState => {
       return "offline";
     case "waiting_approval":
       return "waiting_for_person";
-    case "provisioning":
     case "running":
       return "working";
+    case "provisioning":
+      // ADR-0210: one with nothing to do that only gets its process back is not at work.
+      return waiting || !s.startWait ? "working" : "finished";
     default:
       return waiting ? "working" : "finished";
   }
@@ -204,7 +206,8 @@ const hasOpenWork = sql<boolean>`(exists(select 1 from app.work_prompts p
  * Whether a child sits in Settled, by the sidebar's rule (ADR-0049): work in progress wins, then somebody settled it or
  * it ended by itself (failed, completed). A settled child takes none of its parent's open places (ADR-0204).
  */
-const isSettled = sql<boolean>`(${notInArray(workSessions.status, AT_WORK)} and not ${hasOpenWork}
+const isSettled = sql<boolean>`((${notInArray(workSessions.status, AT_WORK)}
+    or (${workSessions.status}='provisioning' and ${workSessions.startWait} is not null)) and not ${hasOpenWork}
   and (${isNotNull(workSessions.settledAt)} or ${inArray(workSessions.status, HAS_ENDED)}))`;
 
 async function describe(tx: Tx, rows: SessionRow[]): Promise<ChildSession[]> {

@@ -28,6 +28,8 @@ import { ACTIVE_STATES } from "./states";
  * turns go on, and does so again whenever a start or a turn ends. All of it is rows, so a restart of the API loses
  * nothing: `work_session.pause_scan` offers every minute what still waits. Every right is decided again by the ordinary
  * paths (`restart`, `tryDispatch`).
+ *
+ * ADR-0210: a session that has to wait says for what and goes on by itself. It fails only for a reason that will not end.
  */
 
 type Prompt = typeof workPrompts.$inferSelect;
@@ -35,8 +37,10 @@ export type StartWait = NonNullable<SessionRow["startWait"]>;
 
 /** Starts in progress, and turns at work, up to which a device takes back what a restart cut. */
 const RETURN_LIMIT = { desktop: 3, service: 6 } as const;
+/** The server's own code: the agent's CLI is not ready on the computer (it is missing, or it is being updated). */
+export const RUNTIME_NOT_READY = "runtime_not_ready";
 /** A start without an answer for this long no longer holds a place: others must not wait for it. */
-const START_ANSWER_MINUTES = 5;
+export const START_ANSWER_MINUTES = 5;
 
 /** The cut that stops a turn, counted within `CUT_WINDOW_MS`: what it does may be what brings the computer down. */
 const MAX_CUTS = 3;
@@ -45,6 +49,17 @@ const CUT_WINDOW_MS = 60 * 60_000;
 /** Minutes before each new try of a start that failed for a moment; the last one repeats. */
 const START_DELAY_MINUTES = [1, 2, 5, 10, 20, 30] as const;
 const MAX_STARTS = 8;
+/**
+ * ADR-0210: the folder is only taken for now. After a crash the agent of before gives it back within seconds, so the
+ * first tries come soon; later it is free when somebody else ends, and a long wait says nothing.
+ */
+const BUSY: ReadonlySet<string> = new Set([CHECKOUT_BUSY, SESSION_STILL_RUNNING]);
+const BUSY_DELAY_SECONDS = [3, 10, 30, 60, 120, 300, 600] as const;
+/** ADR-0210: reasons that end by themselves one day. The session says which one it is, and never fails for it. */
+const LASTING: ReadonlySet<string> = new Set([...BUSY, PROJECT_FOLDER_UNAVAILABLE, RUNTIME_NOT_READY]);
+/** A start of the platform's own that failed for a reason that nobody knows. */
+const START_FAILED = "start_failed";
+const MAX_UNKNOWN_STARTS = 4;
 const LATE_FOLDER =
   "The project folder isn’t available on the computer yet (it may be on a disk that isn’t mounted).";
 /** What a device answers when a start fails only for now, and what a person reads while the session waits. */
@@ -58,6 +73,8 @@ const TRANSIENT_START: ReadonlyMap<string, string> = new Map([
     CHECKOUT_BUSY,
     "This session’s folder is still in use on the computer, by another session or by this one’s agent from before the restart.",
   ],
+  [RUNTIME_NOT_READY, "This session’s agent isn’t ready on the computer yet."],
+  [START_FAILED, "The agent could not start on the computer."],
 ]);
 const START_TEXT: Readonly<Record<string, string>> = {
   [PROJECT_FOLDER_UNAVAILABLE]: PROJECT_FOLDER_UNAVAILABLE_MESSAGE,
@@ -80,39 +97,48 @@ export function startFailureText(error: string | null) {
 }
 
 /**
- * The wait of the LOCKED session after its start failed with `error`; null = the failure is final. Only a session that
- * ran before waits: the first start of a new one answers the person who is looking at it.
+ * The wait of the LOCKED session after its start failed with `error`; null = the failure is final. `start_wait` says that
+ * the platform itself brings the session back (ADR-0210): then nobody is looking at it, so an unknown reason is tried
+ * again a few times too. The first start of a new session, and one that a person asked for, answer that person at once.
  */
-export async function startRetry(tx: Tx, s: SessionRow, error: string | null): Promise<StartWait | null> {
-  if (!error || !TRANSIENT_START.has(error) || s.folderPreparationId || s.lastLocalSeq <= 0) return null;
-  // Whoever writes to a session while another one has the folder is told at once (ADR-0080).
-  if (error === CHECKOUT_BUSY && !(await hasCutTurn(tx, s))) return null;
-  const count = (s.startWait?.count ?? 0) + 1;
-  if (count >= MAX_STARTS) return null;
-  const minutes = START_DELAY_MINUTES[Math.min(count, START_DELAY_MINUTES.length) - 1]!;
-  return { count, at: new Date(Date.now() + minutes * 60_000).toISOString(), code: error };
+export function startRetry(s: SessionRow, error: string | null): StartWait | null {
+  if (!error || s.folderPreparationId || error === CHECKOUT_GONE) return null;
+  const known = TRANSIENT_START.has(error);
+  if (!s.startWait && (!known || s.lastLocalSeq <= 0)) return null;
+  const code = known ? error : START_FAILED;
+  // Each reason has its own tries: a long wait for a folder says nothing about what came after it.
+  const count = (s.startWait?.code === code ? s.startWait.count : 0) + 1;
+  if (!LASTING.has(error) && count >= (known ? MAX_STARTS : MAX_UNKNOWN_STARTS)) return null;
+  const nth = (delays: readonly number[]) => delays[Math.min(count, delays.length) - 1]!;
+  const seconds = BUSY.has(error) ? nth(BUSY_DELAY_SECONDS) : nth(START_DELAY_MINUTES) * 60;
+  return {
+    count,
+    at: new Date(Date.now() + seconds * 1000).toISOString(),
+    code,
+  };
 }
 
-/** A turn that a restart cut waits in the LOCKED session's queue. */
-async function hasCutTurn(tx: Tx, s: SessionRow) {
-  const [cut] = await tx
-    .select({ id: workPrompts.id })
-    .from(workPrompts)
-    .where(
-      and(
-        eq(workPrompts.organizationId, s.organizationId),
-        eq(workPrompts.workSessionId, s.id),
-        eq(workPrompts.status, "queued"),
-        sql`(${workPrompts.pause}->>'lost')::boolean`,
-      ),
-    )
-    .limit(1);
-  return !!cut;
+/** What a waiting start of a device may wait for that another one's news can bring. */
+const WAITED: Readonly<Record<"folder" | "runtime", readonly string[]>> = {
+  folder: [...BUSY],
+  runtime: [RUNTIME_NOT_READY],
+};
+/**
+ * ADR-0210: a session of the device ended, or the device said what its agents can do now. Whoever waits there for a
+ * folder, or for its agent, asks again at once.
+ */
+export async function askAgain(tx: Tx, deviceId: string, waitedFor: keyof typeof WAITED) {
+  await tx.execute(sql`
+    update app.work_sessions s set start_wait=s.start_wait||jsonb_build_object('at',${new Date().toISOString()}::text)
+     where s.id in (select w.id from app.work_sessions w
+       where w.organization_id=${tenantOf(tx).organizationId}::uuid and w.device_id=${deviceId}::uuid
+         and w.status='provisioning' and w.start_wait->>'at' is not null
+         and w.start_wait->>'code' in (${sql.join(
+           WAITED[waitedFor].map((code) => sql`${code}`),
+           sql`,`,
+         )})
+       for update skip locked)`);
 }
-
-/** A start that waits for its next try, and not only for its turn. */
-export const retryingStart = (s: Pick<SessionRow, "startWait">) =>
-  !!s.startWait?.code && !!s.startWait.at && Date.parse(s.startWait.at) > Date.now();
 
 const CUT = "This turn was cut when the computer or the app restarted.";
 const CUT_TEXT = {
@@ -147,13 +173,16 @@ export async function cutTurn(
 ): Promise<string | null> {
   if (stopped || s.folderPreparationId || p.steeredInto || !ACTIVE_STATES.includes(s.status)) return "";
   if (p.pause?.stopped) return CUT_TEXT.stopped;
-  // The device never said that it began, so nobody knows whether it ran. A continuation can be sent again: it checks.
-  if (p.status === "dispatched" && !p.pause?.continues) return CUT_TEXT.unsure;
+  // The device never said that it began, so nobody knows whether it ran. ADR-0210: the agent gets it again with that
+  // said, and looks first. Neither a command nor a message with files chosen in the project can carry such a text.
+  const unsure = p.status === "dispatched" && !p.pause?.continues;
+  if (unsure && (p.body.startsWith("/") || p.hostFileRefs)) return CUT_TEXT.unsure;
+  const ends = (text: string) => (unsure ? CUT_TEXT.unsure : text);
   if (p.executionGrant?.ownerId !== s.createdBy || !matchesIssuedAttempt(s, p, p.executionGrant))
-    return CUT_TEXT.owner;
-  if (s.pendingRuntime) return CUT_TEXT.agent;
-  if (!(await launchTurnAllowed(tx, s, { ...p, status: "queued" }, false))) return CUT_TEXT.outside;
-  if ((await loadWorkZonePolicy(tx)).continueAfterRestart === false) return CUT_TEXT.off;
+    return ends(CUT_TEXT.owner);
+  if (s.pendingRuntime) return ends(CUT_TEXT.agent);
+  if (!(await launchTurnAllowed(tx, s, { ...p, status: "queued" }, false))) return ends(CUT_TEXT.outside);
+  if ((await loadWorkZonePolicy(tx)).continueAfterRestart === false) return ends(CUT_TEXT.off);
   const now = Date.now();
   const cuts = [
     ...(p.pause?.cuts ?? []).filter((at) => now - Date.parse(at) < CUT_WINDOW_MS),
@@ -300,7 +329,8 @@ export function resumingOf(
   switch (s.status) {
     case "provisioning":
       if (s.startWait?.at) return s.startWait.code ? line("retrying", s.startWait.at) : line("queued");
-      return cut ? line("continuing") : null;
+      // Its start is with the computer: a new process for a session that was there before (ADR-0210).
+      return cut || s.startWait ? line("continuing") : null;
     case "idle":
       // Waiting for an account says more than waiting for its turn.
       return cut && !waiting ? line("queued") : null;

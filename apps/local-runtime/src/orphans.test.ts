@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import type { SessionEvent } from "@ocw/contracts";
 import { describe, expect, it } from "vitest";
+import { reserveCheckout } from "./checkout";
 import { CliNotes } from "./cli-notes";
 import { makeOfflineDirs, offlineRecorderEnv } from "./fixtures/offline-env";
 import { silentLogger } from "./logger";
@@ -30,7 +31,7 @@ import { terminalAt } from "./testing-terminal";
 process.env.FAKE_MODEL_CAPTURE_DIR = join(tmp, "requests");
 const HOST = join(import.meta.dirname, "testing-session-host.ts");
 
-async function daemon(kind: Kind, at?: { dir: string; cwd: string }) {
+async function daemon(kind: Kind, at?: { dir: string; cwd: string }, repository = false) {
   const dir = at?.dir ?? mkdtempSync(join(tmp, "o-"));
   const front = await model();
   const env = offlineRecorderEnv({ env: process.env, tmp: dir, fakeUrl: front.url });
@@ -38,10 +39,16 @@ async function daemon(kind: Kind, at?: { dir: string; cwd: string }) {
   const cwd = at?.cwd ?? join(dir, "folder");
   const home = join(dir, "home");
   mkdirSync(cwd, { recursive: true });
+  if (repository) execFileSync("git", ["init", "-q"], { cwd });
   const sessionId = randomUUID();
   const host = spawn(
     process.execPath,
-    ["--import", "tsx", HOST, JSON.stringify({ kind, sessionId, cwd, home, env, url: front.url })],
+    [
+      "--import",
+      "tsx",
+      HOST,
+      JSON.stringify({ kind, sessionId, cwd, home, env, url: front.url, repository }),
+    ],
     { stdio: ["pipe", "pipe", "inherit"], env: { ...process.env, CLAUDE_CONFIG_DIR: env.CLAUDE_CONFIG_DIR } },
   );
   const clis: number[] = [];
@@ -168,6 +175,32 @@ describe.skipIf(process.platform === "win32").each(kinds)(
       await busy.stop();
       expect(busy.notes()).toEqual([]);
       expect(alive([...pids, ...busy.clis])).toBe(false);
+    });
+  },
+);
+
+// ADR-0210: the supervisor of a repository outlives its daemon, and holds the folder while anything of the CLI runs.
+describe.skipIf(process.platform === "win32").each(kinds)(
+  "a repository after the daemon of %s died",
+  (kind) => {
+    it("is free again, with nothing of the old agent at work and the person's program untouched", {
+      timeout: 90_000,
+    }, async () => {
+      const d = await daemon(kind, undefined, true);
+      const leaves = kind === "claude" || process.platform !== "linux";
+      const earlier = leaves ? await d.work(server) : { pids: [], end: d.say("Say hazel.") };
+      await until("the first turn's end", () => !!earlier.end());
+      const { pids } = await d.work(stay);
+      await d.die();
+      const mine = await own(d.cwd);
+      const after = d.next();
+      await after.sweep();
+      await after.ended(d.sessionId);
+      const lease = await reserveCheckout(d.cwd);
+      await lease.release();
+      expect(alive([...pids, ...earlier.pids])).toBe(false);
+      expect(running(mine)).toBe(true);
+      expect(d.notes()).toEqual([]);
     });
   },
 );

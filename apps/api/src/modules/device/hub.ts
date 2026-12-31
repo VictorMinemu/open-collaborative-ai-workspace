@@ -196,6 +196,8 @@ export interface DeviceSessionHandler {
   onOffline(device: DeviceRef, parkTx?: Tx): Promise<void>;
   /** An unacknowledged Stage may have a worker even without a Work Zone session. */
   onFolderServiceUnavailable?(device: VerifiedDeviceSocket): Promise<void>;
+  /** The device said again which agents it has and what they can do. */
+  onRuntimesReported?(device: DeviceRef): void;
   /** Returns the committed high-water mark only for an admitted sequenced event. */
   onEvent(
     device: VerifiedDeviceSocket,
@@ -1007,6 +1009,25 @@ export class DeviceHub {
       )
       .limit(1);
     return !pending;
+  }
+
+  /**
+   * ADR-0210: starts that a connected device has had for a while without an answer are sent once more, with the same id.
+   * A runtime that still works on one only answers it on this delivery, and one that had answered says the same again.
+   */
+  async resendStarts(organizationId: string, minutes: number): Promise<number> {
+    const { rows } = await this.opts.db.withTenant({ organizationId, userId: null }, (tx) =>
+      tx.execute<{ device_id: string }>(sql`
+        update app.device_commands c set status='pending'
+          from app.work_sessions s, app.devices d
+         where c.organization_id=${organizationId}::uuid and c.kind='session.start' and c.status='sent'
+           and c.error is null and c.sent_at<now()-make_interval(mins=>${minutes})
+           and s.organization_id=c.organization_id and s.id=c.work_session_id and s.status='provisioning'
+           and d.organization_id=c.organization_id and d.id=c.device_id and d.status='online' and d.revoked_at is null
+        returning c.device_id`),
+    );
+    for (const id of new Set(rows.map((row) => row.device_id))) await this.requestFlush(id);
+    return rows.length;
   }
 
   /** Ask the instance holding the device socket (maybe this one) to send pending commands. */
@@ -2266,6 +2287,7 @@ export class DeviceHub {
       await this.handler?.onFolderServiceUnavailable?.(device);
     if (device.binding && frame.terminals) await this.terminalHandler?.onChanged(device);
     if (optedOut) await this.handler?.onAccessChanged(device, "device_opt_out");
+    if (frame.runtimeInfo) this.handler?.onRuntimesReported?.(device);
   }
 
   /**

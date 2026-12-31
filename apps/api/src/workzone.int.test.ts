@@ -688,6 +688,8 @@ describe("work sessions", () => {
   });
 
   it("host offline: queued prompts wait for the device; a restarted daemon re-attaches with resume", async () => {
+    // The sessions of the cases before would come back too, and take this computer's places without ever answering.
+    await su.query("update app.work_sessions set status='completed' where status<>'archived'");
     await device.close();
     device = await FakeDevice.connect(stack.baseUrl, deviceToken, [], { recovery: true });
     await deviceBarrier(device);

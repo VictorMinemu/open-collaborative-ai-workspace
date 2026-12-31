@@ -2660,6 +2660,9 @@ function detach() {
   lastReport = null;
 }
 
+/** How long after the system said that it ends a quit is taken as part of that. */
+const SYSTEM_END_MS = 60_000;
+
 async function main(): Promise<void> {
   // ADR-0165: an identity, not the visible name. It decides the keychain entry that opens the stored session.
   app.setName("OCW");
@@ -2776,8 +2779,34 @@ async function main(): Promise<void> {
   const interrupt = () => appUpdate?.interrupt();
   powerMonitor.on("suspend", interrupt);
   powerMonitor.on("resume", interrupt);
+  const leave = () => {
+    if (cleanedUp) return;
+    powerMonitor.off("suspend", interrupt);
+    powerMonitor.off("resume", interrupt);
+    closePower();
+    quickShortcut.dispose();
+    quickChat.close();
+    cancelAllChatgptLoopbacks();
+    cancelAllConnectorLoopbacks();
+    chatWindows.closeAll();
+    fileWindows.closeAll();
+    appUpdate?.stop();
+    detach();
+    cleanedUp = true;
+  };
+  // ADR-0210: a quit that is put off while the computer shuts down or signs out makes macOS cancel that. Nothing has to be
+  // asked then: the runtime ends with the session, and an update waits for the next quit.
+  let systemEnds = 0;
+  powerMonitor.on("shutdown", () => {
+    systemEnds = Date.now();
+  });
   app.on("before-quit", (event) => {
     if (cleanedUp) return;
+    if (Date.now() - systemEnds < SYSTEM_END_MS) {
+      quitting = true;
+      leave();
+      return;
+    }
     event.preventDefault();
     if (quitting) return;
     quitting = true;
@@ -2806,18 +2835,7 @@ async function main(): Promise<void> {
           return;
         }
         // Keep windows, intents and power listeners intact until authorization.
-        powerMonitor.off("suspend", interrupt);
-        powerMonitor.off("resume", interrupt);
-        closePower();
-        quickShortcut.dispose();
-        quickChat.close();
-        cancelAllChatgptLoopbacks();
-        cancelAllConnectorLoopbacks();
-        chatWindows.closeAll();
-        fileWindows.closeAll();
-        appUpdate?.stop();
-        detach();
-        cleanedUp = true;
+        leave();
         app.quit();
       });
   });

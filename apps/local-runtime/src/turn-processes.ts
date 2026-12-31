@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { readdir, readFile, readlink, stat } from "node:fs/promises";
+import { uptime } from "node:os";
 import { sep, win32 } from "node:path";
 
 /**
@@ -19,7 +20,23 @@ export interface Proc {
   pgid: number;
   /** When it started, as its system writes it: only compared for equality. */
   started: string;
+  /** The program's own name, where the system shows it for every process. */
+  name?: string;
 }
+
+/** What a process shows of itself. `env`: null when the system does not show it. */
+export interface Look {
+  env: string | null;
+  cwd: string | null;
+  /** macOS: the system says that it is an application, and that it started it. */
+  application?: boolean;
+}
+/**
+ * An application that an agent opened belongs to the person: `open` hands over the whole environment, marks included,
+ * but it is the system that runs it. A browser with the person's work in it is never ended for its environment.
+ */
+export const openedApp = (p: Proc, look: Look | undefined) =>
+  look?.application === true && p.ppid <= 1 && p.pgid === p.pid;
 
 /** The mark that every process below a CLI inherits. Its value names one process of the CLI. */
 export const CLI_MARK = "OCW_CLI_RUN";
@@ -27,8 +44,9 @@ export const CLI_MARK = "OCW_CLI_RUN";
 export interface ProcessSource {
   /** Every process of this user; null where the system cannot be asked. */
   list(): Promise<Proc[] | null>;
-  /** `env`: null when the system does not show it. */
-  look(pids: number[]): Promise<Map<number, { env: string | null; cwd: string | null }>>;
+  look(pids: number[]): Promise<Map<number, Look>>;
+  /** When a process of `list` started, in milliseconds; null where that cannot be told. */
+  startedAt(p: Proc): number | null;
   kill(pid: number, signal: NodeJS.Signals): void;
   /** Whether a detached process always hangs from pid 1. Linux may give it to a session manager instead. */
   readonly adoptedByInit: boolean;
@@ -70,6 +88,24 @@ const signal = (pid: number, name: NodeJS.Signals) => {
   }
 };
 
+const launchedAs = (env: string | null | undefined, bundle: string) =>
+  ` ${env ?? ""}`.includes(` XPC_SERVICE_NAME=application.${bundle}`);
+/**
+ * The applications of this Mac, by pid. A process cannot enter this list by what its environment or its path says: the
+ * environment of an application goes on to all that hangs from it, agents included.
+ */
+async function applications(): Promise<Map<number, string>> {
+  const found = new Map<number, string>();
+  let bundle = "";
+  for (const line of ((await run("/usr/bin/lsappinfo", ["list"])) ?? "").split("\n")) {
+    if (/^\s*\d+\) /u.test(line)) bundle = "";
+    bundle = /^\s+bundleID="([^"]+)"/u.exec(line)?.[1] ?? bundle;
+    const pid = /^\s+pid = (\d+) /u.exec(line)?.[1];
+    if (pid && bundle) found.set(Number(pid), bundle);
+  }
+  return found;
+}
+
 const mac: ProcessSource = {
   adoptedByInit: true,
   async list() {
@@ -82,7 +118,7 @@ const mac: ProcessSource = {
     });
   },
   async look(pids) {
-    const seen = new Map<number, { env: string | null; cwd: string | null }>();
+    const seen = new Map<number, Look>();
     if (pids.length === 0) return seen;
     const [envs, plain, cwds] = await Promise.all([
       run("/bin/ps", ["-wwEo", "pid=,command=", "-p", pids.join(",")]),
@@ -110,8 +146,16 @@ const mac: ProcessSource = {
       const env = all && command && all.length > command.length ? all.slice(command.length) : null;
       seen.set(id, { env, cwd: cwd.get(id) ?? null });
     }
+    if ([...seen.values()].some(({ env }) => launchedAs(env, ""))) {
+      const known = await applications();
+      for (const [id, look] of seen) {
+        const bundle = known.get(id);
+        look.application = bundle !== undefined && launchedAs(look.env, `${bundle}.`);
+      }
+    }
     return seen;
   },
+  startedAt: (p) => Date.parse(`${p.started} UTC`) || null,
   kill: signal,
 };
 
@@ -131,7 +175,8 @@ const linux: ProcessSource = {
             // The name may hold spaces and brackets: the fields start after its last bracket.
             const f = line.slice(line.lastIndexOf(")") + 2).split(" ");
             if (f[0] === "Z") return null;
-            return { pid: Number(n), ppid: Number(f[1]), pgid: Number(f[2]), started: String(f[19]) };
+            const name = line.slice(line.indexOf("(") + 1, line.lastIndexOf(")"));
+            return { pid: Number(n), ppid: Number(f[1]), pgid: Number(f[2]), started: String(f[19]), name };
           } catch {
             return null;
           }
@@ -154,6 +199,8 @@ const linux: ProcessSource = {
     );
     return new Map(all);
   },
+  // In hundredths of a second since the system started, whatever the kernel counts in.
+  startedAt: (p) => Date.now() - uptime() * 1000 + Number(p.started) * 10,
   kill: signal,
 };
 
@@ -162,6 +209,7 @@ const windows: ProcessSource = {
   adoptedByInit: false,
   list: async () => null,
   look: async () => new Map(),
+  startedAt: () => null,
   kill: signal,
   async endTree(pid) {
     const root = process.env.SystemRoot ?? "C:\\Windows";
@@ -228,6 +276,7 @@ export class TurnProcesses {
   ): TurnProcesses {
     const of = new TurnProcesses(mark, null, () => undefined, source, times);
     of.before = new Set(record.before ?? []);
+    of.first = of.before;
     of.idle = record.before === null;
     if (sure) {
       of.rootKey = record.cli;
@@ -274,6 +323,11 @@ export class TurnProcesses {
     for (const p of below(all, own)) this.held.add(key(p));
   }
 
+  /** A repository's CLI, where all of it ends together: what ran before its first turn is what is not its own. */
+  recordAll(): TurnRecord {
+    return { cli: this.rootKey, before: this.first && [...this.first], started: [...this.held] };
+  }
+
   record(): TurnRecord {
     const before = this.idle ? null : this.before;
     return {
@@ -315,6 +369,21 @@ export class TurnProcesses {
       this.held.add(key(p));
       this.groups.add(p.pgid);
     }
+  }
+
+  /**
+   * All of a repository's CLI, whose daemon died. Its supervisor is never told to end: it does so by itself once nothing
+   * runs below it, and only then the folder is free. That is what this waits for.
+   */
+  async endSupervised(): Promise<TurnEnd> {
+    const start = Date.now();
+    let end = await this.endEverything();
+    while (end !== "alive" && this.roots((await this.source.list()) ?? []).size > 0) {
+      if (Date.now() - start > this.times.term + this.times.kill) return "unknown";
+      await new Promise((resolve) => setTimeout(resolve, STEP_MS));
+      end = await this.endEverything();
+    }
+    return end;
   }
 
   /**
@@ -388,7 +457,8 @@ export class TurnProcesses {
     const older = this.source.adoptedByInit ? [] : above(all, adopted).filter((p) => !candidate(p));
     const seen = await this.source.look([...adopted, ...older].map((p) => p.pid));
     const mark = `${CLI_MARK}=${this.mark}`;
-    const marked = (p: Proc) => (seen.get(p.pid)?.env ?? "").split(/\s/u).includes(mark);
+    const marked = (p: Proc) =>
+      (seen.get(p.pid)?.env ?? "").split(/\s/u).includes(mark) && !openedApp(p, seen.get(p.pid));
     // What a server of an earlier turn starts is the server's.
     const theirs = new Set(
       below(all, new Set(older.filter((p) => !roots.has(p.pid) && marked(p)).map((p) => p.pid))),
@@ -426,7 +496,7 @@ function above(all: Proc[], some: Proc[]): Proc[] {
 }
 
 /** The processes below `roots`, however deep, without the roots themselves. */
-function below(all: Proc[], roots: Set<number>): Proc[] {
+export function below(all: Proc[], roots: Set<number>): Proc[] {
   const children = new Map<number, Proc[]>();
   for (const p of all) children.set(p.ppid, [...(children.get(p.ppid) ?? []), p]);
   const found: Proc[] = [];

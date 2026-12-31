@@ -5,6 +5,7 @@ import {
   buildWorkZoneSidebar,
   elapsedLabel,
   isActiveSession,
+  isSettledAway,
   liveCount,
   NEEDS_YOU_CAP,
   needsViewer,
@@ -209,6 +210,20 @@ describe("sessions under a project (D-04, UI-SPEC § 6)", () => {
     expect(titles({ sessions: kids.slice(0, 2) })).toEqual([["Kid 4", "Kid 3"], 0]);
   });
 
+  it("draws the children of an open session that is not active once, under it", () => {
+    const portal = project("Portal");
+    const mk = (title: string, minute: number, over: Partial<WorkSession> = {}) =>
+      session({ title, teamProject: at(portal), updatedAt: `2026-10-27T11:0${minute}:00Z`, ...over });
+    const lead = mk("Lead", 5, { status: "failed" });
+    const kids = [2, 1].map((m) => mk(`Kid ${m}`, m, { parentSessionId: lead.id }));
+    const row = build({
+      index: index([portal]),
+      sessions: [mk("B", 4), lead, ...kids],
+      openSessionId: lead.id,
+    }).sections[0]?.projects[0];
+    expect(row?.sessions.map((s) => s.title)).toEqual(["B", "Lead", "Kid 2", "Kid 1"]);
+  });
+
   it("a settled parent leaves; its children stay in sight as rows of their own, once each", () => {
     const portal = project("Portal");
     const mk = (title: string, minute: number, over: Partial<WorkSession> = {}) =>
@@ -375,6 +390,45 @@ describe("moved helpers", () => {
     expect(shortAgo("2026-10-27T11:58:00Z", NOW)).toBe("2m");
     expect(elapsedLabel("2026-10-27T10:55:00Z", NOW)).toBe("1h 5m");
     expect(isActiveSession(session({ status: "idle", updatedAt: "2026-10-25T11:00:00Z" }), NOW)).toBe(false);
+  });
+});
+
+describe("a session that only gets its process back after a restart (ADR-0210)", () => {
+  const resuming = { state: "continuing", until: null, detail: null, promptId: null } as const;
+  const back = (over: Partial<WorkSession> = {}) => session({ status: "provisioning", resuming, ...over });
+  const old = "2026-10-20T09:00:00Z";
+
+  it("stays where it was: settled, or out of sight when nobody touched it for a day", () => {
+    const settled = back({ settledAt: old });
+    expect(isSettledAway(settled)).toBe(true);
+    expect(isActiveSession(settled, NOW)).toBe(false);
+    expect(isActiveSession(back({ updatedAt: old }), NOW)).toBe(false);
+    expect(isActiveSession(back({ updatedAt: "2026-10-27T11:00:00Z" }), NOW)).toBe(true);
+    expect(liveCount([settled, back()])).toBe(0);
+  });
+
+  it("is work as before when a turn, a message or an approval waits in it", () => {
+    for (const over of [
+      { resuming: { ...resuming, promptId: "018f3c1e-0000-7000-8000-000000000001" } },
+      { queuedCount: 1 },
+      { pendingApprovals: 1 },
+      { resuming: null },
+    ])
+      expect(isActiveSession(back({ settledAt: old, ...over }), NOW)).toBe(true);
+  });
+
+  it("keeps its place among the others and never reads Starting", () => {
+    const portal = project("Portal");
+    const mk = (title: string, minute: number, over: Partial<WorkSession> = {}) =>
+      session({ title, teamProject: at(portal), updatedAt: `2026-10-27T11:0${minute}:00Z`, ...over });
+    const row = build({
+      index: index([portal]),
+      sessions: [mk("Returning", 1, { status: "provisioning", resuming }), mk("Idle", 2)],
+    }).sections[0]?.projects[0];
+    expect(row?.sessions.map((s) => s.title)).toEqual(["Idle", "Returning"]);
+    expect(rowStatusText(back(), NOW).text).toBe("Reconnecting");
+    expect(rowStatusText(back({ resuming: { ...resuming, state: "queued" } }), NOW).text).toBe("Waiting");
+    expect(rowStatusText(back({ resuming: { ...resuming, state: "retrying" } }), NOW).text).toBe("Waiting");
   });
 });
 

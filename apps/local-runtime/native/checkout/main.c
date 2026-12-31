@@ -10,6 +10,10 @@
 #ifndef OCW_CHECKOUT_BUILD
 #error "The build must bind the checkout source and target"
 #endif
+/* A test build never meets the leases of the person who runs it. */
+#ifndef OCW_CHECKOUT_SPACE
+#define OCW_CHECKOUT_SPACE "ocw-checkout-v1"
+#endif
 #define REQUIRE(c) do { if (!(c)) return 0; } while (0)
 enum { DEPTH=128, PATH_CAP=32768, MAX_LEASES=512 };
 typedef struct { uint64_t volume, file; } Identity;
@@ -74,6 +78,7 @@ static int publish(int c) { return putchar(c)!=EOF && putchar('\n')!=EOF && !ffl
 #include <sys/wait.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <time.h>
 #include <unistd.h>
 #if defined(__APPLE__)
 #include <sys/mount.h>
@@ -175,7 +180,7 @@ static int lock_namespace(void) {
   parent=openat(base,"tmp",DIR_FLAGS);
   close(base);
   REQUIRE(parent>=0 && !fstat(parent,&st) && st.st_uid==0 && (st.st_mode&S_ISVTX) && supported(parent));
-  snprintf(directory,sizeof directory,"ocw-checkout-v1-%lu",(unsigned long)geteuid());
+  snprintf(directory,sizeof directory,OCW_CHECKOUT_SPACE "-%lu",(unsigned long)geteuid());
   /* An older generation may retire its empty namespace while we wait. Never
    * enter a detached directory. The kernel serializes publication and removal. */
   for(unsigned attempt=0;attempt<32;attempt++){
@@ -211,6 +216,14 @@ static int sponsor_live(void) {
   close(fd);
   return ok;
 }
+/* Whoever held it is gone: the kernel gave the lock back. */
+static int abandoned(int fd) { return flock(fd,LOCK_EX|LOCK_NB)==0; }
+/* Nothing is admitted before its whole record is on the disk. A shorter one
+ * without a holder never allowed any work. */
+static int unfinished(int fd) {
+  struct stat st;
+  return !fstat(fd,&st) && st.st_size<(off_t)sizeof(Claim) && abandoned(fd);
+}
 static int compatible(void) {
   int joined=0;
   int scan=openat(namespace_fd,".",DIR_FLAGS);
@@ -227,6 +240,12 @@ static int compatible(void) {
     REQUIRE(++count<=MAX_LEASES && !strncmp(base,"lease-",6) && valid_nonce(base+6));
     int fd=openat(namespace_fd,base,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
     REQUIRE(fd>=0 && private_fd(fd,0) && still_named(namespace_fd,base,fd));
+    if(unfinished(fd)){
+      REQUIRE(!unlinkat(namespace_fd,base,0));
+      close(fd);
+      count--;
+      continue;
+    }
     Claim other;
     char extra;
     REQUIRE(read(fd,&other,sizeof other)==(ssize_t)sizeof other && read(fd,&extra,1)==0);
@@ -241,7 +260,8 @@ static int compatible(void) {
       continue;
     }
     /* An unlocked record after a crash is unresolved. Age or a reused PID
-     * never proves that a writer or its descendants have exited. */
+     * never proves that a writer or its descendants have exited. The daemon
+     * looks for them and then asks for its removal (ADR-0210). */
     if(overlaps(&mine,&other)){closedir(entries);return -1;}
   }
   return closedir(entries)==0 && (!sponsor[0] || joined);
@@ -266,13 +286,82 @@ static int admit(void) {
   REQUIRE(intact() && !flock(namespace_fd,LOCK_UN));
   return 1;
 }
+/* Systems empty their temporary folder of what nobody used for days. */
+static void keep_fresh(void) {
+  static time_t last;
+  time_t now=time(NULL);
+  if(last && now>=last && now-last<3600)return;
+  last=now;
+  /* When it was made stays readable: the other time is what they look at too. */
+  const struct timespec now_only[2]={{0,UTIME_NOW},{0,UTIME_OMIT}};
+  (void)futimens(record_fd,now_only);
+}
+/* Opens a record that nobody holds, under the namespace lock. */
+static int leftover(const char *base) {
+  if(strncmp(base,"lease-",6) || !valid_nonce(base+6))return -1;
+  int fd=openat(namespace_fd,base,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
+  if(fd<0)return -1;
+  if(private_fd(fd,0) && still_named(namespace_fd,base,fd) && abandoned(fd))return fd;
+  close(fd);
+  return -1;
+}
+static int leave_namespace(void) {
+  if(mine.managed && still_named(parent,directory,namespace_fd) &&
+     unlinkat(parent,directory,AT_REMOVEDIR)<0 && errno!=ENOTEMPTY && errno!=EEXIST)return 0;
+  return 1;
+}
+/* One line for each record without a holder: its generation, when it was made
+ * and the root that it covers (0:0 = it cannot be read). */
+static int list_leftovers(void) {
+  REQUIRE(geteuid()==getuid() && lock_namespace());
+  int scan=openat(namespace_fd,".",DIR_FLAGS);
+  REQUIRE(scan>=0);
+  DIR *entries=fdopendir(scan);
+  REQUIRE(entries);
+  struct dirent *entry;
+  while((entry=readdir(entries))!=NULL){
+    int fd=leftover(entry->d_name);
+    if(fd<0)continue;
+    struct stat st;
+    Claim other;
+    Identity root={0,0};
+    REQUIRE(!fstat(fd,&st));
+    if(st.st_size==(off_t)sizeof other && pread(fd,&other,sizeof other,0)==(ssize_t)sizeof other &&
+       valid(&other) && !strcmp(entry->d_name+6,other.nonce))root=other.chain[other.root];
+#ifdef __APPLE__
+    time_t made=st.st_birthtimespec.tv_sec;
+#else
+    time_t made=st.st_mtime;
+#endif
+    printf("%s %lld %" PRIu64 ":%" PRIu64 "\n",entry->d_name+6,(long long)made,root.volume,root.file);
+    close(fd);
+  }
+  return closedir(entries)==0 && leave_namespace() && !fflush(stdout);
+}
+/* Removes the generations on stdin that still have no holder. The daemon has
+ * proven that nothing of them is alive. */
+static int discard_leftovers(void) {
+  REQUIRE(geteuid()==getuid() && lock_namespace());
+  char base[48]="lease-";
+  while(field(stdin,base+6,33+1)){
+    int fd=leftover(base);
+    if(fd<0)continue;
+    REQUIRE(!unlinkat(namespace_fd,base,0));
+    close(fd);
+    printf("%s\n",base+6);
+  }
+  return leave_namespace() && !fflush(stdout);
+}
 static int retire(void) {
   REQUIRE(!flock(namespace_fd,LOCK_EX) && intact());
   REQUIRE(!unlinkat(namespace_fd,name,0));
-  if(mine.managed && still_named(parent,directory,namespace_fd)){
-    if(unlinkat(parent,directory,AT_REMOVEDIR)<0 && errno!=ENOTEMPTY && errno!=EEXIST)return 0;
-  }
-  return 1;
+  return leave_namespace();
+}
+/* Whoever ends every process of the app, or of its terminal, must not end the
+ * one that gives the folder back. It ends with its pipe or its writer. */
+static void heed(void (*how)(int)) {
+  const int asked[]={SIGTERM,SIGINT,SIGHUP,SIGQUIT};
+  for(size_t i=0;i<sizeof asked/sizeof *asked;i++)signal(asked[i],how);
 }
 
 /* The adapter gets its own non-reclaimable record. Both records must overlap
@@ -465,6 +554,7 @@ static int quiescent(pid_t leader) {return leader>0;}
 static int watch_writer(pid_t pid,int *result) {
   int fd=CONTROL,reaped=0;
   for(;;){
+    keep_fresh();
     REQUIRE(monitor_step());
     for(;;){
       int status;
@@ -518,6 +608,7 @@ static int run_writer(int *result,mode_t mask) {
     if(!recheck() || fchdir(leaf_fd))_exit(125);
     close(root_fd);close(leaf_fd);
     signal(SIGPIPE,SIG_DFL);
+    heed(SIG_DFL);
     umask(mask);
     execve(arguments[0],arguments,environment);
     _exit(127);
@@ -543,6 +634,7 @@ static int run_writer(int *result,mode_t mask) {
 static int supervise(void) {
   mode_t mask=umask(077);
   signal(SIGPIPE,SIG_IGN);
+  heed(SIG_IGN);
   FILE *control=fdopen(CONTROL,"r");
   if(!control || setvbuf(control,NULL,_IONBF,0) || !read_request(control) ||
      !field(control,sponsor,sizeof sponsor) || !valid_nonce(sponsor) || admit()!=1)return 125;
@@ -751,6 +843,8 @@ static int retire(void) {
 int main(int argc,char **argv) {
 #ifndef _WIN32
   if(argc==2 && !strcmp(argv[1],"--writer"))return supervise();
+  if(argc==2 && !strcmp(argv[1],"--leftovers"))return list_leftovers()?0:2;
+  if(argc==2 && !strcmp(argv[1],"--discard"))return discard_leftovers()?0:2;
 #else
   (void)argv;
 #endif
@@ -758,13 +852,26 @@ int main(int argc,char **argv) {
 #ifdef _WIN32
   _setmode(_fileno(stdin),_O_BINARY);
   _setmode(_fileno(stdout),_O_BINARY);
+#else
+  heed(SIG_IGN);
+  signal(SIGPIPE,SIG_IGN);
+  if(setvbuf(stdin,NULL,_IONBF,0))return 2;
 #endif
   if(!read_request(stdin))return 2;
   int admitted=admit();
   if(admitted!=1){publish(admitted<0?'B':'X');return 2;}
-  if(fputs(OCW_CHECKOUT_BUILD "\n",stdout)==EOF || fflush(stdout))return 2;
+  /* A daemon that died while it was answered ends the lease as its EOF does. */
+  if(fputs(OCW_CHECKOUT_BUILD "\n",stdout)==EOF || fflush(stdout))return retire()?0:2;
   int armed=0;
   for(;;){
+#ifndef _WIN32
+    struct pollfd input={STDIN_FILENO,POLLIN,0};
+    int ready;
+    do {
+      keep_fresh();
+      ready=poll(&input,1,20000);
+    } while(!ready || (ready<0 && errno==EINTR));
+#endif
     int cmd=getchar();
     /* D reserves the daemon's own lifetime. Independent supervised writers
      * publish their overlapping records before exec. Plain A is the legacy
@@ -777,6 +884,6 @@ int main(int argc,char **argv) {
       if(armed)return 2;
       if(ok)armed=cmd=='D'?2:1;
     }
-    if(!publish(ok?'Y':'X'))return 2;
+    if(!publish(ok?'Y':'X'))return armed!=1 && retire()?0:2;
   }
 }

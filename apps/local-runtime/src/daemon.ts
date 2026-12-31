@@ -319,6 +319,8 @@ import { RUNTIME_VERSION } from "./version.js";
 /** The bundle's version (07.12; `0.0.0-dev` under tsx), sent as `hello.device.daemonVersion`. */
 export const DAEMON_VERSION = RUNTIME_VERSION;
 const DETECT_CACHE_MS = 60_000;
+/** How long a question waits for a link that only renews its credential. The server gives a lost computer 10 s. */
+const RENEWAL_MS = 8_000;
 const MAX_REMEMBERED_COMMANDS = 1000;
 function retirementRequested(payload: unknown): boolean {
   return payload !== null && typeof payload === "object" && "retireApprovalGeneration" in payload;
@@ -359,6 +361,8 @@ type Delivery = CommandScope & {
   reply: CommandReply;
   current: () => boolean;
   receipt?: CommandReply;
+  /** It has an outcome, which is remembered. */
+  answered?: boolean;
   /** A prompt stopped before its runtime had it (ADR-0207): its turn has ended, so it is never sent. */
   stopped?: boolean;
 };
@@ -479,6 +483,10 @@ export class DeviceTokenRejectedError extends Error {
 
 // A command that never reached the adapter has no outcome to cache. The
 // reauthenticated server must redeliver it before it can start.
+/**
+ * The link of this delivery ended before the command had any effect. It has no outcome then: the server sends it again on
+ * the next link, where it runs from the start (ADR-0210).
+ */
 const retiredDelivery = Symbol("retired delivery");
 
 /** The refusal a prompt with images gets on a runtime that cannot take them (P-10): never silently dropped. */
@@ -871,6 +879,8 @@ interface ActiveSession {
   resultsExcluded?: boolean;
   publications?: AbortController;
   referencePromptId?: string;
+  /** The files of a message that have been copied, until its turn begins. */
+  landed?: { promptId: string; paths: string[] };
   answers?: Map<string, PartialAnswer>;
   commands?: Map<string, string>;
   /** Approval ID to the request sequence emitted by this adapter instance. */
@@ -1039,6 +1049,8 @@ export class Daemon {
   /** 07.18 (D-02, PD-10): the Codex account slots on this device (shared with `ocw-runtime account`). */
   readonly codexSlots: CodexSlotStore;
   private link: DeviceLink | null = null;
+  /** ADR-0210: the link closed only to renew its credential; the questions that were asked since then. */
+  private renewing: { timer: NodeJS.Timeout; held: { sessionId: string; event: SessionEvent }[] } | undefined;
   private lastPower?: { cmd: "suspend" | "resume"; issuedAt: number };
   private keys: ActiveKeys | null = null;
   /** ADR-0104 transition mode only; never set together with `keys`. */
@@ -1807,9 +1819,8 @@ export class Daemon {
     this.link = new DeviceLink({
       url: toWebSocketUrl(this.config.serverUrl),
       getSignedCredential: async (signal) => {
-        // During a park the retiring socket still owns a terminal revocation.
-        admitted = false;
-        proof = undefined;
+        // During a park, and while a link that still works gets its next credential, its socket owns a terminal revocation.
+        if (!this.isConnected) admitted = false;
         if (!keys) return this.legacyCredential(legacy as LegacyDevice, signal);
         const credential = await signedExchange(this.config, keys, signal).catch((error: unknown) => {
           if (!signal.aborted) this.refusals.note(error, Date.now());
@@ -1820,6 +1831,7 @@ export class Daemon {
           ...credential,
           sign: (challenge) => {
             const signature = credential.sign(challenge);
+            admitted = false;
             // Capture only the generation validated by the protected signer for this socket.
             proof = {
               organizationId: credential.organizationId,
@@ -1829,6 +1841,9 @@ export class Daemon {
             return signature;
           },
         };
+      },
+      prepare: async () => {
+        await Promise.all([this.helloRuntimes(), this.refreshProjectsGit(), checkoutHelperAvailable()]);
       },
       onOpenFrames: () => {
         // Take the revision before asynchronous frame collection, including on reconnect.
@@ -1858,7 +1873,9 @@ export class Daemon {
         for (const active of this.sessions.values())
           this.cancelApprovals(active, committed?.get(active.sessionId));
         admitted = true;
+        this.renewed(true);
         if (projectsAtOpen !== this.projectRevision) void this.syncProjects();
+        void this.announce(this.link);
         // Only a signed (bound) reconnect can retire the previous token; a legacy socket never deletes it.
         if (keys && this.link?.signedConnection()) {
           const link = this.link;
@@ -1933,10 +1950,13 @@ export class Daemon {
         delete answer.highSurrogate;
         answer.lost = true;
       },
+      onRenewing: () => this.renews(),
       onDisconnect: (reason) => {
+        if (reason === "renew") this.renews();
+        else if (reason === "disconnect") this.renewed(false);
         for (const active of this.sessions.values()) {
           this.flushAnswers(active);
-          this.cancelApprovals(active, reason === "park" ? "park" : undefined);
+          this.cancelApprovals(active, reason === "disconnect" ? undefined : "park");
         }
         this.clearCheckout();
         this.folders?.disconnect();
@@ -2144,36 +2164,61 @@ export class Daemon {
     void this.stop().catch(() => this.log.warn("Device shutdown failed"));
   }
 
+  /**
+   * ADR-0210: a part of the shutdown that fails or hangs is left behind. Whoever stops the daemon kills it after some
+   * seconds, and then the agents would outlive it.
+   */
+  private async endPart(part: string, run: () => unknown, ms = 1_000): Promise<void> {
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("no answer")), ms);
+    });
+    try {
+      await Promise.race([(async () => run())(), late]);
+    } catch (error) {
+      this.log.warn("part of the shutdown did not finish", {
+        part,
+        error: sanitizeString(errorMessage(error), [this.home]),
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   private async shutdown(): Promise<void> {
     this.stopping = true;
     for (const active of this.sessions.values()) this.flushAnswers(active);
     this.link?.beginShutdown();
     for (const gate of this.gates.values()) gate.seal();
     this.folders?.close();
-    await this.folderService?.shutdown();
+    await this.endPart("folders", () => this.folderService?.shutdown());
     // 07.18: a sign-in in progress is cancelled at Codex (its slot removed); the admin starts it again.
     for (const login of this.accountLogins.values()) login.abort();
-    // 07.13.1.1.1 (D-07): a slot refresh in flight finishes (never cut mid-exchange); no other slot starts.
-    await this.slotKeepAlive?.stop();
+    // 07.13.1.1.1 (D-07): a slot refresh in flight finishes (never cut mid-exchange); no other slot starts. It asks a
+    // provider, so the agents are ended meanwhile.
+    const refreshed = this.slotKeepAlive?.stop();
+    refreshed?.catch(() => undefined);
     // 07.13.1 (D-07): the app's hold keeps its gates sealed; no timer reopens anything and nobody is told.
-    await this.workspaceMcp.stop();
-    this.connectorBridge.stop();
-    await this.workspaceShims.stop();
-    await this.connectorShims.stop();
+    await this.endPart("tools", async () => {
+      this.connectorBridge.stop();
+      await Promise.all([this.workspaceMcp.stop(), this.workspaceShims.stop(), this.connectorShims.stop()]);
+    });
     this.appHold.stop();
-    await this.selfUpdate?.stop();
-    if (this.selfUpdate?.holding) await this.snapshotChain;
+    await this.endPart("update", () => this.selfUpdate?.stop());
+    if (this.selfUpdate?.holding) await this.endPart("report", () => this.snapshotChain);
     // A process shutdown is not a session.stop. Both adapters emit terminal events
     // during stopAll. Disconnect first so the next hello can resume the sessions (0.6.7);
     // events emitted before shutdown still drain in order (ADR-0076), except on a self-update handover.
-    await this.link?.stop({ drain: !this.selfUpdate?.holding });
+    await this.endPart("link", () => this.link?.stop({ drain: !this.selfUpdate?.holding }), 4_500);
     this.maintenance?.stop();
     // stop() cancelled these requests synchronously. Let each held descriptor
     // close before handing the checkout back or draining the socket.
-    await Promise.allSettled(
-      [...this.activeCommands.values()]
-        .filter(({ delivery }) => delivery.kind === "session.artifact.publish")
-        .map(({ done }) => done),
+    await this.endPart("transfers", () =>
+      Promise.allSettled(
+        [...this.activeCommands.values()]
+          .filter(({ delivery }) => delivery.kind === "session.artifact.publish")
+          .map(({ done }) => done),
+      ),
     );
     await Promise.all(
       [...this.runtimes.values()].map(async (runtime) => {
@@ -2195,11 +2240,14 @@ export class Daemon {
     await Promise.allSettled(this.launching.values());
     for (const active of this.sessions.values()) this.flushAnswers(active, true);
     this.sessions.clear();
-    await this.browser.stopAll();
-    await this.terminals.stop();
-    await this.sessionTools.stop();
-    await this.notes.settled();
-    await this.control?.close();
+    await Promise.all([
+      this.endPart("browser", () => this.browser.stopAll(), 2_000),
+      this.endPart("terminals", () => this.terminals.stop(), 2_000),
+      this.endPart("session tools", () => this.sessionTools.stop()),
+      this.endPart("notes", () => this.notes.settled(), 2_000),
+    ]);
+    await refreshed?.catch(() => undefined);
+    await this.endPart("control", () => this.control?.close());
     await this.lease.close();
     this.started = false;
   }
@@ -2566,11 +2614,20 @@ export class Daemon {
     for (const session of this.sessions.values()) delete session.checkoutReport;
   }
 
-  private async handshakeFrames(): Promise<DeviceToServerFrame[]> {
-    this.clearCheckout();
+  /**
+   * ADR-0210: what hello says of the agents. The server waits seconds for hello and a CLI may take longer to answer, so a
+   * known answer is good enough, whatever its age: `announce` brings a fresh one as soon as the link is ready.
+   */
+  private async helloRuntimes(): Promise<RuntimeInfo[]> {
+    if (this.folderService) return this.folderService.detect(this.runtimes);
     // A reconnect may follow a CLI replacement while the daemon was offline.
     if (this.detectCache?.value.some(({ runtime }) => runtime.executionUnavailable)) this.detectCache = null;
-    const runtimes = await this.detectRuntimes();
+    return this.detectCache ? this.reportRuntimes(this.detectCache.value) : this.detectRuntimes();
+  }
+
+  private async handshakeFrames(): Promise<DeviceToServerFrame[]> {
+    this.clearCheckout();
+    const runtimes = await this.helloRuntimes();
     const folders =
       this.folders?.capabilities ??
       this.folderService?.capabilities(
@@ -2659,12 +2716,34 @@ export class Daemon {
       // 07.17.1 (PD-12): the run the last restart carried over, right after hello, until it went out once.
       ...(this.boot ? this.boot.report.frames : []),
       { type: "projects.sync", projects: this.registry.toSynced() },
-      await this.capabilitiesFrame(),
-      // 07.18 (D-02, PD-10): every Codex slot, after capabilities; offline changes go with this frame on reconnect.
-      await this.accountsSyncFrame(),
-      ...(this.maintenance ? [this.withSelf(await this.maintenance.snapshot())] : []),
     ];
     return frames;
+  }
+
+  /**
+   * ADR-0210: what takes long to collect follows once the link is ready, on every connection. An agent's CLI can need many
+   * seconds to list its models, and the server gave up on a hello that waited for it.
+   */
+  private async announce(link: DeviceLink | null): Promise<void> {
+    const connection = link?.connectionId;
+    const live = () => this.link === link && !!link?.connected && link.connectionId === connection;
+    const frames = [
+      () => this.capabilitiesFrame(),
+      // 07.18 (D-02, PD-10): every Codex slot, after capabilities; offline changes go with this frame on reconnect.
+      () => this.accountsSyncFrame(),
+      ...(this.maintenance
+        ? [async () => this.maintenance && this.withSelf(await this.maintenance.snapshot())]
+        : []),
+    ];
+    for (const collect of frames) {
+      try {
+        const frame = await collect();
+        if (!live()) return;
+        if (frame) this.send(frame);
+      } catch (err) {
+        this.log.warn("announcement failed", { error: sanitizeString(errorMessage(err), [this.home]) });
+      }
+    }
   }
 
   /**
@@ -2822,6 +2901,27 @@ export class Daemon {
     }
   }
 
+  /** A question asked from now on waits for the link that comes at once. */
+  private renews() {
+    clearTimeout(this.renewing?.timer);
+    const timer = setTimeout(() => this.renewed(false), RENEWAL_MS);
+    timer.unref();
+    this.renewing = { held: this.renewing?.held ?? [], timer };
+  }
+
+  /**
+   * The link that closed to renew its credential is back, or it is not back in time. A question asked meanwhile goes out
+   * now, or it is refused as any question asked without a server.
+   */
+  private renewed(back: boolean) {
+    const { renewing } = this;
+    if (!renewing) return;
+    clearTimeout(renewing.timer);
+    this.renewing = undefined;
+    if (!back) for (const active of this.sessions.values()) this.cancelApprovals(active);
+    for (const { sessionId, event } of renewing.held) this.forwardEvent(sessionId, event);
+  }
+
   private nextLocalSeq(sessionId: string) {
     // The clock is only a seed for sessions without a committed cursor.
     const seq = (this.seqBySession.get(sessionId) ?? Date.now() * 1000) + 1;
@@ -2945,6 +3045,10 @@ export class Daemon {
     const session = this.sessions.get(sessionId);
     if (event.type === "approval.requested") {
       if (!session) return;
+      if (this.renewing && !this.isConnected && !this.stopping && !session.retiring) {
+        this.renewing.held.push({ sessionId, event });
+        return;
+      }
       if (!this.isConnected || this.stopping || session.retiring) {
         // A new request made offline has no server receipt. Reject only it.
         if (
@@ -3535,7 +3639,11 @@ export class Daemon {
       // A redelivery on the new socket takes over the single pending reply.
       active.delivery.reply = reply;
       active.delivery.current = current;
-      return active.done;
+      await active.done;
+      // ADR-0210: it had already given up for the link before, so nobody has answered yet.
+      if (!active.delivery.answered && !this.stopping && this.commandOwner === owner && current())
+        return this.handleCommand(cmd, reply, current);
+      return;
     }
     const cached = this.commandOutcomes.get(key);
     if (cached) {
@@ -3554,6 +3662,7 @@ export class Daemon {
           const ack = acknowledgement(id, error, roots);
           if (generation && ack.ok) ack.retired = { sessionId, deviceGeneration: generation };
           this.rememberCommand(key, scope, ack);
+          delivery.answered = true;
           if (this.commandOwner !== owner) return;
           if (delivery.current()) delivery.reply(ack);
           else delivery.receipt?.(ack);
@@ -4357,9 +4466,20 @@ export class Daemon {
       !this.launching.has(cmd.sessionId) &&
       this.sessions.get(cmd.sessionId) === s &&
       this.registry.get(s.project.localId)?.path === s.project.path;
+    // The files were offered on one link. The next one brings the same message with the offer again.
+    const referenceLost = () =>
+      reference?.socket.aborted ? retiredDelivery : new Error(REFERENCE_UNAVAILABLE);
     const validateReferences = async () => {
-      if (!reference || !inventory || !referenceCurrent()) throw new Error(REFERENCE_UNAVAILABLE);
-      await inventory.validatePromptFiles(reference.payload.hostFileRefs, reference.socket, referenceCurrent);
+      if (!reference || !inventory || !referenceCurrent()) throw referenceLost();
+      try {
+        await inventory.validatePromptFiles(
+          reference.payload.hostFileRefs,
+          reference.socket,
+          referenceCurrent,
+        );
+      } catch (error) {
+        throw reference.socket.aborted ? retiredDelivery : error;
+      }
     };
     const sent = reference?.payload.prompt ?? PromptPayload.parse(cmd.payload);
     const prompt: PromptPayload = s.readOnly
@@ -4395,7 +4515,7 @@ export class Daemon {
         (prompt.executionGrant && prompt.executionGrant.id !== target.attemptId))
     )
       throw staleControl;
-    if (reference && !referenceCurrent()) throw new Error(REFERENCE_UNAVAILABLE);
+    if (reference && !referenceCurrent()) throw referenceLost();
     if (s.project.scratch)
       await scratchDirectory(this.registry, await this.checkedProjectsRoot(), s.project.scratch.id);
     // A turn may run in fullAccess only while the opt-in is on (an explicit fullAccess cap, or a session
@@ -4403,7 +4523,7 @@ export class Daemon {
     const mode = prompt.permissionMode ? minMode(s.mode, prompt.permissionMode) : s.mode;
     const checkTurn = () => {
       checkDelivery();
-      if (reference && !referenceCurrent()) throw new Error(REFERENCE_UNAVAILABLE);
+      if (reference && !referenceCurrent()) throw referenceLost();
       if ((target && !this.controlTargets) || (joining && !sameTarget(s.turn, target))) throw staleControl;
       this.refuseFullAccess(prompt.permissionMode);
       this.requireMode(s.runtime, mode);
@@ -4461,7 +4581,10 @@ export class Daemon {
     let paths: string[] | null = null;
     if (files?.length) {
       const land = () => this.landPromptFiles(cmd.sessionId, s, files);
-      paths = s.checkout ? await s.checkout.withWrite(land) : await land();
+      // Each file can be fetched once. A message that comes again over a new link finds its files here (ADR-0210).
+      if (s.landed?.promptId === prompt.promptId) paths = s.landed.paths;
+      else paths = s.checkout ? await s.checkout.withWrite(land) : await land();
+      s.landed = { promptId: prompt.promptId, paths };
     }
     // Recheck every identity after any account switch or upload. No asynchronous work
     // may separate this check from handing the literal JSON list to the adapter.
@@ -4510,6 +4633,7 @@ export class Daemon {
       } else {
         if (reference) s.referencePromptId = prompt.promptId;
         if (paths !== null) turn.text = withPromptFilesNote(turn.text, paths);
+        delete s.landed;
         if (deliverResults) await this.offerResultDelivery(cmd.sessionId, s, turn);
         // No await between this and the runtime, which reports the turn's start at once.
         if (this.stoppedOnItsWay(cmd)) {
@@ -4754,13 +4878,13 @@ export class Daemon {
   }
 
   private async startSession(cmd: CommandFrame, current: () => boolean): Promise<void> {
-    if (this.revoked || !current()) throw new Error("checkout_unavailable");
+    if (this.revoked || !current()) throw retiredDelivery;
     // A launch of an earlier delivery (a replaced link) ends at its next check, e.g. while it waits for the project
     // folder: this delivery launches on its own rather than taking that refusal.
     const superseded = this.launching.get(cmd.sessionId);
     if (superseded && this.launchCurrent.get(cmd.sessionId)?.() === false)
       await superseded.catch(() => undefined);
-    if (this.revoked || !current()) throw new Error("checkout_unavailable");
+    if (this.revoked || !current()) throw retiredDelivery;
     const launching = this.launching.get(cmd.sessionId);
     if (launching) return launching;
     const existing = this.sessions.get(cmd.sessionId);
@@ -4831,12 +4955,12 @@ export class Daemon {
     if (account) await this.refuseOldCliForProxy(runtime, account);
 
     const offer = this.checkoutOffers.get(cmd);
-    const checkCopyOffer = () => {
-      if (payload.worktree && offer && !offer()) throw retiredDelivery;
+    const checkLink = () => {
+      if (!current() || (offer && !offer())) throw retiredDelivery;
     };
     const checkOwner = () => {
-      checkCopyOffer();
-      if (this.stopping || this.revoked || !current()) throw new Error("checkout_unavailable");
+      if (this.stopping || this.revoked) throw new Error("checkout_unavailable");
+      checkLink();
     };
     checkOwner();
     if (payload.worktree && (folder || project.scratch)) throw new Error("checkout_unavailable");
@@ -4851,6 +4975,9 @@ export class Daemon {
         payload.permissionMode !== "plan")
     )
       throw new Error("This session can only read, and it was asked for more.");
+    // What the last daemon left of this session gives its folder back first.
+    await this.notes.ended(cmd.sessionId);
+    checkOwner();
     if (!folder && !project.scratch) {
       // The folder can be missing for a while: its disk is mounted after this daemon started at boot, when the server
       // resends the live sessions' starts. Waited for, bounded, before the binding proves it is the registered one.
@@ -4894,7 +5021,7 @@ export class Daemon {
             () => (activated ? registered() : admitted()),
           ).catch((error: unknown) => {
             // An interrupted allocation has no adapter effect or terminal outcome.
-            checkCopyOffer();
+            if (!this.stopping) checkLink();
             throw error;
           });
     const linked = selection?.linked;
@@ -5089,7 +5216,7 @@ export class Daemon {
       if (launched && checkout) await this.retireSession(active);
       else if (this.sessions.get(cmd.sessionId) === active) await this.endSession(cmd.sessionId, active);
       else await checkout?.release();
-      if (!launched) checkCopyOffer();
+      if (!launched && !this.stopping) checkLink();
       throw err;
     }
     if (!folder && (account?.kind === "token" || account?.kind === "proxy")) {

@@ -433,6 +433,42 @@ describe("child sessions (ADR-0158)", () => {
     }
   });
 
+  it("a child that only gets its process back is not at work, and one that ended with a message waiting is told (ADR-0210)", async () => {
+    const parent = await working();
+    const child = one(await start(parent, { title: "Quiet" }));
+    const first = await run(child.id);
+    await finish(child.id, first.promptId, "Done.");
+    await drain();
+    await su.query("update app.work_sessions set settled_at=now() where id=$1", [child.id]);
+    const back = (code: string | null) =>
+      su.query("update app.work_sessions set status='provisioning', start_wait=$2 where id=$1", [
+        child.id,
+        JSON.stringify({ count: 0, at: new Date(Date.now() + 600_000).toISOString(), code }),
+      ]);
+    const listed = async () => {
+      const list = await call(parent, { tool: "children", input: {} });
+      return list.ok && list.children.find((c) => c.id === child.id);
+    };
+    await back(null);
+    expect(await listed()).toMatchObject({ state: "finished" });
+    // A message for it makes it work that is waiting.
+    await su.query(
+      `insert into app.work_prompts (organization_id, work_session_id, author_user_id, body, status, position, source_session_id)
+       select organization_id, work_session_id, author_user_id, 'again', 'queued', 100, source_session_id
+         from app.work_prompts where work_session_id=$1`,
+      [child.id],
+    );
+    expect(await listed()).toMatchObject({ state: "working" });
+    // It ends without taking that message while the parent is at work: the parent hears of it when it is free.
+    const told = async () =>
+      (await prompts(parent.id)).filter((p) => p.source_session_id === child.id).length;
+    const before = await told();
+    await su.query("update app.work_sessions set status='failed', start_wait=null where id=$1", [child.id]);
+    await finish(parent.id, parent.promptId);
+    await drain();
+    await eventually(async () => (await told()) === before + 1);
+  });
+
   it("holds four at work, and the sends an agent makes without a person", async () => {
     const parent = await working();
     const ids: string[] = [];

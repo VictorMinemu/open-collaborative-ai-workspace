@@ -930,7 +930,8 @@ function anthropicToolUse(res, body, call) {
   const ev = (event, data) =>
     res.write(`event: ${event}\ndata: ${JSON.stringify({ type: event, ...data })}\n\n`);
   const usage = { input_tokens: 100, output_tokens: 0 };
-  const message = { id: `msg_fake_${counter}`, type: "message", role: "assistant", model: body.model };
+  // An id of its own: Claude Code joins two answers with one id, and then no later `[[call]]` of the session is seen.
+  const message = { id: `msg_fake_tool_${counter}`, type: "message", role: "assistant", model: body.model };
   ev("message_start", {
     message: { ...message, content: [], stop_reason: null, stop_sequence: null, usage },
   });

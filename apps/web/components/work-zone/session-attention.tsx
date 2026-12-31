@@ -4,7 +4,7 @@ import { cn } from "@/lib/utils";
 import { hostAvailable, isParked, OfflineStatus, STATUS } from "./meta";
 
 type Subject = Pick<WorkSession, "status" | "deviceOnline"> &
-  Partial<Pick<WorkSession, "offlineSince" | "waiting">>;
+  Partial<Pick<WorkSession, "offlineSince" | "waiting" | "resuming">>;
 
 /** What a person has to know or do about the session, beyond "it works" and "it is ready". */
 export type SessionAttention = "failed" | "offline" | "folder" | "approval" | "paused" | "archived" | "ended";
@@ -20,6 +20,8 @@ export function sessionAttention(
   if (session.status === "archived") return "archived";
   if (session.status === "failed") return "failed";
   if (session.status === "completed") return "ended";
+  // Its computer is back and the session is on its way: its own line says so (`SessionWaiting`), and it is not offline.
+  if (session.status === "provisioning" && session.deviceOnline && session.resuming) return null;
   if (!hostAvailable(session)) return "offline";
   if (folderInUse) return "folder";
   if (asked || session.status === "waiting_approval") return "approval";

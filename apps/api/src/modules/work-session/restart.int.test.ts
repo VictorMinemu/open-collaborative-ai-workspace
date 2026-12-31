@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import {
   CHECKOUT_BUSY,
+  CHECKOUT_BUSY_MESSAGE,
   CHECKOUT_GONE,
   CHECKOUT_GONE_MESSAGE,
   WORK_SESSION_GRAINS as G,
@@ -12,6 +15,7 @@ import {
   WorkSessionDetail,
 } from "@ocw/contracts";
 import { workSessions } from "@ocw/db";
+import { MIGRATIONS_DIR } from "@ocw/db/migrate";
 import { eq, sql } from "drizzle-orm";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -31,7 +35,7 @@ import {
   shareDevice,
   startSession,
 } from "../../testing-workzone";
-import { noteStopped } from "./restart";
+import { noteStopped, RUNTIME_NOT_READY } from "./restart";
 import { WorkSessionService } from "./service";
 
 /**
@@ -86,12 +90,15 @@ afterAll(async () => {
   vi.unstubAllEnvs();
 });
 
+/** The tests of a minute are more pairings and reads than one person makes. */
+async function noRateLimit() {
+  const redis = stack.built.core.bus.pub;
+  for (const key of await redis.keys("ocw:rl:*")) await redis.del(key);
+}
 let n = 0;
 async function computer(options: Connect = {}): Promise<Computer> {
   n += 1;
-  // A computer for each test is more pairings than the sign-in limit lets through in a minute.
-  const redis = stack.built.core.bus.pub;
-  for (const key of await redis.keys("ocw:rl:*")) await redis.del(key);
+  await noRateLimit();
   const { token, deviceId } = await pairDevice(stack, owner, `Computer ${n}`);
   const all = { recovery: true, ...options };
   const linked = await connectWithProject(
@@ -113,8 +120,11 @@ async function ask(id: string, body: string) {
   expect(res.status, JSON.stringify(res.body)).toBe(200);
   return String(res.body!.id);
 }
-const detail = async (id: string) =>
-  WorkSessionDetail.parse((await owner.request("GET", `${root}/${id}`)).body);
+const detail = async (id: string) => {
+  const res = await owner.request("GET", `${root}/${id}`);
+  expect(res.status, JSON.stringify(res.body)).toBe(200);
+  return WorkSessionDetail.parse(res.body);
+};
 const session = async (id: string) => (await detail(id)).session;
 const prompt = async (id: string, promptId: string): Promise<WorkPrompt> => {
   const found = (await detail(id)).prompts.find((p) => p.id === promptId);
@@ -326,6 +336,31 @@ describe("a turn that a restart cut", () => {
     expect((await take(c, again.id)).promptId).toBe(again.promptId);
   });
 
+  it("leaves a quiet session with its time, and so in its place in the list (ADR-0210)", async () => {
+    const c = await computer();
+    const id = await open(c);
+    const settings = { type: "session.settings", model: "m", permissionMode: "default" };
+    c.device.event(id, settings);
+    await deviceBarrier(c.device);
+    const old = "2026-12-01T09:00:00.000Z";
+    await su.query("update app.work_sessions set updated_at=$2 where id=$1", [id, old]);
+    await c.device.close();
+    await eventually(async () => (await session(id)).status === "host_offline");
+    await restart(c);
+    expect((await session(id)).resuming).toMatchObject({ promptId: null });
+    await up(c, id);
+    c.device.event(id, settings);
+    await deviceBarrier(c.device);
+    const back = await session(id);
+    expect(back.status).toBe("idle");
+    expect(new Date(back.updatedAt).toISOString()).toBe(old);
+    // What a person asks for is activity.
+    const promptId = await ask(id, "Go");
+    await take(c, id);
+    await finish(c, id, promptId);
+    expect(new Date((await session(id)).updatedAt).getTime()).toBeGreaterThan(new Date(old).getTime());
+  });
+
   it("does nothing on a short network drop: the sessions are alive", async () => {
     const c = await computer();
     const { id, promptId } = await working(c);
@@ -372,7 +407,7 @@ describe("a turn that a restart cut", () => {
     expect(later.status).toBe(409);
   });
 
-  it("asks a person about a message that the device never confirmed, and the queue goes on", async () => {
+  it("goes on with a message that the device never confirmed: the agent gets it again and looks first", async () => {
     const c = await computer();
     const id = await open(c);
     const unsure = await ask(id, "Publish it");
@@ -382,9 +417,62 @@ describe("a turn that a restart cut", () => {
     const next = await ask(id, "Then this");
     await restart(c);
     await up(c, id);
+    const on = await take(c, id);
+    expect(on.promptId).toBe(unsure);
+    expect(on.text).toMatch(/may or may not have reached you/);
+    expect(on.text).toContain("The request was:\n\nPublish it");
+    expect(await session(id)).toMatchObject({ lastError: null });
+    await finish(c, id, unsure);
     expect((await take(c, id)).promptId).toBe(next);
+    await finish(c, id, next);
+    await quiet(c, "prompt");
+    expect((await detail(id)).prompts.map((p) => p.status)).toEqual(["completed", "completed"]);
+  });
+
+  it("asks a person about a command that the device never confirmed", async () => {
+    const c = await computer();
+    const id = await open(c);
+    const unsure = await ask(id, "/compact");
+    c.device.ack((await c.device.command("prompt", id)).id);
+    await deviceBarrier(c.device);
+    await restart(c);
+    await up(c, id);
+    await quiet(c, "prompt");
     expect((await prompt(id, unsure)).status).toBe("failed");
     expect((await session(id)).lastError).toMatch(/before it confirmed the last message/);
+  });
+
+  it("asks a person about a message with chosen files, and says the truth when nothing goes on", async () => {
+    const c = await computer();
+    const unread = async (body: string) => {
+      const id = await open(c);
+      const promptId = await ask(id, body);
+      c.device.ack((await c.device.command("prompt", id)).id);
+      await deviceBarrier(c.device);
+      return { id, promptId };
+    };
+    const files = await unread("Review these");
+    await su.query("update app.work_prompts set host_file_refs=$2::jsonb where id=$1", [
+      files.promptId,
+      JSON.stringify({
+        checkoutGeneration: randomUUID(),
+        files: [{ path: "src/a.ts", identity: "a".repeat(43), expiresAt: "2030-01-01T00:00:00.000Z" }],
+      }),
+    ]);
+    await restart(c);
+    await up(c, files.id);
+    await quiet(c, "prompt");
+    expect((await prompt(files.id, files.promptId)).status).toBe("failed");
+    expect((await session(files.id)).lastError).toMatch(/before it confirmed the last message/);
+    await setPolicy(false);
+    try {
+      const off = await unread("Publish it");
+      await restart(c, [files.id]);
+      await up(c, off.id);
+      expect((await session(off.id)).lastError).toMatch(/before it confirmed the last message/);
+    } finally {
+      await setPolicy(true);
+    }
   });
 
   it("carries the request, and what had joined it, only when the conversation cannot be kept", async () => {
@@ -872,6 +960,19 @@ describe("sessions come back a few at a time", () => {
   });
 });
 
+/** The wait until the next try is over. */
+const due = (id: string) =>
+  su.query(
+    `update app.work_sessions set start_wait=jsonb_set(start_wait,'{at}',to_jsonb($2::text)) where id=$1`,
+    [id, new Date(Date.now() - 1000).toISOString()],
+  );
+/** A person's message that starts at once. */
+async function asked(c: Computer, id: string, body: string) {
+  const promptId = await ask(id, body);
+  expect(await take(c, id)).toEqual({ promptId, text: body });
+  return { promptId };
+}
+
 describe("a start that fails for a moment", () => {
   it.each([
     ["checkout_unavailable", /isn’t available on the computer yet/],
@@ -903,14 +1004,18 @@ describe("a start that fails for a moment", () => {
         },
       });
       expect(JSON.stringify(s)).not.toContain(code);
-      expect(Date.parse(s.resuming!.until!) - Date.now()).toBeGreaterThan(30_000);
+      const wait = Date.parse(s.resuming!.until!) - Date.now();
       await quiet(c, "session.start");
-
-      await su.query(
-        `update app.work_sessions set start_wait=jsonb_set(start_wait,'{at}',to_jsonb((now()-interval '1 second')::text)) where id=$1`,
-        [id],
-      );
-      await sweep();
+      // A folder in use is free within seconds after a crash, so it is asked soon, without the minute's scan.
+      if (code === CHECKOUT_BUSY || code === SESSION_STILL_RUNNING) expect(wait).toBeLessThan(3_000);
+      else {
+        expect(wait).toBeGreaterThan(30_000);
+        await su.query(
+          `update app.work_sessions set start_wait=jsonb_set(start_wait,'{at}',to_jsonb((now()-interval '1 second')::text)) where id=$1`,
+          [id],
+        );
+        await sweep();
+      }
       await up(c, id);
       expect((await take(c, id)).promptId).toBe(promptId);
       await finish(c, id, promptId);
@@ -918,6 +1023,295 @@ describe("a start that fails for a moment", () => {
       expect((await sessionRow(id)).start_wait).toBeNull();
     },
   );
+
+  it.each([
+    [CHECKOUT_BUSY, /still in use on the computer/, 10],
+    [SESSION_STILL_RUNNING, SESSION_STILL_RUNNING_MESSAGE, 10],
+    [PROJECT_FOLDER_UNAVAILABLE, /isn’t available on the computer yet/, 30],
+  ])(
+    "a session with nothing to do waits on %s for as long as it takes, and is never failed",
+    async (code, detail, longest) => {
+      const c = await computer();
+      const id = await open(c);
+      await finish(c, id, (await asked(c, id, "One")).promptId);
+      await restart(c);
+      let last = 0;
+      for (let i = 1; i <= 10; i += 1) {
+        c.device.ack((await starting(c, id)).id, false, code);
+        await deviceBarrier(c.device);
+        const row = await sessionRow(id);
+        expect(row).toMatchObject({ status: "provisioning", start_wait: { count: i, code } });
+        last = Math.round((Date.parse(row.start_wait.at) - Date.now()) / 60_000);
+        await due(id);
+        await sweep();
+      }
+      expect(last).toBe(longest);
+      const start = await starting(c, id);
+      expect((await session(id)).resuming).toMatchObject({ state: "continuing", promptId: null });
+      c.device.ack(start.id, false, code);
+      await deviceBarrier(c.device);
+      expect((await session(id)).resuming).toMatchObject({
+        state: "retrying",
+        promptId: null,
+        detail: expect.stringMatching(detail),
+      });
+      // What a person writes meanwhile asks at once, and is answered when the folder is free.
+      const mine = await ask(id, "Are you there?");
+      await up(c, id);
+      expect(await take(c, id)).toEqual({ promptId: mine, text: "Are you there?" });
+    },
+    120_000,
+  );
+
+  it("asks again at the next connection and as soon as another session of the computer ends", async () => {
+    const c = await computer();
+    const holder = await open(c);
+    const id = await open(c);
+    await finish(c, id, (await asked(c, id, "One")).promptId);
+    await restart(c, [holder]);
+    c.device.ack((await starting(c, id)).id, false, CHECKOUT_BUSY);
+    await deviceBarrier(c.device);
+    await quiet(c, "session.start");
+
+    // The runtime of the next connection knows more than the one that said no.
+    await restart(c, [holder]);
+    c.device.ack((await starting(c, id)).id, false, CHECKOUT_BUSY);
+    await deviceBarrier(c.device);
+    expect((await sessionRow(id)).start_wait).toMatchObject({ count: 1, code: CHECKOUT_BUSY });
+
+    c.device.event(holder, { type: "session.state", status: "completed" });
+    await deviceBarrier(c.device);
+    await up(c, id);
+    await deviceBarrier(c.device);
+    expect((await session(id)).status).toBe("idle");
+  });
+
+  it("asks again as soon as the computer says that its agent is ready", async () => {
+    const c = await computer();
+    const id = await open(c);
+    await finish(c, id, (await asked(c, id, "One")).promptId);
+    await restart(c);
+    c.device.ack((await starting(c, id)).id, false, RUNTIME_NOT_READY);
+    await deviceBarrier(c.device);
+    expect((await session(id)).resuming).toMatchObject({ state: "retrying" });
+    await quiet(c, "session.start");
+    c.device.send({
+      type: "capabilities",
+      catalogs: [],
+      fullAccessOptIn: false,
+      runtimeInfo: [{ id: "claude-code", installed: true, version: "2.1.287", loggedIn: true }],
+    });
+    await up(c, id);
+    await eventually(async () => (await session(id)).status === "idle");
+  });
+
+  it("asks again when a session that is archived has let its folder go", async () => {
+    const c = await computer();
+    const holder = await open(c);
+    const id = await open(c);
+    await finish(c, id, (await asked(c, id, "One")).promptId);
+    await restart(c, [holder]);
+    c.device.ack((await starting(c, id)).id, false, CHECKOUT_BUSY);
+    await deviceBarrier(c.device);
+    expect((await owner.request("POST", `${root}/${holder}/archive`)).status).toBe(200);
+    const stop = (await c.device.command("session.stop", holder)) as Command;
+    c.device.ack(stop.id);
+    await up(c, id);
+  });
+
+  it("tries again a start that failed for a reason nobody knows, then says it and stops", async () => {
+    const c = await computer();
+    const { id, promptId } = await working(c);
+    await restart(c);
+    const why = "Claude Code exited with code 1";
+    for (let i = 1; i <= 3; i += 1) {
+      c.device.ack((await starting(c, id)).id, false, why);
+      await deviceBarrier(c.device);
+      expect(await session(id)).toMatchObject({
+        status: "provisioning",
+        resuming: { state: "retrying", promptId, detail: expect.stringMatching(/could not start/) },
+      });
+      await due(id);
+      await sweep();
+    }
+    c.device.ack((await starting(c, id)).id, false, why);
+    await deviceBarrier(c.device);
+    expect(await session(id)).toMatchObject({ status: "failed", lastError: why });
+    expect((await promptRow(promptId)).status).toBe("queued");
+    // A person who tries again is looking at it.
+    expect((await owner.request("POST", `${root}/${id}/continue`)).status).toBe(200);
+    c.device.ack((await starting(c, id)).id, false, why);
+    await deviceBarrier(c.device);
+    expect((await session(id)).status).toBe("failed");
+  });
+
+  it("counts the tries of each reason apart", async () => {
+    const c = await computer();
+    const { id } = await working(c);
+    await restart(c);
+    const refuse = async (why: string) => {
+      c.device.ack((await starting(c, id)).id, false, why);
+      await deviceBarrier(c.device);
+      expect((await session(id)).status).toBe("provisioning");
+      await due(id);
+      await sweep();
+    };
+    for (let i = 0; i < 5; i += 1) await refuse(CHECKOUT_BUSY);
+    await refuse("Claude Code exited with code 1");
+    await refuse("checkout_unavailable");
+    await up(c, id);
+  });
+
+  it("keeps the conversation when the computer goes just as the session is started", async () => {
+    const c = await computer();
+    const { id } = await working(c);
+    await restart(c);
+    c.device.ack((await starting(c, id)).id, false, CHECKOUT_BUSY);
+    await deviceBarrier(c.device);
+    await su.query("update app.devices set status='offline' where id=$1", [c.deviceId]);
+    expect((await owner.request("POST", `${root}/${id}/continue`)).status).toBe(200);
+    expect((await sessionRow(id)).runtime_session_id).toBe(`rt-${id}`);
+    // The same for one that had failed.
+    await su.query("update app.work_sessions set status='failed', start_wait=null where id=$1", [id]);
+    expect((await owner.request("POST", `${root}/${id}/continue`)).status).toBe(200);
+    expect((await sessionRow(id)).runtime_session_id).toBe(`rt-${id}`);
+    await restart(c);
+    expect((await up(c, id)).resumeRuntimeSessionId).toBe(`rt-${id}`);
+  });
+
+  it("goes on with less when Full access was withdrawn while the computer was away", async () => {
+    const c = await computer();
+    const { id } = await working(c);
+    await su.query("update app.work_sessions set permission_mode='fullAccess' where id=$1", [id]);
+    await restart(c);
+    const start = await starting(c, id);
+    expect(start.payload.permissionMode).not.toBe("fullAccess");
+    expect(start.payload.resumeRuntimeSessionId).toBe(`rt-${id}`);
+  });
+
+  it("leaves the choice about a busy folder to the person who has just opened the session", async () => {
+    const c = await computer();
+    const created = await owner.request("POST", root, { projectId: c.projectId, worktree: false });
+    expect(created.status, JSON.stringify(created.body)).toBe(200);
+    const id = String(created.body!.id);
+    await starting(c, id);
+    await restart(c);
+    await starting(c, id);
+    expect((await sessionRow(id)).start_wait).toBeNull();
+  });
+
+  it("waits too when the process had already said that it was ready", async () => {
+    const c = await computer();
+    const { id, promptId } = await working(c);
+    await restart(c);
+    const start = await starting(c, id);
+    c.device.event(id, { type: "session.state", status: "idle" });
+    c.device.ack(start.id, false, CHECKOUT_BUSY);
+    await deviceBarrier(c.device);
+    expect(await session(id)).toMatchObject({
+      status: "provisioning",
+      resuming: { state: "retrying", promptId },
+    });
+    await due(id);
+    await sweep();
+    await up(c, id);
+    expect((await take(c, id)).promptId).toBe(promptId);
+  });
+
+  it("waits also when the session was still starting for the first time", async () => {
+    const c = await computer();
+    const created = await owner.request("POST", root, { projectId: c.projectId, worktree: true });
+    expect(created.status, JSON.stringify(created.body)).toBe(200);
+    const id = String(created.body!.id);
+    const first = await starting(c, id);
+    await restart(c);
+    const again = await starting(c, id);
+    expect(again.id).toBe(first.id);
+    c.device.ack(again.id, false, CHECKOUT_BUSY);
+    await deviceBarrier(c.device);
+    expect((await session(id)).resuming).toMatchObject({ state: "retrying" });
+    await due(id);
+    await sweep();
+    await up(c, id);
+  });
+
+  it("brings back by itself a session that an earlier version had ended for a busy folder", async () => {
+    const c = await computer();
+    const back = await working(c);
+    const other = await working(c, "Another");
+    const old = await working(c, "Long ago");
+    const end = (id: string, error: string, days = 0) =>
+      su.query(
+        "update app.work_sessions set status='failed', last_error=$2, updated_at=now()-make_interval(days=>$3) where id=$1",
+        [id, error, days],
+      );
+    await su.query(
+      "update app.work_prompts set status='failed', completed_at=now() where id=any($1::uuid[])",
+      [[back.promptId, other.promptId, old.promptId]],
+    );
+    await end(back.id, CHECKOUT_BUSY_MESSAGE);
+    await end(other.id, CHECKOUT_GONE_MESSAGE);
+    await end(old.id, CHECKOUT_BUSY_MESSAGE, 30);
+    // Its message is from three days ago: nobody expects it to run now.
+    const stale = await working(c, "Stale");
+    await su.query(
+      "update app.work_prompts set status='queued', created_at=now()-interval '3 days' where id=$1",
+      [stale.promptId],
+    );
+    await end(stale.id, CHECKOUT_BUSY_MESSAGE);
+    const mine = await su.query(
+      `insert into app.work_prompts (organization_id, work_session_id, author_user_id, body, position, status)
+       select organization_id, id, created_by, 'Are you there?', 99, 'queued' from app.work_sessions where id=$1 returning id`,
+      [back.id],
+    );
+    const migrator = new pg.Client({ connectionString: stack.db.migratorUrl });
+    await migrator.connect();
+    try {
+      await migrator.query(
+        readFileSync(join(MIGRATIONS_DIR, "20270216090000_busy_sessions_return", "migration.sql"), "utf8"),
+      );
+    } finally {
+      await migrator.end();
+    }
+    expect(await session(back.id)).toMatchObject({ status: "host_offline", lastError: null });
+    expect((await session(other.id)).status).toBe("failed");
+    expect((await session(old.id)).status).toBe("failed");
+    expect((await session(stale.id)).status).toBe("failed");
+    await restart(c);
+    expect((await up(c, back.id)).resumeRuntimeSessionId).toBe(`rt-${back.id}`);
+    expect(await take(c, back.id)).toEqual({ promptId: mine.rows[0].id, text: "Are you there?" });
+    await quiet(c, "session.start");
+  });
+
+  it("sends a start again, with its id, when a connected computer never answered it", async () => {
+    const c = await computer();
+    const { id, promptId } = await working(c);
+    await restart(c);
+    const start = await starting(c, id);
+    await quiet(c, "session.start");
+    await su.query("update app.device_commands set sent_at=now()-interval '6 minutes' where id=$1", [
+      start.id,
+    ]);
+    await sweep();
+    const again = await starting(c, id);
+    expect(again.id).toBe(start.id);
+    await quiet(c, "session.start");
+    c.device.ack(again.id);
+    expect((await take(c, id)).promptId).toBe(promptId);
+  });
+
+  it("looks again at a queue that waits without a reason", async () => {
+    const c = await computer();
+    const id = await open(c);
+    // What held it is over, and nobody looked again.
+    const spy = vi.spyOn(WorkSessionService.prototype, "tryDispatch").mockResolvedValue(null);
+    const mine = await ask(id, "Hello?");
+    spy.mockRestore();
+    expect(c.device.pending("prompt")).toEqual([]);
+    expect((await promptRow(mine)).pause).toBeNull();
+    await sweep();
+    expect(await take(c, id)).toEqual({ promptId: mine, text: "Hello?" });
+  });
 
   it("does not wait for ever: after eight tries it fails with a sentence, and Try again takes the turn up", async () => {
     const c = await computer();

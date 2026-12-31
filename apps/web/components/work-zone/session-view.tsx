@@ -1040,6 +1040,7 @@ type SessionMetadata = Pick<
   | "deviceOnline"
   | "status"
   | "offlineSince"
+  | "resuming"
   | "runtime"
   | "settings"
   | "permissionMode"
@@ -1083,7 +1084,7 @@ export function SessionContext({
   ]
     .filter(Boolean)
     .join(" · ");
-  const offline = offlineSinceText(session);
+  const offline = session.deviceOnline && session.resuming ? null : offlineSinceText(session);
   return (
     <div
       data-testid="session-context"

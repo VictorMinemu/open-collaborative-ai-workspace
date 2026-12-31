@@ -6,8 +6,8 @@ import type { Logger } from "./logger.js";
 import { type ProcessSource, systemProcesses, type TurnEnd, TurnProcesses } from "./turn-processes.js";
 
 /**
- * What outlives this daemon about the CLIs it started (ADR-0209). A folder without Git has no supervisor, so a CLI whose
- * daemon died goes on by itself, and a command whose CLI died stays. One note per CLI says which processes are its own,
+ * What outlives this daemon about the CLIs it started (ADR-0209). A CLI whose daemon died may go on by itself, and a
+ * command whose CLI died stays. In a repository its supervisor then keeps the folder from everybody (ADR-0210). One note per CLI says which processes are its own,
  * so the next daemon ends them before it lets their session start again. A note holds numbers and starts of processes,
  * never a path, a text or an environment.
  */
@@ -22,6 +22,8 @@ const Note = z.object({
   cli: Id.nullable(),
   before: z.array(Id).nullable(),
   started: z.array(Id),
+  /** `cli` is a repository's supervisor: it gives the folder back once nothing below it runs, so all of it ends. */
+  supervised: z.boolean().optional(),
 });
 type Note = z.infer<typeof Note>;
 
@@ -44,6 +46,7 @@ interface Leftover {
   mark: string;
   processes: TurnProcesses;
   end: Promise<TurnEnd>;
+  again: () => Promise<TurnEnd>;
 }
 
 export interface CliNote {
@@ -80,19 +83,14 @@ export class CliNotes {
 
   // ------------------------------------------------------------------------------------------- while a CLI runs
 
-  /**
-   * `kept`: false for a CLI below a repository's supervisor, which holds the folder until nothing of that CLI runs: no
-   * other starts beside it. It is only looked at.
-   */
-  open(session: string, mark: string, processes: TurnProcesses, kept: boolean): CliNote {
+  open(session: string, mark: string, processes: TurnProcesses, supervised = false): CliNote {
     let written = "";
     let dropped = false;
     const write = () => {
-      if (!kept) return Promise.resolve();
       const text = JSON.stringify({
         session,
         boot: this.boot().session,
-        ...processes.record(),
+        ...(supervised ? { ...processes.recordAll(), supervised } : processes.record()),
       } satisfies Note);
       if (dropped || text === written) return this.writes.get(mark) ?? Promise.resolve();
       written = text;
@@ -124,13 +122,14 @@ export class CliNotes {
         void write();
       },
       stuck: () => {
-        if (kept) this.keep(session, mark, processes, Promise.resolve("alive"));
+        // A supervisor lets no other CLI start beside it.
+        if (!supervised)
+          this.keep(session, mark, processes, () => processes.endCut(), Promise.resolve("alive"));
       },
       drop: () => {
         dropped = true;
         this.working.delete(mark);
         this.forget(session, mark);
-        if (!kept) return Promise.resolve();
         return this.after(mark, () => rm(this.file(mark), { force: true }));
       },
     };
@@ -211,8 +210,9 @@ export class CliNotes {
         this.source,
         this.times,
       );
-      const end = processes.endCut();
-      this.keep(note.session, mark, processes, end);
+      const again = () => (note.supervised ? processes.endSupervised() : processes.endCut());
+      const end = again();
+      this.keep(note.session, mark, processes, again, end);
       const result = await end;
       this.log.info("ended what an earlier run left of a session", { sessionId: note.session, result });
       if (result !== "alive") await rm(path, { force: true });
@@ -223,9 +223,15 @@ export class CliNotes {
     }
   }
 
-  private keep(session: string, mark: string, processes: TurnProcesses, end: Promise<TurnEnd>): void {
+  private keep(
+    session: string,
+    mark: string,
+    processes: TurnProcesses,
+    again: () => Promise<TurnEnd>,
+    end: Promise<TurnEnd>,
+  ): void {
     const others = (this.left.get(session) ?? []).filter((l) => l.mark !== mark);
-    this.left.set(session, [...others, { mark, processes, end }]);
+    this.left.set(session, [...others, { mark, processes, end, again }]);
   }
 
   private forget(session: string, mark: string): void {
@@ -234,14 +240,19 @@ export class CliNotes {
     else this.left.delete(session);
   }
 
+  /** Resolves once what an earlier daemon left of this session was ended, or would not end. */
+  async ended(session: string): Promise<void> {
+    await Promise.all((this.left.get(session) ?? []).map((l) => l.end));
+  }
+
   /**
    * Before a session starts a CLI: waits until its earlier one has ended. `alive`: it does not, and two CLIs never work
    * for one session. `unknown`: something in its folder may be of the earlier one, or the person's. Said once.
    */
   async admit(session: string, folder: string): Promise<TurnEnd> {
     let answer: TurnEnd = "gone";
-    for (const { mark, processes, end } of this.left.get(session) ?? []) {
-      const last = (await end) === "alive" ? await processes.endCut() : await end;
+    for (const { mark, processes, end, again } of this.left.get(session) ?? []) {
+      const last = (await end) === "alive" ? await again() : await end;
       if (last === "alive") return "alive";
       if (await processes.doubtsIn(folder)) answer = "unknown";
       this.forget(session, mark);

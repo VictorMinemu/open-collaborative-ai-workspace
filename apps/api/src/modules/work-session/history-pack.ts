@@ -155,7 +155,8 @@ async function goesOn(tx: Tx, sessionId: string, promptId: string): Promise<bool
       join app.work_sessions s on s.organization_id=p.organization_id and s.id=p.work_session_id
      where p.organization_id=${tenantOf(tx).organizationId}::uuid and p.work_session_id=${sessionId}::uuid
        and p.id=${promptId}::uuid and (p.pause->>'continues')::boolean
-       and not coalesce((p.pause->>'fresh')::boolean,false) and s.runtime_session_id is not null`);
+       and not coalesce((p.pause->>'fresh')::boolean,false)
+       and not coalesce((p.pause->>'unsure')::boolean,false) and s.runtime_session_id is not null`);
   return rows.length > 0;
 }
 

@@ -1,5 +1,5 @@
 import { type ChildProcessWithoutNullStreams, execFile, spawn } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import {
   closeSync,
   constants,
@@ -20,6 +20,13 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { CheckoutArtifact, matchesCheckoutExecutable } from "@ocw/contracts";
+import {
+  clearLeftovers,
+  LEASE_MARK,
+  type LeaseRecords,
+  newGeneration,
+  parseLeftovers,
+} from "./checkout-leftovers.js";
 import type { StartSessionOptions } from "./runtime.js";
 
 type Revision = { kind: "commit"; sha: string } | { kind: "unborn" } | { kind: "non_git" };
@@ -35,6 +42,8 @@ interface Reservation {
   readonly tree: Tree;
   readonly generation: symbol;
   owner?: CheckoutOwner;
+  /** It ended without proof that its helpers did: whoever wants the folder looks again. */
+  retry?: () => Promise<void>;
 }
 
 /** Device-local only. The physical identity and path never enter a protocol frame. */
@@ -149,6 +158,49 @@ async function selectedHelper() {
   return { ...checkedHelper(import.meta.dirname, targets[0]), artifact: targets[0] };
 }
 
+type Helper = Awaited<ReturnType<typeof selectedHelper>>;
+
+function recordsOf(helper: Helper): LeaseRecords {
+  const ask = async (verb: string, input: string) => {
+    const child = run(helper.executable, [verb], {
+      cwd: dirname(helper.executable),
+      env: {},
+      timeout: 10_000,
+      encoding: "utf8",
+      maxBuffer: 1 << 24,
+      windowsHide: true,
+    });
+    child.child.stdin?.on("error", () => undefined);
+    child.child.stdin?.end(input);
+    return (await child).stdout;
+  };
+  return {
+    list: async () => parseLeftovers(await ask("--leftovers", "")),
+    discard: async (nonces) => void (await ask("--discard", nonces.map((n) => `${n}\0`).join(""))),
+  };
+}
+
+// Several sessions ask for their folders at once after a restart: one look serves them all.
+let clearing: Promise<{ cleared: string[]; kept: string[] }> | undefined;
+let doubtful: { until: number; kept: string[] } | undefined;
+const DOUBT_MS = 5_000;
+/** Clears the leases whose holder is gone (ADR-0210). */
+function clearDeadLeases(helper: Helper) {
+  if (!checkoutWriterSupported(process.platform, process.arch))
+    return Promise.resolve({ cleared: [], kept: [] });
+  if (doubtful && doubtful.until > Date.now()) return Promise.resolve({ cleared: [], kept: doubtful.kept });
+  clearing ??= clearLeftovers(recordsOf(helper))
+    .catch(() => ({ cleared: [], kept: [] }))
+    .then((result) => {
+      doubtful = result.kept.length > 0 ? { until: Date.now() + DOUBT_MS, kept: result.kept } : undefined;
+      return result;
+    })
+    .finally(() => {
+      clearing = undefined;
+    });
+  return clearing;
+}
+
 interface CheckoutLaunch {
   command: string;
   args: readonly string[];
@@ -179,8 +231,9 @@ export function adapterCheckout(options: StartSessionOptions): CheckoutBinding |
 // It publishes a second claim before asking for exec permission. Its private
 // control channel never becomes the adapter's stdin, stdout or stderr.
 function supervise(
-  helper: Awaited<ReturnType<typeof selectedHelper>>,
+  helper: Helper,
   offer: string,
+  nonce: string,
   ownerNonce: string,
   launch: CheckoutLaunch,
   check: () => Promise<void>,
@@ -190,10 +243,11 @@ function supervise(
   const fields = [command, ...launch.args].map((arg) => `A${arg}`);
   fields.push("E");
   for (const [name, value] of Object.entries(launch.env)) {
-    if (value === undefined) continue;
+    if (value === undefined || name === LEASE_MARK) continue;
     if (!name || name.includes("=")) throw unavailable();
     fields.push(`V${name}=${value}`);
   }
+  fields.push(`V${LEASE_MARK}=${nonce}`);
   if (launch.signal?.aborted || !isAbsolute(command) || fields.some((s) => s.includes("\0")))
     throw unavailable();
   const payload = Buffer.from(`${fields.join("\0")}\0`);
@@ -207,6 +261,7 @@ function supervise(
     env: {},
     stdio: ["pipe", "pipe", "pipe", "pipe"],
     windowsHide: true,
+    detached: APART,
   });
   const control = child.stdio[3] as Duplex;
   let ready = false;
@@ -255,12 +310,28 @@ function supervise(
   return child as ChildProcessWithoutNullStreams;
 }
 
+// Whoever ends the daemon's process group must not end what gives the folder back.
+const APART = process.platform !== "win32";
+/** How long a helper may take to answer, and then to leave by itself. */
+const ANSWER_MS = 5_000;
+
 async function claim(cwd: string, tree: Tree) {
+  try {
+    return await offerClaim(cwd, tree);
+  } catch {
+    // Busy, or a record that nobody can read: both may be what a helper left when it was killed.
+    await clearDeadLeases(await selectedHelper());
+    return offerClaim(cwd, tree);
+  }
+}
+
+async function offerClaim(cwd: string, tree: Tree) {
   const helper = await selectedHelper();
   const child = spawn(helper.executable, [], {
     cwd: dirname(helper.executable),
     env: { SystemRoot: process.env.SystemRoot },
     windowsHide: true,
+    detached: APART,
     stdio: ["pipe", "pipe", "ignore"],
   });
   let closed = false,
@@ -286,9 +357,11 @@ async function claim(cwd: string, tree: Tree) {
         return;
       }
       const timer = setTimeout(() => {
-        child.kill();
+        // The end of its pipe makes it give the folder back. Killed at once, it could not.
+        child.stdin.end();
+        setTimeout(() => child.kill("SIGKILL"), ANSWER_MS).unref();
         report?.("X");
-      }, 5000);
+      }, ANSWER_MS);
       report = (result) => {
         clearTimeout(timer);
         report = undefined;
@@ -300,13 +373,13 @@ async function claim(cwd: string, tree: Tree) {
     if (!retiring && !closed) {
       retiring = true;
       child.stdin.end("R");
-      const timeout = setTimeout(() => child.kill(), 5000);
+      const timeout = setTimeout(() => child.kill("SIGKILL"), ANSWER_MS);
       await done;
       clearTimeout(timeout);
     }
     return done;
   };
-  const nonce = randomUUID().replaceAll("-", "");
+  const nonce = newGeneration();
   const offer = (generation: string) =>
     [cwd, tree.root, tree.cwd, tree.git ? "G" : "N", generation, ""].join("\0");
   const reply = await exchange(offer(nonce));
@@ -324,16 +397,24 @@ async function claim(cwd: string, tree: Tree) {
     tail = next.catch(() => undefined);
     return next;
   }
+  const generations = [nonce];
   return {
     check,
     release,
+    /** Whether nothing of this lease is left behind, once its helpers have ended. */
+    async cleared() {
+      if ((await clearDeadLeases(helper)).kept.some((n) => generations.includes(n))) return false;
+      return !(await recordsOf(helper).list()).some((r) => generations.includes(r.nonce));
+    },
     launch: (
       options: CheckoutLaunch,
       current: () => Promise<void>,
       finished: (confirmed: boolean) => void,
     ) => {
       if (closed || retiring || !lost) throw unavailable();
-      return supervise(helper, offer(randomUUID().replaceAll("-", "")), nonce, options, current, finished);
+      const writer = newGeneration();
+      generations.push(writer);
+      return supervise(helper, offer(writer), writer, nonce, options, current, finished);
     },
   };
 }
@@ -534,6 +615,8 @@ export async function withCheckoutAllocation<T>(
 export async function reserveCheckout(cwd: string): Promise<CheckoutBinding> {
   const tree = await locate(cwd);
   if (!tree.git) return shareCheckout(cwd, tree);
+  for (const active of [...owners.values()])
+    if (active.retry && active.tree.root === tree.root) await active.retry();
   // The conflict check and insertion are synchronous. A contender cannot interleave
   // while the owner checks Git or waits for its adapter to start. A shared folder
   // that contains this repository, or that became it, still holds sessions.
@@ -574,7 +657,13 @@ export async function reserveCheckout(cwd: string): Promise<CheckoutBinding> {
       if (lease && !(await lease.release())) unresolved = true;
       // An unconfirmed close never authorizes another writer. The native
       // record protects other daemons even when this process exits.
-      if (!unresolved && matching()) owners.delete(tree.root);
+      if (unresolved && lease && (await lease.cleared().catch(() => false))) unresolved = false;
+      if (!matching()) return;
+      if (!unresolved) owners.delete(tree.root);
+      else {
+        cleanup = undefined;
+        entry.retry = release;
+      }
     })();
     return cleanup;
   };

@@ -15,6 +15,9 @@ export const ACTIVE_STATES: WorkSessionStatus[] = [
   "host_offline",
 ];
 
+/** Attached, or on its way back, with no turn under way: going from one to another is no activity of the session. */
+export const AT_REST: ReadonlySet<WorkSessionStatus> = new Set(["provisioning", "idle", "host_offline"]);
+
 /** Drafts live in host admission, never on the link or in an active session row.
  * Explicitly reopening a terminal session is a controller action. A device may
  * report completion or failure, but it cannot park, archive, or reopen work. */

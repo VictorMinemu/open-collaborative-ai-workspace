@@ -56,6 +56,7 @@ function computer(programs: Program[], adoptedByInit = true) {
           .filter((p) => pids.includes(p.pid))
           .map((p) => [p.pid, { env: p.env ?? null, cwd: p.cwd ?? null }]),
       ),
+    startedAt: () => null,
     kill(pid) {
       state.programs = state.programs.filter((p) => p.pid !== pid || p.immortal);
     },
@@ -187,7 +188,7 @@ it("reads the processes once a round for every session, and writes only what cha
   const here = daemon(pc.source);
   const kept = clis.map((cli, i) => {
     const processes = new TurnProcesses(`m${i}`, FOLDER, () => cli.pid, pc.source);
-    return { processes, note: here.open(`s${i}`, `m${i}`, processes, true) };
+    return { processes, note: here.open(`s${i}`, `m${i}`, processes) };
   });
   for (const { processes, note: n } of kept) {
     await processes.begin();
@@ -250,7 +251,7 @@ it("writes a note again that the disk did not take, though nothing changed since
   const pc = computer([program(10)]);
   writeFileSync(join(home, "runs"), "in the way");
   const of = new TurnProcesses("m", FOLDER, () => 10, pc.source);
-  const kept = daemon(pc.source).open("s", "m", of, true);
+  const kept = daemon(pc.source).open("s", "m", of);
   await of.begin();
   await kept.begin();
   rmSync(join(home, "runs"));

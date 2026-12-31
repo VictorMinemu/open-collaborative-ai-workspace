@@ -290,6 +290,8 @@ const WORK_ZONE_RESTART = "20270212090000_work_zone_restart";
 const WORK_TERMINALS = "20270214090000_work_terminals";
 /** ADR-0188: how a sign-in ended when that needs saying (one nullable column and its check). */
 const SIGNIN_END_NOTE = "20270215090000_signin_end_note";
+/** ADR-0210: sessions that a busy folder had ended lately wait for their computer again (data only). */
+const BUSY_SESSIONS_RETURN = "20270216090000_busy_sessions_return";
 const POST_MIGRATE = join(
   dirname(fileURLToPath(import.meta.url)),
   "../../../packages/db/sql/post-migrate.sql",
@@ -463,6 +465,7 @@ const HEAD_ONLY = [
   WORK_ZONE_RESTART,
   WORK_TERMINALS,
   SIGNIN_END_NOTE,
+  BUSY_SESSIONS_RETURN,
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -2770,6 +2773,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         WORK_ZONE_RESTART,
         WORK_TERMINALS,
         SIGNIN_END_NOTE,
+        BUSY_SESSIONS_RETURN,
       ]);
       const client = new pg.Client({ connectionString: urls.migrator });
       await client.connect();

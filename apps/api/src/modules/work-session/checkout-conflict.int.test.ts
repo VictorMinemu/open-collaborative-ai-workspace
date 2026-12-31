@@ -613,7 +613,7 @@ describe("one checkout decision per original requester", () => {
     expect(await state(id)).toMatchObject({ cursor: "1", conflict: null, starts: 2, dispatched: 1 });
   });
 
-  it("fails a session with a thread in plain words, without a choice, and lets a later message start it", async () => {
+  it("a session that ran before waits for its folder and says so, without a choice, and a message asks again", async () => {
     const { id } = await writer();
     peer.event(id, { type: "session.state", status: "completed" }, 2);
     await barrier();
@@ -625,13 +625,20 @@ describe("one checkout decision per original requester", () => {
       peer.ack(cmd.id, false, "checkout_busy");
       await barrier();
       expect(await state(id)).toMatchObject({
-        status: "failed",
+        status: "provisioning",
         conflict: null,
-        error: CHECKOUT_BUSY_MESSAGE,
+        error: null,
         worktree: false,
         starts,
         dispatched: 0,
         queue,
+      });
+      const shown = (await owner.request("GET", `${sessions}/${id}`)).body!.session as {
+        resuming: unknown;
+      };
+      expect(shown.resuming).toMatchObject({
+        state: "retrying",
+        detail: expect.stringMatching(/still in use on the computer/),
       });
       expect(await offer(id)).toBeUndefined();
     }

@@ -1144,7 +1144,7 @@ describe("requeues and approvals (D-03, D-07)", () => {
 });
 
 describe("07.13.1.1.4 review: a steer is never lost, never hidden and never the turn's owner", () => {
-  it("WR-01: a steer the runtime never took goes back to the queue (before p3) when the session fails", async () => {
+  it("WR-01: a steer the runtime never took goes back to the queue (before p3) when the process is lost", async () => {
     const { s, p1 } = await running(mac, macProject, "Process died");
     const { id: p2 } = await steeredPrompt(mac, s, "Never taken");
     const { id: p4 } = await steeredPrompt(mac, s, "Joined");
@@ -1154,15 +1154,15 @@ describe("07.13.1.1.4 review: a steer is never lost, never hidden and never the 
     completed(mac, s, p1, { isError: true });
     completed(mac, s, p4, { isError: true });
     mac.event(s, { type: "session.state", status: "failed" });
-    await sessionIs(s, "failed");
+    // ADR-0210: the session comes back by itself, and the turn that was cut goes on first.
+    await sessionIs(s, "provisioning");
     expect(await promptRow(p2)).toMatchObject({ status: "queued", steered_into: null });
     expect((await promptRow(p4)).status).toBe("failed");
-    expect((await promptRow(p1)).status).toBe("failed");
     const order = await su.query(
       "select id from app.work_prompts where work_session_id = $1 and status = 'queued' order by position",
       [s],
     );
-    expect(order.rows.map((r) => r.id)).toEqual([p2, p3]);
+    expect(order.rows.map((r) => r.id)).toEqual([p1, p2, p3]);
   });
 
   it("WR-02: a steer that ends without joining (never started) reads as its own failed prompt", async () => {

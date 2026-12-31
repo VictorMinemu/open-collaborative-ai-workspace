@@ -17,10 +17,10 @@ import { type PairingReview, pairByDeviceCode } from "./pair.js";
 import { realClaudeCli } from "./testing-claude-cli.js";
 import { CLI_MARK } from "./turn-processes.js";
 
-const { home, serverUrl, tree } = JSON.parse(String(process.argv[2])) as {
+const { home, serverUrl, trees } = JSON.parse(String(process.argv[2])) as {
   home: string;
   serverUrl: string;
-  tree: string;
+  trees: string[];
 };
 const say = (what: object) => process.stdout.write(`${JSON.stringify(what)}\n`);
 
@@ -85,12 +85,12 @@ const enrollment = {
 computer.deviceId ??= (await pairByDeviceCode(enrollment)).deviceId;
 save();
 
-/** Every process of a session's CLI, as it is started. */
+/** Every process of a session's CLI and its folder, as it is started. */
 const queryFn = ((p: Parameters<QueryFn>[0]) => {
   const start = p.options.spawnClaudeCodeProcess;
   const spawnClaudeCodeProcess: typeof start = (request) => {
     const child = start!(request);
-    if (request.env[CLI_MARK]) say({ cli: (child as unknown as { pid: number }).pid });
+    if (request.env[CLI_MARK]) say({ cli: (child as unknown as { pid: number }).pid, cwd: request.cwd });
     return child;
   };
   return query({ ...p, options: { ...p.options, ...(start ? { spawnClaudeCodeProcess } : {}) } });
@@ -119,6 +119,11 @@ const daemon = await Daemon.create({
   logger: silentLogger,
   link: { backoffMinMs: 50, backoffMaxMs: 100 },
 });
-say({ project: (await daemon.registry.add(tree)).name });
+for (const tree of trees) await daemon.registry.add(tree);
 await daemon.start();
-process.stdin.on("end", () => void daemon.stop().then(() => process.exit(0))).resume();
+// "drop": the network goes under a daemon that knows nothing of it.
+const { link } = daemon as unknown as { link: { ws: { terminate(): void } | null } };
+process.stdin.on("data", (said) => {
+  if (String(said).trim() === "drop") link.ws?.terminate();
+});
+process.stdin.on("end", () => void daemon.stop().then(() => process.exit(0)));

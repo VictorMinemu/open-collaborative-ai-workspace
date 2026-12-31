@@ -53,16 +53,23 @@ const RESTART_TEXT =
   "Go on with the request above from where it stopped. The process that was working on it ended (the computer or the app " +
   "restarted); the person did not stop it. Your last step may have finished, stopped halfway or still be running: look at " +
   "the real state before you repeat anything that changes something, and if you cannot find out, say so instead of " +
-  "repeating it. Background commands and subagents of before are gone. A question or a permission request that was open " +
+  "repeating it. Background commands and subagents of before are gone; child sessions that you started go on by " +
+  "themselves, so list them before you start one again. A question or a permission request that was open " +
   "got no answer and has expired: ask again if you still need it.";
+
+/** ADR-0210: the process ended before it said whether it had the message. */
+const UNSURE_TEXT =
+  "The request below may or may not have reached you just before the process that worked on it ended (the computer or the " +
+  "app restarted). Look at what is already done, here and in the real state, before you act: do what is missing, and do " +
+  "not repeat a step that took effect. If you cannot find out whether something was done, say so instead of repeating it.";
 
 const CONTINUE_TEXT =
   "Go on with the request above from where it stopped. The platform interrupted it (a usage limit or an expired " +
   "sign-in), not the person. Check what is already done before you act, and do not repeat a step that took effect.";
 
-/** Whether the runtime's process has the conversation that the continuation speaks of. */
-const keepsConversation = (s: Pick<SessionRow, "runtimeSessionId">, p: Pick<Prompt, "pause">) =>
-  !!s.runtimeSessionId && !p.pause?.fresh;
+/** Whether the runtime's process has the conversation that the continuation speaks of, with its request. */
+export const keepsConversation = (s: Pick<SessionRow, "runtimeSessionId">, p: Pick<Prompt, "pause">) =>
+  !!s.runtimeSessionId && !p.pause?.fresh && !p.pause?.unsure;
 
 const JOINED = "\n\nAdded while it ran:\n\n";
 
@@ -72,14 +79,16 @@ const JOINED = "\n\nAdded while it ran:\n\n";
  */
 export function dispatchText(
   s: Pick<SessionRow, "runtimeSessionId">,
-  p: Pick<Prompt, "body" | "pause">,
+  p: Pick<Prompt, "body" | "pause" | "hostFileRefs">,
   joined: readonly string[] = [],
 ) {
   if (!p.pause?.continues) return p.body;
-  const text = p.pause.lost ? RESTART_TEXT : CONTINUE_TEXT;
+  const text = p.pause.unsure ? UNSURE_TEXT : p.pause.lost ? RESTART_TEXT : CONTINUE_TEXT;
   if (keepsConversation(s, p)) return text;
   // Without the runtime's own conversation the continuation carries the request it speaks of.
-  return [`${text}\n\nThe request was:\n\n${p.body}`, ...joined].join(JOINED);
+  const files = p.hostFileRefs?.files.map((file) => JSON.stringify(file.path)).join(", ");
+  const chosen = files ? `\n\nFiles of the project that were chosen with it: ${files}` : "";
+  return [`${text}\n\nThe request was:\n\n${p.body}${chosen}`, ...joined].join(JOINED);
 }
 
 /** The messages that had joined turn `p`, when the runtime no longer has the conversation that held them. */
@@ -94,7 +103,7 @@ export async function joinedText(tx: Tx, s: SessionRow, p: Prompt) {
 }
 
 /** Whether a stored command still says what its prompt says. */
-export function sameDispatchText(p: Pick<Prompt, "body" | "pause">, text: unknown) {
+export function sameDispatchText(p: Pick<Prompt, "body" | "pause" | "hostFileRefs">, text: unknown) {
   return [{ runtimeSessionId: "kept" }, { runtimeSessionId: null }].some((s) => {
     const own = dispatchText(s, p);
     return own === text || (!keepsConversation(s, p) && String(text).startsWith(own + JOINED));
@@ -103,12 +112,13 @@ export function sameDispatchText(p: Pick<Prompt, "body" | "pause">, text: unknow
 
 /** What stays known of a prompt that waits again. Once it ran, the process had its conversation and the cut is over. */
 const carried = (p: Prompt) => {
-  const { cuts, lost, fresh } = p.pause ?? {};
+  const { cuts, lost, fresh, unsure } = p.pause ?? {};
   const unread = p.status === "dispatched";
   return {
     ...(cuts ? { cuts } : {}),
     ...(unread && lost ? { lost } : {}),
     ...(unread && fresh ? { fresh } : {}),
+    ...(unread && unsure ? { unsure } : {}),
   };
 };
 
@@ -257,6 +267,7 @@ export async function requeueCut(
     count: p.pause?.count ?? 0,
     continues: true,
     lost: true,
+    ...(p.status === "dispatched" && !p.pause?.continues ? { unsure: true } : {}),
     cuts,
   });
 }
@@ -490,7 +501,10 @@ export async function stopWaiting(
   return rows.length > 0;
 }
 
-/** Offers the organization's waiting sessions to the arbiter, each under its own lock. */
+/**
+ * Offers the organization's waiting sessions to the arbiter, each under its own lock. ADR-0210: also a queue that waits
+ * for no known reason. What held it (a receipt, a file, the skills) may be over without anybody having looked again.
+ */
 async function scan(tx: Tx, after?: string) {
   return tx
     .selectDistinct({ id: workPrompts.workSessionId })
@@ -500,7 +514,6 @@ async function scan(tx: Tx, after?: string) {
       and(
         eq(workPrompts.organizationId, tenantOf(tx).organizationId),
         eq(workPrompts.status, "queued"),
-        isNotNull(workPrompts.pause),
         eq(workSessions.status, "idle"),
         after ? gt(workPrompts.workSessionId, after) : undefined,
       ),
@@ -584,6 +597,7 @@ export function registerPauseScan(core: Core, svc: WorkSessionService) {
       );
       for (const { organization_id: organizationId } of due.rows) {
         cursor = organizationId;
+        await svc.askStartsAgain(organizationId);
         const hosts = await core.db.withTenant({ organizationId, userId: null }, (tx) => devicesToStart(tx));
         for (const { id } of hosts) svc.queueReturns(organizationId, id);
       }

@@ -8,6 +8,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { errorMessage } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { type ActiveTurn, type StopTarget, useInterrupt } from "@/lib/workzone-queries";
+import { isReturning } from "./sidebar/model";
 
 const WORKING: ReadonlyArray<WorkSession["status"]> = ["provisioning", "running", "waiting_approval"];
 
@@ -65,7 +66,7 @@ export function AgentBar({
   onView(): void;
 }) {
   const interrupt = useInterrupt(session.id);
-  if (!WORKING.includes(session.status)) return null;
+  if (!WORKING.includes(session.status) || isReturning(session)) return null;
   const waiting = session.status === "waiting_approval";
   const label = waiting
     ? "Waiting for approval"

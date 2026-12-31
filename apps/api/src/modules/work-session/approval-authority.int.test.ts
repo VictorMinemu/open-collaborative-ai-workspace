@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { WORK_SESSION_GRAINS as G, MeResponse } from "@ocw/contracts";
 import pg from "pg";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
 import { FakeDevice } from "../../testing-device";
 import { grantSessionActions } from "../../testing-work-session-core";
@@ -64,6 +64,14 @@ async function applied(peer = device) {
     requestId,
   });
 }
+
+// A session that one case leaves comes back with the next connection (ADR-0210), and its start, which nobody answers
+// here, would hold one of the computer's places.
+afterEach(async () => {
+  await sql.query(
+    "update app.work_sessions set status='completed' where status not in ('failed','archived')",
+  );
+});
 
 async function reopen(sessions?: string[]) {
   const seq = device.seq;

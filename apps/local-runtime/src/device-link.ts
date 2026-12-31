@@ -87,6 +87,11 @@ export interface DeviceLinkOptions {
   /** Each transport obtains an independent, time-bound signed credential (or, in transition mode, a legacy one). */
   getSignedCredential: (signal: AbortSignal) => Promise<DeviceLinkCredential>;
   onRevoked?: () => void;
+  /**
+   * ADR-0210: whatever `onOpenFrames` needs and may take long (asking each agent's CLI for its version). It runs before a
+   * socket is opened, because the server waits only `DEVICE_SOCKET_PROOF_TIMEOUT_MS` for hello.
+   */
+  prepare?: () => Promise<void>;
   /** Hello first. Send the remaining initialization frames only after the handshake, before offline replay. */
   onOpenFrames: () => Promise<DeviceToServerFrame[]> | DeviceToServerFrame[];
   /** Re-read the live sessions after welcome. Omission means the inventory is unknown. */
@@ -98,8 +103,13 @@ export interface DeviceLinkOptions {
   onReady?: (committed?: ReadonlyMap<string, number>) => void;
   /** A partial message lost a segment to the queue bound. Only a real final may replace its prefix. */
   onAssistantGap?: (sessionId: string, attemptId: string, messageId: string) => void;
-  /** A negotiated power transition can pause a question, never authorize it. */
-  onDisconnect?: (reason: "park" | "disconnect") => void;
+  /**
+   * A negotiated power transition can pause a question, never authorize it. So can `renew`: the link closed only to open
+   * again with a new credential, which it already has.
+   */
+  onDisconnect?: (reason: "park" | "disconnect" | "renew") => void;
+  /** The link is about to close only to renew its credential: from now on nothing can be sent over it. */
+  onRenewing?: () => void;
   /** The park lost its transport, expired or was interrupted before confirmation. */
   onParkFailed?: () => void;
   /** A negotiated recovery request carries identities only. It cannot revive a delivery. */
@@ -125,6 +135,11 @@ export interface DeviceLinkOptions {
   /** Injection point for tests. */
   createSocket?: (url: string, headers: Record<string, string>) => WebSocket;
 }
+
+/** Between two tries of getting the next credential while the link still works. */
+const RENEW_RETRY_MS = 10_000;
+/** A server that does not answer the end of the old link must not hold the next one. */
+const RENEW_CLOSE_MS = 1_000;
 
 /** One immutable copy of the wire data. Never hold a retired socket in the log. */
 interface QueuedFrame {
@@ -182,6 +197,8 @@ export class DeviceLink {
   private exchange?: AbortController;
   private signed?: DeviceLinkCredential;
   private renewal?: NodeJS.Timeout;
+  /** The credential of the link that replaces this one. */
+  private next?: { exchange: AbortController; signed?: DeviceLinkCredential };
   private proofTimeout?: NodeJS.Timeout;
   private reconnectTimer: NodeJS.Timeout | null = null;
   private heartbeatTimer: NodeJS.Timeout | null = null;
@@ -229,6 +246,11 @@ export class DeviceLink {
   private retireEditor() {
     this.editorSocket?.abort();
     this.editorSocket = undefined;
+  }
+
+  /** Another number for each socket that was opened. */
+  get connectionId(): number {
+    return this.connection;
   }
 
   /** HTTP transfers use only the JWT accepted by this live, fully initialized socket. */
@@ -435,6 +457,7 @@ export class DeviceLink {
     this.lastWake = undefined;
     this.generation++;
     this.exchange?.abort();
+    this.next?.exchange.abort();
     clearTimeout(this.renewal);
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.reconnectTimer = null;
@@ -688,17 +711,8 @@ export class DeviceLink {
     const current = () =>
       this.generation === generation && !this.stopped && !exchange.signal.aborted && !this.ws;
     try {
-      const signed = await this.opts.getSignedCredential(exchange.signal);
+      const signed = await this.credential(exchange.signal);
       if (!current()) return;
-      if (
-        !signed.token ||
-        (!isLegacy(signed) && typeof signed.sign !== "function") ||
-        !Number.isSafeInteger(signed.refreshAtMs) ||
-        !Number.isSafeInteger(signed.expiresAtMs) ||
-        signed.refreshAtMs <= Date.now() ||
-        signed.refreshAtMs >= signed.expiresAtMs
-      )
-        throw new Error("Invalid signed device response");
       this.openSocket(signed);
     } catch {
       if (!current()) return;
@@ -706,6 +720,54 @@ export class DeviceLink {
       this.log.warn("signed device exchange failed");
       this.scheduleReconnect();
     }
+  }
+
+  private async credential(signal: AbortSignal): Promise<DeviceLinkCredential> {
+    // A failure here comes back in `onOpenFrames`, which reports it.
+    if (this.opts.prepare) await this.opts.prepare().catch(() => {});
+    signal.throwIfAborted();
+    const signed = await this.opts.getSignedCredential(signal);
+    if (
+      !signed.token ||
+      (!isLegacy(signed) && typeof signed.sign !== "function") ||
+      !Number.isSafeInteger(signed.refreshAtMs) ||
+      !Number.isSafeInteger(signed.expiresAtMs) ||
+      signed.refreshAtMs <= Date.now() ||
+      signed.refreshAtMs >= signed.expiresAtMs
+    )
+      throw new Error("Invalid signed device response");
+    return signed;
+  }
+
+  /**
+   * ADR-0210: the next link has all it needs before this one closes, so the computer is away for a moment only. While the
+   * credential of this one still counts, a failed try is repeated.
+   */
+  private async renew(ws: WebSocket, signed: DeviceLinkCredential): Promise<void> {
+    const current = () => this.ws === ws && this.signed === signed && !this.stopped && !this.wakeTimer;
+    if (!current() || this.next) return;
+    // A credential counts only while its own exchange does, and this link's ends with the link.
+    const exchange = new AbortController();
+    this.next = { exchange };
+    try {
+      const next = await this.credential(exchange.signal);
+      if (!current()) return;
+      this.next.signed = next;
+    } catch {
+      if (!current()) return;
+      this.next = undefined;
+      this.log.warn("device credential could not be renewed yet");
+      if (signed.expiresAtMs - Date.now() > 2 * RENEW_RETRY_MS) {
+        this.renewal = setTimeout(() => void this.renew(ws, signed), RENEW_RETRY_MS);
+        this.renewal.unref();
+        return;
+      }
+    }
+    if (this.next?.signed) this.opts.onRenewing?.();
+    ws.close(1000, "renewing device credential");
+    setTimeout(() => {
+      if (this.ws === ws) ws.terminate();
+    }, RENEW_CLOSE_MS).unref();
   }
 
   private clearAuthority() {
@@ -720,6 +782,8 @@ export class DeviceLink {
     clearTimeout(this.renewal);
     clearTimeout(this.proofTimeout);
     this.renewal = undefined;
+    this.next?.exchange.abort();
+    this.next = undefined;
     this.proofTimeout = undefined;
     this.signed = undefined;
   }
@@ -750,10 +814,10 @@ export class DeviceLink {
     this.signed = signed;
     // A legacy (unbound) socket gets no challenge: hello goes first, as in v0.6.8.
     let waitingForProof = !isLegacy(signed);
-    this.renewal = setTimeout(() => {
-      if (this.ws === ws && this.signed === signed && !this.stopped)
-        ws.close(1000, "renewing device credential");
-    }, signed.refreshAtMs - Date.now());
+    this.renewal = setTimeout(
+      () => void this.renew(ws, signed),
+      Math.max(0, signed.refreshAtMs - Date.now()),
+    );
     this.renewal.unref();
 
     ws.on("open", () => {
@@ -825,6 +889,8 @@ export class DeviceLink {
       this.clearHandshake();
       this.ready = false;
       this.ws = null;
+      const next = this.stopped || this.wakeTimer || !this.next?.signed ? undefined : this.next;
+      if (next) this.next = undefined;
       this.clearAuthority();
       this.stopHeartbeat();
       if (revoked) {
@@ -832,10 +898,14 @@ export class DeviceLink {
         this.opts.onRevoked?.();
       }
       if (wasReady) {
-        this.opts.onDisconnect?.("disconnect");
+        this.opts.onDisconnect?.(next ? "renew" : "disconnect");
         this.log.info("disconnected from server", { code });
       } else if (!this.stopped) this.log.warn("connection closed before the handshake finished", { code });
-      this.scheduleReconnect();
+      if (next?.signed) {
+        this.generation++;
+        this.exchange = next.exchange;
+        this.openSocket(next.signed);
+      } else this.scheduleReconnect();
     });
   }
 
