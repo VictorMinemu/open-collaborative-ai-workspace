@@ -348,6 +348,35 @@ export async function searchMessages(
   return { ok: true, messages: rows.slice(0, limit).map(messageView), more: rows.length > limit };
 }
 
+/**
+ * The owner's own `new`: the newest incoming messages of every allowed chat, newest first, at most `limit` (≤ 100),
+ * optionally only those sent after `since`. Unlike a follow-up run's `readNew` it reads no cursor and moves none, so
+ * the owner asking "anything new?" never hides a message from their follow-ups.
+ */
+export async function readRecent(
+  tx: Tx,
+  input: { linkId: string; since?: string; limit?: number },
+): Promise<PersonalMessages> {
+  const limit = clampLimit(input.limit, WHATSAPP_LIMITS.newPerRun);
+  const rows = await tx
+    .select(messageColumns)
+    .from(messagingPersonalMessages)
+    .innerJoin(messagingPersonalChats, chatOfMessage)
+    .innerJoin(messagingPersonal, personalOfChat)
+    .where(
+      and(
+        eq(messagingPersonalMessages.linkId, input.linkId),
+        allowedChat,
+        visibleMessage,
+        eq(messagingPersonalMessages.fromMe, false),
+        input.since ? gt(messagingPersonalMessages.sentAt, new Date(input.since).toISOString()) : undefined,
+      ),
+    )
+    .orderBy(desc(messagingPersonalMessages.sentAt), desc(messagingPersonalMessages.seq))
+    .limit(limit + 1);
+  return { ok: true, messages: rows.slice(0, limit).map(messageView), more: rows.length > limit };
+}
+
 // ---------------------------------------------------------------- follow-up cursors (D-04)
 
 /** Room left in a 32 KiB read answer for its envelope (action, flags, sizes). */

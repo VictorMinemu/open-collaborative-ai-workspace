@@ -5,7 +5,7 @@ import type { Deps } from "./access";
 import { changeLink } from "./accounts";
 import { clearCredentials, openRecord } from "./credentials";
 import { acquireLease, fence, type Lease, type Link, lockLink } from "./leases";
-import { loadPersonalScope, openAnchor } from "./personal-ingest";
+import { type IngestCounts, loadPersonalScope, openAnchor } from "./personal-ingest";
 import { type PersonalSyncReason, personalLinkAllowed, requestPersonalSync } from "./personal-state";
 
 // Phase 34 (PWA-03, PWA-05; 34-RESEARCH Pitfalls 2, 10 and 11). A member's WhatsApp worker does not run all the time:
@@ -69,6 +69,24 @@ export class PersonalBusy extends Error {
   }
 }
 
+/** ADR-0201: `ready` waited its whole time and the worker had not caught up: the window goes on. */
+export class PersonalNotCaughtUp extends Error {
+  readonly code = "personal_not_caught_up";
+  constructor() {
+    super("WhatsApp did not catch up in time.");
+    this.name = "PersonalNotCaughtUp";
+  }
+}
+
+/** ADR-0201: the window ended (its worker stopped or was lost) before it caught up: a later one goes on. */
+export class PersonalWindowEnded extends Error {
+  readonly code = "personal_window_ended";
+  constructor() {
+    super("The WhatsApp sync window ended before it caught up.");
+    this.name = "PersonalWindowEnded";
+  }
+}
+
 /** What the window manager needs from the controller (it never touches the worker link itself). */
 export interface WindowHooks {
   start(lease: Lease, revision: number): Promise<void>;
@@ -101,6 +119,8 @@ type Win = {
   counts: { messages: number; chats: number; keyBatches: number };
   /** What the worker saw, as counts of fixed words (ADR-0180). In the window's audit when there is any. */
   trace: Partial<Record<PersonalTrace, number>>;
+  /** What the API stored and why it dropped the rest, as counts of fixed words. In the window's audit when any. */
+  ingest: Record<string, number>;
   /** When the last progress audit was written (or the window opened), and whether the trace moved since. */
   progressAt: number;
   progressDirty: boolean;
@@ -119,7 +139,7 @@ function unavailable() {
 function userless(ref: PersonalRef) {
   return { organizationId: ref.organizationId, userId: null };
 }
-function verified(l: Link) {
+export function verified(l: Link) {
   return !!l.verifiedAt && l.keyRevision > 0 && l.claimed && !!l.fingerprint;
 }
 /**
@@ -169,6 +189,11 @@ export async function expirePersonalLease(d: Deps, tx: Tx, l: Link, now = Date.n
 
 export class PersonalWindows {
   readonly #wins = new Map<string, Win>();
+  /**
+   * ADR-0201: per link, how many incoming messages (direct or group, never the member's own phone) its workers could
+   * not decrypt since the owner last read that number. In memory, across windows; a count, never which chat.
+   */
+  readonly #unreadable = new Map<string, number>();
   readonly #opening = new Set<string>();
   /** Pairings whose worker is starting (WR-03): they count against the cap like an opening window. */
   readonly #pairing = new Set<string>();
@@ -231,6 +256,7 @@ export class PersonalWindows {
       fetching: 0,
       counts: { messages: 0, chats: 0, keyBatches: 0 },
       trace: {},
+      ingest: {},
       progressAt: Date.now(),
       progressDirty: false,
       waiters: new Set(),
@@ -283,12 +309,15 @@ export class PersonalWindows {
         w.waiters.clear();
         this.#schedule(linkId, w);
         break;
-      case "trace":
+      case "trace": {
         for (const [event, n] of Object.entries(f.counts) as [PersonalTrace, number][])
           w.trace[event] = (w.trace[event] ?? 0) + n;
+        const lost = (f.counts.undecrypted_direct ?? 0) + (f.counts.undecrypted_group ?? 0);
+        if (lost > 0) this.#unreadable.set(linkId, Math.min(1_000_000, this.unreadable(linkId) + lost));
         w.progressDirty = true;
         void this.#progress(w).catch(() => {});
         break;
+      }
       case "history_done":
         // One lost part is not the end: the phone may still send another one, so a pairing keeps waiting for it.
         if (!f.unavailable) w.historySeen = true;
@@ -298,6 +327,29 @@ export class PersonalWindows {
       default:
         break;
     }
+  }
+
+  /** What the API did with one `personal` frame of this window: stored, and dropped by reason (counts only). */
+  /** ADR-0201: incoming messages of this link that could not be decrypted, not yet told to its owner. */
+  unreadable(linkId: string) {
+    return this.#unreadable.get(linkId) ?? 0;
+  }
+  /** ADR-0201: the owner was told `n` of them (newer ones stay counted). */
+  unreadableSeen(linkId: string, n: number) {
+    const left = this.unreadable(linkId) - n;
+    if (left > 0) this.#unreadable.set(linkId, left);
+    else this.#unreadable.delete(linkId);
+  }
+  ingested(linkId: string, c: IngestCounts) {
+    const w = this.#wins.get(linkId);
+    if (!w || w.closing) return;
+    const add = (k: string, n: number) => {
+      if (n > 0) w.ingest[k] = (w.ingest[k] ?? 0) + n;
+    };
+    add("stored", c.stored);
+    add("changed", c.changed);
+    for (const [k, n] of Object.entries(c.drops)) add(k, n ?? 0);
+    w.progressDirty = true;
   }
 
   // --- Window lifecycle -------------------------------------------------------------------------------------------
@@ -328,7 +380,7 @@ export class PersonalWindows {
     const w = this.#wins.get(linkId);
     if (!w || w.closing) return;
     w.closing = true;
-    const { lease, counts, trace, drained } = w;
+    const { lease, counts, trace, ingest, drained } = w;
     const seconds = Math.max(0, Math.round((Date.now() - w.openedAt) / 1000));
     await this.#hooks.stop(linkId).catch(() => null);
     this.detach(linkId, lease);
@@ -349,7 +401,12 @@ export class PersonalWindows {
           action: "messaging.personal_window",
           resourceType: "messaging_link",
           resourceId: l.id,
-          metadata: { ...counts, seconds, ...(Object.keys(trace).length ? { trace } : {}) },
+          metadata: {
+            ...counts,
+            seconds,
+            ...(Object.keys(trace).length ? { trace } : {}),
+            ...(Object.keys(ingest).length ? { ingest } : {}),
+          },
         });
         return l.ownerUserId;
       })
@@ -437,7 +494,7 @@ export class PersonalWindows {
         () => {
           w.waiters.delete(waiter);
           this.#schedule(id, w);
-          reject(new Error("WhatsApp did not catch up in time."));
+          reject(new PersonalNotCaughtUp());
         },
         Math.max(0, deadline - Date.now()),
       ).unref();
@@ -491,7 +548,12 @@ export class PersonalWindows {
     w.progressAt = Date.now();
     w.progressDirty = false;
     const seconds = Math.max(0, Math.round((Date.now() - w.openedAt) / 1000));
-    const metadata = { ...w.counts, seconds, trace: { ...w.trace } };
+    const metadata = {
+      ...w.counts,
+      seconds,
+      trace: { ...w.trace },
+      ...(Object.keys(w.ingest).length ? { ingest: { ...w.ingest } } : {}),
+    };
     await this.#d.core.db.withTenant(userless(w.lease), (tx) =>
       this.#d.core.audit.record(tx, {
         action: "messaging.personal_window_progress",
@@ -507,7 +569,7 @@ export class PersonalWindows {
     w.closing = true;
     clearTimeout(w.idle);
     clearTimeout(w.deadline);
-    for (const waiter of w.waiters) waiter.reject(unavailable());
+    for (const waiter of w.waiters) waiter.reject(new PersonalWindowEnded());
     w.waiters.clear();
     w.page?.done();
   }

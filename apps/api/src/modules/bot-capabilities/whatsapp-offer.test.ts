@@ -37,7 +37,7 @@ describe("the owner's direct turn", () => {
     // The link offer stays allowed: the route answers `already_linked`, so the agent learns it from the API.
     expect(whatsappOffer(direct)).toEqual({
       tools: [T.whatsappRead, T.whatsappDraft],
-      readActions: ["chats", "read", "search"],
+      readActions: ["chats", "new", "read", "search"],
       draftActions: ["reply", "propose_chats", "offer_link"],
       chatNames: true,
     });
@@ -61,7 +61,7 @@ describe("the owner's direct turn", () => {
     // No chat names, so no proposal of work chats; the link card can still be offered to link again.
     expect(whatsappOffer({ ...direct, link: { status: "attention" } })).toEqual({
       tools: [T.whatsappRead, T.whatsappDraft],
-      readActions: ["chats", "read", "search"],
+      readActions: ["chats", "new", "read", "search"],
       draftActions: ["reply", "offer_link"],
       chatNames: false,
     });

@@ -43,19 +43,25 @@ const CELL = {
 };
 
 describe("agent channel client", () => {
-  it("asks the WhatsApp read for every kind and the link's status, and only there (ADR-0190)", async () => {
+  it("asks WhatsApp reads and drafts for view 3, and only there (ADR-0190, view 3)", async () => {
     const answer = { ok: false, code: "not_linked", sentence: "x" };
     const { fetchImpl, calls } = scriptedFetch([
       { status: 200, body: answer },
-      { status: 200, body: { ok: false, code: "not_linked", sentence: "x" } },
+      { status: 200, body: { ok: false, code: "action_unavailable", sentence: "x" } },
+      { status: 200, body: CELL },
     ]);
     const client = createAgentChannelClient({ apiUrl: "http://api", token: () => "t", fetch: fetchImpl });
     const turn = { eventId: randomUUID(), agentId: randomUUID() };
     await client.whatsappRead({ ...turn, action: "chats", scope: "allowed" });
-    await client.whatsappDraft({ ...turn, action: "offer_link" }).catch(() => {});
+    // View 3 takes the newer refusal code.
+    await expect(client.whatsappDraft({ ...turn, action: "offer_link" })).resolves.toMatchObject({
+      code: "action_unavailable",
+    });
+    await client.getCell();
     const header = (i: number) => new Headers(calls[i]?.init.headers).get("x-ocw-whatsapp-view");
-    expect(header(0)).toBe("2");
-    expect(header(1)).toBeNull();
+    expect(header(0)).toBe("3");
+    expect(header(1)).toBe("3");
+    expect(header(2)).toBeNull();
   });
 
   it("sends the bearer token and the v1 path; reads the token on every request", async () => {

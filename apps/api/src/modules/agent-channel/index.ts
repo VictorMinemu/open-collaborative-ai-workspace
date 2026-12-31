@@ -1060,7 +1060,12 @@ export function createAgentChannelModule(
           registerContextReadRoutes(scope, core);
           // Phase 34 (D-03): the owner's personal agent reads and drafts in their WhatsApp (`ocw_whatsapp_read`,
           // `ocw_whatsapp_draft`), decided per call as the turn's human, tainting, ids-and-counts audit.
-          registerPersonalWhatsAppRoutes(scope, { core, perms });
+          registerPersonalWhatsAppRoutes(scope, {
+            core,
+            perms,
+            ready: opts.messaging?.personalReady,
+            unreadable: opts.messaging?.personalUnreadable,
+          });
           // ADR-0185: the card where the owner connects a computer or chooses a folder on it (`ocw_computer`).
           registerComputerRoutes(scope, { core, perms });
           registerTurnSteerRoutes(scope, core);

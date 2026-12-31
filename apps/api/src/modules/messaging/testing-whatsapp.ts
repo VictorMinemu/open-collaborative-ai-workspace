@@ -125,6 +125,8 @@ export function personalWorker() {
   /** Phase 34-16: every `personal_send` the worker received, across links and sessions, and how it answers them. */
   const sends: SendFrame[] = [];
   let sendOutcome: "submitted" | "unknown" | "refused" = "submitted";
+  /** ADR-0201: a worker image older than the API, whose strict parse closes the wire on a newer start. */
+  let older = false;
   function syntheticPeer(io: Duplex, linkId: string): SyntheticPeer {
     const received: MessagingFrame[] = [];
     const times: number[] = [];
@@ -168,8 +170,12 @@ export function personalWorker() {
     const emit = async (frame: MessagingFrame) => (await link).request(frame);
     const started = link
       .then((w) => w.request({ kind: "ready", available: true }))
-      .then((frame) => {
+      .then(async (frame) => {
         starts.push(frame);
+        if (older && frame.kind === "start" && (frame.frames === 3 || frame.holdLive)) {
+          (await link).close();
+          throw new Error("Messaging link closed");
+        }
         return frame;
       });
     // A window the controller ends before its worker started leaves this rejected; a test that needs it awaits it.
@@ -209,6 +215,10 @@ export function personalWorker() {
       onFetch = fn;
     },
     sends,
+    /** ADR-0201: whether the next workers refuse a start with `frames: 3` or `holdLive`, as an older image does. */
+    olderImage(on: boolean) {
+      older = on;
+    },
     /** How the worker answers the next `personal_send` frames (default `submitted`). */
     answerSend(outcome: "submitted" | "unknown" | "refused") {
       sendOutcome = outcome;
