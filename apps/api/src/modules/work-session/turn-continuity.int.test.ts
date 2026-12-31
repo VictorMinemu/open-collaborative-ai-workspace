@@ -373,7 +373,7 @@ describe("a turn that met the accounts' usage limit", () => {
     expect((await promptRow(t.promptId)).status).toBe("cancelled");
   });
 
-  it("a message that the runtime dropped fails, and goes again only when a person asks (ADR-0203)", async () => {
+  it("a message that the runtime dropped fails, and goes again only when a person asks (ADR-0207)", async () => {
     await addToken("A", TA);
     const s = await running();
     const drop = async (promptId: string) => {
@@ -413,7 +413,7 @@ describe("a turn that met the accounts' usage limit", () => {
     expect((await promptRow(next.id)).status).toBe("failed");
   });
 
-  it("what a Stop had to say is gone once it is no longer true (ADR-0203)", async () => {
+  it("what a Stop had to say is gone once it is no longer true (ADR-0207)", async () => {
     await addToken("A", TA);
     const s = await running();
     const say = (message: string) => w.device.event(s.id, { type: "session.error", message });

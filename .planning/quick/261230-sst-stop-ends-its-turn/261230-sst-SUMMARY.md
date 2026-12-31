@@ -9,7 +9,7 @@ date: 2026-12-30
 up to 1.6 s. A frozen CLI, a Stop pressed just as the message was sent and a message that Claude Code drops left the turn
 open for ever.
 
-**Changed** (decision and limits in ADR-0203)
+**Changed** (decision and limits in ADR-0207)
 
 - Stop ends what its turn started, background work included, and only then closes the turn and sends the next message.
   What earlier turns left running stays.

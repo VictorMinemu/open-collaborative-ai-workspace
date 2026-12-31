@@ -16,7 +16,7 @@ const barButton =
 
 /**
  * What this viewer may stop now, if anything (the server re-checks): the running turn or, while the agent starts, the
- * message that waits for it (ADR-0203). A turn that a restart cut has its own Stop while it waits (`SessionWaiting`).
+ * message that waits for it (ADR-0207). A turn that a restart cut has its own Stop while it waits (`SessionWaiting`).
  */
 export function stoppable(
   { status, queuedCount, resuming }: Pick<WorkSession, "status" | "queuedCount" | "resuming">,

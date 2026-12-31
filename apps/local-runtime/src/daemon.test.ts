@@ -10165,7 +10165,7 @@ describe("07.13.1.1.4 steer: announced per runtime, a prompt with files is never
     expect((await daemon.status()).sessions).toEqual([]);
   });
 
-  it("a message stopped while it is on its way is never sent, and the next one runs (ADR-0203)", async () => {
+  it("a message stopped while it is on its way is never sent, and the next one runs (ADR-0207)", async () => {
     const sessionId = randomUUID();
     await activeSession(sessionId);
     const prompts = () => runtime.calls.filter((c) => c.startsWith("prompt:")).length;
@@ -11184,7 +11184,7 @@ describe.runIf(process.platform !== "win32")("the owner's terminals, with a real
   });
 });
 
-describe.skipIf(process.platform === "win32")("what an earlier daemon left at work (ADR-0205)", () => {
+describe.skipIf(process.platform === "win32")("what an earlier daemon left at work (ADR-0209)", () => {
   /** A daemon that died in a turn: the CLI it had started goes on, with a program that nobody can tell beside it. */
   async function leftBy(sessionId: string, folder: string) {
     const mark = randomUUID();

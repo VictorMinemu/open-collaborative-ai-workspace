@@ -1047,7 +1047,7 @@ export class WorkSessionService implements DeviceSessionHandler {
           sql`${deviceCommands.payload} #>> '{controlTarget,attemptId}'=${attemptId}`,
           or(
             inArray(deviceCommands.status, ["pending", "sent"]),
-            // One replacement for a turn. A plain Stop may follow: the second one ends the runtime (ADR-0203).
+            // One replacement for a turn. A plain Stop may follow: the second one ends the runtime (ADR-0207).
             replacement ? sql`${deviceCommands.payload} ? 'replacementPromptId'` : undefined,
           ),
         ),
@@ -5681,7 +5681,6 @@ export class WorkSessionService implements DeviceSessionHandler {
           return;
         }
         if (!ok) {
-          if (error) error = sessionErrorSentence(error);
           // Quick 261119-ngw: a worktree the device refused because the project has no git teaches the API that it
           // has none (an older daemon may never have said so), so the next bot start there runs in place.
           const noGit = cmd.payload.worktree === true && (error ?? "").includes(NO_GIT_WORKTREE_MESSAGE);
@@ -7167,7 +7166,7 @@ export class WorkSessionService implements DeviceSessionHandler {
       );
     if (!p) return plain;
     if (p.steeredInto) return p.status === "dispatched" ? { ...plain, steerEnded: true } : plain;
-    // ADR-0203: a turn that goes on had begun before, whatever became of this delivery.
+    // ADR-0207: a turn that goes on had begun before, whatever became of this delivery.
     if (ev.interrupted && p.status === "dispatched" && !p.pause?.continues) return { ...plain, unsent: true };
     // ADR-0178: the turn met a wall that takes no right away; it waits and goes on.
     const wall = await pauseFor(tx, s, p, ev, await this.stopping(tx, s, p.id));
@@ -7376,7 +7375,7 @@ export class WorkSessionService implements DeviceSessionHandler {
             ? null
             : p?.status === "failed" && wall && wall !== "restart"
               ? GAVE_UP_TEXT[wall]
-              : // What a Stop or a dropped message said ends with the wait, or with the next turn that ran (ADR-0203).
+              : // What a Stop or a dropped message said ends with the wait, or with the next turn that ran (ADR-0207).
                 s.lastError === STOP_UNPROVEN_MESSAGE ||
                   (p?.status === "completed" &&
                     (s.lastError === MESSAGE_SKIPPED_MESSAGE || s.lastError === BACKGROUND_ENDED_MESSAGE))

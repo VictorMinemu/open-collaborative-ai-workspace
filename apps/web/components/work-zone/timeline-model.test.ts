@@ -708,7 +708,7 @@ describe("buildTurnView › steers waiting and the turn's own mark", () => {
   });
 });
 
-describe("a message stopped before the agent got it (ADR-0203)", () => {
+describe("a message stopped before the agent got it (ADR-0207)", () => {
   it("stays in the timeline, says that it was not sent, and is never the running turn", () => {
     const events = [started(), completed(), completed(P2, { usage: zero, interrupted: true, unsent: true })];
     const prompts = [prompt(P1, { status: "completed" }), prompt(P2, { status: "cancelled" })];

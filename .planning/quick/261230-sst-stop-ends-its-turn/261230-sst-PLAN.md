@@ -3,7 +3,7 @@
 **Problem.** Stop believed the CLI. Codex said "stopped" with the command alive; a frozen CLI, or a Stop pressed just as
 the message was sent, left the turn open for ever. A message that Claude Code drops never ended either.
 
-**Must hold** (ADR-0203)
+**Must hold** (ADR-0207)
 
 - Nothing of the stopped turn runs when it ends. What earlier turns left in the background stays.
 - No confirmation in ten seconds, a second Stop or any doubt closes the whole CLI, and the session says so.

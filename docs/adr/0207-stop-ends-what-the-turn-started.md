@@ -1,8 +1,8 @@
-# 0203. Stop ends what the turn started, and proves it
+# 0207. Stop ends what the turn started, and proves it
 
 - **Status:** Accepted
 - **Date:** 2026-12-30
-- **Extends:** [ADR-0178](0178-a-work-zone-turn-is-not-cut-and-goes-on-by-itself.md), [ADR-0200](0200-work-zone-sessions-go-on-after-a-restart.md)
+- **Extends:** [ADR-0178](0178-a-work-zone-turn-is-not-cut-and-goes-on-by-itself.md), [ADR-0200](0200-work-zone-sessions-go-on-after-a-restart.md), [ADR-0202](0202-a-steer-is-read-behind-a-long-command.md)
 
 ## Context
 
@@ -41,6 +41,15 @@ message waits. One that is already on its way to the computer is ended there bef
 stays in the timeline as "Not sent" (`prompt.completed.unsent`, written by the API only). One that reached the CLI is
 stopped there.
 
+**A command that a steer moved to the background is still its turn's work (ADR-0202).** Stop ends it, also when it was moved
+in an earlier turn. Until it ends, the session is at work.
+
+**A message that Claude Code has not read yet is taken back and ends cancelled, once.** Claude Code may be on a turn of its
+own, which a background command begins when it ends. Whatever that turn started ends too, and its result closes nobody's
+message.
+
+**The person's terminals are not the agent's (ADR-0203).** No Stop ends them.
+
 **A CLI that starts and says nothing holds nobody up.** Closing the session, archiving it and ending the daemon cut that
 wait instead of sitting out its twenty seconds.
 
@@ -68,6 +77,5 @@ On Windows every Stop closes the whole CLI with its process tree. A program that
   when the command was still running. It takes as long as five seconds when the command ignores signals.
 - Stop in the first turn of a process always closes the CLI: its own helpers start with that turn. Nothing older exists.
 - Codex on Linux ends its background work with each command by itself. Nothing of an earlier turn is there to keep.
-- **Not covered:** a CLI that dies by itself, or a daemon that is killed, in a folder without Git can leave a command
-  running with nobody above it. In a repository the native supervisor already prevents that. It needs a note that
-  outlives the daemon and has its own change.
+- **Not covered here:** a CLI that dies by itself and a daemon that is killed. See
+  [ADR-0209](0209-what-a-dead-agent-leaves-is-ended.md).

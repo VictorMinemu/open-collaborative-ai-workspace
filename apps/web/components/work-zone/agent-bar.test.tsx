@@ -15,7 +15,7 @@ const cut = (state: "continuing" | "queued", promptId: string | null = P) => ({
   promptId,
 });
 
-describe("what a person may stop (ADR-0203)", () => {
+describe("what a person may stop (ADR-0207)", () => {
   it("the running turn, by its ids", () => {
     expect(stoppable(session({ status: "running" }), true, turn)).toBe(turn);
     expect(stoppable(session({ status: "running" }), true, undefined)).toBeNull();

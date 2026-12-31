@@ -1,4 +1,6 @@
 import {
+  CHECKOUT_BUSY,
+  CHECKOUT_BUSY_MESSAGE,
   CHECKOUT_GONE,
   CHECKOUT_GONE_MESSAGE,
   PROJECT_FOLDER_UNAVAILABLE,
@@ -43,16 +45,26 @@ const CUT_WINDOW_MS = 60 * 60_000;
 /** Minutes before each new try of a start that failed for a moment; the last one repeats. */
 const START_DELAY_MINUTES = [1, 2, 5, 10, 20, 30] as const;
 const MAX_STARTS = 8;
-/** What a device answers when the folder is only late, or when it cannot tell (every runtime before ADR-0199). */
-const TRANSIENT_START = new Set(["checkout_unavailable", PROJECT_FOLDER_UNAVAILABLE, SESSION_STILL_RUNNING]);
-
 const LATE_FOLDER =
   "The project folder isn’t available on the computer yet (it may be on a disk that isn’t mounted).";
+/** What a device answers when a start fails only for now, and what a person reads while the session waits. */
+const TRANSIENT_START: ReadonlyMap<string, string> = new Map([
+  // The folder is only late, or the device cannot tell (every runtime before ADR-0199).
+  ["checkout_unavailable", LATE_FOLDER],
+  [PROJECT_FOLDER_UNAVAILABLE, LATE_FOLDER],
+  [SESSION_STILL_RUNNING, SESSION_STILL_RUNNING_MESSAGE],
+  // ADR-0209: in a repository, also what the agent of before a crash answers until its last command ends.
+  [
+    CHECKOUT_BUSY,
+    "This session’s folder is still in use on the computer, by another session or by this one’s agent from before the restart.",
+  ],
+]);
 const START_TEXT: Readonly<Record<string, string>> = {
   [PROJECT_FOLDER_UNAVAILABLE]: PROJECT_FOLDER_UNAVAILABLE_MESSAGE,
   checkout_unavailable:
     "This session’s folder could not be opened on the computer. Check that it is still there, then try again.",
   [CHECKOUT_GONE]: CHECKOUT_GONE_MESSAGE,
+  [CHECKOUT_BUSY]: CHECKOUT_BUSY_MESSAGE,
   [SESSION_STILL_RUNNING]: SESSION_STILL_RUNNING_MESSAGE,
 };
 
@@ -263,7 +275,7 @@ export function resumingOf(
   const line = (state: "continuing" | "queued" | "retrying", until: string | null = null) => ({
     state,
     until,
-    detail: state === "retrying" ? LATE_FOLDER : null,
+    detail: state === "retrying" ? (TRANSIENT_START.get(s.startWait?.code ?? "") ?? LATE_FOLDER) : null,
     promptId: cut,
   });
   switch (s.status) {

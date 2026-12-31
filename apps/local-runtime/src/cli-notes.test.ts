@@ -14,7 +14,7 @@ import { CliNotes } from "./cli-notes";
 import { silentLogger } from "./logger";
 import { CLI_MARK, type Proc, type ProcessSource, TurnProcesses, type TurnRecord } from "./turn-processes";
 
-// ADR-0205: what a new daemon does with the notes of a dead one, on a computer made of a list.
+// ADR-0209: what a new daemon does with the notes of a dead one, on a computer made of a list.
 
 const BOOT = "11111111-1111-4111-8111-111111111111";
 const FOLDER = "/ocw-no-such-folder";
@@ -225,4 +225,35 @@ it("leaves alone what a server of an earlier turn starts now, where a detached p
   pc.state.programs.push(program(14, { ...mark, ppid: 13 }), program(15, { ...mark, ppid: 5 }));
   expect(await turn.end()).toBe("gone");
   expect(pc.left()).toEqual([10, 13, 14]);
+});
+
+it.each([
+  ["below it", 10, true],
+  ["detached, with its mark", 1, true],
+  ["detached, with its mark, where a detached program keeps its parent", 1, false],
+])("spares this daemon and what it runs when that very agent started it: %s", async (_, ppid, adopted) => {
+  const env = `A=1 ${CLI_MARK}=m`;
+  const mine = [
+    program(process.pid, { ppid, env }),
+    program(process.pid + 1, { ppid: process.pid, env }),
+    program(process.pid + 2, { ppid: process.pid + 1, env }),
+  ];
+  const pc = computer([program(10), program(11, { ppid: 10 }), ...mine], adopted);
+  note("m", { cli: "10@s10", before: ["10@s10"], started: ["11@s11"] });
+  const next = daemon(pc.source);
+  await next.sweep();
+  expect(pc.left()).toEqual(mine.map((p) => p.pid));
+  expect(await next.admit("s", FOLDER)).toBe("gone");
+});
+
+it("writes a note again that the disk did not take, though nothing changed since", async () => {
+  const pc = computer([program(10)]);
+  writeFileSync(join(home, "runs"), "in the way");
+  const of = new TurnProcesses("m", FOLDER, () => 10, pc.source);
+  const kept = daemon(pc.source).open("s", "m", of, true);
+  await of.begin();
+  await kept.begin();
+  rmSync(join(home, "runs"));
+  await expect.poll(notes, { timeout: 2_000 }).toEqual(["m.json"]);
+  await kept.drop();
 });

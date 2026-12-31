@@ -408,7 +408,7 @@ export async function continueNow(tx: Tx, s: SessionRow) {
 }
 
 /**
- * ADR-0203: a person asks again for the message that the LOCKED session's runtime dropped unread. It goes back to the
+ * ADR-0207: a person asks again for the message that the LOCKED session's runtime dropped unread. It goes back to the
  * head of the queue as it was, and its next delivery has an id that the runtime has not had. Never by itself.
  */
 export async function sendSkippedAgain(
@@ -440,7 +440,7 @@ export async function sendSkippedAgain(
 
 /**
  * A person's Stop while no turn runs. What waits to go on is cancelled. While the runtime still starts, it is the
- * message that would be sent next (ADR-0203): it is never sent, and the timeline says so. The rest of the queue goes on.
+ * message that would be sent next (ADR-0207): it is never sent, and the timeline says so. The rest of the queue goes on.
  */
 export async function stopWaiting(
   tx: Tx,

@@ -98,7 +98,7 @@ async function countStops(id: string) {
   ).rows[0]!.n;
 }
 
-it("sends a second Stop while the first has not ended the turn, also after a replacement (ADR-0203)", async () => {
+it("sends a second Stop while the first has not ended the turn, also after a replacement (ADR-0207)", async () => {
   for (const replaces of [false, true]) {
     const { id, first, device, current } = await running();
     const controlTarget = { promptId: first, attemptId: current.expectedAttemptId };
@@ -130,7 +130,7 @@ const ends = async (id: string) =>
     )
   ).rows.map((r) => r.event);
 
-it("Stop while the session starts: the next message is never sent and says so, and the queue goes on (ADR-0203)", async () => {
+it("Stop while the session starts: the next message is never sent and says so, and the queue goes on (ADR-0207)", async () => {
   const { device } = core;
   const made = await admin.request("POST", "/api/v1/work-sessions", {
     projectId: core.projectId,

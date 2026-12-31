@@ -9,7 +9,7 @@ date: 2026-12-30
 nine requests to the model. The CLI killed in a repository: Claude Code's turn stayed "running" for 51 s, until the
 command ended by itself, and Codex's command went on after the turn had failed.
 
-**Changed** (decision and limits in ADR-0205)
+**Changed** (decision and limits in ADR-0209)
 
 - One note per CLI in the daemon's private folder says what the running turn started. The next daemon reads all of them
   before it admits a session, and ends what is proven to be ours.

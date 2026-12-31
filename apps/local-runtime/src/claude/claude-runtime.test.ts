@@ -239,7 +239,7 @@ function setup(
 }
 
 const signal = () => new AbortController().signal;
-/** The mark that everything below a CLI inherits (ADR-0203). */
+/** The mark that everything below a CLI inherits (ADR-0207). */
 const MARK = { [CLI_MARK]: expect.any(String) as string };
 const result = (cost = 0.01) => ({
   type: "result",

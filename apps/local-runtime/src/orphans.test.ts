@@ -24,7 +24,7 @@ import {
 import { terminalAt } from "./testing-terminal";
 
 /**
- * ADR-0205, asked of the real CLIs: in a folder without Git nobody but this daemon ends what a turn started. The daemon
+ * ADR-0209, asked of the real CLIs: in a folder without Git nobody but this daemon ends what a turn started. The daemon
  * here is a process of its own, so that it can die.
  */
 process.env.FAKE_MODEL_CAPTURE_DIR = join(tmp, "requests");

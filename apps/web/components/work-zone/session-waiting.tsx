@@ -116,7 +116,7 @@ export function SessionWaiting({
   );
 }
 
-/** A session that failed starts again with its queue (ADR-0200). A dropped message is sent again (ADR-0203). */
+/** A session that failed starts again with its queue (ADR-0200). A dropped message is sent again (ADR-0207). */
 export function TryAgain({
   session,
   viewerCan,

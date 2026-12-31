@@ -3,7 +3,7 @@ import { readdir, readFile, readlink, stat } from "node:fs/promises";
 import { sep, win32 } from "node:path";
 
 /**
- * Which processes a turn started (ADR-0203). Stop ends a turn only once nothing of that turn runs, and leaves alone
+ * Which processes a turn started (ADR-0207). Stop ends a turn only once nothing of that turn runs, and leaves alone
  * what earlier turns left in the background, so both adapters need to tell one from the other.
  *
  * Every process is known by its pid and its start, never by a pid alone. What was not there when the turn's message was
@@ -172,7 +172,7 @@ const windows: ProcessSource = {
 export const systemProcesses: ProcessSource =
   process.platform === "darwin" ? mac : process.platform === "linux" ? linux : windows;
 
-/** What a note keeps of a CLI (ADR-0205): numbers and starts of processes, and nothing that they say or work on. */
+/** What a note keeps of a CLI (ADR-0209): numbers and starts of processes, and nothing that they say or work on. */
 export interface TurnRecord {
   /** The CLI's own process; null = it was not seen yet. */
   cli: string | null;
@@ -216,7 +216,7 @@ export class TurnProcesses {
   ) {}
 
   /**
-   * The same CLI after the daemon that started it died (ADR-0205). `sure`: the numbers of the note belong to this start
+   * The same CLI after the daemon that started it died (ADR-0209). `sure`: the numbers of the note belong to this start
    * of the computer. Otherwise only the mark tells what is the CLI's.
    */
   static restore(
@@ -375,7 +375,12 @@ export class TurnProcesses {
     const roots = this.roots(all);
     const there = new Set(all.map((p) => p.pid));
     const hanging = new Set(below(all, roots));
-    const fresh = all.filter((p) => p.pid !== process.pid && !roots.has(p.pid) && candidate(p));
+    // An agent may have started this very daemon from its terminal. What the daemon runs is then not the agent's.
+    const inherited = [...hanging].some((p) => p.pid === process.pid);
+    const mine = new Set(below(all, new Set([process.pid])).filter((p) => inherited || !hanging.has(p)));
+    const fresh = all.filter(
+      (p) => p.pid !== process.pid && !mine.has(p) && !roots.has(p.pid) && candidate(p),
+    );
     // Its parent ended and somebody else adopted it.
     const adopted = fresh.filter(
       (p) => !hanging.has(p) && (!this.source.adoptedByInit || p.ppid <= 1 || !there.has(p.ppid)),

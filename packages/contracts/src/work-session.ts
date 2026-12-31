@@ -1163,7 +1163,7 @@ export const PROJECT_FOLDER_UNAVAILABLE_MESSAGE =
   "The project folder isn’t available on the device (it may be on a disk that isn’t mounted yet). Start the session again once the folder is back.";
 
 /**
- * ADR-0205: the code a device gives while a process that is certainly of this session's earlier CLI does not end. Two
+ * ADR-0209: the code a device gives while a process that is certainly of this session's earlier CLI does not end. Two
  * CLIs never work for one session, so the start is tried again later.
  */
 export const SESSION_STILL_RUNNING = "session_still_running";

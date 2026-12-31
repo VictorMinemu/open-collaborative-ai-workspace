@@ -102,7 +102,7 @@ export type Item = { key: string; at?: string } & (
       fromSteer?: boolean;
       /** 07.13.1.1.6 (D-02): a steer that ended without ever starting or joining a turn, and how. */
       steerEnded?: "failed" | "cancelled";
-      /** ADR-0203: stopped before the runtime had it. */
+      /** ADR-0207: stopped before the runtime had it. */
       unsent?: true;
     }
   | { kind: "assistant"; text: string; streaming?: boolean; interrupted?: boolean; seq?: number }

@@ -25,7 +25,7 @@ import {
 import { terminalAt } from "./testing-terminal";
 
 /**
- * ADR-0203, asked of the real CLIs with a fake model: a stopped turn ends, nothing that it started is left, and what
+ * ADR-0207, asked of the real CLIs with a fake model: a stopped turn ends, nothing that it started is left, and what
  * earlier turns left in the background goes on. Claude Code comes with the pinned SDK. Codex is not a dependency: give
  * its binary in `OCW_TEST_CODEX_BIN` after changing its adapter or its version. Every case then also runs in a
  * repository, below the native supervisor.
@@ -242,7 +242,7 @@ describe.skipIf(process.platform === "win32").each(cases)("Stop with the real %s
     expect(s.clis).toHaveLength(2);
   });
 
-  it("ends the running command when the CLI dies by itself, and keeps what an earlier turn left (ADR-0205)", {
+  it("ends the running command when the CLI dies by itself, and keeps what an earlier turn left (ADR-0209)", {
     timeout: 60_000,
   }, async () => {
     const s = await session(kind, place);

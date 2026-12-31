@@ -332,7 +332,7 @@ export interface CodexRuntimeOptions extends FullAccessGateOptions {
   /** Tests only: a shorter `CONNECTOR_START_MS`. */
   connectorStartMs?: number;
   stopTimes?: StopTimes;
-  /** ADR-0205: what the next daemon has to know of the CLIs that this one starts. */
+  /** ADR-0209: what the next daemon has to know of the CLIs that this one starts. */
   notes?: CliNotes;
 }
 
@@ -471,7 +471,7 @@ interface Session {
    */
   steering: Map<string, SteerEntry>;
   interruptRequested: boolean;
-  /** The app-server and what hangs from it (ADR-0203). */
+  /** The app-server and what hangs from it (ADR-0207). */
   run: CliRun | null;
   /** The Stop at work; null while nobody pressed it. */
   halt: Halt<TurnCompleted> | null;
@@ -1170,7 +1170,7 @@ export class CodexRuntime implements AgentRuntime {
     this.validatePromptMode(prompt);
     if (s.checkout) await s.checkout.assertCurrent();
     const turnId = s.mapper.currentTurnId;
-    // ADR-0203: a turn that is being stopped takes nothing more; what is sent now runs after it.
+    // ADR-0207: a turn that is being stopped takes nothing more; what is sent now runs after it.
     if (!s.running || !turnId || s.compacting || s.interruptRequested || this.slashCommand(prompt))
       return this.prompt(sessionId, prompt);
     // P-07: input capped below the running turn's mode must not run inside it; it gets its own turn.
@@ -1310,7 +1310,7 @@ export class CodexRuntime implements AgentRuntime {
   }
 
   /**
-   * ADR-0203: the turn ends once nothing it started runs. This answers as soon as Codex took the question, or after a
+   * ADR-0207: the turn ends once nothing it started runs. This answers as soon as Codex took the question, or after a
    * moment when it does not: the turn's end says the rest. Asked again meanwhile, it closes the whole app-server.
    */
   async interrupt(sessionId: string): Promise<void> {
@@ -1662,7 +1662,7 @@ export class CodexRuntime implements AgentRuntime {
     s.peer = peer;
   }
 
-  /** The session ends with its CLI, once nothing runs of what the cut turn had started (ADR-0205). */
+  /** The session ends with its CLI, once nothing runs of what the cut turn had started (ADR-0209). */
   private async cliEnded(s: Session, peer: JsonRpcPeer, why: string): Promise<void> {
     if (s.retired.has(peer)) return;
     const left = await s.run?.ended();
@@ -1781,7 +1781,7 @@ export class CodexRuntime implements AgentRuntime {
         : await peer
             .request<ThreadStartResponse>("thread/resume", { ...params, threadId: s.threadId }, 60_000)
             .catch((err: unknown) => {
-              // ADR-0203: its first turn was stopped before Codex wrote it.
+              // ADR-0207: its first turn was stopped before Codex wrote it.
               if (s.switching || !isMissingRollout(err)) throw err;
               fresh = true;
               return start();
@@ -2189,7 +2189,7 @@ export class CodexRuntime implements AgentRuntime {
     }
   }
 
-  /** The last look before Codex gets the turn (ADR-0203): stopped until now, it is never sent. */
+  /** The last look before Codex gets the turn (ADR-0207): stopped until now, it is never sent. */
   private async stoppedBeforeSending(s: Session, prompt: PromptPayload): Promise<boolean> {
     await s.run?.begin();
     if (s.running?.promptId !== prompt.promptId || s.halt?.closing) return true; // it ended meanwhile

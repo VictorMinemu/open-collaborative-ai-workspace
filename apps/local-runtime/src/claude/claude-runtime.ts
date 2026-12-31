@@ -228,7 +228,7 @@ export interface ClaudeCodeRuntimeOptions extends FullAccessGateOptions {
   /** How long a resuming CLI may take to say whether it has the conversation (default 20 s). */
   resumeAnswerMs?: number;
   stopTimes?: StopTimes;
-  /** ADR-0205: what the next daemon has to know of the CLIs that this one starts. */
+  /** ADR-0209: what the next daemon has to know of the CLIs that this one starts. */
   notes?: CliNotes;
   /** Whether anything of a conversation is saved on this computer, in whatever project (the SDK's own reader). */
   hasSaved?: (runtimeSessionId: string) => Promise<boolean>;
@@ -300,7 +300,7 @@ type SessionAccount =
 
 interface Session {
   checkout?: CheckoutBinding;
-  /** The current CLI process and what hangs from it (ADR-0203); null once it is closed. */
+  /** The current CLI process and what hangs from it (ADR-0207); null once it is closed. */
   run: CliRun | null;
   /** The Stop at work; null while nobody pressed it. */
   halt: Halt<TurnCompleted> | null;
@@ -1298,7 +1298,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     // Review CR-03: a held settings change or another account for the next turn would not reach a steer the CLI runs
     // as a turn of its own, so the steer waits for a normal turn instead (set up by `dispatch`).
     // ADR-0135: neither would another person's message, which must not run beside the owner's setup (or without it).
-    // ADR-0203: a turn that is being stopped takes nothing more; what is sent now runs after it.
+    // ADR-0207: a turn that is being stopped takes nothing more; what is sent now runs after it.
     const held =
       s.interruptRequested ||
       s.pending !== null ||
@@ -1507,7 +1507,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
   }
 
   /**
-   * ADR-0203: the turn ends once nothing it started runs. This answers as soon as the CLI took the question, or after a
+   * ADR-0207: the turn ends once nothing it started runs. This answers as soon as the CLI took the question, or after a
    * moment when it does not: the turn's end says the rest. Asked again meanwhile, it closes the whole CLI.
    */
   async interrupt(sessionId: string): Promise<void> {
@@ -1744,7 +1744,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     this.sessions.delete(sessionId);
   }
 
-  /** ADR-0203: a CLI that does not end by itself. What it had started may outlive it, so that ends as well. */
+  /** ADR-0207: a CLI that does not end by itself. What it had started may outlive it, so that ends as well. */
   private async kill(s: Session): Promise<void> {
     const { q, abort } = s;
     const stuck = Promise.withResolvers<void>();
@@ -2191,7 +2191,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     }
   }
 
-  /** The session ends with its CLI, once nothing runs of what the cut turn had started (ADR-0205). */
+  /** The session ends with its CLI, once nothing runs of what the cut turn had started (ADR-0209). */
   private async cliEnded(s: Session, q: QueryHandle, why: string): Promise<void> {
     if (s.retired.has(q)) return; // replaced by a relaunch: not the session's end
     const left = await s.run?.ended();

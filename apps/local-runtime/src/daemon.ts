@@ -359,7 +359,7 @@ type Delivery = CommandScope & {
   reply: CommandReply;
   current: () => boolean;
   receipt?: CommandReply;
-  /** A prompt stopped before its runtime had it (ADR-0203): its turn has ended, so it is never sent. */
+  /** A prompt stopped before its runtime had it (ADR-0207): its turn has ended, so it is never sent. */
   stopped?: boolean;
 };
 
@@ -539,7 +539,7 @@ export interface RuntimeFactoryContext {
    * home the browser manager and the session tool relay write the shims' tokens under).
    */
   codexShim: CodexBrowserShim;
-  /** ADR-0205: where the adapters write down the CLIs they start. */
+  /** ADR-0209: where the adapters write down the CLIs they start. */
   notes: CliNotes;
 }
 
@@ -1342,7 +1342,7 @@ export class Daemon {
     const config = { ...loaded, ...opts.config };
     const log = opts.logger ?? createLogger(config.logLevel);
     lease.check();
-    // ADR-0205: only this daemon starts CLIs now, so whatever an earlier one left at work is nobody's.
+    // ADR-0209: only this daemon starts CLIs now, so whatever an earlier one left at work is nobody's.
     const notes = new CliNotes(home, log);
     await notes.sweep();
     lease.check();
@@ -4296,7 +4296,7 @@ export class Daemon {
     await this.sendAccountsSync();
   }
 
-  /** ADR-0203: stops a prompt that this daemon still prepares. Its turn ends now, before anything of it began. */
+  /** ADR-0207: stops a prompt that this daemon still prepares. Its turn ends now, before anything of it began. */
   private stopOnItsWay(sessionId: string, target: PromptControlTarget): boolean {
     for (const { delivery } of this.activeCommands.values()) {
       if (

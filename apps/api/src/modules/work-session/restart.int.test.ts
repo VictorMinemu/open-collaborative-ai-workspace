@@ -1,10 +1,13 @@
 import { randomUUID } from "node:crypto";
 import {
+  CHECKOUT_BUSY,
   CHECKOUT_GONE,
   CHECKOUT_GONE_MESSAGE,
   WORK_SESSION_GRAINS as G,
   MeResponse,
   PROJECT_FOLDER_UNAVAILABLE,
+  SESSION_STILL_RUNNING,
+  SESSION_STILL_RUNNING_MESSAGE,
   type WorkPrompt,
   WorkSessionDetail,
 } from "@ocw/contracts";
@@ -870,9 +873,15 @@ describe("sessions come back a few at a time", () => {
 });
 
 describe("a start that fails for a moment", () => {
-  it.each(["checkout_unavailable", PROJECT_FOLDER_UNAVAILABLE])(
+  it.each([
+    ["checkout_unavailable", /isn’t available on the computer yet/],
+    [PROJECT_FOLDER_UNAVAILABLE, /isn’t available on the computer yet/],
+    // In a repository the agent of before the crash keeps the folder until its command ends.
+    [CHECKOUT_BUSY, /still in use on the computer/],
+    [SESSION_STILL_RUNNING, SESSION_STILL_RUNNING_MESSAGE],
+  ])(
     "waits on %s with a sentence, keeps the queue and goes on when the folder is back",
-    async (code) => {
+    async (code, detail) => {
       const c = await computer();
       const { id, promptId } = await working(c);
       const next = await ask(id, "Afterwards");
@@ -890,7 +899,7 @@ describe("a start that fails for a moment", () => {
         resuming: {
           state: "retrying",
           promptId,
-          detail: expect.stringMatching(/isn’t available on the computer yet/),
+          detail: expect.stringMatching(detail),
         },
       });
       expect(JSON.stringify(s)).not.toContain(code);

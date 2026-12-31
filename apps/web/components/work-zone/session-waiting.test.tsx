@@ -135,7 +135,7 @@ describe("a session that comes back after a restart (ADR-0200)", () => {
     expect(render("failed", ["work_session.prompt"])).toContain("Try again");
     expect(render("failed", ["work_session.read"])).toBe("");
     expect(render("idle", ["work_session.prompt"])).toBe("");
-    // Its last message was dropped unread (ADR-0203).
+    // Its last message was dropped unread (ADR-0207).
     expect(render("idle", ["work_session.prompt"], MESSAGE_SKIPPED_MESSAGE)).toContain("Try again");
     expect(render("running", ["work_session.prompt"], MESSAGE_SKIPPED_MESSAGE)).toBe("");
   });

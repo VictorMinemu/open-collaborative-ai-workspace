@@ -44,7 +44,7 @@ const physical = (folder: string) => {
   }
 };
 
-/** One process of a CLI and everything that hangs from it (ADR-0203). */
+/** One process of a CLI and everything that hangs from it (ADR-0207). */
 export class CliRun {
   /** What every process below this CLI inherits. */
   readonly env: Readonly<Record<string, string>>;
@@ -67,7 +67,7 @@ export class CliRun {
     private readonly supervised: boolean,
     private readonly times: StopTimes = STOP_TIMES,
     private readonly source: ProcessSource = systemProcesses,
-    /** Where what survives this daemon is written down (ADR-0205). A supervisor needs no note. */
+    /** Where what survives this daemon is written down (ADR-0209). A supervisor needs no note. */
     notes?: { of: CliNotes; sessionId: string } | null,
   ) {
     const mark = randomUUID();

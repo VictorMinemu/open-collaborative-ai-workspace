@@ -3,7 +3,7 @@
 **Problem.** In a folder without Git, a CLI whose daemon is killed goes on alone and keeps calling the model, and a command
 whose CLI dies stays. In a repository a CLI that dies leaves its turn "running" until the command ends by itself.
 
-**Must hold** (ADR-0205)
+**Must hold** (ADR-0209)
 
 - The rule of Stop: what the cut turn started ends, what earlier turns left stays.
 - Only what is proven to be ours is ended: pid with its start time, or the mark. A reused pid is never touched.

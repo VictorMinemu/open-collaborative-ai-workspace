@@ -32,7 +32,7 @@ function computer(detached: { stays: boolean }) {
   return { run, state, killed };
 }
 
-it("does not end a turn while something of it may run, and never ends what it cannot tell (ADR-0203)", async () => {
+it("does not end a turn while something of it may run, and never ends what it cannot tell (ADR-0207)", async () => {
   const detached = { stays: true };
   const { run, state, killed } = computer(detached);
   await run.begin();

@@ -6,7 +6,7 @@ import type { Logger } from "./logger.js";
 import { type ProcessSource, systemProcesses, type TurnEnd, TurnProcesses } from "./turn-processes.js";
 
 /**
- * What outlives this daemon about the CLIs it started (ADR-0205). A folder without Git has no supervisor, so a CLI whose
+ * What outlives this daemon about the CLIs it started (ADR-0209). A folder without Git has no supervisor, so a CLI whose
  * daemon died goes on by itself, and a command whose CLI died stays. One note per CLI says which processes are its own,
  * so the next daemon ends them before it lets their session start again. A note holds numbers and starts of processes,
  * never a path, a text or an environment.
@@ -80,7 +80,10 @@ export class CliNotes {
 
   // ------------------------------------------------------------------------------------------- while a CLI runs
 
-  /** `kept`: false for a CLI below a supervisor, which ends it with this daemon. It is only looked at. */
+  /**
+   * `kept`: false for a CLI below a repository's supervisor, which holds the folder until nothing of that CLI runs: no
+   * other starts beside it. It is only looked at.
+   */
   open(session: string, mark: string, processes: TurnProcesses, kept: boolean): CliNote {
     let written = "";
     let dropped = false;
@@ -94,7 +97,14 @@ export class CliNotes {
       if (dropped || text === written) return this.writes.get(mark) ?? Promise.resolve();
       written = text;
       return this.after(mark, async () => {
-        if (!dropped) await this.save(mark, text);
+        if (dropped) return;
+        try {
+          await this.save(mark, text);
+        } catch (err) {
+          // The next look writes it again.
+          written = "";
+          throw err;
+        }
       });
     };
     return {

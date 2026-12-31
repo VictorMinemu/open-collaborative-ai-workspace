@@ -261,7 +261,7 @@ const SANDBOX_TYPES: Record<string, string> = {
   "danger-full-access": "dangerFullAccess",
 };
 
-/** The mark that everything below a CLI inherits (ADR-0203). */
+/** The mark that everything below a CLI inherits (ADR-0207). */
 const MARK = { [CLI_MARK]: expect.any(String) as string };
 const wait = (ms = 5) => new Promise((r) => setTimeout(r, ms));
 /** One completed turn: Codex has written the thread's rollout, so a later wake-up resumes the thread (not a new one). */

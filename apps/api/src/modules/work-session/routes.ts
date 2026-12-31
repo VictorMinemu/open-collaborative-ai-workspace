@@ -1616,7 +1616,7 @@ export function registerWorkSessionRoutes(
           .safeParse(req.body === undefined ? {} : req.body);
         if (!parsed.success) throw badRequest("Supply both identifiers of the running turn.");
         // With nothing running, Stop ends the wait of a paused turn (ADR-0178), or takes back the message that a
-        // starting session would be sent (ADR-0203). The queue goes on without it.
+        // starting session would be sent (ADR-0207). The queue goes on without it.
         if (!parsed.data.expectedAttemptId && (await stopWaiting(tx, core, svc, s)))
           return { organizationId: s.organizationId, id: s.id };
         await svc.interrupt(
@@ -1639,7 +1639,7 @@ export function registerWorkSessionRoutes(
 
   // ADR-0178: a waiting turn is tried now. The arbiter decides every right again, outside the caller's own transaction.
   // ADR-0200: so is a session that waits for its process, and one whose start failed for good starts again.
-  // ADR-0203: a message that the runtime dropped is sent again.
+  // ADR-0207: a message that the runtime dropped is sent again.
   app.post(
     "/work-sessions/:id/continue",
     { ...user, schema: { tags, params: SessionParams, response: { 200: Ok } } },
