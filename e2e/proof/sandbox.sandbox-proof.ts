@@ -817,7 +817,8 @@ test("6. Sam signs in for Guide by typing in the real page through the live view
   const asked = await ask(
     sam,
     journey.dm,
-    `sign me in ${call("ocw_browser_signin", { reason: "I need the orders dashboard" })}`,
+    // The panel is not on https: nothing is written for him, he signs in on the page (ADR-0188).
+    `sign me in ${call("ocw_browser_signin", { reason: "I need the orders dashboard", next: "page" })}`,
     "ocw_browser_signin",
   );
   expect(asked.reply).toContain("Tool ocw_browser_signin said:");
@@ -866,6 +867,19 @@ test("6. Sam signs in for Guide by typing in the real page through the live view
     expect(journey.controllerFrames, "the controller sees the page").toBeGreaterThan(0);
 
     controller.send({ type: "release" });
+    // Handing back looks at the page he leaves first; the bot is told once that is done.
+    await expect
+      .poll(
+        async () =>
+          (
+            await asSuperuser(
+              "select 1 from app.audit_events where action = 'browser.takeover_ended' and metadata->>'contextId' = $1",
+              [journey.contextId],
+            )
+          ).rows.length,
+        { timeout: 30_000 },
+      )
+      .toBe(1);
     // The bot looks at what he left and says that he is in; the platform compares it with what a stranger sees.
     await ask(
       sam,
