@@ -47,6 +47,7 @@ const OURS = [
   "20270212090000_work_zone_restart",
   "20270214090000_work_terminals",
   "20270215090000_signin_end_note",
+  "20270216090000_busy_sessions_return",
 ];
 const INTEGRATION_HEAD = "20270121090000_settings_proposals";
 
