@@ -348,8 +348,14 @@ describe("on the person's words (ADR-0202)", () => {
   it("at most three sends on words per message: the fourth chat waits on its card", async () => {
     const { event } = await s.open("Dile a Bea Ruiz, Carlos Gil, Dani Sanz y Eva Mora que hoy no hay clase");
     const text = "canary-four Hoy no hay clase.";
-    for (const to of ["Bea Ruiz", "Carlos Gil", "Dani Sanz"])
+    // One message for several people: the second question names, each time, the chat being asked about.
+    let current = "";
+    pick.answer = async (p) => numberOf(p, current) ?? null;
+    for (const to of ["Bea Ruiz", "Carlos Gil", "Dani Sanz"]) {
+      current = to;
       expect((await draft(event, { to, text })).answer, to).toMatchObject({ status: "sending" });
+    }
+    current = "Eva Mora";
     isCard(await draft(event, { to: "Eva Mora", text }));
     const { rows, jobs } = await sent(event.eventId);
     expect(rows.map((r) => r.state)).toEqual(["queued", "queued", "queued", "pending"]);
@@ -570,11 +576,16 @@ describe("a yes typed under a waiting card: ADR-0189 as shipped, never the judge
 
     it(`outside content in this turn (own or inherited), sending on words ${mode}: only the tap`, async () => {
       await byWords(on);
-      const { yes, event } = await waiting(`canary-yes-turn-${mode} Nos vemos el jueves.`);
-      await taint(yes.eventId);
-      expect(await ok(answerCard(yes))).toMatchObject({ ok: false, code: "tainted" });
-      expect((await sent(event.eventId)).jobs).toHaveLength(0);
-      await s.done(yes);
+      for (const inherited of [false, true]) {
+        const { yes, event } = await waiting(`canary-yes-turn-${mode}-${inherited} Nos vemos el jueves.`);
+        await s.su.query(
+          "update app.agent_turns set tainted = true, taint_inherited = $2 where event_id = $1",
+          [yes.eventId, inherited],
+        );
+        expect(await ok(answerCard(yes))).toMatchObject({ ok: false, code: "tainted" });
+        expect((await sent(event.eventId)).jobs).toHaveLength(0);
+        await s.done(yes);
+      }
     });
 
     it(`outside content in an earlier turn, sending on words ${mode}: a yes to the only card, shown whole, sends`, async () => {
@@ -769,7 +780,7 @@ describe("review fixes (ADR-0202)", () => {
     await draft(event, { to: "Ana García", text: "canary-pick-card Hola, Ana." }, null);
     const yes = await writes(id, event, "Sí, mándalo");
     expect(await ok(answerCard(yes))).toMatchObject({ ok: true, status: "applied" });
-    expect(judge.calls).toHaveLength(1);
+    expect(judge.calls).toHaveLength(0);
     expect(pick.calls).toHaveLength(0);
     expect((await sent(event.eventId)).jobs).toHaveLength(1);
     await s.done(yes);
@@ -915,6 +926,7 @@ describe("review fixes (ADR-0202)", () => {
 
   it("D: no more than three asks without an answer per message; the next one is the card's, unasked", async () => {
     judge.answer = async () => ["unchecked"];
+    pick.answer = async () => null;
     const { event } = await s.open("¿Qué les dirías a Bea Ruiz, Carlos Gil, Dani Sanz y Eva Mora?");
     for (const to of ["Bea Ruiz", "Carlos Gil", "Dani Sanz", "Eva Mora"])
       isCard(await draft(event, { to, text: "canary-unchecked-cap Hola." }));
