@@ -3,6 +3,7 @@ import {
   EventTypes,
   Ok,
   PERMISSION_MODE_RANK,
+  type PermissionMode,
   ProjectGrant,
   ProjectGrantList,
   ProjectGrantListParams,
@@ -155,6 +156,149 @@ async function auditConsentEnd(
     });
 }
 
+/** A shareable folder of the caller's own device, or the refusal (`hideAs404`: the same 404 as a missing one). */
+async function shareableFolder(
+  req: FastifyRequest,
+  tx: Tx,
+  perms: PermissionService,
+  id: string,
+  opts: { lock: boolean; hideAs404: boolean },
+): Promise<FolderRow> {
+  const { userId } = authOf(req);
+  const q = tx
+    .select({ p: projects, d: devices })
+    .from(projects)
+    .innerJoin(devices, eq(devices.id, projects.deviceId))
+    .where(
+      and(
+        eq(projects.id, id),
+        eq(projects.kind, "folder"),
+        isNull(projects.folderPreparationId),
+        isNull(projects.removedAt),
+        isNull(devices.revokedAt),
+      ),
+    );
+  const [row] = opts.lock ? await q.for("update", { of: projects }) : await q;
+  if (!row) throw notFound("Project not found", "project_not_found");
+  await perms.assertCan(
+    req,
+    tx,
+    "device.update",
+    deviceFacts(row.d, userId, await loadDeviceAccess(tx, userId)),
+    { hideAs404: opts.hideAs404 },
+  );
+  const [linked] = await tx
+    .select({ unitId: workProjectRepos.unitId })
+    .from(workProjectRepos)
+    .where(eq(workProjectRepos.projectId, row.p.id));
+  if (linked)
+    throw conflict("This folder belongs to a team project. Share it from the project.", "project_linked");
+  return row;
+}
+
+// As a device grant does: it opens or closes sessions, so every list that may change reads again.
+const announce = (tx: Tx, core: Pick<Core, "realtime">, row: FolderRow) =>
+  core.realtime.appendEvent(tx, `org:${tenantOf(tx).organizationId}`, EventTypes.deviceUpdated, {
+    deviceId: row.d.id,
+    status: row.d.status,
+    changed: true,
+  });
+
+/** Lets a member or a unit use the folder up to `maxMode`, audited. Returns whether anything changed. */
+async function grantFolder(
+  req: FastifyRequest,
+  tx: Tx,
+  core: Pick<Core, "audit" | "realtime">,
+  row: FolderRow,
+  kind: "user" | "unit",
+  principalId: string,
+  maxMode: PermissionMode,
+): Promise<boolean> {
+  const auth = authOf(req);
+  const projectId = row.p.id;
+  await assertPrincipal(tx, kind, principalId, row.d.ownerUserId);
+  // As on the device (D-05): a Full access cap only while the device reports its owner's local opt-in.
+  if (maxMode === "fullAccess" && !row.d.fullAccessOptIn)
+    throw conflict(FULL_ACCESS_OPT_IN_MESSAGE, "device_opt_in");
+  const [current] = await tx
+    .select({ maxMode: projectGrants.maxMode })
+    .from(projectGrants)
+    .where(
+      and(
+        eq(projectGrants.projectId, projectId),
+        eq(projectGrants.principalKind, kind),
+        eq(projectGrants.principalId, principalId),
+        isNull(projectGrants.revokedAt),
+      ),
+    );
+  const changed = current?.maxMode !== maxMode;
+  if (changed) {
+    // Before the first person is let in: a yes left from when others could use the folder does not cover them.
+    await endUnusedConsent(tx, core, row);
+    await tx
+      .insert(projectGrants)
+      .values({
+        organizationId: auth.organizationId,
+        projectId,
+        deviceId: row.d.id,
+        principalKind: kind,
+        principalId,
+        maxMode,
+        createdBy: auth.userId,
+      })
+      .onConflictDoUpdate({
+        target: [projectGrants.projectId, projectGrants.principalKind, projectGrants.principalId],
+        set: current
+          ? { maxMode }
+          : {
+              maxMode,
+              createdBy: auth.userId,
+              createdAt: sql`now()`,
+              revokedAt: null,
+              revokedBy: null,
+            },
+      });
+    await core.audit.record(tx, {
+      action: current ? "project.grant_updated" : "project.grant_added",
+      resourceType: "project",
+      resourceId: projectId,
+      deviceId: row.d.id,
+      metadata: {
+        principalKind: kind,
+        principalId,
+        maxMode,
+        ...(current
+          ? {
+              previousMaxMode: current.maxMode,
+              lowered: PERMISSION_MODE_RANK[maxMode] < PERMISSION_MODE_RANK[current.maxMode],
+            }
+          : {}),
+      },
+    });
+    await announce(tx, core, row);
+  }
+  return changed;
+}
+
+/**
+ * ADR-0205: the caller shares the folder of their own computer with these members, at Ask first, inside a larger change
+ * (a session's audience). Refused like the Share dialog's own route, except that whoever reads the session already knows
+ * the project, so a caller who may not share it gets a 403. Returns the device, whose live sessions the caller has
+ * checked again once its transaction commits.
+ */
+export async function shareFolderWithMembers(
+  req: FastifyRequest,
+  tx: Tx,
+  core: Pick<Core, "audit" | "realtime">,
+  perms: PermissionService,
+  projectId: string,
+  userIds: readonly string[],
+): Promise<{ deviceId: string }> {
+  const row = await shareableFolder(req, tx, perms, projectId, { lock: true, hideAs404: false });
+  for (const userId of userIds) await grantFolder(req, tx, core, row, "user", userId, "default");
+  return { deviceId: row.d.id };
+}
+
 export function registerProjectGrantRoutes(
   app: App,
   core: Core,
@@ -164,47 +308,8 @@ export function registerProjectGrantRoutes(
   const user = { config: { authz: "user" as const }, preHandler: core.identity.requireUser };
   const tags = ["device"];
 
-  /** A shareable folder of the caller's own device; anything else answers the same 404. */
-  async function ownFolder(req: FastifyRequest, tx: Tx, id: string, lock: boolean): Promise<FolderRow> {
-    const { userId } = authOf(req);
-    const q = tx
-      .select({ p: projects, d: devices })
-      .from(projects)
-      .innerJoin(devices, eq(devices.id, projects.deviceId))
-      .where(
-        and(
-          eq(projects.id, id),
-          eq(projects.kind, "folder"),
-          isNull(projects.folderPreparationId),
-          isNull(projects.removedAt),
-          isNull(devices.revokedAt),
-        ),
-      );
-    const [row] = lock ? await q.for("update", { of: projects }) : await q;
-    if (!row) throw notFound("Project not found", "project_not_found");
-    await perms.assertCan(
-      req,
-      tx,
-      "device.update",
-      deviceFacts(row.d, userId, await loadDeviceAccess(tx, userId)),
-      { hideAs404: true },
-    );
-    const [linked] = await tx
-      .select({ unitId: workProjectRepos.unitId })
-      .from(workProjectRepos)
-      .where(eq(workProjectRepos.projectId, row.p.id));
-    if (linked)
-      throw conflict("This folder belongs to a team project. Share it from the project.", "project_linked");
-    return row;
-  }
-
-  // As a device grant does: it opens or closes sessions, so every list that may change reads again.
-  const announce = (tx: Tx, row: FolderRow) =>
-    core.realtime.appendEvent(tx, `org:${tenantOf(tx).organizationId}`, EventTypes.deviceUpdated, {
-      deviceId: row.d.id,
-      status: row.d.status,
-      changed: true,
-    });
+  const ownFolder = (req: FastifyRequest, tx: Tx, id: string, lock: boolean) =>
+    shareableFolder(req, tx, perms, id, { lock, hideAs404: true });
 
   const accessChanged = (row: FolderRow) =>
     hub.sessionHandler?.onAccessChanged(
@@ -237,69 +342,8 @@ export function registerProjectGrantRoutes(
       const { projectId, kind, principalId } = req.params;
       const { maxMode } = req.body;
       const result = await core.db.withTenant(tenant(req), async (tx) => {
-        const auth = authOf(req);
         const row = await ownFolder(req, tx, projectId, true);
-        await assertPrincipal(tx, kind, principalId, row.d.ownerUserId);
-        // As on the device (D-05): a Full access cap only while the device reports its owner's local opt-in.
-        if (maxMode === "fullAccess" && !row.d.fullAccessOptIn)
-          throw conflict(FULL_ACCESS_OPT_IN_MESSAGE, "device_opt_in");
-        const [current] = await tx
-          .select({ maxMode: projectGrants.maxMode })
-          .from(projectGrants)
-          .where(
-            and(
-              eq(projectGrants.projectId, projectId),
-              eq(projectGrants.principalKind, kind),
-              eq(projectGrants.principalId, principalId),
-              isNull(projectGrants.revokedAt),
-            ),
-          );
-        const changed = current?.maxMode !== maxMode;
-        if (changed) {
-          // Before the first person is let in: a yes left from when others could use the folder does not cover them.
-          await endUnusedConsent(tx, core, row);
-          await tx
-            .insert(projectGrants)
-            .values({
-              organizationId: auth.organizationId,
-              projectId,
-              deviceId: row.d.id,
-              principalKind: kind,
-              principalId,
-              maxMode,
-              createdBy: auth.userId,
-            })
-            .onConflictDoUpdate({
-              target: [projectGrants.projectId, projectGrants.principalKind, projectGrants.principalId],
-              set: current
-                ? { maxMode }
-                : {
-                    maxMode,
-                    createdBy: auth.userId,
-                    createdAt: sql`now()`,
-                    revokedAt: null,
-                    revokedBy: null,
-                  },
-            });
-          await core.audit.record(tx, {
-            action: current ? "project.grant_updated" : "project.grant_added",
-            resourceType: "project",
-            resourceId: projectId,
-            deviceId: row.d.id,
-            metadata: {
-              principalKind: kind,
-              principalId,
-              maxMode,
-              ...(current
-                ? {
-                    previousMaxMode: current.maxMode,
-                    lowered: PERMISSION_MODE_RANK[maxMode] < PERMISSION_MODE_RANK[current.maxMode],
-                  }
-                : {}),
-            },
-          });
-          await announce(tx, row);
-        }
+        const changed = await grantFolder(req, tx, core, row, kind, principalId, maxMode);
         const grant = (await loadFolderGrants(tx, [projectId]))
           .get(projectId)
           ?.find((g) => g.principalKind === kind && g.principalId === principalId);
@@ -340,7 +384,7 @@ export function registerProjectGrantRoutes(
           metadata: { principalKind: kind, principalId, maxMode: removed.maxMode },
         });
         await endUnusedConsent(tx, core, folder);
-        await announce(tx, folder);
+        await announce(tx, core, folder);
         return folder;
       });
       await accessChanged(row);

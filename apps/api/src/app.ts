@@ -180,6 +180,7 @@ import {
   createWorkSessionModule,
   type WorkSessionModule,
 } from "./modules/work-session";
+import { createWorkTerminalModule } from "./modules/work-terminal";
 import { scrubString } from "./telemetry/redact";
 import { API_VERSION } from "./version";
 
@@ -771,6 +772,12 @@ export async function buildApp(
     ...(opts.liveGraceMs ? { graceMs: opts.liveGraceMs } : {}),
   });
   deviceModule.hub.setBrowserHandler(workBrowser.deviceHandler);
+  // ADR-0203: the owner's terminals on their own computer.
+  const workTerminal = createWorkTerminalModule(core, {
+    hub: deviceModule.hub,
+    allowedOrigins: clientOrigins,
+  });
+  deviceModule.hub.setTerminalHandler(workTerminal.deviceHandler);
   // Phase 07.8: bot sandboxes (D-02 (b), D-09, D-11); built before the Agent Channel, which serves the bots' sandbox
   // routes with its sandboxd client.
   const sandbox = createSandboxModule(core);
@@ -1030,6 +1037,7 @@ export async function buildApp(
     // session's pool account; the work-session module answers whether a proxied session is live and on which account.
     createModelProxyModule(core, { sessions: workSession.proxyPort }),
     workBrowser.module, // Phase 07.13: the Work Zone browser (built above)
+    workTerminal.module, // ADR-0203: terminals (built above)
     workConnectors, // Phase 07.42: a prompt's connector calls, per viewer (built above)
     approvals.module, // Phase 07.2: approvals inbox and decisions (MEM-06)
     approvalsInbox, // Phase 07.24: every pending decision of the viewer, in one list (AGS2-01)

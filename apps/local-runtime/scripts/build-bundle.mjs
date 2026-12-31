@@ -39,8 +39,9 @@ export const CLAUDE_AGENT_SDK = "@anthropic-ai/claude-agent-sdk";
  * Pinned externals beyond the SDK and its peers (07.13 PD-22), in manifest order after them. playwright-core (the brw
  * engine's exact version) is never bundled: it loads its own modules with dynamic requires and weighs
  * 13 MB. install.sh and self-update's `npm ci` (ADR-0040) install it beside the bundle from the shrinkwrap.
+ * @lydell/node-pty (ADR-0203) loads a native module, so it cannot be in one file; without it only terminals are off.
  */
-export const EXTRA_EXTERNALS = ["playwright-core"];
+export const EXTRA_EXTERNALS = ["playwright-core", "@lydell/node-pty"];
 export const SOURCE_REPOSITORY = "https://github.com/VictorMinemu/open-collaborative-ai-workspace";
 const MIN_NODE = 24;
 /** `ws`'s optional native accelerators: loaded in a try/catch, ws falls back without them. */

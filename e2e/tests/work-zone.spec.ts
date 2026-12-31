@@ -11,7 +11,7 @@ import {
   startSession,
   typeFirstPrompt,
 } from "../support/new-session";
-import { inDetails, openPhonePanel } from "../support/session-controls";
+import { inDetails, openPanel } from "../support/session-controls";
 import { unfoldWorkZone } from "../support/sidebar";
 import { grantPromptAction, grantSessionAction } from "../support/work-zone-actions";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
@@ -244,8 +244,7 @@ test("Work Zone: pair a device, run a session, approve, review changes", async (
     await expect(viewers(page).getByTestId("presence-stack")).toHaveCount(0);
 
     // ---- changes from the device
-    if (mobile) await openPhonePanel(page, "changes");
-    else await page.getByTestId("tab-changes").click();
+    await openPanel(page, "changes");
     await expect(page.getByTestId("changed-file")).toHaveCount(2, { timeout: 20_000 });
     await expect(page.getByTestId("file-diff").first()).toContainText("CONTRIBUTING");
     await shot(page, `workzone-changes-${tag}`);

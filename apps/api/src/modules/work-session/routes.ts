@@ -142,6 +142,7 @@ import {
   loadWorkZonePolicy,
   saveWorkZonePolicy,
   serverFileMaxBytes,
+  TERMINAL_POLICY_CHANNEL,
 } from "./policy";
 import { createWorkProject, creationError } from "./projects-create";
 import { lockPromptOperation } from "./prompt-identity";
@@ -566,6 +567,7 @@ export function registerWorkSessionRoutes(
               (key) =>
                 key !== "sessionNamingRule" &&
                 key !== "allowedCloneHosts" &&
+                key !== "allowTerminals" &&
                 key !== "scratchRetentionDays" &&
                 key !== "completedArchiveDays" &&
                 key !== "artifactStorageMode" &&
@@ -587,6 +589,11 @@ export function registerWorkSessionRoutes(
             req.log.warn({ error: (err as Error | undefined)?.name }, "browser close failed"),
           );
       }
+      // ADR-0203: every connected computer hears it now and closes what it no longer allows.
+      if (changed.includes("allowTerminals"))
+        await core.bus
+          .publish(TERMINAL_POLICY_CHANNEL, auth.organizationId)
+          .catch(() => req.log.warn("terminal policy notification failed"));
       // 07.11 (D-02, PD-03): once committed, every online device of the org hears the new runtime updates level. A
       // failed push never turns the saved change into an error (07.11 review LO-03): devices also get the level on
       // their next hello.

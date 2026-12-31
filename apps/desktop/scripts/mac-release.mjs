@@ -36,6 +36,7 @@ function check(value) {
 const excluded = [
   "/Contents/Resources/daemon/ocw-folders$",
   "/Contents/Resources/daemon/ocw-checkout$",
+  "/Contents/Resources/daemon/node_modules/@lydell/node-pty-darwin-(arm64|x64)/(pty\\.node|spawn-helper)$",
   "/Contents/Resources/runtime/node$",
 ];
 // A directory-only target does not emit app-update.yml. Supply the same
@@ -95,6 +96,11 @@ export function productionMacRelease(target) {
               realpathSync(helpers.outDir) === helpers.outDir,
           );
         return mac.signDesktopHelpers(helpers);
+      },
+      signTerminal(dir) {
+        active();
+        check(dir === join(root, "dist", "daemon-stage") && realpathSync(dir) === dir);
+        mac.signTerminal(dir);
       },
       checkHelpers(dir, manifest) {
         active();
@@ -213,6 +219,13 @@ export function createMacRelease({ platform, arch, version }, provider) {
     } finally {
       rmSync(work, { recursive: true, force: true });
     }
+  }
+
+  // ADR-0203: the terminal component's native files, signed before the inventory records them.
+  function signTerminal(dir) {
+    const build = join(dir, "node_modules", "@lydell", `node-pty-${platform}-${arch}`);
+    signHelper(join(build, "pty.node"), "terminal");
+    signHelper(join(build, "spawn-helper"), "terminal-spawn");
   }
 
   function checkHelpers(dir, manifest) {
@@ -370,5 +383,5 @@ export function createMacRelease({ platform, arch, version }, provider) {
       rmSync(work, { recursive: true, force: true });
     }
   }
-  return Object.freeze({ signDesktopHelpers, checkHelpers, builderConfig, finish });
+  return Object.freeze({ signDesktopHelpers, signTerminal, checkHelpers, builderConfig, finish });
 }

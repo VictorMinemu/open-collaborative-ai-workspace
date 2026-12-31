@@ -42,6 +42,7 @@ export function RepoMenu({
   repo,
   share,
   arrange,
+  terminal,
   open,
   onOpenChange,
 }: {
@@ -49,6 +50,8 @@ export function RepoMenu({
   share: { state: RepoShare; onShare: () => void } | null;
   /** From `useOrderItems`; null when the row cannot be moved. */
   arrange: ReactNode;
+  /** "New terminal" (ADR-0203); null when it is not offered here. */
+  terminal: ReactNode;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
@@ -63,6 +66,8 @@ export function RepoMenu({
         <MoreHorizontal aria-hidden className="size-4" />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
+        {terminal}
+        {terminal && (share || arrange) ? <DropdownMenuSeparator /> : null}
         {share ? <RepoShareItems repo={repo} share={share.state} onShare={share.onShare} /> : null}
         {share && arrange ? <DropdownMenuSeparator /> : null}
         {arrange}

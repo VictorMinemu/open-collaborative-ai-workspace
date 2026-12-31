@@ -28,6 +28,12 @@ const RUNTIME_LABEL: Readonly<Record<RuntimeId, string>> = { "claude-code": "Cla
 /** What the card shows when the session names no model (the runtime's own default runs). */
 const DEFAULT_MODEL_LABEL = "Default";
 
+/** Only the session itself offers the choice, and only to the person who started it. */
+const FOLDER_IN_USE = {
+  step: "Open it to choose",
+  pill: { status: "pending", statusLabel: "Folder in use" },
+} as const;
+
 export interface WorkSessionCardSession {
   id: string;
   status: WorkSessionStatus;
@@ -36,6 +42,8 @@ export interface WorkSessionCardSession {
   permissionMode: PermissionMode;
   projectId: string;
   deviceId: string;
+  /** Set while the start waits for its creator's choice about a busy folder. */
+  checkoutConflict?: object | null;
 }
 
 export interface WorkSessionCard {
@@ -76,14 +84,16 @@ export async function composeWorkSessionCard(
     { label: L.mode, value: PERMISSION_MODE_LABELS[s.permissionMode] },
     {
       label: L.step,
-      value: workSessionStepLabel({ status: s.status, turn: p.turn, pendingApprovals: p.pendingApprovals }),
+      value: s.checkoutConflict
+        ? FOLDER_IN_USE.step
+        : workSessionStepLabel({ status: s.status, turn: p.turn, pendingApprovals: p.pendingApprovals }),
     },
     { label: L.updated, value: new Date().toISOString() },
   ];
   return {
     title: `Work Zone · ${projectName}`.slice(0, 200),
     fields: fields.map((f) => ({ label: f.label, value: f.value.slice(0, 500) })),
-    ...workSessionCardStatus(s.status),
+    ...(s.checkoutConflict ? FOLDER_IN_USE.pill : workSessionCardStatus(s.status)),
     projectName,
   };
 }

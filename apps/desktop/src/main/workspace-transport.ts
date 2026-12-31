@@ -98,6 +98,8 @@ import {
   type WorkspaceSocketEvent,
   WorkspaceTransferRequest,
   type WorkspaceViewer,
+  WorkTerminalClientFrame,
+  WorkTerminalServerFrame,
   WorkTranscriptPage,
   WS_AUTH_PROTOCOL_PREFIX,
   WS_PROTOCOL,
@@ -1418,6 +1420,12 @@ type LiveBinding = {
   timer?: ReturnType<typeof setTimeout>;
 };
 
+/** What a window may say on each kind of live socket. */
+const LIVE_CLIENT = {
+  browser: LiveClientFrame,
+  work_browser: WorkLiveClientFrame,
+  work_terminal: WorkTerminalClientFrame,
+};
 /** The largest control message of a live view. */
 const LIVE_TEXT_MAX = 64 * 1024;
 
@@ -1495,7 +1503,8 @@ function liveViews(options: WorkspaceOptions, api: string) {
           if (typeof data === "string") {
             if (data.length > LIVE_TEXT_MAX) return;
             try {
-              const frame = LiveServerFrame.safeParse(JSON.parse(data));
+              const contract = target.kind === "work_terminal" ? WorkTerminalServerFrame : LiveServerFrame;
+              const frame = contract.safeParse(JSON.parse(data));
               if (frame.success) emit({ op: "message", id, data: JSON.stringify(frame.data) });
             } catch {
               // Not a control message: dropped, as the web does.
@@ -1533,7 +1542,7 @@ function liveViews(options: WorkspaceOptions, api: string) {
       const socket = view.native;
       if (socket?.readyState !== 1 || socket.protocol !== WS_PROTOCOL) return false;
       try {
-        const contract = view.target.kind === "browser" ? LiveClientFrame : WorkLiveClientFrame;
+        const contract = LIVE_CLIENT[view.target.kind];
         socket.send(JSON.stringify(contract.parse(JSON.parse(command.data))));
         return true;
       } catch {

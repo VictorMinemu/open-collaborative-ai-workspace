@@ -2294,3 +2294,37 @@ describe("ocw-runtime browser-agent (07.13-09, D-02)", () => {
     expect(stderr).toContain("usage: ocw-runtime browser-agent [--check]");
   }, 60_000);
 });
+
+describe("ocw-runtime terminal (ADR-0203)", () => {
+  it("is off by default; on and off write runtime.json only here, and OCW_ALLOW_TERMINAL wins", async () => {
+    const userHome = realpathSync(mkdtempSync(join(tmpdir(), "ocw-cli-")));
+    dirs.push(userHome);
+    const home = join(userHome, ".ocw");
+    mkdirSync(home, { mode: 0o700 });
+    const env = { HOME: userHome };
+    expect((await cliAsync(home, ["terminal", "status"], env)).stdout).toBe("Terminals: off (default)\n");
+    expect((await cliAsync(home, ["terminal", "on"], env)).stdout).toBe("Terminals: on (config)\n");
+    expect(JSON.parse(readFileSync(join(home, "runtime.json"), "utf8"))).toEqual({
+      terminal: { optIn: true },
+    });
+    const forced = await cliAsync(home, ["terminal", "on"], { ...env, OCW_ALLOW_TERMINAL: "0" });
+    expect(forced.stdout).toBe("Terminals: off (env)\n");
+    expect(forced.stderr).toContain("OCW_ALLOW_TERMINAL");
+    expect((await cliAsync(home, ["terminal", "off"], env)).stdout).toBe("Terminals: off (default)\n");
+    const wrong = await cliAsync(home, ["terminal", "maybe"], env);
+    expect(wrong.code).toBe(2);
+    expect(wrong.stderr).toContain("usage: ocw-runtime terminal on|off|status");
+    // No request can turn it on: the control socket's reload takes no value.
+    expect(ControlRequestSchema.safeParse({ cmd: "reloadConfig", terminal: { optIn: true } }).success).toBe(
+      false,
+    );
+  }, 60_000);
+
+  it("terminal-agent --check loads the terminal component on this computer", async () => {
+    const userHome = realpathSync(mkdtempSync(join(tmpdir(), "ocw-cli-")));
+    dirs.push(userHome);
+    const res = await cliAsync(join(userHome, ".ocw"), ["terminal-agent", "--check"], { HOME: userHome });
+    expect(res.stdout, res.stderr).toMatch(/^terminal-agent ok \d+\.\d+\.\d+/);
+    expect(res.code).toBe(0);
+  }, 60_000);
+});

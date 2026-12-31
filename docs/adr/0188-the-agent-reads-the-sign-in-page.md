@@ -51,17 +51,19 @@ of page to *understand* a sign-in any more.
   set off: what the button holds, what it lies in, and what a label names. The proof reads closed shadow roots too. A form
   that can't be checked is not sent, and a component that may send it besides the button makes a saved password wait for
   the person.
-- **A secret of the card leaves for no other site when a page is sent there.** A check of the page can't know where a copy
-  of a password lies, so the browser itself looks at every page and frame that is about to open and stops one that takes a
-  password or a code to another site than the one it was given for: in its address, its body, or the address it comes from.
-  The card then says that this form sends it elsewhere. A password or code short enough to be in many an address by chance
-  counts only as a whole value. One that is by chance a whole value on the way back from another company stops it too, and
-  a new code gets past. No window loads another site meanwhile: this page opens its address instead, without what follows its #.
-  What is too long to read does not leave. An address or a text of the bot's own is never stopped for a secret in it: that would tell it that its
-  guess was right. So a password the bot had already written itself is not stopped either. What the person sends by hand is theirs. This is for forms and links. It is no wall against the site
-  itself: its own script can always send what was typed there (a request, a page made ready in advance, a frame that is
-  already open, a copy taken apart), and honest sites do so with their sign-in service. The person trusts the address on
-  the card with it. The name to sign in with may go along: that is how a site hands somebody over to another company.
+- **A secret of the card leaves for no other site when a page is sent there.** A check of the page can't know where a
+  copy of a password lies, so the browser itself looks at every page and frame that is about to open and stops one that
+  takes a password or a code to another site than the one it was given for: in its address, its body, or the address it
+  comes from. The card then says that this form sends it elsewhere. A password or code short enough to be in many an
+  address by chance counts only as a whole value. One that is by chance a whole value on the way back from another
+  company stops it too, and a new code gets past. No window loads another site meanwhile: this page opens its address
+  instead, without what follows its #. What is too long to read does not leave. An address or a text of the bot's own is
+  never stopped for a secret in it: that would tell it that its guess was right. So a password the bot had already
+  written itself is not stopped either. What the person sends by hand is theirs. This is for forms and links. It is no
+  wall against the site itself: its own script can always send what was typed there (a request, a page made ready in
+  advance, a frame that is already open, a copy taken apart), and honest sites do so with their sign-in service. The
+  person trusts the address on the card with it. The name to sign in with may go along: that is how a site hands
+  somebody over to another company.
 - **A box without a name beside an empty hidden field is taken for a robot check**, whatever its words say. The person does
   that step in the live view.
 - **Nothing that is or holds a frame is ever pressed**, nor what calls itself a robot check. What is inside a frame is

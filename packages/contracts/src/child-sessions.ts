@@ -12,7 +12,7 @@ import { RuntimeId } from "./session-events";
 export const CHILD_SESSION_LIMITS = {
   /** Children of one session that work at the same time. */
   working: 4,
-  /** Children of one session that are not archived. */
+  /** Children of one session that are neither archived nor in Settled (ADR-0204). Also the most one answer lists. */
   open: 12,
   /**
    * Tasks and messages an agent sends to children without a person writing in between. A child's result starts a turn of
@@ -44,12 +44,14 @@ export const StartChildInput = z.strictObject({
 export type StartChildInput = z.infer<typeof StartChildInput>;
 export const ListChildrenInput = z.strictObject({ child_id: Id.optional() });
 export const MessageChildInput = z.strictObject({ child_id: Id, message: task });
+export const SettleChildInput = z.strictObject({ child_id: Id });
 export const StopChildInput = z.strictObject({ child_id: Id });
 
 export const SessionChildCall = z.discriminatedUnion("tool", [
   z.strictObject({ tool: z.literal("start_child"), input: StartChildInput }),
   z.strictObject({ tool: z.literal("children"), input: ListChildrenInput }),
   z.strictObject({ tool: z.literal("message_child"), input: MessageChildInput }),
+  z.strictObject({ tool: z.literal("settle_child"), input: SettleChildInput }),
   z.strictObject({ tool: z.literal("stop_child"), input: StopChildInput }),
 ]);
 export type SessionChildCall = z.infer<typeof SessionChildCall>;
@@ -75,6 +77,11 @@ export const ChildSession = z.strictObject({
   branch: z.string().max(300).nullable(),
   /** Its last answer, only when that child was asked for by id. */
   answer: z.string().max(CHILD_SESSION_LIMITS.resultChars).nullable(),
+  /**
+   * ADR-0204: it sits in Settled and takes no open place. Sent only to a device whose call says `settled` (this object
+   * is strict, so an older one could not read the answer); missing = not said.
+   */
+  settled: z.boolean().optional(),
 });
 export type ChildSession = z.infer<typeof ChildSession>;
 

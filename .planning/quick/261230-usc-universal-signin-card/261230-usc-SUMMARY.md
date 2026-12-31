@@ -11,7 +11,7 @@ adr: 0188
 
 | Where | What |
 | --- | --- |
-| `packages/contracts`, `packages/db` | The description an agent gives of a card. `browser_signin_requests.end_note` (migration `20270210090000_signin_end_note`). |
+| `packages/contracts`, `packages/db` | The description an agent gives of a card. `browser_signin_requests.end_note` (migration `20270215090000_signin_end_note`). |
 | `infra/sandbox/browser` | The reader with nine kinds of page is gone. `signin-form.mjs` checks what the agent points at. `signin-proof.mjs` compares the person's browser with a clean one. |
 | `apps/api` | `signin-ask.ts` and `signin-words.ts`: the card from the description, step by step. A refused answer logs its code. |
 | `apps/openclaw-channel` | `ocw_browser_signin` describes the page. Evaluation in `src/eval/sign-in`. |

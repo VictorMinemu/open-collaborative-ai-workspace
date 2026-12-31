@@ -703,7 +703,8 @@ export class FakeRuntime implements AgentRuntime {
    * session's `ocw_session` tools. The timeline and the answer carry the result's first line only, never the arguments.
    */
   private async runSessionLines(s: FakeSession, prompt: PromptPayload): Promise<void> {
-    const directive = /^session\s+(rename|settle|start_child|children|message_child|stop_child)(?:\s|$)/;
+    const directive =
+      /^session\s+(rename|settle|start_child|children|message_child|settle_child|stop_child)(?:\s|$)/;
     const lines = prompt.text
       .split("\n")
       .map((l) => l.trim())

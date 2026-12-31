@@ -7,8 +7,8 @@ import { test } from "../support/keys-test";
 import {
   hideDetails,
   inDetails,
-  onPhone,
-  openPhonePanel,
+  openPanel,
+  sessionActions,
   sessionHeader,
   showDetails,
 } from "../support/session-controls";
@@ -66,12 +66,10 @@ async function layout(page: Page) {
         Math.max(document.documentElement.scrollWidth - innerWidth, el.scrollWidth - el.clientWidth),
       );
       expect(overflow).toBeLessThanOrEqual(1);
-      for (const name of mobile ? ["Session actions"] : ["Unfollow", "Queue", "Changes", "Session actions"]) {
-        const box = await button(page, name).boundingBox();
-        expect(box?.width ?? 0).toBeGreaterThanOrEqual(mobile ? 44 : 24);
-        expect(box?.height ?? 0).toBeGreaterThanOrEqual(mobile ? 44 : 24);
-        expect(box!.x + box!.width).toBeLessThanOrEqual(page.viewportSize()!.width + 1);
-      }
+      const box = await sessionActions(page).boundingBox();
+      expect(box?.width ?? 0).toBeGreaterThanOrEqual(mobile ? 44 : 24);
+      expect(box?.height ?? 0).toBeGreaterThanOrEqual(mobile ? 44 : 24);
+      expect(box!.x + box!.width).toBeLessThanOrEqual(page.viewportSize()!.width + 1);
     }
   }
   await page.evaluate(() => {
@@ -154,13 +152,10 @@ test("five labels remain accessible across focus, sleep and permission changes",
     await see(peer, reader, "Typing");
     await composer.blur();
     await see(peer, reader, "Following");
-    if (onPhone(page)) await openPhonePanel(page, "changes");
-    else await button(page, "Changes").click();
+    await openPanel(page, "changes");
     await expect(page.getByTestId("changes-panel")).toBeVisible({ timeout });
     await see(peer, reader, "Viewing diff");
-    if (info.project.name === "mobile")
-      await page.getByRole("dialog").getByRole("button", { name: "Close" }).click();
-    else await button(page, "Changes").click();
+    await page.getByRole("button", { name: "Close panel", exact: true }).click();
     await see(peer, reader, "Following");
     await hidden(page, true);
     await see(peer, reader, "Away");

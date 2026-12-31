@@ -26,6 +26,7 @@ type MacRelease = {
       signIgnore: string[];
     };
   };
+  signTerminal(dir: string): void;
   checkHelpers(dir: string, manifest: Buffer): void;
   finish(
     directory: string,

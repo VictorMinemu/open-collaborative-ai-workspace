@@ -28,7 +28,8 @@ import { Button } from "@/components/ui/button";
 import { PopoverTitle } from "@/components/ui/popover";
 import { SheetTitle } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
-import { isApiError } from "@/lib/api";
+import { errorMessage, isApiError } from "@/lib/api";
+import { usePutFolderGrant } from "@/lib/project-grant-queries";
 import { useMe } from "@/lib/queries";
 import { useTopic } from "@/lib/realtime";
 import {
@@ -293,8 +294,8 @@ export function loseAccessOnChange(
 export interface PanelBodyProps {
   model: PanelModel;
   surface: PanelSurface;
-  /** Saves (edit) or keeps (draft) a choice; resolves false when it failed (the panel shows the server's state). */
-  apply: (input: SessionAudienceInput) => Promise<boolean>;
+  /** Saves (edit) or keeps (draft) a choice; `shareWith` also shares the project with that person (ADR-0205). Resolves false when it failed (the panel shows the server's state). */
+  apply: (input: SessionAudienceInput, shareWith?: WorkProjectPerson) => Promise<boolean>;
   /** The change would take the session away from the viewer too (07.9-06 broken-window 4): ask first. */
   wouldLoseAccess?: ((input: SessionAudienceInput) => boolean) | undefined;
   search: PeopleSearch & { onOpen?: (() => void) | undefined };
@@ -305,6 +306,7 @@ export interface PanelBodyProps {
   /** Tests: See all open, the people options shown. */
   initialSeeAll?: boolean;
   initialSearchOpen?: boolean;
+  initialSharing?: WorkProjectPerson | null;
 }
 
 type Local = { kind: SessionVisibilityKind; ids: string[] | null };
@@ -328,6 +330,7 @@ export function PanelBody({
   announce,
   initialSeeAll = false,
   initialSearchOpen = false,
+  initialSharing = null,
 }: PanelBodyProps) {
   const sheet = surface === "sheet";
   const listId = useId();
@@ -377,22 +380,31 @@ export function PanelBody({
     if (choice === "people" && model.editable) onOpenPeople?.();
   }, [choice, model.editable, onOpenPeople]);
 
-  const run = async (input: SessionAudienceInput, key: string, next: Local, confirmed = false) => {
-    if (!model.editable) return;
+  const run = async (
+    input: SessionAudienceInput,
+    key: string,
+    next: Local,
+    confirmed = false,
+    shareWith?: WorkProjectPerson,
+  ): Promise<boolean> => {
+    if (!model.editable) return false;
+    const before = local;
     if (!confirmed && wouldLoseAccess?.(input)) {
       setLocal(next);
       setConfirm({ input, key, local: next });
-      return;
+      return false;
     }
     setConfirm(null);
     const mine = ++seq.current;
     setLocal(next);
     setBusy(key);
-    await apply(input);
+    const applied = await apply(input, shareWith);
     // A newer change is on its way: keep showing it until its own answer arrives (the last state wins).
-    if (mine !== seq.current) return;
-    setLocal(null);
+    if (mine !== seq.current) return applied;
+    // A share that failed keeps its confirmation on screen, under the choice being made.
+    setLocal(shareWith && !applied ? before : null);
     setBusy(null);
+    return applied;
   };
 
   const onChoose = (kind: SessionVisibilityKind, viaArrow: boolean) => {
@@ -426,13 +438,17 @@ export function PanelBody({
   };
 
   const activePeople = new Set(model.people.filter((p) => p.active).map((p) => p.userId));
-  const pickPerson = (p: WorkProjectPerson) => {
-    setKnown((m) => new Map(m).set(p.userId, p));
+  const addPerson = async (p: WorkProjectPerson, share: boolean) => {
     const current = peopleIds.filter((id) => activePeople.has(id) || known.has(id));
-    if (current.includes(p.userId)) return;
+    if (current.includes(p.userId)) return true;
     const next = [...current, p.userId];
-    void run({ kind: "people", userIds: next }, `person:${p.userId}`, { kind: "people", ids: next });
+    // Someone still being let in is not listed among the people yet.
+    if (!share) setKnown((m) => new Map(m).set(p.userId, p));
+    const input = { kind: "people" as const, userIds: next };
+    const local = { kind: "people" as const, ids: share ? current : next };
+    return run(input, `person:${p.userId}`, local, false, share ? p : undefined);
   };
+  const pickPerson = (p: WorkProjectPerson) => void addPerson(p, false);
   const removePerson = (userId: string) => {
     const next = peopleIds.filter((id) => id !== userId && (activePeople.has(id) || known.has(id)));
     if (next.length === 0) {
@@ -528,7 +544,11 @@ export function PanelBody({
               sheet={sheet}
               onPick={pickPerson}
               onRemove={removePerson}
+              onShare={(p) => addPerson(p, true)}
+              addPeopleHref={model.unitId ? `/work-zone/projects/${model.unitId}` : undefined}
+              draft={model.mode === "draft"}
               initialOpen={initialSearchOpen}
+              initialSharing={initialSharing}
             />
           ),
         }}
@@ -839,20 +859,22 @@ function EditPanel({
     );
     (title ?? trigger).focus();
   }
-  function failed(err: unknown, active = scope) {
+  function failed(err: unknown, active = scope, message = CHANGE_FAILED) {
     if (!active.current()) return false;
-    toast.error(CHANGE_FAILED);
+    toast.error(message);
     if (isApiError(err, 403) || isApiError(err, 404)) resetSessionRights(qc, sessionId, "refresh");
     else refresh();
     returnFocus();
     return false;
   }
 
-  async function apply(input: SessionAudienceInput) {
+  async function apply(input: SessionAudienceInput, shareWith?: WorkProjectPerson) {
     if (!editable || !current || !scope.current()) return false;
     undo.clear();
     try {
-      const r = await update(input);
+      const r = await update(
+        input.kind === "people" && shareWith ? { ...input, shareProjectWith: [shareWith.userId] } : input,
+      );
       if (!r || !scope.current() || !visibilityEditable(r.visibility)) return false;
       announceView(r.visibility);
       if (r.removedCount > 0) {
@@ -898,7 +920,7 @@ function EditPanel({
       }
       return true;
     } catch (err) {
-      return failed(err);
+      return shareWith ? failed(err, scope, errorMessage(err)) : failed(err);
     }
   }
 
@@ -920,6 +942,8 @@ function EditPanel({
         onQuery: setQ,
         results: editable && !people.isError ? people.data?.people : undefined,
         searching: editable && people.isFetching,
+        outside: editable && !people.isError ? people.data?.outside : undefined,
+        share: editable ? people.data?.share : undefined,
         onOpen,
       }}
       onShareProject={onShareProject}
@@ -927,6 +951,12 @@ function EditPanel({
     />
   );
 }
+
+const personOf = ({ userId, name, avatarUrl }: WorkProjectPerson): WorkProjectPerson => ({
+  userId,
+  name,
+  avatarUrl,
+});
 
 function DraftPanel({
   projectId,
@@ -949,6 +979,9 @@ function DraftPanel({
   const [peopleOpen, setPeopleOpen] = useState(false);
   const people = useAudiencePeople(projectId, q, peopleOpen);
 
+  const grant = usePutFolderGrant(projectId);
+  const qc = useQueryClient();
+
   const known = useMemo(() => {
     const m = new Map<string, WorkProjectPerson>();
     if (value.kind === "people") for (const p of value.people) m.set(p.userId, p);
@@ -963,14 +996,24 @@ function DraftPanel({
   }, [value, teams.data]);
 
   const apply = useCallback(
-    async (next: SessionAudienceInput) => {
+    async (next: SessionAudienceInput, shareWith?: WorkProjectPerson) => {
+      if (shareWith) {
+        // No session to change yet: only the project is shared now (ADR-0205), then the choice is kept as any other.
+        try {
+          await grant.mutateAsync({ kind: "user", principalId: shareWith.userId, maxMode: "default" });
+        } catch (err) {
+          toast.error(errorMessage(err));
+          return false;
+        }
+        void qc.invalidateQueries({ queryKey: visKeys.audience(projectId) });
+      }
       if (next.kind === "teams") {
         onChange({ kind: "teams", teams: next.teamIds.map((id) => ({ id, name: teamNames.get(id) ?? "" })) });
       } else if (next.kind === "people") {
         onChange({
           kind: "people",
           people: next.userIds.flatMap((id) => {
-            const p = known.get(id);
+            const p = known.get(id) ?? (shareWith?.userId === id ? personOf(shareWith) : undefined);
             return p ? [p] : [];
           }),
         });
@@ -979,7 +1022,7 @@ function DraftPanel({
       }
       return true;
     },
-    [onChange, teamNames, known],
+    [onChange, teamNames, known, grant.mutateAsync, qc, projectId],
   );
 
   const onOpen = useCallback(() => setPeopleOpen(true), []);
@@ -996,7 +1039,15 @@ function DraftPanel({
       model={model}
       surface={surface}
       apply={apply}
-      search={{ q, onQuery: setQ, results: people.data?.people, searching: people.isFetching, onOpen }}
+      search={{
+        q,
+        onQuery: setQ,
+        results: people.data?.people,
+        searching: people.isFetching,
+        outside: people.data?.outside,
+        share: people.data?.share,
+        onOpen,
+      }}
       announce=""
     />
   );

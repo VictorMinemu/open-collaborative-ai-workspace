@@ -38,6 +38,7 @@ import {
   DEVICE_STEER_VERSION,
   type DeviceToServerFrame,
   DiffResultFrame,
+  decodeWorkTerminalOutput,
   LocalControlCommand,
   originOf,
   PROJECT_FOLDER_UNAVAILABLE,
@@ -53,6 +54,8 @@ import {
   type SessionEvent,
   type SessionSettingsPatch,
   scratchLocalId,
+  type TerminalOp,
+  type WorkTerminalOutput,
 } from "@ocw/contracts";
 import type { LocalControlAuthority } from "@ocw/contracts/local-control-proof";
 import {
@@ -73,7 +76,13 @@ import { ClaudeEventMapper } from "./claude/mapper.js";
 import { secretDenyReason } from "./claude/tool-policy.js";
 import { type AppServerProcess, CodexRuntime, codexShimFor } from "./codex/codex-runtime.js";
 import { CodexEventMapper } from "./codex/mapper.js";
-import { setBrowserOptIn, setFullAccessOptIn, setIsolatedServer, setRuntimeUpdatesLevel } from "./config.js";
+import {
+  setBrowserOptIn,
+  setFullAccessOptIn,
+  setIsolatedServer,
+  setRuntimeUpdatesLevel,
+  setTerminalOptIn,
+} from "./config.js";
 import { connectorControlCall } from "./connectors/mcp-shim.js";
 import { serviceControlAuthority } from "./control-secret.js";
 import {
@@ -363,7 +372,12 @@ class FakeServer {
   holdResumeAck = false;
   readonly http: Server;
   readonly wss: WebSocketServer;
-  readonly connections: Array<{ ws: WebSocket; req: IncomingMessage; frames: DeviceToServerFrame[] }> = [];
+  readonly connections: Array<{
+    ws: WebSocket;
+    req: IncomingMessage;
+    frames: DeviceToServerFrame[];
+    output: WorkTerminalOutput[];
+  }> = [];
   /** A request carrying a bearer to the old token route is always a failure. */
   readonly exchanges: IncomingHttpHeaders[] = [];
   exchangeStatus?: number;
@@ -436,10 +450,16 @@ class FakeServer {
     });
     this.wss = new WebSocketServer({ server: this.http });
     this.wss.on("connection", (ws, req) => {
-      const conn = { ws, req, frames: [] as DeviceToServerFrame[] };
+      const conn = { ws, req, frames: [] as DeviceToServerFrame[], output: [] as WorkTerminalOutput[] };
       this.connections.push(conn);
       const admitted = this.signed?.prove(ws, req);
-      ws.on("message", (d) => {
+      ws.on("message", (d, binary) => {
+        if (binary) {
+          const output = decodeWorkTerminalOutput(d as Buffer);
+          if (output) conn.output.push({ ...output, payload: Uint8Array.from(output.payload) });
+          for (const l of this.listeners) l();
+          return;
+        }
         const frame = JSON.parse(d.toString()) as DeviceToServerFrame;
         if (admitted && !admitted(frame)) return;
         conn.frames.push(frame);
@@ -10916,5 +10936,190 @@ describe("07.22-07 project.create: a folder inside the managed root, answered be
       server.send(createCmd(id, { source: { kind: "folder", folder: offered.folder } }));
       expect(await ackOf(id)).toMatchObject({ ok: true });
     });
+  });
+});
+
+describe.runIf(process.platform !== "win32")("the owner's terminals, with a real shell (ADR-0203)", () => {
+  const entry = [
+    fileURLToPath(new URL("../node_modules/tsx/dist/cli.mjs", import.meta.url)),
+    fileURLToPath(new URL("./cli.ts", import.meta.url)),
+  ];
+  const T = randomUUID();
+  const A = randomUUID();
+  const size = { cols: 80, rows: 24 };
+  const op = (o: TerminalOp) => server.push({ type: "terminal", do: o });
+  const type = (data: string) => op({ op: "input", terminalId: T, attachmentId: A, data });
+  const alive = (pid: number) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const report = (state: string, reason?: string) =>
+    server.frame(
+      "terminal.report",
+      (f) => f.report.state === state && (!reason || (f.report as { reason?: string }).reason === reason),
+      20_000,
+    );
+  /** What the window has drawn on the current link. */
+  const screen = () => {
+    const mine = server.last.output.filter((o) => o.attachmentId === A);
+    const from = mine.findLastIndex((o) => o.kind === "reset");
+    return Buffer.concat(mine.slice(Math.max(0, from)).map((o) => o.payload)).toString("utf8");
+  };
+  const shows = (re: RegExp) => server.waitFor(() => screen().match(re) ?? undefined, 20_000);
+  async function terminalDaemon(over: { env?: NodeJS.ProcessEnv; policyGraceMs?: number } = {}) {
+    await daemon.stop();
+    daemon = await Daemon.create({
+      home,
+      env: {
+        PATH: process.env.PATH,
+        HOME: home,
+        SHELL: "/bin/sh",
+        OCW_TOKEN_FOR_TEST: "never-in-a-shell",
+        ...over.env,
+      },
+      ...server.paired,
+      runtimes: [runtime],
+      logger: silentLogger,
+      controlSocket: socketPath(),
+      link: { backoffMinMs: 20, backoffMaxMs: 50, heartbeatMs: 60_000 },
+      terminals: { entry, ...(over.policyGraceMs ? { policyGraceMs: over.policyGraceMs } : {}) },
+    });
+  }
+  /** On, allowed by the workspace and open in the project's folder, with one window looking. */
+  async function opened(over: Parameters<typeof terminalDaemon>[0] = {}) {
+    await setTerminalOptIn(home, true);
+    await terminalDaemon(over);
+    const projectLocalId = await addProject();
+    await daemon.start();
+    await server.frame("capabilities", (f) => f.terminals?.available === true, 20_000);
+    op({ op: "policy", allowed: true });
+    op({ op: "open", terminalId: T, projectLocalId, sessionId: null, ...size });
+    op({ op: "attach", terminalId: T, attachmentId: A, ...size });
+    await report("running");
+    type('echo pid=$$ in=$(basename "$PWD") leak=$OCW_TOKEN_FOR_TEST.\r');
+    const [, pid] = await shows(/pid=(\d+) in=acme leak=\./);
+    return Number(pid);
+  }
+
+  it("is off by default: it says so, opens nothing and starts no process", async () => {
+    await terminalDaemon();
+    const projectLocalId = await addProject();
+    await daemon.start();
+    expect((await server.frame("hello")).terminals).toEqual({
+      version: 1,
+      optIn: false,
+      available: false,
+      open: [],
+    });
+    op({ op: "policy", allowed: true });
+    op({ op: "open", terminalId: T, projectLocalId, sessionId: null, ...size });
+    await report("ended", "off_device");
+    expect(daemon.terminals.open).toBe(0);
+    expect((await daemon.status()).terminal).toEqual({
+      optIn: false,
+      source: "default",
+      available: false,
+      open: 0,
+    });
+  });
+
+  it("opens nothing before the workspace has said yes on this link", async () => {
+    await setTerminalOptIn(home, true);
+    await terminalDaemon();
+    const projectLocalId = await addProject();
+    await daemon.start();
+    await server.frame("capabilities", (f) => f.terminals?.available === true, 20_000);
+    op({ op: "open", terminalId: T, projectLocalId, sessionId: null, ...size });
+    await report("ended", "off_policy");
+  });
+
+  it("opens in the project's folder, takes what is typed and says the exit code, and no path leaves outside the output", async () => {
+    await opened();
+    type("exit 7\r");
+    expect(await report("exited")).toMatchObject({ terminalId: T, report: { state: "exited", exitCode: 7 } });
+    expect(JSON.stringify(server.allFrames.filter((f) => f.type.startsWith("terminal")))).not.toContain(home);
+    op({ op: "restart", terminalId: T, ...size });
+    await server.waitFor(
+      () =>
+        (server.allFrames.filter((f) => f.type === "terminal.report").at(-1) as { report: { state: string } })
+          .report.state === "running" || undefined,
+      20_000,
+    );
+  }, 60_000);
+
+  it("the owner's switch, turned off, ends the shell and what it started", async () => {
+    const pid = await opened();
+    type("sleep 300 & echo job=$! .\r");
+    const [, job] = await shows(/job=(\d+) \./);
+    await setTerminalOptIn(home, false);
+    const reply = await controlRequest(socketPath(), { cmd: "reloadConfig" });
+    expect(reply.result).toMatchObject({ terminalOptIn: false });
+    await report("ended", "off_device");
+    await server.frame("capabilities", (f) => f.terminals?.optIn === false);
+    await vi.waitFor(() => expect([pid, Number(job)].filter(alive)).toEqual([]), 10_000);
+  }, 60_000);
+
+  it("the organization's no ends it too", async () => {
+    const pid = await opened();
+    op({ op: "policy", allowed: false });
+    await report("ended", "off_policy");
+    await vi.waitFor(() => expect(alive(pid)).toBe(false), 10_000);
+  }, 60_000);
+
+  it("outlives a lost link: the next hello names it, and a window gets its screen again once allowed", async () => {
+    const pid = await opened();
+    const links = server.connections.length;
+    server.last.ws.terminate();
+    const hello = await server.waitFor(
+      () =>
+        server.connections.length > links ? server.last.frames.find((f) => f.type === "hello") : undefined,
+      20_000,
+    );
+    expect(hello.type === "hello" && hello.terminals?.open).toEqual([
+      { id: T, state: "running", exitCode: null, busy: false },
+    ]);
+    await server.waitFor(() => server.last.frames.find((f) => f.type === "projects.sync"), 20_000);
+    op({ op: "attach", terminalId: T, attachmentId: A, ...size });
+    await new Promise((r) => setTimeout(r, 200));
+    expect(server.last.output).toEqual([]);
+    op({ op: "policy", allowed: true });
+    op({ op: "attach", terminalId: T, attachmentId: A, ...size });
+    await shows(new RegExp(`pid=${pid} in=acme`));
+    expect(alive(pid)).toBe(true);
+  }, 60_000);
+
+  it("a server that never says yes after a reconnection (an older one) loses it", async () => {
+    const pid = await opened({ policyGraceMs: 400 });
+    const links = server.connections.length;
+    server.last.ws.terminate();
+    await server.waitFor(() => server.connections.length > links || undefined, 20_000);
+    await report("ended", "off_policy");
+    await vi.waitFor(() => expect(alive(pid)).toBe(false), 10_000);
+  }, 60_000);
+
+  it("a daemon that stops leaves no shell behind, and a program in one holds the app's restart", async () => {
+    const pid = await opened();
+    type("sleep 300\r");
+    await server.frame("terminal.report", (f) => f.report.state === "running" && f.report.busy, 20_000);
+    expect(await controlRequest(socketPath(), { cmd: "appUpdateHold", drain: false })).toMatchObject({
+      ok: true,
+      result: { held: false },
+    });
+    await daemon.stop();
+    expect(alive(pid)).toBe(false);
+  }, 60_000);
+
+  it("never opens for a project this computer does not have", async () => {
+    await setTerminalOptIn(home, true);
+    await terminalDaemon();
+    await daemon.start();
+    await server.frame("capabilities", (f) => f.terminals?.available === true, 20_000);
+    op({ op: "policy", allowed: true });
+    op({ op: "open", terminalId: T, projectLocalId: "nowhere", sessionId: null, ...size });
+    await report("ended", "failed");
   });
 });

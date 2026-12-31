@@ -475,6 +475,53 @@ describe("SessionToolRelay: child sessions (ADR-0158)", () => {
     expect(relay.forSession(sid).description("start_child")).toContain("codex (Codex): gpt-6.1-sol");
   });
 
+  const SETTLES: SessionToolsGrant = {
+    ...ALLOW,
+    children: { agents: [{ agent: "codex", models: [] }], settle: true },
+  };
+
+  it("offers settle_child only where the API says it can settle one, and only on a person's request", async () => {
+    const old = inTurn(CHILDREN);
+    expect(relay.forSession(old).tools()).not.toContain("settle_child");
+    // A Codex list from another turn may still show it: no frame an older API could not read leaves.
+    const refused = await relay.forSession(old).call("settle_child", { child_id: child.id });
+    expect(text(refused)).toBe(SESSION_CHILD_REFUSAL_TEXT.not_available);
+    childAnswer = () => ({ ok: true, children: [child] });
+    await relay.forSession(old).call("children", {});
+    expect(childFrames).toHaveLength(1);
+    expect(childFrames[0]).not.toHaveProperty("settled");
+
+    const sid = inTurn(SETTLES);
+    expect(relay.forSession(sid).tools()).toContain("settle_child");
+    const description = relay.forSession(sid).description("settle_child");
+    expect(description).toContain("only when a person asked");
+    expect(description).toContain("undone");
+  });
+
+  it("settles a child in one frame, and says which children are settled", async () => {
+    const sid = inTurn(SETTLES);
+    childAnswer = () => ({ ok: true, children: [{ ...child, answer: null, settled: true }] });
+    const settled = await relay.forSession(sid).call("settle_child", { child_id: child.id });
+    expect(settled.isError).toBe(false);
+    expect(text(settled)).toMatch(/^Settled a child session\./);
+    expect(childFrames).toHaveLength(1);
+    expect(childFrames[0]).toMatchObject({
+      settled: true,
+      call: { tool: "settle_child", input: { child_id: child.id } },
+    });
+    expect(text(await relay.forSession(sid).call("children", {}))).toContain("finished · settled");
+    childAnswer = () => ({ ok: true, children: [{ ...child, settled: false }] });
+    expect(text(await relay.forSession(sid).call("children", {}))).not.toContain("settled");
+    // The API may have done it.
+    childAnswer = () => null;
+    expect(text(await relay.forSession(sid).call("settle_child", { child_id: child.id }))).toBe(
+      SESSION_CHILD_REFUSAL_TEXT.unknown,
+    );
+    expect(childCompletedSummary("ocw_session_settle_child", true, "- secret title")).toBe(
+      "Settled a child session",
+    );
+  });
+
   it("the running turn's own grant decides, and no call leaves outside a turn", async () => {
     const sid = inTurn(ALLOW);
     relay.onPrompt(sid, "p2", CHILDREN);

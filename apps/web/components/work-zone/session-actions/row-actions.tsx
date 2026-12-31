@@ -9,6 +9,7 @@ import { useAskMyAgent } from "@/components/chat/ask-my-agent";
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { DropdownMenuContent, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
+import { useNewTerminalItems } from "../terminal/terminal-items";
 import { menuEntries, rowAssignHint, type SessionMenu, sessionMenu } from "./model";
 import { SessionMenuItems, useSessionActions } from "./session-actions-menu";
 
@@ -66,7 +67,7 @@ export function SessionRowActions({
   children,
   testId = "session-row-actions",
   className,
-  lead,
+  lead: first,
   arrange,
   trigger,
   triggerClassName,
@@ -97,6 +98,15 @@ export function SessionRowActions({
   // Nothing to offer: the bare link, and no mutation observers or router for a row that never needs them
   // (07.13.1.1.2-05: a long sidebar mounts one of these per row).
   menu.ask = !!useAskMyAgent();
+  const terminal = useNewTerminalItems({ session });
+  const lead = terminal ? (
+    <>
+      {first}
+      {terminal}
+    </>
+  ) : (
+    first
+  );
   const shared = menuEntries(menu).length > 0;
   if (!shared && lead === undefined && !arrange) return <>{children}</>;
   return (

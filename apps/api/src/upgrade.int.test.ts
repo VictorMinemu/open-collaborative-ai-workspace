@@ -279,8 +279,9 @@ const COMPUTER_CARD = "20270204090000_computer_card";
 const PROVIDER_MODELS = "20270205090000_provider_model_lists";
 /** ADR-0190: a sealed newest-message key per personal chat, and messages kept by kind. */
 const WHATSAPP_ANCHORS = "20270207100000_personal_whatsapp_anchors";
+const WORK_TERMINALS = "20270214090000_work_terminals";
 /** ADR-0188: how a sign-in ended when that needs saying (one nullable column and its check). */
-const SIGNIN_END_NOTE = "20270210090000_signin_end_note";
+const SIGNIN_END_NOTE = "20270215090000_signin_end_note";
 const POST_MIGRATE = join(
   dirname(fileURLToPath(import.meta.url)),
   "../../../packages/db/sql/post-migrate.sql",
@@ -448,6 +449,7 @@ const HEAD_ONLY = [
   COMPUTER_CARD,
   PROVIDER_MODELS,
   WHATSAPP_ANCHORS,
+  WORK_TERMINALS,
   SIGNIN_END_NOTE,
 ];
 /** Tables the seed fills; each must keep its exact row count. */
@@ -751,6 +753,8 @@ async function checkoutFacts(prior: pg.Pool, org: string) {
       "artifact_retention_days",
       "artifact_policy_revision",
       "artifact_disabled_revision",
+      // ADR-0203: false on every upgraded row.
+      "allow_terminals",
     ],
     work_prompts: [
       "host_file_refs",
@@ -2744,6 +2748,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         COMPUTER_CARD,
         PROVIDER_MODELS,
         WHATSAPP_ANCHORS,
+        WORK_TERMINALS,
         SIGNIN_END_NOTE,
       ]);
       const client = new pg.Client({ connectionString: urls.migrator });

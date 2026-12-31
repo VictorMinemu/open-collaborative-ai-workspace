@@ -4,6 +4,7 @@ import {
   DeviceSocketChallenge,
   SocketChallengeFrame,
   SocketProofFrame,
+  WORK_BROWSER_FRAME_KIND,
 } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
@@ -359,13 +360,17 @@ it("preserves a burst of independent signed browser snapshots in receive order",
     .mockImplementation(() => new Promise<void>(() => {}));
   const client = await attached();
   await stack.withLockedDevice(machine.claims.deviceId, async (gate) => {
-    for (let i = 0; i < 30; i++) await client.sendBinary(Buffer.alloc(100 * 1024, i));
+    for (let i = 0; i < 30; i++) {
+      const frame = Buffer.alloc(100 * 1024, i);
+      frame[0] = WORK_BROWSER_FRAME_KIND;
+      await client.sendBinary(frame);
+    }
     await gate.waitForWaiters();
     await gate.release();
   });
   await drain(client);
   await eventually(async () => binary.mock.calls.length === 30);
-  expect(binary.mock.calls.map(([, bytes]) => bytes[0])).toEqual(Array.from({ length: 30 }, (_, i) => i));
+  expect(binary.mock.calls.map(([, bytes]) => bytes[1])).toEqual(Array.from({ length: 30 }, (_, i) => i));
 });
 
 it("keeps the binary fast path independent but rechecks the authoritative row after a missed replacement notice", async () => {

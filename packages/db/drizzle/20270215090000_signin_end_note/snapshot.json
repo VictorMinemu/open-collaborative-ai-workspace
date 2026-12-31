@@ -3,8 +3,7 @@
   "dialect": "postgres",
   "id": "926a4c7a-5fae-46b7-82bc-d33c66f55de3",
   "prevIds": [
-    "2d192e4d-eb98-4b08-a308-ad7712dba894",
-    "db498294-cf03-4aca-bfe5-128d8a38a2c2"
+    "862a30a8-9e79-4a0a-bd6e-e5756b2d0396"
   ],
   "ddl": [
     {
@@ -2172,6 +2171,12 @@
     {
       "isRlsEnabled": false,
       "name": "work_sessions",
+      "entityType": "tables",
+      "schema": "app"
+    },
+    {
+      "isRlsEnabled": false,
+      "name": "work_terminals",
       "entityType": "tables",
       "schema": "app"
     },
@@ -23745,6 +23750,45 @@
       "generated": null,
       "identity": null,
       "name": "browser_version",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "devices"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "terminal_version",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "devices"
+    },
+    {
+      "type": "boolean",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "false",
+      "generated": null,
+      "identity": null,
+      "name": "terminal_available",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "devices"
+    },
+    {
+      "type": "boolean",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "false",
+      "generated": null,
+      "identity": null,
+      "name": "terminal_opt_in",
       "entityType": "columns",
       "schema": "app",
       "table": "devices"
@@ -63991,6 +64035,162 @@
       "typeSchema": null,
       "notNull": true,
       "dimensions": 0,
+      "default": "uuidv7()",
+      "generated": null,
+      "identity": null,
+      "name": "id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "work_terminals"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "organization_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "work_terminals"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "user_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "work_terminals"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "device_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "work_terminals"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "project_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "work_terminals"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "work_session_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "work_terminals"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "name",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "work_terminals"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "'starting'",
+      "generated": null,
+      "identity": null,
+      "name": "state",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "work_terminals"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "exit_code",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "work_terminals"
+    },
+    {
+      "type": "boolean",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "false",
+      "generated": null,
+      "identity": null,
+      "name": "busy",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "work_terminals"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "created_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "work_terminals"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "started_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "work_terminals"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
       "default": null,
       "generated": null,
       "identity": null,
@@ -64216,6 +64416,19 @@
       "generated": null,
       "identity": null,
       "name": "allow_browser",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "work_zone_policies"
+    },
+    {
+      "type": "boolean",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "false",
+      "generated": null,
+      "identity": null,
+      "name": "allow_terminals",
       "entityType": "columns",
       "schema": "app",
       "table": "work_zone_policies"
@@ -88118,6 +88331,62 @@
           "opclass": null
         },
         {
+          "value": "user_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "created_at",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "work_terminals_owner_idx",
+      "entityType": "indexes",
+      "schema": "app",
+      "table": "work_terminals"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "device_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "work_terminals_device_idx",
+      "entityType": "indexes",
+      "schema": "app",
+      "table": "work_terminals"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "organization_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
           "value": "admission_id",
           "isExpression": false,
           "asc": true,
@@ -109926,6 +110195,74 @@
       ],
       "onUpdate": "NO ACTION",
       "onDelete": "CASCADE",
+      "name": "work_terminals_organization_id_organization_id_fkey",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "work_terminals"
+    },
+    {
+      "nameExplicit": false,
+      "columns": [
+        "device_id"
+      ],
+      "schemaTo": "app",
+      "tableTo": "devices",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "work_terminals_device_id_devices_id_fkey",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "work_terminals"
+    },
+    {
+      "nameExplicit": false,
+      "columns": [
+        "project_id"
+      ],
+      "schemaTo": "app",
+      "tableTo": "projects",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "work_terminals_project_id_projects_id_fkey",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "work_terminals"
+    },
+    {
+      "nameExplicit": false,
+      "columns": [
+        "work_session_id"
+      ],
+      "schemaTo": "app",
+      "tableTo": "work_sessions",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "SET NULL",
+      "name": "work_terminals_work_session_id_work_sessions_id_fkey",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "work_terminals"
+    },
+    {
+      "nameExplicit": false,
+      "columns": [
+        "organization_id"
+      ],
+      "schemaTo": "auth",
+      "tableTo": "organization",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
       "name": "work_zone_policies_organization_id_organization_id_fkey",
       "entityType": "fks",
       "schema": "app",
@@ -116478,6 +116815,16 @@
       "name": "work_sessions_pkey",
       "schema": "app",
       "table": "work_sessions",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "name": "work_terminals_pkey",
+      "schema": "app",
+      "table": "work_terminals",
       "entityType": "pks"
     },
     {
@@ -130562,6 +130909,20 @@
       "entityType": "checks",
       "schema": "app",
       "table": "work_sessions"
+    },
+    {
+      "value": "\"state\" in ('starting','running','exited')",
+      "name": "work_terminals_state_ck",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "work_terminals"
+    },
+    {
+      "value": "char_length(\"name\") between 1 and 60",
+      "name": "work_terminals_name_ck",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "work_terminals"
     },
     {
       "value": "\"scratch_retention_days\" between 1 and 90",

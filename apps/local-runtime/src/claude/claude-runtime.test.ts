@@ -38,7 +38,7 @@ import {
   WORK_BROWSER_REFUSAL_TEXT,
   type WorkspaceMcpCallFrame,
 } from "@ocw/contracts";
-import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AsyncQueue } from "../async-queue.js";
 import { BrowserManager, type ChildFactoryOptions, type ManagedChild } from "../browser/manager.js";
 import { ConnectorBridgeRelay } from "../connectors/relay.js";
@@ -159,6 +159,17 @@ class FakeQuery implements QueryHandle {
       ? Promise.reject(this.managedOnly)
       : Promise.resolve({ state: { managedOnly: this.managedOnly, rules: [] } });
   }
+  /** ADR-0202: tool uses the CLI cannot move yet (`false`), and an Error for a session without background tasks. */
+  readonly immovable = new Set<string>();
+  backgroundError: Error | null = null;
+  backgroundTasks(toolUseId?: string): Promise<boolean> {
+    this.calls.push({ method: "backgroundTasks", arg: toolUseId });
+    if (this.backgroundError) return Promise.reject(this.backgroundError);
+    return Promise.resolve(!this.immovable.has(toolUseId ?? ""));
+  }
+  stopTask(taskId: string): Promise<void> {
+    return this.record("stopTask", taskId);
+  }
   methodCalls(method: string): unknown[] {
     return this.calls.filter((c) => c.method === method).map((c) => c.arg);
   }
@@ -181,6 +192,7 @@ function setup(
     detect?: () => Promise<RuntimeInfo>;
     allowFullAccess?: () => boolean;
     ownTurnStartMs?: number;
+    steerMoveMs?: number;
   } = {},
 ) {
   const cwd = realpathSync(mkdtempSync(join(tmpdir(), "ocw-claude-rt-")));
@@ -202,6 +214,7 @@ function setup(
     ...(extra.useApiKey !== undefined ? { useApiKey: extra.useApiKey } : {}),
     ...(extra.allowFullAccess ? { allowFullAccess: extra.allowFullAccess } : {}),
     ...(extra.ownTurnStartMs !== undefined ? { ownTurnStartMs: extra.ownTurnStartMs } : {}),
+    ...(extra.steerMoveMs !== undefined ? { steerMoveMs: extra.steerMoveMs } : {}),
   });
   let session: FakeQuery | null = null;
   const start = async (
@@ -4073,6 +4086,427 @@ describe("ClaudeCodeRuntime — steer receipt at the fold (07.13.1.1.6, D-05)", 
     expect(lifecycle(events).at(-1)).toMatchObject({ type: "prompt.completed", promptId: STEER });
     expect(events.some((e) => e.type === "prompt.steered")).toBe(false);
     expect(events.at(-1)).toEqual({ type: "session.state", status: "idle" });
+  });
+});
+
+// ADR-0202: what a real Claude Code 2.1.358 says when it reads a steer, and a steer behind a long tool call.
+describe("ClaudeCodeRuntime — a steer is read soon and shown at once (ADR-0202)", () => {
+  const steered = { type: "prompt.steered", promptId: STEER, intoPromptId: MAIN };
+  const cli = (command_uuid: string, state: string) => ({ type: "command_lifecycle", command_uuid, state });
+  const call = (id: string, batch = "m1", name = "Bash", more: Record<string, unknown> = {}) => ({
+    type: "assistant",
+    message: {
+      id: batch,
+      role: "assistant",
+      content: [{ type: "tool_use", id, name, input: { command: "x" } }],
+    },
+    parent_tool_use_id: null,
+    session_id: "rt-1",
+    ...more,
+  });
+  const toolResult = (id: string) => ({
+    type: "user",
+    message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: "ok" }] },
+    parent_tool_use_id: null,
+  });
+  const started = (tool_use_id: string, task_id: string) => ({
+    type: "system",
+    subtype: "task_started",
+    task_id,
+    tool_use_id,
+  });
+  const ended = (tool_use_id: string, task_id: string) => ({
+    type: "system",
+    subtype: "task_notification",
+    task_id,
+    tool_use_id,
+    status: "completed",
+  });
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  /** A turn with `calls` running and one steer sent into it. */
+  async function steeredTurn(
+    calls: Array<Record<string, unknown>>,
+    more: Partial<StartSessionOptions> = {},
+    prepare?: (q: FakeQuery) => void,
+  ) {
+    const h = setup({ steerMoveMs: 5, ...(prepare ? { prepare } : {}) });
+    const q = await h.start(more.readOnly ? "plan" : "default", more);
+    await h.runtime.prompt("s1", { promptId: MAIN, text: "main" });
+    await settle();
+    for (const frame of calls) q.emit(frame);
+    await settle();
+    await h.runtime.steer("s1", { promptId: STEER, text: "steer" });
+    return { ...h, q, moves: () => q.methodCalls("backgroundTasks") };
+  }
+
+  it("recorded 2.1.358: the steer joins when the CLI starts it, before the next thought and not at the turn's end", async () => {
+    const { start, runtime, events } = setup();
+    const q = await start();
+    const lines = sdkFixture("claude-code-2.1.358.steer-fold.sdk.jsonl");
+    const read = lines.findIndex((m) => m.command_uuid === STEER && m.state === "started");
+    await runtime.prompt("s1", { promptId: MAIN, text: "four sleeps" });
+    await settle();
+    for (const m of lines.slice(0, 5)) q.emit(m);
+    await settle();
+    await runtime.steer("s1", { promptId: STEER, text: "change of plan" });
+    for (const m of lines.slice(5, read)) q.emit(m);
+    await settle();
+    expect(events.some((e) => e.type === "prompt.steered")).toBe(false); // queued, and one replay: not proof yet
+    q.emit(lines[read]!);
+    await settle();
+    expect(lifecycle(events).at(-1)).toEqual(steered);
+    for (const m of lines.slice(read + 1)) q.emit(m);
+    await settle();
+    expect(lifecycle(events)).toEqual([
+      { type: "prompt.started", promptId: MAIN },
+      steered,
+      expect.objectContaining({ type: "prompt.completed", promptId: MAIN }),
+      { type: "prompt.completed", promptId: STEER, usage: zero },
+    ]);
+    expect(events.at(-1)).toEqual({ type: "session.state", status: "idle" });
+  });
+
+  it.each(["queued", "completed", "cancelled", "discarded"])(
+    "a steer the CLI only reports as %s has not joined",
+    async (state) => {
+      const { q, events } = await steeredTurn([]);
+      q.emit(cli(STEER, state));
+      q.emit(cli(STEER_2, "started"));
+      await settle();
+      expect(events.some((e) => e.type === "prompt.steered")).toBe(false);
+    },
+  );
+
+  it("the end of the last turn's command does not start a kept steer's own turn; the CLI starting it does", async () => {
+    const { start, runtime, events } = setup({ ownTurnStartMs: 1_000 });
+    const q = await start();
+    q.cancelDefault = false;
+    await runtime.prompt("s1", { promptId: MAIN, text: "main" });
+    await settle();
+    await runtime.steer("s1", { promptId: STEER, text: "steer" });
+    q.emit(resultEcho([MAIN], 1));
+    q.emit(cli(MAIN, "completed"));
+    await settle();
+    expect(events.some((e) => e.type === "prompt.started" && e.promptId === STEER)).toBe(false);
+    q.emit(cli(STEER, "started"));
+    await settle();
+    expect(lifecycle(events).at(-1)).toEqual({ type: "prompt.started", promptId: STEER });
+  });
+
+  it.each(["Bash", "Agent"])(
+    "a steer waiting behind a long %s call moves that call to the background once",
+    async (name) => {
+      const { q, moves } = await steeredTurn([call("t1", "m1", name)]);
+      expect(moves()).toEqual([]); // a short call may still end by itself
+      await wait(40);
+      expect(moves()).toEqual(["t1"]);
+      q.emit(toolResult("t1"));
+      q.emit(cli(STEER, "started"));
+      q.emit(call("t2", "m2"));
+      await wait(40);
+      expect(moves()).toEqual(["t1"]); // read: nothing else is moved
+    },
+  );
+
+  it("tries again while the CLI has not registered the call yet", async () => {
+    const { q, moves } = await steeredTurn([call("t1")], {}, (fake) => fake.immovable.add("t1"));
+    await vi.waitFor(() => expect(moves().length).toBeGreaterThan(1));
+    q.immovable.clear();
+    const at = moves().length;
+    await vi.waitFor(() => expect(moves().length).toBeGreaterThan(at));
+    const moved = moves().length;
+    await wait(40);
+    expect(moves()).toHaveLength(moved);
+  });
+
+  it("never moves a call that a later one of the same message waits for, a finished one or a sub-agent's", async () => {
+    const { moves } = await steeredTurn([
+      call("done", "m0"),
+      toolResult("done"),
+      call("inner", "m9", "Bash", { parent_tool_use_id: "t2" }),
+      call("t1"),
+      call("t2"),
+    ]);
+    await wait(40);
+    expect(moves()).toEqual(["t2"]);
+  });
+
+  it("moves only commands and helpers, and only after the message with the call is complete", async () => {
+    const other = await steeredTurn([call("t1", "m1", "mcp__svc__write")]);
+    await wait(40);
+    expect(other.moves()).toEqual([]);
+    const partial = (event: Record<string, unknown>) => ({
+      type: "stream_event",
+      event,
+      parent_tool_use_id: null,
+    });
+    const { q, moves } = await steeredTurn([
+      partial({ type: "message_start", message: { id: "m1" } }),
+      call("t1"),
+    ]);
+    await wait(40);
+    expect(moves()).toEqual([]);
+    q.emit(partial({ type: "message_stop" }));
+    await vi.waitFor(() => expect(moves()).toEqual(["t1"]));
+  });
+
+  it("moves nothing while a person is asked for an approval, nor in a read-only session", async () => {
+    const h = await steeredTurn([call("t1")]);
+    const asked = h.q.params.options.canUseTool?.("Bash", { command: "touch x" }, {
+      signal: new AbortController().signal,
+      toolUseID: "t1",
+    } as never);
+    await wait(40);
+    expect(h.moves()).toEqual([]);
+    const request = h.events.find((e) => e.type === "approval.requested");
+    expect(
+      h.runtime.resolveApproval(
+        "s1",
+        request?.type === "approval.requested" ? request.approvalId : "",
+        "once",
+      ),
+    ).toBe(true);
+    await asked;
+    await vi.waitFor(() => expect(h.moves()).toEqual(["t1"]));
+    const readOnly = await steeredTurn([call("t1", "m1", "Agent")], { readOnly: true });
+    await wait(40);
+    expect(readOnly.moves()).toEqual([]);
+  });
+
+  it("without background tasks the steer waits for the call to end, as before", async () => {
+    const { q, moves, events } = await steeredTurn([call("t1")], {}, (fake) => {
+      fake.backgroundError = new Error("Background tasks are disabled");
+    });
+    await wait(40);
+    expect(moves()).toEqual(["t1"]);
+    q.emit(toolResult("t1"));
+    q.emit(cli(STEER, "started"));
+    await settle();
+    expect(lifecycle(events).at(-1)).toEqual(steered);
+  });
+
+  it("Stop also ends the calls moved for a steer; an ended one is left alone", async () => {
+    const { q, runtime, moves } = await steeredTurn([started("t0", "task-0"), call("t0", "m0")]);
+    await vi.waitFor(() => expect(moves()).toEqual(["t0"]));
+    q.emit(toolResult("t0"));
+    q.emit(cli(STEER, "started"));
+    await settle();
+    await runtime.interrupt("s1");
+    expect(q.interrupts).toBe(1);
+    expect(q.methodCalls("stopTask")).toEqual(["task-0"]);
+    q.emit(ended("t0", "task-0"));
+    await settle();
+    await runtime.interrupt("s1");
+    expect(q.methodCalls("stopTask")).toEqual(["task-0"]);
+  });
+
+  it("a session is not idle for an update while a moved call still works", async () => {
+    const { q, runtime, moves } = await steeredTurn([started("t1", "task-1"), call("t1")]);
+    await vi.waitFor(() => expect(moves()).toEqual(["t1"]));
+    q.emit(toolResult("t1"));
+    q.emit(resultEcho([MAIN, STEER], 0));
+    await settle();
+    expect(runtime.activeTurns()).toBe(1);
+    expect(await runtime.retireIdle()).toBe(0);
+    q.emit(ended("t1", "task-1"));
+    await settle();
+    expect(runtime.activeTurns()).toBe(0);
+    expect(await runtime.retireIdle()).toBe(1);
+  });
+});
+
+// ADR-0202: a background command that ends starts a turn of the CLI's own. Its `result` is no answer to a person's prompt.
+describe("ClaudeCodeRuntime — a prompt beside the CLI's own continuation (ADR-0202)", () => {
+  const NEXT = "44444444-4444-4444-8444-444444444444";
+  const cli = (command_uuid: string, state: string) => ({ type: "command_lifecycle", command_uuid, state });
+  const wakeResult = (more: Record<string, unknown> = {}) => ({
+    ...result(),
+    origin: { kind: "task-notification" },
+    usage: { input_tokens: 1, output_tokens: 7000 },
+    ...more,
+  });
+  const nextEvents = (events: SessionEvent[]) =>
+    lifecycle(events).filter((e) => "promptId" in e && e.promptId === NEXT);
+  /** Plays a recording up to the frame before the CLI queues NEXT, with MAIN answered and the continuation running. */
+  async function continuation(name: string) {
+    const h = setup();
+    const q = await h.start("auto");
+    const lines = sdkFixture(`claude-code-2.1.358.${name}.sdk.jsonl`);
+    const at = lines.findIndex((m) => m.command_uuid === NEXT);
+    await h.runtime.prompt("s1", { promptId: MAIN, text: "main" });
+    await settle();
+    for (const m of lines.slice(0, at)) q.emit(m);
+    await settle();
+    expect(lifecycle(h.events).at(-1)).toMatchObject({ type: "prompt.completed", promptId: MAIN });
+    return { ...h, q, rest: lines.slice(at) };
+  }
+  const resultAt = (lines: Array<Record<string, unknown>>) => lines.findIndex((m) => m.type === "result");
+
+  it("recorded: a prompt the continuation never read stays open until its own answer, with its own usage", async () => {
+    const { runtime, events, q, rest } = await continuation("wake-unread");
+    await runtime.prompt("s1", { promptId: NEXT, text: "2+2" });
+    await settle();
+    for (const m of rest.slice(0, resultAt(rest) + 1)) q.emit(m);
+    await settle();
+    expect(nextEvents(events)).toEqual([{ type: "prompt.started", promptId: NEXT }]);
+    expect(runtime.activeTurns()).toBe(1);
+    expect(events.at(-1)).not.toEqual({ type: "session.state", status: "idle" });
+    for (const m of rest.slice(resultAt(rest) + 1)) q.emit(m);
+    await settle();
+    const own = rest.findLast((m) => m.type === "result")?.usage as { output_tokens: number };
+    expect(nextEvents(events).slice(1)).toEqual([
+      expect.objectContaining({
+        type: "prompt.completed",
+        promptId: NEXT,
+        usage: expect.objectContaining({ outputTokens: own.output_tokens }),
+      }),
+    ]);
+    const answer = events.findIndex((e) => e.type === "assistant.message" && e.text === "FOUR");
+    expect(answer).toBeGreaterThan(-1);
+    expect(answer).toBeLessThan(
+      events.findIndex((e) => e.type === "prompt.completed" && e.promptId === NEXT),
+    );
+    expect(sends(q)).toHaveLength(2);
+    expect(events.at(-1)).toEqual({ type: "session.state", status: "idle" });
+  });
+
+  it("recorded: a prompt the continuation read ends with it, once", async () => {
+    const { runtime, events, q, rest } = await continuation("wake-folded");
+    await runtime.prompt("s1", { promptId: NEXT, text: "2+2" });
+    await settle();
+    for (const m of rest) q.emit(m);
+    await settle();
+    expect(nextEvents(events)).toEqual([
+      { type: "prompt.started", promptId: NEXT },
+      expect.objectContaining({ type: "prompt.completed", promptId: NEXT }),
+    ]);
+    expect(events.at(-1)).toEqual({ type: "session.state", status: "idle" });
+  });
+
+  it("the continuation's result does not end a prompt the CLI has not even queued yet", async () => {
+    const { runtime, events, q } = await continuation("wake-unread");
+    await runtime.prompt("s1", { promptId: NEXT, text: "2+2" });
+    await settle();
+    q.emit(wakeResult());
+    await settle();
+    expect(nextEvents(events)).toEqual([{ type: "prompt.started", promptId: NEXT }]);
+    q.emit(cli(NEXT, "queued"));
+    q.emit(cli(NEXT, "started"));
+    q.emit(resultEcho([NEXT], 0));
+    await settle();
+    expect(nextEvents(events).at(-1)).toMatchObject({ type: "prompt.completed", promptId: NEXT });
+  });
+
+  it("the continuation's result does not end a prompt that is still being set up", async () => {
+    const { runtime, events, q } = await continuation("wake-unread");
+    let ready = () => {};
+    q.setPermissionMode = () => new Promise<void>((resolve) => (ready = resolve));
+    const sending = runtime.prompt("s1", { promptId: NEXT, text: "2+2", permissionMode: "default" });
+    await settle();
+    expect(sends(q)).toHaveLength(1);
+    q.emit(wakeResult());
+    await settle();
+    expect(runtime.activeTurns()).toBe(1);
+    expect(events.at(-1)).not.toEqual({ type: "session.state", status: "idle" });
+    ready();
+    await sending;
+    q.emit(cli(NEXT, "started"));
+    q.emit(resultEcho([NEXT], 0));
+    await settle();
+    expect(nextEvents(events)).toEqual([
+      { type: "prompt.started", promptId: NEXT },
+      expect.objectContaining({ type: "prompt.completed", promptId: NEXT }),
+    ]);
+    expect(events.at(-1)).toEqual({ type: "session.state", status: "idle" });
+  });
+
+  it("the prompt behind it waits too: nothing is sent early or twice", async () => {
+    const { runtime, events, q } = await continuation("wake-unread");
+    await runtime.prompt("s1", { promptId: NEXT, text: "2+2" });
+    await runtime.prompt("s1", { promptId: STEER_2, text: "third" });
+    q.emit(wakeResult());
+    await settle();
+    expect(sends(q).map((p) => p.uuid)).toEqual([MAIN, NEXT]);
+    q.emit(cli(NEXT, "started"));
+    q.emit(resultEcho([NEXT], 0));
+    await settle();
+    expect(sends(q).map((p) => p.uuid)).toEqual([MAIN, NEXT, STEER_2]);
+    expect(lifecycle(events).at(-1)).toEqual({ type: "prompt.started", promptId: STEER_2 });
+  });
+
+  it("recorded: Stop withdraws a prompt that still waits, so it never runs, and ends it cancelled once", async () => {
+    const { runtime, events, q, rest } = await continuation("wake-stop");
+    await runtime.prompt("s1", { promptId: NEXT, text: "2+2" });
+    await settle();
+    q.emit(rest[0]!); // queued
+    await settle();
+    await runtime.interrupt("s1");
+    expect(q.interrupts).toBe(1);
+    expect(q.methodCalls("cancelAsyncMessage")).toEqual([NEXT]);
+    for (const m of rest.slice(1, resultAt(rest) + 1)) q.emit(m); // the aborted continuation
+    await settle();
+    expect(nextEvents(events).slice(1)).toEqual([
+      { type: "prompt.completed", promptId: NEXT, usage: zero, isError: true, interrupted: true },
+    ]);
+    expect(events.some((e) => e.type === "session.error")).toBe(false);
+    expect(runtime.activeTurns()).toBe(0);
+    await runtime.prompt("s1", { promptId: STEER_2, text: "after" });
+    await settle();
+    expect(sends(q).map((p) => p.uuid)).toEqual([MAIN, NEXT, STEER_2]);
+  });
+
+  it("recorded: a prompt the CLI no longer gives back is stopped as it starts, and ends cancelled", async () => {
+    const { runtime, events, q, rest } = await continuation("wake-stop");
+    q.cancelDefault = false;
+    await runtime.prompt("s1", { promptId: NEXT, text: "2+2" });
+    await settle();
+    q.emit(rest[0]!);
+    await settle();
+    await runtime.interrupt("s1");
+    for (const m of rest.slice(1, resultAt(rest) + 1)) q.emit(m);
+    await settle();
+    expect(nextEvents(events)).toHaveLength(1);
+    expect(q.interrupts).toBe(1);
+    q.emit(cli(NEXT, "started"));
+    await settle();
+    expect(q.interrupts).toBe(2);
+    q.emit(resultEcho([NEXT], 0, { subtype: "error_during_execution", is_error: true }));
+    await settle();
+    expect(nextEvents(events).at(-1)).toMatchObject({ promptId: NEXT, isError: true, interrupted: true });
+    expect(events.some((e) => e.type === "session.error")).toBe(false);
+  });
+
+  it("a steer sent to a prompt that still waits is stopped with it", async () => {
+    const { runtime, events, q } = await continuation("wake-unread");
+    await runtime.prompt("s1", { promptId: NEXT, text: "2+2" });
+    await settle();
+    await runtime.steer("s1", { promptId: STEER, text: "steer" });
+    q.emit(wakeResult());
+    await settle();
+    expect(q.methodCalls("cancelAsyncMessage")).toEqual([]); // the other turn's end does not settle it
+    await runtime.interrupt("s1");
+    await settle();
+    expect(
+      lifecycle(events)
+        .slice(-2)
+        .map((e) => ("promptId" in e ? e.promptId : ""))
+        .sort(),
+    ).toEqual([STEER, NEXT].sort());
+    expect(lifecycle(events).slice(-2)).toEqual([
+      expect.objectContaining({ interrupted: true }),
+      expect.objectContaining({ interrupted: true }),
+    ]);
+    expect(runtime.activeTurns()).toBe(0);
+  });
+
+  it("a CLI that says nothing about its queue works as before: the next result ends the running prompt", async () => {
+    const { start, runtime, events } = setup();
+    const q = await start();
+    await runtime.prompt("s1", { promptId: NEXT, text: "2+2" });
+    await settle();
+    q.emit(wakeResult());
+    await settle();
+    expect(nextEvents(events).at(-1)).toMatchObject({ type: "prompt.completed", promptId: NEXT });
   });
 });
 

@@ -33,6 +33,7 @@ import {
   type SessionSettleRefusal,
   type SessionSettleResultFrame,
   type SessionToolsGrant,
+  SettleChildInput,
   SkillName,
   SkillPath,
   STORE_SKILL_LIMITS,
@@ -61,6 +62,7 @@ export const WORK_SESSION_TOOL_TABLE: Readonly<Record<WorkSessionTool, WorkSessi
   start_child: { input: StartChildInput, timeoutMs: 20_000 },
   children: { input: ListChildrenInput, timeoutMs: 20_000 },
   message_child: { input: MessageChildInput, timeoutMs: 20_000 },
+  settle_child: { input: SettleChildInput, timeoutMs: 20_000 },
   stop_child: { input: StopChildInput, timeoutMs: 20_000 },
 };
 
@@ -70,8 +72,12 @@ export const SESSION_CHILD_TOOLS: readonly SessionChildTool[] = [
   "start_child",
   "children",
   "message_child",
+  "settle_child",
   "stop_child",
 ];
+/** The child tools a grant offers: `settle_child` only from an API that has it (ADR-0204). */
+export const childToolsOf = (grant: SessionToolsGrant["children"]): readonly SessionChildTool[] =>
+  grant ? SESSION_CHILD_TOOLS.filter((tool) => tool !== "settle_child" || grant.settle === true) : [];
 export const isChildTool = (tool: WorkSessionTool): tool is SessionChildTool =>
   (SESSION_CHILD_TOOLS as readonly string[]).includes(tool);
 
@@ -97,6 +103,7 @@ const CHILD_SUMMARY: Readonly<Record<SessionChildTool, { started: string; done: 
   start_child: { started: "Starting a child session", done: "Started a child session" },
   children: { started: "Checking the child sessions", done: "Checked the child sessions" },
   message_child: { started: "Writing to a child session", done: "Wrote to a child session" },
+  settle_child: { started: "Settling a child session", done: "Settled a child session" },
   stop_child: { started: "Stopping a child session", done: "Stopped a child session" },
 };
 const CHILD_REFUSALS: ReadonlySet<string> = new Set(Object.values(SESSION_CHILD_REFUSAL_TEXT));
@@ -193,9 +200,16 @@ export function childToolDescription(tool: SessionChildTool, grant: SessionTools
         ),
       ].join(" ");
     case "children":
-      return "List your child sessions with their state. Give `child_id` to read that child's last answer too. Do not call it in a loop: answers arrive by themselves.";
+      return "List your child sessions with their state, open ones first. Give `child_id` to read that child's last answer too. Do not call it in a loop: answers arrive by themselves.";
     case "message_child":
       return "Write to one of your child sessions: it answers after what it is doing now, and the answer arrives here as a new message.";
+    case "settle_child":
+      return [
+        "Mark one of your finished child sessions settled: its work is done, and it moves to Settled for everyone who sees it.",
+        "Use it only when a person asked you to settle it, now or once a condition they stated is met, and that condition is met; never on your own judgement.",
+        "It does not wake, stop or archive the child, and a child that is working, waiting for a person or has queued work is refused.",
+        `A settled child does not count towards the ${CHILD_SESSION_LIMITS.open} that may be open. It can be undone: your next message to it, or a person, brings it back.`,
+      ].join(" ");
     case "stop_child":
       return "Stop one of your child sessions and archive it. Its branch and its conversation stay. Its answer is not sent to you.";
   }
@@ -207,6 +221,7 @@ const childLine = (c: ChildSession) =>
     `"${c.title.replace(/\s+/g, " ")}"`,
     `${AGENT_NAME[c.agent]}${c.model ? ` (${c.model})` : ""}`,
     c.state.replaceAll("_", " "),
+    ...(c.settled ? ["settled"] : []),
     ...(c.branch ? [`branch ${c.branch}`] : []),
   ].join(" · ");
 
@@ -225,6 +240,7 @@ export function childResult(tool: SessionChildTool, result: SessionChildResult):
   const next = {
     start_child: "Its answer arrives here as a new message when it ends.",
     message_child: "Its answer arrives here as a new message.",
+    settle_child: "A message to it, or a person, brings it back.",
     stop_child: "Its branch and its conversation stay.",
     children: result.children.length ? null : "You have no child sessions.",
   }[tool];

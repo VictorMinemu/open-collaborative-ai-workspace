@@ -45,7 +45,7 @@ import { ConnectorShimRegistry, WorkspaceShimRegistry } from "./ocw-mcp/shim-tok
 
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
-import { realpath } from "node:fs/promises";
+import { realpath, stat } from "node:fs/promises";
 import { arch, homedir, platform, userInfo } from "node:os";
 import { isAbsolute, join, relative, resolve as resolvePath, sep } from "node:path";
 import {
@@ -198,6 +198,7 @@ import {
   resolveHostKind,
   resolveIsolatedServer,
   resolveRuntimeUpdates,
+  resolveTerminal,
   retireLegacyToken,
   savedDeviceReference,
   toWebSocketUrl,
@@ -307,6 +308,7 @@ import {
   SkillBundleError,
   skillBundlesRoot,
 } from "./skills/bundle-cache.js";
+import { TerminalManager } from "./terminal/manager.js";
 import { runTitle, TitleError } from "./title.js";
 import { RUNTIME_VERSION } from "./version.js";
 
@@ -780,6 +782,8 @@ export interface DaemonOptions {
   browser?: Partial<
     Pick<BrowserManagerOptions, "root" | "browsers" | "createChild" | "childEntry" | "idleMs">
   >;
+  /** Tests only (ADR-0203): the terminal host's entry, and a shorter wait for the workspace's yes. */
+  terminals?: { entry?: string[]; policyGraceMs?: number };
   /** Tests only (07.13.1.1): a shorter wait for the API's answer to a rename (default `SESSION_RENAME_TIMEOUT_MS`). */
   sessionTools?: { timeoutMs?: number };
   /**
@@ -1009,6 +1013,9 @@ export type ReloadConfigResult = {
   /** 07.13 (D-10, PD-27): the owner's local browser opt-in and where it comes from. */
   browserOptIn: boolean;
   browserOptInSource: BrowserOptInSource;
+  /** ADR-0203: the owner's local terminals opt-in and where it comes from. */
+  terminalOptIn: boolean;
+  terminalOptInSource: BrowserOptInSource;
 };
 
 import { runtimeUsageCapability, UsageOutbox } from "./usage-receipts";
@@ -1151,6 +1158,9 @@ export class Daemon {
   private readonly browserRoot: string;
   /** 07.13: every session's Work Zone browser (one manager per daemon). */
   readonly browser: BrowserManager;
+  /** ADR-0203: the owner's terminals on this computer, and their local switch, re-read on `reloadConfig`. */
+  readonly terminals: TerminalManager;
+  private terminalCfg: ReturnType<typeof resolveTerminal>;
   /** 07.13.1.1 (D-07, PD-08): every session's `ocw_session` tools (one relay per daemon, fed beside the browser). */
   readonly sessionTools: SessionToolRelay;
   readonly workspaceMcp: WorkspaceMcpRelay;
@@ -1201,7 +1211,7 @@ export class Daemon {
     // never closes a gate while a 07.11 CLI job is past `pending` or the self-update holds (both read at each request).
     this.appHold = new AppRestartHold({
       gates: this.gates,
-      activeTurns: (r) => this.runtimes.get(r)?.activeTurns() ?? 0,
+      activeTurns: (r) => this.runningOn(r),
       runtimeUpdateBusy: () => (this.maintenance?.jobActive ?? false) || (this.selfUpdate?.holding ?? false),
       onChange: () => this.onAppHoldChange(),
     });
@@ -1229,6 +1239,26 @@ export class Daemon {
       ...(opts.browser?.createChild ? { createChild: opts.browser.createChild } : {}),
       ...(opts.browser?.childEntry ? { childEntry: opts.browser.childEntry } : {}),
       ...(opts.browser?.idleMs !== undefined ? { idleMs: opts.browser.idleMs } : {}),
+    });
+    this.terminalCfg = resolveTerminal(config, env);
+    this.terminals = new TerminalManager({
+      optIn: () => this.terminalCfg.optIn,
+      // What becomes of a terminal is said again by the next hello: nothing waits in the offline log.
+      send: (frame) => {
+        if (this.isConnected) this.send(frame);
+      },
+      sendBinary: (bytes) => void this.link?.sendBinary(bytes),
+      folder: (projectLocalId, sessionId) => this.terminalFolder(projectLocalId, sessionId),
+      onAvailability: () => {
+        if (this.isConnected)
+          void this.capabilitiesFrame()
+            .then((frame) => this.send(frame))
+            .catch(() => this.log.warn("terminal availability not reported"));
+      },
+      log,
+      entry: opts.terminals?.entry,
+      env,
+      policyGraceMs: opts.terminals?.policyGraceMs,
     });
     // 07.13.1.1 (PD-09): `session.rename` goes out only on a live link (an offline rename ends `not_available` now).
     const projectOf = (id: string) => this.sessions.get(id)?.project.localId ?? null;
@@ -1514,7 +1544,7 @@ export class Daemon {
       supervision,
       failedBuild,
       gates: this.gates,
-      activeTurns: (r) => this.runtimes.get(r)?.activeTurns() ?? 0,
+      activeTurns: (r) => this.runningOn(r),
       // 07.13.1 (D-07): the app's restart hold excludes the self-update as a CLI job does (PD-09, both directions).
       cliBusy: () => maintenance.jobActive || this.appHold.active,
       level: () => maintenance.effectiveLevel,
@@ -1699,6 +1729,7 @@ export class Daemon {
       }
       if (!live) throw new Error(PROTECTED_RELEASE_UNAVAILABLE);
     }
+    void this.terminals.probe();
     // 07.13 (PD-19, Pitfall 1): a crash or a kill leaves run dirs (throwaway profiles) behind; none of them is alive.
     await sweepRunDirs(this.browserRoot, new Set(this.sessions.keys())).catch(() => undefined);
     // 07.13.1.1 (PD-08): the same for the `ocw_session` shim tokens (`<home>/run/sessions/<id>`).
@@ -1880,6 +1911,7 @@ export class Daemon {
         this.folderService?.disconnect();
         this.workspaceMcp.disconnect();
         this.connectorBridge.disconnect();
+        this.terminals.onDisconnect();
       },
       onServerFrame: (frame) => this.onServerFrame(frame, proof),
       logger: this.log,
@@ -1897,7 +1929,12 @@ export class Daemon {
    * self-update then checks what the workspace serves (nothing at `off`).
    */
   private onServerFrame(frame: Exclude<ServerToDeviceFrame, CommandFrame>, proof?: ArtifactAuthority): void {
+    if (frame.type === "terminal") {
+      this.terminals.onServerFrame(frame);
+      return;
+    }
     if (frame.type === "welcome") {
+      this.terminals.onConnect();
       this.commandOwner = `${frame.organizationId}/${frame.deviceId}`;
       this.checkoutSelected = frame.checkout === DEVICE_CHECKOUT_VERSION;
       if (this.checkoutSelected && frame.sessionFiles === DEVICE_SESSION_FILES_VERSION)
@@ -2068,6 +2105,7 @@ export class Daemon {
     for (const login of this.accountLogins.values()) login.abort();
     this.workspaceMcp.disconnect();
     this.connectorBridge.disconnect();
+    void this.terminals.stop();
     for (const active of this.sessions.values()) {
       void active.runtime.interrupt(active.sessionId).catch(() => {});
     }
@@ -2126,6 +2164,7 @@ export class Daemon {
     for (const active of this.sessions.values()) this.flushAnswers(active, true);
     this.sessions.clear();
     await this.browser.stopAll();
+    await this.terminals.stop();
     await this.sessionTools.stop();
     await this.control?.close();
     await this.lease.close();
@@ -2168,6 +2207,13 @@ export class Daemon {
         source: this.browserCfg.source,
         sandbox: this.browserCfg.sandbox,
         openPages: this.browser.openPages,
+      },
+      // ADR-0203: the terminals opt-in as the daemon enforces it.
+      terminal: {
+        optIn: this.terminalCfg.optIn,
+        source: this.terminalCfg.source,
+        available: this.terminals.report(false).available,
+        open: this.terminals.open,
       },
       ...(this.maintenance ? { runtimeUpdates: this.runtimeUpdatesStatus(this.maintenance) } : {}),
       // 07.13.1 (D-07): the app's restart hold, for its "Waiting for N sessions…" line (states and counts only).
@@ -2557,6 +2603,8 @@ export class Daemon {
       browser: this.browserReport,
       // 07.13 review MD-01: the pages open now and whether a sign-in is loaded in each; the API reconciles its rows.
       browserPages: this.browser.pages().slice(0, 1000),
+      // ADR-0203: this daemon can hold its owner's terminals, their switch here, and the ones it holds now.
+      terminals: this.terminals.report(true),
       // ADR-0045: this daemon copies a prompt's files into the working tree before the turn.
       promptFiles: DEVICE_PROMPT_FILES_VERSION,
       // 07.27 (D-23, D-58): this daemon loads a session's workspace skills bundle (start and configure).
@@ -2625,6 +2673,7 @@ export class Daemon {
       fullAccessOptIn: this.gate.optIn,
       isolatedServer: this.reportedIsolated,
       browser: this.browserReport,
+      terminals: this.terminals.report(false),
       projectCreate: this.projectCreateReport,
     };
   }
@@ -3558,6 +3607,19 @@ export class Daemon {
       );
       await this.browser.onOptInChanged();
     }
+    // ADR-0203: off ends every terminal now.
+    const terminalWas = this.terminalCfg.optIn;
+    this.terminalCfg = resolveTerminal(merged, this.env);
+    const terminalChanged = terminalWas !== this.terminalCfg.optIn;
+    if (terminalChanged) {
+      this.log.warn(
+        this.terminalCfg.optIn
+          ? "Terminals are enabled on this device"
+          : "Terminals are disabled on this device",
+        { source: this.terminalCfg.source },
+      );
+      await this.terminals.onOptInChanged();
+    }
     const next = resolveFullAccess(merged, this.env);
     const was = this.gate.optIn;
     this.gate.optIn = next.optIn;
@@ -3585,7 +3647,10 @@ export class Daemon {
       // the update ends (the adapters refuse its fullAccess turns meanwhile); the reload answers now rather than then.
       const lowering = Promise.all(full.map((s) => this.leaveFullAccess(s).catch(() => undefined)));
       if (full.every((s) => this.gates.get(s.runtime.id)?.isOpen !== false)) await lowering;
-    } else if ((isolatedChanged || browserChanged || projectsChanged) && this.isConnected) {
+    } else if (
+      (isolatedChanged || browserChanged || terminalChanged || projectsChanged) &&
+      this.isConnected
+    ) {
       this.send(await this.capabilitiesFrame());
     }
     return {
@@ -3599,6 +3664,8 @@ export class Daemon {
       host: this.hostKind,
       browserOptIn: this.browserCfg.optIn,
       browserOptInSource: this.browserCfg.source,
+      terminalOptIn: this.terminalCfg.optIn,
+      terminalOptInSource: this.terminalCfg.source,
     };
   }
 
@@ -5067,6 +5134,50 @@ export class Daemon {
       title,
       model: payload.model,
     });
+  }
+
+  /**
+   * What a restart of this daemon would cut: a runtime's turns, and (counted once, on the first runtime) the owner's
+   * terminals with a program running in them.
+   */
+  private runningOn(id: RuntimeId): number {
+    const [first] = this.runtimes.keys();
+    return (this.runtimes.get(id)?.activeTurns() ?? 0) + (id === first ? this.terminals.busy : 0);
+  }
+
+  /**
+   * ADR-0203: where a terminal opens: the project's folder, or the copy of it a session works in. It only looks: the
+   * session's checkout is neither taken nor given back. The path goes to the terminal host and nowhere else.
+   */
+  private async terminalFolder(projectLocalId: string, sessionId: string | null): Promise<string> {
+    const project = this.registry.get(projectLocalId);
+    if (!project) throw new Error("folder_unavailable");
+    await assertProjectClear(this.home, project.path);
+    let cwd = project.path;
+    if (sessionId) {
+      const active = this.sessions.get(sessionId);
+      if (active) {
+        if (active.project.localId !== projectLocalId) throw new Error("folder_unavailable");
+        cwd = active.cwd;
+      } else {
+        const saved = await readCheckout(
+          {
+            owner: this.commandOwner,
+            home: this.home,
+            serverUrl: this.config.serverUrl,
+            project: project.path,
+            projectLocalId,
+            sessionId,
+          },
+          () => !this.stopping && !this.revoked,
+        ).catch(() => undefined);
+        // A copy that is gone is said so: a command meant for it must not run in the project's own folder.
+        if (saved) cwd = await resolveDiffCheckout(project.path, saved.tree, saved.linked);
+      }
+    }
+    if (cwd !== project.path) await assertProjectClear(this.home, cwd);
+    if (!(await stat(cwd)).isDirectory()) throw new Error("folder_unavailable");
+    return cwd;
   }
 
   private async sendDiff(cmd: CommandFrame, current: () => boolean, active?: ActiveSession): Promise<void> {

@@ -138,7 +138,7 @@ async function probeChildren() {
   };
   const ids = [identity(3), identity(4)];
   const deps = path.join(process.cwd(), "node_modules") + path.sep;
-  for (const name of ["@anthropic-ai/claude-agent-sdk", "playwright-core"]) {
+  for (const name of ["@anthropic-ai/claude-agent-sdk", "playwright-core", "@lydell/node-pty"]) {
     const file = fs.realpathSync(fileURLToPath(import.meta.resolve(name)));
     if (!file.startsWith(deps)) throw new Error("External dependency");
   }
@@ -153,6 +153,9 @@ async function probeChildren() {
     }).trim();
   const check = call([path.join(process.cwd(), "ocw-runtime.mjs"), "browser-agent", "--check"]);
   if (!/^browser-agent ok \d+\.\d+\.\d+$/.test(check)) throw new Error("Browser unavailable");
+  // ADR-0203: the native terminal component loads under this Node, from this folder.
+  const terminal = call([path.join(process.cwd(), "ocw-runtime.mjs"), "terminal-agent", "--check"]);
+  if (!/^terminal-agent ok \d+\.\d+\.\d+$/.test(terminal)) throw new Error("Terminal unavailable");
   const adapter = call([
     "--eval",
     `
@@ -179,7 +182,7 @@ function checkDependencies(daemon, manifest) {
   check(!readdirSync(scope).some((name) => /^claude-agent-sdk-(darwin|linux|win32)/.test(name)));
   const folder = join(scope, "claude-agent-sdk");
   check(!["cli.js", "claude", "claude.exe"].some((name) => existsSync(join(folder, name))));
-  for (const name of [sdk, "playwright-core"]) {
+  for (const name of [sdk, "playwright-core", "@lydell/node-pty"]) {
     const dep = join(modules, name);
     check(lstatSync(dep).isDirectory());
     const { version } = JSON.parse(readFileSync(join(dep, "package.json"), "utf8"));
