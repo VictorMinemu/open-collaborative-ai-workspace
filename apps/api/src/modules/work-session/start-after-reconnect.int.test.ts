@@ -199,11 +199,7 @@ describe("a session in Full access whose runtime restarted", () => {
     // What was admitted was a start in Full access: another one is not sent in its place.
     expect(await outcome(fresh)).toEqual({ status: "failed", error: "access_revoked", mode: "auto" });
     await vi.waitFor(async () => expect((await session(fresh)).status).toBe("failed"));
-    // It is lowered as a session at work is (ADR-0210).
-    expect(await lowered(fresh)).toEqual([
-      "work_session.settings_downgraded",
-      "work_admission.dispatch_denied",
-    ]);
+    expect(await lowered(fresh)).toEqual(["work_session.mode_lowered", "work_admission.dispatch_denied"]);
 
     await reports([CLAUDE_CATALOG]);
     expect((await mate.client.request("POST", `${root}/${fresh}/continue`)).status).toBe(200);

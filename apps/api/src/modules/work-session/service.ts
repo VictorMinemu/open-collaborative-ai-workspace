@@ -2290,19 +2290,13 @@ export class WorkSessionService implements DeviceSessionHandler {
   async startHeld(tx: Tx, s: SessionRow): Promise<boolean> {
     if (s.status !== "provisioning" || !s.startWait?.at) return false;
     // The computer has just gone: that proves nothing about its conversations, and its next connection starts them.
-    const host = await this.hostNow(tx, s);
-    if (!host.online) return false;
+    if (!(await this.hostOnline(tx, s))) return false;
     if ((await sessionAdmission(tx, this.deps.perms, s, s.createdBy, s.permissionMode, true)) !== "allowed") {
       await this.setStatus(tx, s, "host_offline");
       return false;
     }
     // A change of agent goes first: the one that is not ready may be the one that the person leaves.
     if (s.pendingRuntime && !s.checkoutConflict) await applySwitch(tx, this.deps, this, s, "ended");
-    // The owner has withdrawn Full access while the session was away: it goes on with less, as one that is here does.
-    if (s.permissionMode === "fullAccess" && !host.fullAccess) {
-      await this.reauthorize(tx, s, "device_opt_out");
-      if (s.status !== "provisioning") return false;
-    }
     const note = s.lastError;
     const missing = await this.settleThread(tx, s);
     if (missing) {
@@ -2330,12 +2324,23 @@ export class WorkSessionService implements DeviceSessionHandler {
     for (const { id } of rows) await this.syncChildResult(tx, parent.organizationId, id);
   }
 
-  private async hostNow(tx: Tx, s: SessionRow) {
+  private async hostOnline(tx: Tx, s: SessionRow) {
     const [host] = await tx
-      .select({ status: devices.status, revokedAt: devices.revokedAt, fullAccess: devices.fullAccessOptIn })
+      .select({ status: devices.status, revokedAt: devices.revokedAt })
       .from(devices)
       .where(and(eq(devices.organizationId, s.organizationId), eq(devices.id, s.deviceId)));
-    return { online: host?.status === "online" && !host.revokedAt, fullAccess: host?.fullAccess === true };
+    return host?.status === "online" && !host.revokedAt;
+  }
+
+  /**
+   * Whether the agent can run in the mode that the session's start will have there. The delivery of that start lowers Full
+   * access that the computer's owner has withdrawn, so any lower mode of the agent will do (ADR-0210).
+   */
+  private modeOffered(s: SessionRow, can: RuntimeInfo["capabilities"], fullAccess: boolean) {
+    const lowered = s.permissionMode === "fullAccess" && !fullAccess;
+    return !!can?.supportsPermissionModes.some((m) =>
+      lowered ? m !== "fullAccess" : m === s.permissionMode,
+    );
   }
 
   /** ADR-0158: something the parent asked of this child may have ended. The job reads what is still to be answered. */
@@ -2727,7 +2732,11 @@ export class WorkSessionService implements DeviceSessionHandler {
   private async settleThread(tx: Tx, s: SessionRow): Promise<string | null> {
     if (!s.runtimeSessionId || (await this.canResumeThread(tx, s))) return null;
     const [host] = await tx
-      .select({ info: devices.runtimeInfo, removed: projects.removedAt })
+      .select({
+        info: devices.runtimeInfo,
+        fullAccess: devices.fullAccessOptIn,
+        removed: projects.removedAt,
+      })
       .from(devices)
       .innerJoin(projects, eq(projects.id, s.projectId))
       .where(and(eq(devices.id, s.deviceId), eq(devices.organizationId, s.organizationId)));
@@ -2741,7 +2750,7 @@ export class WorkSessionService implements DeviceSessionHandler {
     if (
       !runtime?.installed ||
       runtime.unavailable ||
-      (can && !(can.supportsResume && can.supportsPermissionModes.includes(s.permissionMode)))
+      (can && !(can.supportsResume && this.modeOffered(s, can, host.fullAccess)))
     )
       return RUNTIME_NOT_READY;
     await this.dropThread(tx, s);
@@ -2770,14 +2779,14 @@ export class WorkSessionService implements DeviceSessionHandler {
       runtime?.installed === true &&
       !runtime.unavailable &&
       runtime.capabilities?.supportsResume === true &&
-      runtime.capabilities.supportsPermissionModes.includes(s.permissionMode)
+      this.modeOffered(s, runtime.capabilities, bound?.fullAccess === true)
     );
   }
 
   /** A historical, acknowledged admission matching the current project registration. */
   private async admittedProject(tx: Tx, s: SessionRow) {
     const [bound] = await tx
-      .select({ info: devices.runtimeInfo })
+      .select({ info: devices.runtimeInfo, fullAccess: devices.fullAccessOptIn })
       .from(devices)
       .innerJoin(projects, eq(projects.deviceId, devices.id))
       .innerJoin(deviceCommands, eq(deviceCommands.deviceId, devices.id))
@@ -2829,7 +2838,7 @@ export class WorkSessionService implements DeviceSessionHandler {
       purpose === "reopen" &&
       !!s.runtimeSessionId &&
       !s.folderPreparationId &&
-      !(await this.hostNow(tx, s)).online;
+      !(await this.hostOnline(tx, s));
     if ((await reconcileAllowances(tx, this.deps, s)).pending || away) {
       // The device still has to say that the last process is gone. A person who tries again waits for that too.
       if (purpose === "reopen") {

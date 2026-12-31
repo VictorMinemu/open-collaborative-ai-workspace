@@ -1187,7 +1187,6 @@ describe("a start that fails for a moment", () => {
     const start = await starting(c, id);
     expect(start.payload.permissionMode).not.toBe("fullAccess");
     expect(start.payload.resumeRuntimeSessionId).toBe(`rt-${id}`);
-    expect((await session(id)).permissionMode).not.toBe("fullAccess");
   });
 
   it("leaves the choice about a busy folder to the person who has just opened the session", async () => {

@@ -55,8 +55,8 @@ background, and the supervisor then frees the folder.
 says for which. After a crash a folder is free within seconds, so the first tries come after 3, 10, 30 and 60 seconds,
 and later ones every ten minutes at most. The first start of a new session, and one that a person asked for, still answer
 that person at once. A start that fails for a reason nobody knows is tried four times, and each reason has its own tries.
-A waiting change of agent goes before anything is asked about the old one. Full access that the owner withdrew meanwhile
-lowers the session, as it does while the computer is connected.
+A waiting change of agent goes before anything is asked about the old one. A session with Full access
+that the owner withdrew meanwhile starts with less instead of staying away.
 
 **Whoever waits asks again at once** when another session of the computer ends, when the computer says what its agents can
 do, and at each new connection. *(ADR-0200 kept the time of the next try through a new link.)*
