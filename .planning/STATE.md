@@ -203,6 +203,7 @@ Recent decisions affecting current work:
 | 261228-mig | `pnpm verify` reuses integration passes across migrations by the tables and functions each test used (ADR-0143); chat rename deadlock fixed | 2026-12-28 | (local) | [261228-mig-verify-by-database-use](./quick/261228-mig-verify-by-database-use/) |
 | 261228-grd | Agent chat attachments: images for ChatGPT-plan bots, desktop thumbnails, files in a new agent chat | 2026-12-28 | 231fd6bda | [261228-grd-agent-chat-attachments-images-for-chatgp](./quick/261228-grd-agent-chat-attachments-images-for-chatgp/) |
 | 261230-usc | The sign-in card works on any site: the agent reads the page, the platform proves the sign-in (ADR-0188) | 2026-12-30 | (PR) | [261230-usc-universal-signin-card](./quick/261230-usc-universal-signin-card/) |
+| 261231-rst | Close it and open it again: every session comes back by itself, and a dead agent keeps no folder (ADR-0210) | 2026-12-31 | (PR) | [261231-rst-restart-audit](./quick/261231-rst-restart-audit/) |
 
 ### Roadmap Evolution
 

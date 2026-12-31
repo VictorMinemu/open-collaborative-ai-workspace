@@ -1253,3 +1253,7 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
   had started is ended, and only what is proven to be ours. In doubt it is left alone and the session says so. In a
   repository the session goes on by itself once the agent of before lets go of the folder. Checked
   with the real CLIs on macOS and Linux, not on Windows.
+- **Close it and open it again (ADR-0210):** every session is where it was and goes on by itself. A folder that a killed
+  runtime had kept is free again once nothing of its agent lives, a session waits instead of failing and says for what,
+  and a message that was on its way goes on. Sessions that ended with "folder busy" in the last week come back. Checked with
+  the real daemon and Claude Code on macOS and the folder leases on Linux, not with a real restart of a computer.
