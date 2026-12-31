@@ -471,6 +471,54 @@ describe("title requests (05-10): instructions asking for a short title answer `
   });
 });
 
+describe("a request that offers tools is a turn, whatever its instructions say of a short title", () => {
+  const TURN = "Compose a panel for richer answers. Each block may have a short title.";
+  const text = 'write it [[call note_write {"text":"hi"}]]';
+
+  it("responses: the tool is called", async () => {
+    const tools = [{ type: "function", name: "note_write", parameters: { type: "object" } }];
+    const res = await post("/v1/responses", planBody(text, { instructions: TURN, tools }));
+    const { output } = (await sse(res)).at(-1).data.response;
+    assert.deepEqual(
+      output.map((item) => [item.type, item.name]),
+      [["function_call", "note_write"]],
+    );
+  });
+
+  it("chat completions and anthropic: the reply after the call says what the tool answered", async () => {
+    const chat = await post(
+      "/v1/chat/completions",
+      {
+        model: "mock-1",
+        messages: [
+          { role: "system", content: TURN },
+          { role: "user", content: text },
+          {
+            role: "assistant",
+            tool_calls: [{ id: "c1", type: "function", function: { name: "note_write", arguments: "{}" } }],
+          },
+          { role: "tool", tool_call_id: "c1", content: "saved" },
+        ],
+        tools: [{ type: "function", function: { name: "note_write", parameters: { type: "object" } } }],
+      },
+      "Bearer x",
+    );
+    assert.match((await chat.json()).choices[0].message.content, /Tool note_write said: saved/);
+    const other = await post(
+      "/v1/messages",
+      {
+        model: "claude-haiku-4-5",
+        max_tokens: 100,
+        system: TURN,
+        messages: [{ role: "user", content: "Plan the quarterly offsite" }],
+        tools: [{ name: "note_write", input_schema: { type: "object" } }],
+      },
+      "Bearer x",
+    );
+    assert.doesNotMatch(JSON.stringify(await other.json()), /Title: /);
+  });
+});
+
 describe("agent chat titles (07.23-17, D-04): `<emoji-key> <title>` when the instructions ask for an emoji key", () => {
   const AGENT_TITLE =
     "You name chats between a person and their AI agent. Reply with one line: an emoji key from the list, a space, " +
