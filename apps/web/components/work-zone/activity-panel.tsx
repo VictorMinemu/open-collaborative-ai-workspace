@@ -138,7 +138,12 @@ function ActivityList({ state, onReturn }: Omit<ActivityProps, "scope">) {
   );
   return (
     <div data-testid="activity-panel" className="grid min-w-0 gap-2 text-sm">
-      {!hostAvailable(state.session) ? <p role="status">Host offline. Showing the last updates.</p> : null}
+      {!hostAvailable(state.session) ? (
+        <p role="status">
+          {state.session.deviceOnline && state.session.resuming ? "Reconnecting." : "Host offline."} Showing
+          the last updates.
+        </p>
+      ) : null}
       {missingStart(events) ? (
         <p className="text-xs text-muted-foreground">Earlier events may be outside this view.</p>
       ) : null}

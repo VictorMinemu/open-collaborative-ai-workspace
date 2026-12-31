@@ -7,9 +7,13 @@ import {
   type WorkSession,
 } from "@ocw/contracts";
 import { Clock } from "lucide-react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { errorMessage } from "@/lib/api";
 import { dateTimeText, timeText } from "@/lib/clock";
 import { useContinueSession, useStopWaiting } from "@/lib/workzone-queries";
+
+const sayWhy = (error: unknown) => toast.error(errorMessage(error));
 
 const WAITS_FOR: Readonly<Record<WorkPauseReason, string>> = {
   usage: "Usage limit reached.",
@@ -94,7 +98,7 @@ export function SessionWaiting({
             variant="outline"
             className="h-7 px-2 text-xs max-md:h-11"
             disabled={busy}
-            onClick={() => go.mutate()}
+            onClick={() => go.mutate(undefined, { onError: sayWhy })}
           >
             {resuming?.state === "retrying" ? "Try now" : "Continue now"}
           </Button>
@@ -106,7 +110,7 @@ export function SessionWaiting({
             variant="ghost"
             className="h-7 px-2 text-xs max-md:h-11"
             disabled={busy}
-            onClick={() => stop.mutate()}
+            onClick={() => stop.mutate(undefined, { onError: sayWhy })}
           >
             Stop waiting
           </Button>
@@ -134,7 +138,7 @@ export function TryAgain({
       variant="outline"
       className="mt-1 h-7 px-2 text-xs max-md:h-11"
       disabled={go.isPending}
-      onClick={() => go.mutate()}
+      onClick={() => go.mutate(undefined, { onError: sayWhy })}
     >
       Try again
     </Button>

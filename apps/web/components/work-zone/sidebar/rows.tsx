@@ -20,7 +20,14 @@ import {
 } from "../session-actions/row-actions";
 import { useNewTerminalItems } from "../terminal/terminal-items";
 import { VisibilityMarker, VisibilitySrSuffix } from "../visibility/visibility-marker";
-import { needsApproval, type ProjectRowModel, type RepoRowModel, type RowFold, rowStatusText } from "./model";
+import {
+  isReturning,
+  needsApproval,
+  type ProjectRowModel,
+  type RepoRowModel,
+  type RowFold,
+  rowStatusText,
+} from "./model";
 import { RepoMenu } from "./repo-menu";
 import { RowOrderMenu, useOrderItems } from "./sortable";
 
@@ -234,7 +241,7 @@ export function ProjectRow({
 export function StatusGlyph({ s }: { s: WorkSession }) {
   let glyph: ReactNode;
   if (needsApproval(s)) glyph = <Hand className="size-3 text-amber-700 dark:text-amber-400" />;
-  else if (s.status === "running" || s.status === "provisioning")
+  else if (s.status === "running" || (s.status === "provisioning" && !isReturning(s)))
     glyph = <span className="size-2 rounded-full bg-primary" />;
   else if (s.status === "host_offline") glyph = <CloudOff className="size-3 text-muted-foreground" />;
   else glyph = <span className="size-2 rounded-full ring-1 ring-muted-foreground/60 ring-inset" />;

@@ -187,6 +187,14 @@ describe("what the line says about the session's state", () => {
     expect(at({ status: "completed" })).toBe("ended");
   });
 
+  it("does not call a session offline while it comes back to its connected computer (ADR-0210)", () => {
+    const parked = { status: "provisioning", offlineSince: "2026-12-31T11:00:00.000Z" } as const;
+    const resuming = { state: "continuing", until: null, detail: null, promptId: null } as const;
+    expect(at({ ...parked, resuming })).toBeNull();
+    expect(at({ ...parked, resuming: null })).toBe("offline");
+    expect(at({ ...parked, resuming, deviceOnline: false })).toBe("offline");
+  });
+
   it("says it in words, as a status, in the pill and in the phone's line", () => {
     const words = {
       failed: "Failed",

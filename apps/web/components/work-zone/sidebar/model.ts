@@ -46,8 +46,25 @@ const ACTIVE_IDLE_MS = 24 * 60 * 60 * 1000;
 /** Statuses that mean a turn is under way (or about to be): always active, settled or not. */
 const WORKING: ReadonlyArray<WorkSession["status"]> = ["provisioning", "running", "waiting_approval"];
 
+/**
+ * A session with nothing to do that only gets its process back after its computer or the app restarted (ADR-0210). It
+ * stays where it was: that is no work, and nobody waits for it.
+ */
+export function isReturning(
+  s: Pick<WorkSession, "status" | "resuming" | "queuedCount" | "pendingApprovals">,
+): boolean {
+  return (
+    s.status === "provisioning" &&
+    !!s.resuming &&
+    !s.resuming.promptId &&
+    s.queuedCount === 0 &&
+    s.pendingApprovals === 0
+  );
+}
+
 /** Work in progress: a turn under way, an approval pending or a prompt queued (07.13.1.1.2, D-02). */
 export function hasWorkInProgress(s: WorkSession): boolean {
+  if (isReturning(s)) return false;
   return WORKING.includes(s.status) || s.pendingApprovals > 0 || s.queuedCount > 0;
 }
 
@@ -61,7 +78,7 @@ export function isActiveSession(s: WorkSession, now: number): boolean {
   if (hasWorkInProgress(s)) return true;
   if (s.settledAt) return false;
   if (s.status === "host_offline") return true;
-  return s.status === "idle" && now - new Date(s.updatedAt).getTime() < ACTIVE_IDLE_MS;
+  return (s.status === "idle" || isReturning(s)) && now - new Date(s.updatedAt).getTime() < ACTIVE_IDLE_MS;
 }
 
 /** Settled with nothing in progress: it sits in Settled only, the open session included. */
@@ -142,7 +159,11 @@ export function rowStatusText(s: WorkSession, now: number): { tone: StatusTone; 
       tone: "primary",
       text: s.runningSince ? `Working ${elapsedLabel(s.runningSince, now)}` : "Working",
     };
-  if (s.status === "provisioning") return { tone: "muted", text: "Starting" };
+  if (s.status === "provisioning")
+    return {
+      tone: "muted",
+      text: !s.resuming ? "Starting" : s.resuming.state === "continuing" ? "Reconnecting" : "Waiting",
+    };
   if (s.status === "host_offline") return { tone: "muted", text: "Offline" };
   if (s.queuedCount > 0) return { tone: "muted", text: `${s.queuedCount} queued` };
   return { tone: "muted", text: shortAgo(s.updatedAt, now) };
@@ -152,7 +173,7 @@ const LIVE_NOW: ReadonlyArray<WorkSession["status"]> = ["provisioning", "running
 
 /** Sessions live right now (the "● n" count): provisioning, running or waiting for an approval. 0 = no count. */
 export function liveCount(sessions: readonly WorkSession[]): number {
-  return sessions.filter((s) => LIVE_NOW.includes(s.status)).length;
+  return sessions.filter((s) => LIVE_NOW.includes(s.status) && !isReturning(s)).length;
 }
 
 const time = (iso: string) => new Date(iso).getTime();
@@ -160,7 +181,7 @@ const time = (iso: string) => new Date(iso).getTime();
 /** Sub-row order (UI-SPEC § 6): an approval first, then running or starting, then the most recent. */
 function bySubRowOrder(a: WorkSession, b: WorkSession): number {
   const rank = (s: WorkSession) =>
-    needsApproval(s) ? 0 : s.status === "running" || s.status === "provisioning" ? 1 : 2;
+    needsApproval(s) ? 0 : s.status === "running" || (s.status === "provisioning" && !isReturning(s)) ? 1 : 2;
   return rank(a) - rank(b) || time(b.updatedAt) - time(a.updatedAt);
 }
 
@@ -381,8 +402,12 @@ function subRows(
 ): SubRows {
   const active = sessions.filter((s) => isActiveSession(s, input.now)).sort(bySubRowOrder);
   const ids = new Set(active.map((s) => s.id));
-  const nested = (s: WorkSession) => !!s.parentSessionId && ids.has(s.parentSessionId);
   const open = sessions.find((s) => s.id === input.openSessionId && !isSettledAway(s));
+  const inactive = open && !ids.has(open.id) ? open : undefined;
+  // The open session has a row, active or not, so its children sit under it and nowhere else.
+  const parents = new Set(ids);
+  if (inactive && !(inactive.parentSessionId && ids.has(inactive.parentSessionId))) parents.add(inactive.id);
+  const nested = (s: WorkSession) => !!s.parentSessionId && parents.has(s.parentSessionId);
   const freed = new Set(
     sessions
       .filter(isSettledAway)
@@ -428,7 +453,6 @@ function subRows(
     });
     return shown;
   };
-  const inactive = open && !ids.has(open.id) ? open : undefined;
   const tops = pick(
     listKey,
     active.filter((s) => !nested(s)),

@@ -15,6 +15,17 @@ const cut = (state: "continuing" | "queued", promptId: string | null = P) => ({
   promptId,
 });
 
+it("says nothing of an agent for a session that only gets its process back (ADR-0210)", () => {
+  const bar = (over: Partial<WorkSession>) =>
+    renderToStaticMarkup(
+      <QueryClientProvider client={new QueryClient()}>
+        <AgentBar session={session({ pendingApprovals: 0, ...over })} canInterrupt onView={() => {}} />
+      </QueryClientProvider>,
+    );
+  expect(bar({ queuedCount: 0, resuming: cut("continuing", null) })).toBe("");
+  expect(bar({ queuedCount: 1, resuming: cut("continuing", null) })).toContain("1 agent starting");
+});
+
 describe("what a person may stop (ADR-0207)", () => {
   it("the running turn, by its ids", () => {
     expect(stoppable(session({ status: "running" }), true, turn)).toBe(turn);

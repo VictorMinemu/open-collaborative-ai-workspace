@@ -845,6 +845,8 @@ function LiveEventStream({
   // The streamed text joins the open turn (the last one not done), else it shows loose at the end.
   const streamingTurn = tail.length > 0 ? turns.findLastIndex((t) => t.promptId !== null && !t.done) : -1;
   const busy = session.status === "running" || session.status === "provisioning";
+  // A session that comes back has its own line, with what it waits for (`SessionWaiting`).
+  const returning = session.status === "provisioning" && !!session.resuming;
   const lastIsStreaming = tail.length > 0;
   const latestDone = turns.findLastIndex((t) => t.promptId !== null && t.done);
   // D-04: a running turn shows its own "Working for {timer}"; the fallback row stays for a session working with no
@@ -890,7 +892,7 @@ function LiveEventStream({
       {tail.length > 0 && streamingTurn < 0
         ? tail.map((item) => <StreamItem key={item.key} item={item} session={session} />)
         : null}
-      {busy && !lastIsStreaming && !runningShown ? (
+      {busy && !returning && !lastIsStreaming && !runningShown ? (
         <div className="flex items-center gap-2.5 text-muted-foreground text-sm" data-testid="working">
           <RuntimeLogo runtime={session.runtime} className="size-6 rounded-md" />
           <span className="animate-pulse">
