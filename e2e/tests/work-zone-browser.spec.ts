@@ -11,6 +11,7 @@ import { expectNoSeriousA11y } from "../support/a11y";
 import { type Actor, apiAs, BASE_URL, ensureMember, openAs } from "../support/actors";
 import { test } from "../support/keys-test";
 import { captureReview, expectTouchTargets } from "../support/layout";
+import { openPanel } from "../support/session-controls";
 import {
   clearWorkSignIns,
   FIXTURE_LOGIN,
@@ -123,19 +124,9 @@ async function idle(page: Page, timeout = TURN): Promise<void> {
 }
 
 /** Opens the session's Browser tab: the side panel at ≥ 1280, the session menu's Browser item (a sheet) on a phone. */
-async function openBrowserTab(page: Page, mobile: boolean): Promise<Locator> {
-  if (mobile) {
-    await page
-      .getByTestId("session-header")
-      .getByRole("button", { name: "Session actions", exact: true })
-      .click();
-    await page.getByTestId("open-browser").click();
-  } else {
-    const tab = page.getByTestId("tab-browser");
-    await expect(tab).toBeVisible({ timeout: 30_000 });
-    if ((await tab.getAttribute("aria-pressed")) !== "true") await tab.click();
-    await expect(page.locator('[data-testid="session-panel"][data-panel="browser"]')).toBeVisible();
-  }
+async function openBrowserTab(page: Page): Promise<Locator> {
+  if (!(await page.locator('[data-testid="session-panel"][data-panel="browser"]').isVisible()))
+    await openPanel(page, "browser");
   const panel = page.getByTestId("work-live-panel");
   await expect(panel).toBeVisible();
   return panel;
@@ -279,7 +270,7 @@ test.describe("work zone browser", () => {
       await expect(turn.getByTestId("tool-card").filter({ hasText: site.host })).toHaveCount(0);
       await turn.getByTestId("turn-summary").first().click();
 
-      const panel = await openBrowserTab(page, mobile);
+      const panel = await openBrowserTab(page);
       await expect(panel).toHaveAttribute("data-state", "live", { timeout: 20_000 });
       await expect(panel.getByTestId("work-live-host")).toContainText(site.host);
       await expect(panel.getByTestId("work-live-frame").locator("img")).toBeVisible({ timeout: 20_000 });
@@ -349,7 +340,7 @@ test.describe("work zone browser", () => {
       await expect(page.getByTestId("work-live-large")).toHaveCount(mobile ? 0 : 1);
 
       // While Mara is in control the owner's Browser tab is private.
-      const ownerPanel = await openBrowserTab(boss, mobile);
+      const ownerPanel = await openBrowserTab(boss);
       await expect(ownerPanel).toHaveAttribute("data-state", "private", { timeout: 20_000 });
       await axeBothThemes(boss, '[data-testid="work-live-panel"]');
       await captureReview(boss, `wz-browser-private-${w}`);

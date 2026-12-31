@@ -17,7 +17,7 @@ import { expectNoSeriousA11y } from "../support/a11y";
 import { apiAs, BASE_URL, ensureMember, openAs, userIdOf } from "../support/actors";
 import { test } from "../support/keys-test";
 import { expectNoSidewaysScroll, expectTouchTargets } from "../support/layout";
-import { inDetails, onPhone, openPhonePanel, sessionActions } from "../support/session-controls";
+import { inDetails, openPanel, sessionActions } from "../support/session-controls";
 import { grantSessionAction } from "../support/work-zone-actions";
 import { setBrowserPolicy, WORK_LIVE_SOCKET } from "../support/work-zone-browser";
 import { type FakeDeviceHandle, releaseFixtureCheckout, startFakeDevice } from "../support/work-zone-device";
@@ -32,13 +32,9 @@ import { ADMIN, shot } from "./env";
 
 const timeout = 30_000;
 const surface = (page: Page) => page.getByTestId("session-panel");
-/** What opens the Queue and has the focus back when a panel closes: its button, or a phone's ⋯. */
-const opener = (page: Page) =>
-  onPhone(page)
-    ? sessionActions(page)
-    : page.getByTestId("session-header").getByTestId(/^(?:tab|open)-queue$/u);
-const openQueue = (page: Page) =>
-  onPhone(page) ? openPhonePanel(page, "queue") : opener(page).press("Enter");
+/** What has the focus back when a panel closes. */
+const opener = sessionActions;
+const openQueue = (page: Page) => openPanel(page, "queue");
 async function queue(page: Page, width: number) {
   const panel = surface(page);
   await expect(panel).toHaveCount(1, { timeout });
@@ -173,7 +169,7 @@ test("one Queue follows the active layout without starting Browser or a second s
     await expect(opener(page)).toBeFocused();
     await expect(page.getByTestId("send-prompt")).toBeVisible();
     rule = await grantSessionAction(admin, await userIdOf(admin), G.DIFF_VIEW);
-    await inDetails(page, () => expect(page.getByTestId(/^(?:tab|open)-changes$/u)).toBeVisible({ timeout }));
+    await inDetails(page, () => expect(page.getByTestId("open-changes")).toBeVisible({ timeout }));
     await openQueue(page);
     await queue(page, width);
     await linkedTabs(page, "Queue");
@@ -290,8 +286,7 @@ test("Activity follows both viewers until the owner narrows the audience", async
     }
     const [owner, reader] = pages as [Page, Page];
     const open = async (page: Page) => {
-      if (mobile) await openPhonePanel(page, "activity");
-      else await page.getByTestId("open-activity").press("Enter");
+      await openPanel(page, "activity");
       await expect(surface(page)).toHaveAttribute("data-panel", "activity");
       await expect(surface(page).getByRole("tab", { name: "Activity", selected: true })).toBeFocused();
       await expect(surface(page).getByRole("tabpanel", { name: "Activity" })).toHaveCount(1);
@@ -352,7 +347,7 @@ test("Activity follows both viewers until the owner narrows the audience", async
     await expect(owner.getByTestId("activity-panel")).toBeVisible();
     await expect(steps(owner).filter({ hasText: "Read" })).toHaveCount(1);
     await owner.keyboard.press("Escape");
-    await expect(mobile ? sessionActions(owner) : owner.getByTestId("open-activity")).toBeFocused();
+    await expect(sessionActions(owner)).toBeFocused();
   } finally {
     for (const context of contexts) await context.close();
     if (session)

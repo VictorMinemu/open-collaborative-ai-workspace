@@ -79,7 +79,6 @@ async function masked(page: Page) {
     "footer-diffstat",
     "open-diff",
     "refresh-diff",
-    "tab-changes",
     "open-changes",
     "bar-changes",
   ])
@@ -254,9 +253,7 @@ test("only the viewer losing Changes drops late patches and keeps the conversati
     }, previous);
     await page.setViewportSize(viewport);
     await showDetails(page);
-    await expect
-      .poll(() => page.getByTestId(mobile ? "open-queue" : "tab-queue").count(), { timeout })
-      .toBe(1);
+    await expect.poll(() => page.getByTestId("open-queue").count(), { timeout }).toBe(1);
     await masked(page);
     await hideDetails(page);
     expect(reader.seen.diffReads).toBe(reads + 1);

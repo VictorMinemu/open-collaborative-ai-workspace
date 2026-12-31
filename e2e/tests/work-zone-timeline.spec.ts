@@ -19,7 +19,7 @@ import {
   expectTouchTargets,
   unnamedControls,
 } from "../support/layout";
-import { hideDetails, inDetails, onPhone, showDetails, workingControl } from "../support/session-controls";
+import { hideDetails, inDetails, showDetails, workingControl } from "../support/session-controls";
 import { grantSessionAction } from "../support/work-zone-actions";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
 import { ADMIN } from "./env";
@@ -249,7 +249,7 @@ test("Queued prompts in the chat, Steer waiting then received, and the compact w
   });
   await page.emulateMedia({ reducedMotion: "reduce" });
   await showDetails(page);
-  await expectTouchTargets(page, page.getByTestId(onPhone(page) ? "session-details" : "stream-toolbar"));
+  await expectTouchTargets(page, page.getByTestId("session-details"));
   await expect(normal).toBeChecked();
   await normal.press("ArrowRight");
   await expect(verbose).toBeChecked();

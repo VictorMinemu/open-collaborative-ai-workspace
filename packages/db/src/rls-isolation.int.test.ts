@@ -284,6 +284,11 @@ async function seedOrg(c: pg.Client, org: string) {
     "insert into app.projects (id, organization_id, device_id, local_id, name) values ($1, $2, $3, 'p1', 'repo')",
     [project, org, device],
   );
+  // ADR-0203: a terminal on the member's own computer, owner-only.
+  await q(
+    "insert into app.work_terminals (organization_id, user_id, device_id, project_id, name) values ($1, $2, $3, $4, 'Terminal')",
+    [org, user, device, project],
+  );
   const wsConv = randomUUID();
   await q(
     "insert into app.conversations (id, organization_id, kind, name) values ($1, $2, 'work_session', 'ws')",
@@ -2543,6 +2548,7 @@ describe("tenant isolation (RLS)", () => {
                   tbl === "app.sidebar_groups" ||
                   tbl === "app.sidebar_group_items" ||
                   tbl === "app.sidebar_orders" ||
+                  tbl === "app.work_terminals" ||
                   tbl === "app.dictation_user_preferences" ||
                   tbl === "app.notices" ||
                   tbl === "app.saved_files" ||
@@ -3610,6 +3616,8 @@ describe("tenant isolation (RLS)", () => {
         "sidebar_sections",
         "vault_items",
         "work_browser_signins",
+        // ADR-0203: a person's own terminals.
+        "work_terminals",
         "work_zone_user_preferences",
       ].map((tablename) => ({
         tablename,

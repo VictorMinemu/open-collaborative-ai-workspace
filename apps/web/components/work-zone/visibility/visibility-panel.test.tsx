@@ -295,6 +295,87 @@ describe("pickers and entries outside the project (§1.3, §1.5)", () => {
   });
 });
 
+describe("colleagues without the project (ADR-0205)", () => {
+  const personal = view({
+    kind: "people",
+    projectDefault: null,
+    project: { kind: "personal", deviceName: "Ana's MacBook", name: "Garden app" },
+    teams: [],
+  });
+  const search = (over: Partial<PanelBodyProps["search"]>): PanelBodyProps["search"] => ({
+    q: "pia",
+    onQuery: () => undefined,
+    results: [],
+    searching: false,
+    outside: [{ ...person(PIA, "Pia Gómez"), canOpen: true }],
+    share: { kind: "folder" },
+    ...over,
+  });
+  const draw = (over: Partial<PanelBodyProps["search"]>, v = personal, props: Partial<PanelBodyProps> = {}) =>
+    render(modelFromView(v, ANA, null, true, true), {
+      search: search(over),
+      initialSearchOpen: true,
+      ...props,
+    });
+
+  it("finds them on the owner's own project, with a note, never as no one", () => {
+    const html = draw({});
+    expect(html).toContain(`data-testid="people-option-${PIA}"`);
+    expect(html).toContain("Can&#x27;t use this project yet");
+    expect(html).not.toContain("No one");
+    expect(html).toContain('aria-label="Add people by name or email"');
+    expect(html).toContain("Choose people by name");
+  });
+
+  it("keeps the people who have it first and without a note", () => {
+    const html = draw({ results: [person(LEO, "Leo Park")] });
+    expect(html.indexOf(`people-option-${LEO}`)).toBeLessThan(html.indexOf(`people-option-${PIA}`));
+    expect(count(html, "Can&#x27;t use this project yet")).toBe(1);
+  });
+
+  it("asks before sharing, with exactly what they get; picking alone shares nothing", () => {
+    const html = draw({}, personal, { initialSharing: person(PIA, "Pia Gómez") });
+    expect(html).toContain("Share Garden app with Pia Gómez?");
+    expect(html).toContain("other sessions, earlier ones too");
+    expect(html).toContain("files on Ana&#x27;s MacBook");
+    expect(html).toContain("Nothing else on Ana&#x27;s MacBook is shared.");
+    expect(html).toContain(">Share project and session<");
+    expect(html).not.toContain('role="listbox"');
+  });
+
+  it("shows someone who could not open it anyway, but not as a choice", () => {
+    const html = draw({ outside: [{ ...person(PIA, "Pia Gómez"), canOpen: false }] });
+    expect(html).not.toContain(`people-option-${PIA}`);
+    expect(html).toContain(`people-outside-${PIA}`);
+    expect(html).toContain("Can&#x27;t use Work Zone. Ask an admin");
+  });
+
+  it("says who can share it when the viewer can't", () => {
+    const html = draw({ share: { kind: "device_owner", name: "Leo Park" } });
+    expect(html).not.toContain(`people-option-${PIA}`);
+    expect(html).toContain(
+      "Only people who can use Garden app can open this session. Leo Park can share it: it&#x27;s on their computer.",
+    );
+  });
+
+  it("says who adds people to a team project, with its page only for who may", () => {
+    const team = view({ kind: "people" });
+    const share = { kind: "team" as const, leads: ["Leo Park"], canAdd: false };
+    const asked = draw({ share }, team);
+    expect(asked).toContain(
+      "Only people in Customer portal can open this session. Leo Park or an admin can add them.",
+    );
+    expect(asked).not.toContain(`href="/work-zone/projects/${UNIT}"`);
+    const own = draw({ share: { ...share, canAdd: true } }, team);
+    expect(own).toContain("Add them to the project first.");
+    expect(own).toContain(`href="/work-zone/projects/${UNIT}"`);
+  });
+
+  it("says nobody matches only when nobody in the organization does", () => {
+    expect(draw({ q: "zed", outside: [] })).toContain("No one in your organization matches “zed”.");
+  });
+});
+
 describe("who can see it (footer, D-11)", () => {
   it("counts people, shows faces and names admins", () => {
     const html = render(modelFromView(view(), ANA, null));

@@ -19,7 +19,7 @@ import {
   expectTouchTargets,
   unnamedControls,
 } from "../support/layout";
-import { onPhone, openPhonePanel, workingControl } from "../support/session-controls";
+import { onPhone, openPanel, workingControl } from "../support/session-controls";
 import { grantSessionAction } from "../support/work-zone-actions";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
 import { ADMIN } from "./env";
@@ -90,8 +90,7 @@ const promptByBody = async (sessionId: string, body: string): Promise<Prompt | u
 
 /** Opens the Queue: the side panel on a wide screen, the sheet on a phone. */
 async function openQueue(page: Page): Promise<void> {
-  if (mobile) await openPhonePanel(page, "queue");
-  else await page.getByTestId("tab-queue").click();
+  await openPanel(page, "queue");
   await expect(page.getByTestId("queue-panel")).toBeVisible();
 }
 

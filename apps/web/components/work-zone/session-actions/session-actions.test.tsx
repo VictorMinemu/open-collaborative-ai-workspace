@@ -214,6 +214,15 @@ describe("sessionMenu: a session row (D-02, D-05)", () => {
     expect(row(session({ updatedAt: "2026-11-30T06:00:00Z", canRename: true })).settle).toBeNull();
   });
 
+  it("a child session idle 30 h still offers Settle: it holds one of its parent's open places (ADR-0204)", () => {
+    const parentSessionId = "01a11635-d6e7-7c87-9f17-0000000000d1";
+    const old = { updatedAt: "2026-11-30T06:00:00Z", canRename: true, parentSessionId };
+    expect(row(session(old)).settle).toBe("settle");
+    expect(row(session({ ...old, settledAt: recent })).settle).toBe("unsettle");
+    for (const over of [{ status: "failed" as const }, { status: "archived" as const }, { canRename: false }])
+      expect(row(session({ ...old, ...over })).settle).toBeNull();
+  });
+
   it("archived: no Rename, Settle, Move back to active or Archive", () => {
     for (const settledAt of [null, recent]) {
       expect(row(session({ status: "archived", canRename: true, canArchive: true, settledAt }))).toEqual({

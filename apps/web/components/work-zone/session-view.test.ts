@@ -1,4 +1,4 @@
-import type { WorkSession } from "@ocw/contracts";
+import { CHECKOUT_BUSY_MESSAGE, type WorkSession } from "@ocw/contracts";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -17,7 +17,7 @@ import {
   panelTabsOf,
   queueWithRights,
   restoreSessionPanel,
-  SessionAccountChip,
+  SessionAccount,
   SessionBackLink,
   SessionContext,
   sessionAccountLabel,
@@ -33,6 +33,10 @@ it("explains a failed Codex start without inviting a duplicate prompt", () => {
   expect(sessionErrorText(reason, 0)).not.toContain("queued");
   expect(sessionErrorText(reason, 0)).toContain("ocw-runtime doctor");
   expect(sessionErrorText("Something else", 1)).toBe("Something else");
+});
+
+it("never shows the code of a busy folder", () => {
+  expect(sessionErrorText("checkout_busy", 2)).toBe(CHECKOUT_BUSY_MESSAGE);
 });
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: () => undefined }) }));
@@ -165,7 +169,7 @@ describe("session account", () => {
   const base = { deviceName: "build-01", runtime: "claude-code" as const };
 
   it("names the pool account, the device's own login, or nothing for an older API", () => {
-    expect(sessionAccountLabel({ poolAccount: account("ana@acme.dev") })).toBe("Account: ana@acme.dev");
+    expect(sessionAccountLabel({ poolAccount: account("ana@acme.dev") })).toBe("ana@acme.dev");
     expect(sessionAccountLabel({ poolAccount: null })).toBe("This device's login");
     expect(sessionAccountLabel({})).toBeNull();
   });
@@ -173,8 +177,8 @@ describe("session account", () => {
   it("cuts a long label to 32 characters with an ellipsis; the tooltip keeps it whole", () => {
     const long = "a-very-long-pool-account-label-for-the-team@acme.dev";
     const label = sessionAccountLabel({ poolAccount: account(long) });
-    expect(label).toBe(`Account: ${long.slice(0, 31)}…`);
-    expect(label?.length).toBe("Account: ".length + 32);
+    expect(label).toBe(`${long.slice(0, 31)}…`);
+    expect(label?.length).toBe(32);
     expect(sessionAccountTooltip({ ...base, poolAccount: account(long) })).toBe(
       `Pool account ${long} · on build-01`,
     );
@@ -183,19 +187,19 @@ describe("session account", () => {
     );
   });
 
-  it("renders a quiet chip with the label, and nothing without the field", () => {
+  it("renders the label, and nothing without the field", () => {
     const html = renderToStaticMarkup(
-      createElement(SessionAccountChip, { session: { ...base, poolAccount: account("A") } }),
+      createElement(SessionAccount, { session: { ...base, poolAccount: account("A") } }),
     );
     expect(html).toContain('data-testid="session-account"');
-    expect(html).toContain("Account: A");
+    expect(html).toContain(">A</span>");
     expect(html).toContain("Pool account A · on build-01");
-    expect(renderToStaticMarkup(createElement(SessionAccountChip, { session: base }))).toBe("");
+    expect(renderToStaticMarkup(createElement(SessionAccount, { session: base }))).toBe("");
   });
 
   it("renders a label as text, never as markup (T-07.18-12-02)", () => {
     const html = renderToStaticMarkup(
-      createElement(SessionAccountChip, { session: { ...base, poolAccount: account("<b>x</b>") } }),
+      createElement(SessionAccount, { session: { ...base, poolAccount: account("<b>x</b>") } }),
     );
     expect(html).not.toContain("<b>");
     expect(html).toContain("&lt;b&gt;x&lt;/b&gt;");

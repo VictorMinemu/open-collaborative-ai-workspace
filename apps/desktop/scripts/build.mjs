@@ -180,6 +180,7 @@ if (withDaemon) {
   const { stageDaemon } = await import("./package-security.mjs");
   stageDaemon(out, stage);
   winRelease?.signNested(stage);
+  macRelease?.signTerminal(stage);
   const manifest = createResourceManifest(stage, process.platform, process.arch, applicationDigest(dist));
   writeFileSync(join(dist, "main", "package-resources.json"), manifest, { flag: "wx" });
 }

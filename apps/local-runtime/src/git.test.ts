@@ -19,6 +19,7 @@ import {
   ensureSessionWorktree,
   readWorkingCopy,
   repoInfo,
+  resolveDiffCheckout,
   sanitizeRemoteUrl,
   unifiedPatch,
 } from "./git.js";
@@ -428,11 +429,37 @@ describe("isolated checkout ownership", () => {
     expect(resumed.created).toBe(false);
     expect(resumed.headSha).not.toBe(base);
     run("-C", copy.path, "switch", "-qc", "unrelated");
-    await expect(ensureSessionWorktree(top, sessionId, copy.identity)).rejects.toThrow(
-      "checkout_unavailable",
-    );
+    await expect(resumed.assertSelected()).rejects.toThrow("checkout_unavailable");
+    await expect(ensureSessionWorktree(top, sessionId)).rejects.toThrow("checkout_unavailable");
     expect(run("-C", copy.path, "branch", "--show-current")).toBe("unrelated");
   });
+
+  it.each(["switched", "renamed"])(
+    "ADR-0206: reopens its own copy on the branch its agent %s to, and leaves it there",
+    async (how) => {
+      const copy = await ensureSessionWorktree(top, sessionId);
+      if (how === "switched") run("-C", copy.path, "switch", "-qc", "feat/work");
+      else run("-C", copy.path, "branch", "-m", "feat/work");
+      run("-C", copy.path, "commit", "--allow-empty", "-qm", "later");
+      const head = run("-C", copy.path, "rev-parse", "HEAD");
+      const again = await ensureSessionWorktree(top, sessionId, copy.identity);
+      expect(again).toMatchObject({
+        created: false,
+        headSha: head,
+        path: copy.path,
+        identity: copy.identity,
+      });
+      await again.assertSelected();
+      expect(run("-C", copy.path, "branch", "--show-current")).toBe("feat/work");
+      // The proof is the folder, never the branch: another copy on that branch is not this session's.
+      for (const part of ["root", "admin", "common"] as const)
+        await expect(
+          ensureSessionWorktree(top, sessionId, { ...copy.identity, [part]: "1:2" }),
+        ).rejects.toThrow("checkout_unavailable");
+      const tree = { cwd: copy.identity.root, root: copy.identity.root, git: true };
+      expect(await resolveDiffCheckout(top, tree, copy.identity)).toBe(copy.path);
+    },
+  );
 
   it("never executes repository checkout hooks, even when the selected ref changes later", async () => {
     const file = join(top, ".git", "hooks", "post-checkout");

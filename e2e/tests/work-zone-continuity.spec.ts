@@ -24,13 +24,7 @@ import {
   pickMode,
   typeFirstPrompt,
 } from "../support/new-session";
-import {
-  inDetails,
-  onPhone,
-  openPhonePanel,
-  sessionActions,
-  sessionHeader,
-} from "../support/session-controls";
+import { inDetails, onPhone, openPanel, sessionActions, sessionHeader } from "../support/session-controls";
 import { asSuperuser } from "../support/superuser";
 import { releaseFixtureCheckout, startFakeDevice, startReplayDevice } from "../support/work-zone-device";
 import { createTeamProject, linkRepo, removeTeamProject, shareDevice } from "../support/work-zone-projects";
@@ -155,7 +149,7 @@ async function layout(page: Page) {
           Math.max(document.documentElement.scrollWidth - innerWidth, el.scrollWidth - el.clientWidth),
         ),
       ).toBeLessThanOrEqual(1);
-      const target = onPhone(page) ? sessionActions(page) : header(page, "Queue");
+      const target = sessionActions(page);
       await target.focus();
       await expect(target).toBeFocused();
       await expect(target).toBeInViewport();
@@ -306,8 +300,7 @@ async function editQueue(
   };
   // Save the version that was opened before a teammate moved the other prompt.
   await edit("Discard this stale edit.");
-  if (onPhone(peer)) await openPhonePanel(peer, "queue");
-  else await header(peer, "Queue").press("Enter");
+  await openPanel(peer, "queue");
   await expect(queue(peer)).toHaveCount(2, { timeout });
   await expect(queue(peer).first()).toContainText(second.body);
   await expect(queue(peer).first().getByRole("button", { name: "Edit", exact: true })).toHaveCount(0);
@@ -361,7 +354,7 @@ async function editQueue(
   await expect(rows.first()).toContainText(edited, { timeout });
   await expect(rows.last()).toContainText(third.body);
   if (peer.viewportSize()!.width < 768) await peer.keyboard.press("Escape");
-  else await header(peer, "Queue").press("Enter");
+  else await peer.getByRole("button", { name: "Close panel", exact: true }).press("Enter");
   await expect(peer.getByTestId("queue-panel")).toBeHidden();
   return [mutation(moved).operationId!, mutation(updated).operationId!, priority, next];
 }
@@ -603,7 +596,7 @@ test("two members queue, reconnect and recover one authorized transcript", async
     const countsBefore = { commands: 3, operations: 7, charges: 3, matched: 3, stopped: false };
     await expect.poll(ledger, { timeout }).toEqual(countsBefore);
     await sessionActions(peer).press("Enter");
-    await peer.getByRole(onPhone(peer) ? "button" : "menuitem", { name: "Archive session" }).press("Enter");
+    await peer.getByRole("button", { name: "Archive session" }).press("Enter");
     await expect(peer.getByTestId("archive-session").getByRole("button", { name: "Cancel" })).toBeFocused();
     await peer.getByTestId("archive-session-submit").press("Enter");
     await expect(peer).toHaveURL(`${BASE_URL}/work-zone`, { timeout });
@@ -769,22 +762,22 @@ test("a role change clears cached actions before the next operation", async ({ b
     });
     const changed = peer.getByTestId("changed-file");
     const patch = peer.getByTestId("file-diff");
-    // The header owns the branch and the footer the totals. A phone keeps both under the open Changes sheet.
+    // The details behind ⋯ own the branch and the footer the totals. A phone has both under the open Changes sheet.
     const footer = peer.getByTestId("session-footer");
     const branch = sessionHeader(peer).getByTestId("session-branch");
     const branchShown = async (shown: boolean) => {
       if (onPhone(peer)) return;
-      if (shown) return expect(branch).toHaveText("main");
-      await expect(branch).toHaveCount(0);
-      await expect(footer.getByTestId("footer-diffstat")).toHaveCount(0);
+      await inDetails(peer, () =>
+        shown ? expect(branch).toHaveText("main") : expect(branch).toHaveCount(0),
+      );
+      if (!shown) await expect(footer.getByTestId("footer-diffstat")).toHaveCount(0);
     };
     const denied = "You don’t have permission to do that in this session.";
     try {
       // Hold only the transport. The real resolver receives the stale click after the role change.
       await send(peer).click();
       await expect.poll(() => submitted, { timeout }).toBe(1);
-      if (onPhone(peer)) await openPhonePanel(peer, "changes");
-      else await header(peer, "Changes").press("Enter");
+      await openPanel(peer, "changes");
       await expect(patch).toBeVisible({ timeout });
       await expect(changed).toHaveCount(1);
       await branchShown(true);
@@ -829,12 +822,12 @@ test("a role change clears cached actions before the next operation", async ({ b
       expect((await peer.request.get(`${API_URL}${path}/diff`, { headers: origin })).status()).toBe(404);
       await assign("collaborator", 3);
       // A docked panel comes back with the right. A phone forgot its sheet, so the person opens it again.
-      if (onPhone(peer)) await openPhonePanel(peer, "changes");
+      if (onPhone(peer)) await openPanel(peer, "changes");
       await expect(patch).toBeVisible({ timeout });
       await expect(changed).toHaveCount(1);
       await branchShown(true);
       if (peer.viewportSize()!.width < 768) await peer.keyboard.press("Escape");
-      else await header(peer, "Changes").press("Enter");
+      else await peer.getByRole("button", { name: "Close panel", exact: true }).press("Enter");
       await expect(patch).toHaveCount(0);
       // Nothing goes out by itself once the right is back: the author takes the message up again.
       await expect(held).toHaveAttribute("data-state", "failed");

@@ -45,6 +45,7 @@ const PKG_ROOT = join(import.meta.dirname, "..");
 const SCRIPT = join(PKG_ROOT, "scripts", "build-bundle.mjs");
 const SDK = "@anthropic-ai/claude-agent-sdk";
 const PLAYWRIGHT = "playwright-core";
+const NODE_PTY = "@lydell/node-pty";
 const pkg = JSON.parse(readFileSync(join(PKG_ROOT, "package.json"), "utf8")) as {
   version: string;
   dependencies: Record<string, string>;
@@ -389,13 +390,14 @@ describe("the runtime bundle build (07.12, D-01, D-10)", () => {
         "utf8",
       ),
     ) as { peerDependencies: Record<string, string> };
-    // The SDK first (the contract requires it), its peers, then the extra pins: playwright-core (07.13 PD-22).
-    const expected = [SDK, ...Object.keys(sdkPkg.peerDependencies), PLAYWRIGHT].map((name) => ({
+    // The SDK first (the contract requires it), its peers, then the extra pins: playwright-core (07.13 PD-22), node-pty (ADR-0203).
+    const expected = [SDK, ...Object.keys(sdkPkg.peerDependencies), PLAYWRIGHT, NODE_PTY].map((name) => ({
       name,
       version: pkg.dependencies[name],
     }));
     expect(manifest.external).toEqual(expected);
-    expect(manifest.external.at(-1)).toEqual({ name: PLAYWRIGHT, version: "1.64.1" });
+    expect(manifest.external.at(-2)).toEqual({ name: PLAYWRIGHT, version: "1.64.1" });
+    expect(manifest.external.at(-1)).toEqual({ name: NODE_PTY, version: "1.1.0" });
     expect(manifest.bundled.map((p) => p.name)).not.toContain(SDK);
     expect(manifest.bundled.every((p) => !p.name.startsWith(SDK))).toBe(true);
     for (const p of manifest.bundled) expect(BUNDLE_LICENSE_ALLOWLIST).toContain(p.license);
@@ -404,7 +406,7 @@ describe("the runtime bundle build (07.12, D-01, D-10)", () => {
 
   it("keeps playwright-core external: in the shrinkwrap with brw's integrity, never in the file (07.13 PD-22)", async () => {
     const mod = (await import(pathToFileURL(SCRIPT).href)) as { EXTRA_EXTERNALS: string[] };
-    expect(mod.EXTRA_EXTERNALS).toEqual([PLAYWRIGHT]);
+    expect(mod.EXTRA_EXTERNALS).toEqual([PLAYWRIGHT, NODE_PTY]);
     const lock = JSON.parse(readFileSync(join(out, RUNTIME_EXTERNAL_LOCK_FILE), "utf8")) as {
       packages: Record<string, { version?: string; integrity?: string; optional?: boolean }>;
     };
@@ -417,6 +419,29 @@ describe("the runtime bundle build (07.12, D-01, D-10)", () => {
     expect(manifest.bundled.map((p) => p.name)).not.toContain(PLAYWRIGHT);
     expect(bundleText).not.toContain("playwright-core/lib/server");
     expect(bundleText).not.toContain("node_modules/playwright-core/");
+  });
+
+  it("lists the terminal component's server builds so that `npm ci --omit=optional` keeps them (ADR-0203)", () => {
+    const { packages } = JSON.parse(readFileSync(join(out, RUNTIME_EXTERNAL_LOCK_FILE), "utf8")) as {
+      packages: Record<string, Record<string, unknown>>;
+    };
+    const builds = ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64"].map((t) => `${NODE_PTY}-${t}`);
+    expect(packages[`node_modules/${NODE_PTY}`]).toMatchObject({
+      version: "1.1.0",
+      dependencies: Object.fromEntries(builds.map((name) => [name, "1.1.0"])),
+    });
+    expect(packages[`node_modules/${NODE_PTY}`]).not.toHaveProperty("optionalDependencies");
+    for (const name of builds) {
+      const entry = packages[`node_modules/${name}`];
+      expect(entry, name).toMatchObject({ version: "1.1.0", integrity: expect.stringMatching(/^sha512-/) });
+      for (const field of ["optional", "os", "cpu", "libc"]) expect(entry, name).not.toHaveProperty(field);
+    }
+    expect(Object.keys(packages).filter((loc) => loc.includes("node-pty-win32"))).toEqual([]);
+    // The screen copy is ordinary JavaScript and is in the file; the native part is not.
+    expect(manifest.bundled.map((p) => p.name)).toEqual(
+      expect.arrayContaining(["@xterm/headless", "@xterm/addon-serialize"]),
+    );
+    expect(manifest.bundled.map((p) => p.name)).not.toContain(NODE_PTY);
   });
 
   describe("pins the whole external tree with integrity (07.12 review ME-03)", () => {

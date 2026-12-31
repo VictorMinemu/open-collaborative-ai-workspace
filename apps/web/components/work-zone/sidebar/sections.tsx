@@ -14,6 +14,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { useProjects } from "@/lib/workzone-queries";
+import { ProjectTerminals } from "../terminal/terminal-rows";
 import { useWorkZone } from "../work-zone-context";
 import {
   isActiveSession,
@@ -278,6 +279,11 @@ export function UnitSection({
             ctx={ctx}
             more={p.more > 0 ? <MoreRow projectId={p.id} projectName={p.name} n={p.more} /> : null}
           />
+          <ProjectTerminals
+            name={p.name}
+            where={{ teamProjectId: p.id }}
+            collapsed={p.fold?.collapsed ?? false}
+          />
         </li>
       ))}
       {moreProjects > 0 || expanded ? (
@@ -345,6 +351,11 @@ export function PersonalSection({
                 />
               ) : null
             }
+          />
+          <ProjectTerminals
+            name={r.name}
+            where={{ projectId: r.projectId }}
+            collapsed={r.fold?.collapsed ?? false}
           />
         </li>
       ))}

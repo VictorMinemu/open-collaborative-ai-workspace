@@ -58,7 +58,7 @@ const storedPayload = async (commandId: string) =>
     .payload as Json;
 
 // ADR-0158: the agents a child session may run on; this device has Claude Code only.
-const CHILDREN = { agents: [{ agent: "claude-code", models: ["opus", "sonnet", "haiku"] }] };
+const CHILDREN = { agents: [{ agent: "claude-code", models: ["opus", "sonnet", "haiku"] }], settle: true };
 const grantOf = (cmd: Cmd) => SessionToolsGrant.parse(cmd.payload.sessionTools);
 
 /** Pia creates a session (with `body`), the device acks its start and reports it idle; answers the start frame. */

@@ -8,6 +8,7 @@ import {
   type PromptStatus,
   redactSecrets,
   scrubHostPaths,
+  sessionErrorSentence,
   userHandle,
   WorkSessionChanges,
   WorkSessionChangesInvalidated,
@@ -331,7 +332,8 @@ export async function readBotWorkSession(
     changes,
     approvals,
     deciders,
-    error: s.status === "failed" && s.lastError ? clean(s.lastError, L.errorChars) : null,
+    error:
+      s.status === "failed" && s.lastError ? clean(sessionErrorSentence(s.lastError), L.errorChars) : null,
     cursor: lastSeq,
   };
 }

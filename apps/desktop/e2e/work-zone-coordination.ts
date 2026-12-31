@@ -30,6 +30,18 @@ export async function checkWorkZoneCoordination({
   const panel = main.getByTestId("session-panel");
   const view = main.getByTestId("session-view");
   const row = (key: string) => queue.locator(`[data-prompt-id="${key}"]`);
+  // Everything the header's one line leaves out is behind ⋯.
+  const details = main.getByTestId("session-details");
+  const inDetails = async (look: () => Promise<unknown>) => {
+    await main
+      .getByTestId("session-header")
+      .getByRole("button", { name: "Session actions", exact: true })
+      .press("Enter");
+    await expect(details).toBeVisible({ timeout });
+    await look();
+    await main.keyboard.press("Escape");
+    await expect(details).toHaveCount(0, { timeout });
+  };
   const radio = (name: string) => main.getByRole("radio", { name, exact: true });
   const secondary = async () => {
     expect(children).toHaveLength(3);
@@ -98,27 +110,31 @@ export async function checkWorkZoneCoordination({
     await expect(link).toHaveText("Session alerts", { timeout });
     await expect(link).toHaveAttribute("href", `/work-zone/projects/${unit}`, { timeout });
     step = 2;
-    for (const [current, next] of [
-      ["Normal", "Verbose"],
-      ["Verbose", "Summary"],
-      ["Summary", "Normal"],
-    ] as const) {
-      await expect(radio(current)).toBeChecked({ timeout });
-      await radio(current).press("ArrowRight");
-      await expect(radio(next)).toBeChecked({ timeout });
-    }
+    await inDetails(async () => {
+      for (const [current, next] of [
+        ["Normal", "Verbose"],
+        ["Verbose", "Summary"],
+        ["Summary", "Normal"],
+      ] as const) {
+        await expect(radio(current)).toBeChecked({ timeout });
+        await radio(current).press("ArrowRight");
+        await expect(radio(next)).toBeChecked({ timeout });
+      }
+    });
     step = 3;
     const first = await send("Summarize the brief");
     await start(first);
     await expect(view).toHaveAttribute("data-status", "running", { timeout });
     const second = await send("Draft the notes");
     const third = await send("Check the title");
-    await expect(main.getByTestId("queue-count")).toHaveText("2", { timeout });
-    if (!(await queue.isVisible()))
+    await inDetails(() => expect(main.getByTestId("queue-count")).toHaveText("2", { timeout }));
+    if (!(await queue.isVisible())) {
       await main
         .getByTestId("session-header")
-        .getByRole("button", { name: "Queue", exact: true })
+        .getByRole("button", { name: "Session actions", exact: true })
         .press("Enter");
+      await details.getByTestId("open-queue").press("Enter");
+    }
     await expect(queue).toBeVisible({ timeout });
     await panel.getByRole("tab", { name: "Activity" }).press("Enter");
     await expect(main.getByTestId("activity-panel")).toBeVisible({ timeout });
@@ -182,7 +198,7 @@ export async function checkWorkZoneCoordination({
     expect(delivered.has(fourth)).toBe(false);
     await finish(second);
     await expect(view).toHaveAttribute("data-status", "idle", { timeout });
-    await expect(main.getByTestId("queue-count")).toHaveText("0", { timeout });
+    await inDetails(() => expect(main.getByTestId("queue-count")).toHaveText("0", { timeout }));
     const done = await read();
     expect(delivered.size).toBe(3);
     expect(commands.size).toBe(3);

@@ -14,6 +14,7 @@ import { cn } from "@/lib/utils";
 import { useWorkProjects, useWorkProjectsLive } from "@/lib/work-project-queries";
 import { isSessionPath, PEOPLE_PATH } from "@/lib/work-zone-routes";
 import { useWorkSessions } from "@/lib/workzone-queries";
+import { OtherTerminals } from "../terminal/terminal-rows";
 import { useWorkZone } from "../work-zone-context";
 import { buildWorkZoneSidebar, type SidebarModel, searchSidebar } from "./model";
 import { NeedsYouSection } from "./needs-you-section";
@@ -221,6 +222,12 @@ export function WorkZoneSidebar({ historyAction }: { historyAction?: ReactNode }
                 sessions={list}
                 personal={model.personal ? <PersonalSection personal={model.personal} ctx={ctx} /> : null}
                 {...ctx}
+              />
+            )}
+            {loading ? null : (
+              <OtherTerminals
+                teams={model.sections.flatMap((s) => s.projects.map((p) => p.id))}
+                repos={model.personal?.repos.map((r) => r.projectId) ?? []}
               />
             )}
             <SettledSection model={ready ? model.settled : null} {...ctx} />

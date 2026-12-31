@@ -10,6 +10,7 @@ import { expectNoSidewaysScroll } from "../support/layout";
 import {
   hideDetails,
   hideOptions,
+  inLine,
   onPhone,
   sessionActions,
   sessionHeader,
@@ -200,17 +201,15 @@ test("Work Zone layout (ref-4): sidebar rows and groups, collapsible turns, chan
     await expect(row.getByTestId("row-status")).toHaveText("Needs approval");
     await expect(row.getByTestId("row-status")).toHaveAttribute("data-tone", "warning");
     await closeSidebar();
-    // WINDOWS #197: the header's "Needs approval" chip meets AA (4.5:1) in light and dark (shown from `sm` up).
-    if (!mobile) {
-      const chip = page.getByTestId("session-status");
-      await expect(chip).toHaveAttribute("data-status", "waiting_approval");
-      for (const scheme of ["light", "dark"] as const) {
-        await page.emulateMedia({ colorScheme: scheme });
-        expect(await contrastOf(chip), `Needs approval chip, ${scheme}`).toBeGreaterThanOrEqual(4.5);
-        await expectNoSeriousA11y(page, '[data-testid="session-status"]');
-      }
-      await page.emulateMedia({ colorScheme: "light" });
+    // WINDOWS #197: the header's "Needs approval" meets AA (4.5:1) in light and dark: a pill, a phone's second line.
+    const chip = page.getByTestId("session-status");
+    await expect(chip).toHaveAttribute("data-status", "waiting_approval");
+    for (const scheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme: scheme });
+      expect(await contrastOf(chip), `Needs approval chip, ${scheme}`).toBeGreaterThanOrEqual(4.5);
+      await expectNoSeriousA11y(page, '[data-testid="session-status"]');
     }
+    await page.emulateMedia({ colorScheme: "light" });
     await banner.getByTestId("approve-once").click();
     await expect(view).toHaveAttribute("data-status", "idle", { timeout: 60_000 });
     await expect(bar).toHaveCount(0);
@@ -311,11 +310,11 @@ test("Work Zone layout (ref-4): sidebar rows and groups, collapsible turns, chan
       await page.keyboard.press("Escape");
     } else {
       await bothThemes(page, `wz-session-diff-${tag}`);
-      await page.getByTestId("tab-changes").click();
+      await page.getByRole("button", { name: "Close panel", exact: true }).click();
     }
     await expect(page.getByTestId("file-diff")).toHaveCount(0);
 
-    // The header owns the branch. The footer retains checkout type and diff totals.
+    // The details behind ⋯ own the branch. The footer retains checkout type and diff totals.
     const footer = page.getByTestId("session-footer");
     const header = sessionHeader(page);
     const branch = header.getByTestId("session-branch");
@@ -327,18 +326,18 @@ test("Work Zone layout (ref-4): sidebar rows and groups, collapsible turns, chan
     await showDetails(page);
     await expect(branch).toHaveText("main");
     await expect(branch).toHaveAttribute("title", "main");
-    await expect(header.getByTestId("session-project")).toHaveText(`layout-${tag}`);
     await expect(header.getByTestId("session-host")).toContainText(`E2E Layout ${tag}`);
     await expect(header.getByTestId("session-host").getByRole("img", { name: "Online" })).toBeVisible();
     await expect(header.getByTestId("session-runtime")).toHaveText("Claude Code");
-    if (!mobile)
-      await expect(header.getByRole("region", { name: "Session details", exact: true })).toBeVisible();
     await expect(header.getByTestId("session-model")).toHaveText("opus");
     await expect(header.getByTestId("session-model")).toHaveAttribute("title", "opus");
     await expect(header.getByTestId("session-mode")).toHaveText("Ask first");
     await expect(header.getByTestId("queue-count")).toHaveText("0");
-    await expect(header.getByTestId("session-share")).toContainText("Share");
     await hideDetails(page);
+    await inLine(page, async () => {
+      await expect(header.getByTestId("session-project")).toHaveText(`layout-${tag}`);
+      await expect(header.getByTestId("session-share")).toContainText("Share");
+    });
     const controls = () =>
       onPhone(page)
         ? [
@@ -346,12 +345,7 @@ test("Work Zone layout (ref-4): sidebar rows and groups, collapsible turns, chan
             page.getByRole("button", { name: "Prompt options", exact: true }),
             page.getByTestId("send-prompt"),
           ]
-        : [
-            header.getByTestId("visibility-chip"),
-            header.getByRole("button", { name: "Queue", exact: true }),
-            sessionActions(page),
-            page.getByTestId("send-prompt"),
-          ];
+        : [header.getByTestId("visibility-chip"), sessionActions(page), page.getByTestId("send-prompt")];
     for (const control of controls()) await expect(control).toBeInViewport();
     for (const colorScheme of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
@@ -376,7 +370,7 @@ test("Work Zone layout (ref-4): sidebar rows and groups, collapsible turns, chan
       document.documentElement.style.fontSize = size;
     }, previous);
     await page.setViewportSize(size);
-    await expect(mobile ? sessionActions(page) : header.getByTestId("tab-queue")).toBeVisible();
+    await expect(sessionActions(page)).toBeVisible();
 
     // An open panel must lose its contents when the viewer loses access to changes alone.
     await card.getByTestId("open-diff").click();
@@ -402,7 +396,7 @@ test("Work Zone layout (ref-4): sidebar rows and groups, collapsible turns, chan
     await expect(page.getByTestId("file-diff").first()).toBeVisible({ timeout: 20_000 });
     await expect(page.getByTestId("changed-file")).toHaveCount(2);
     if (mobile) await page.keyboard.press("Escape");
-    else await page.getByTestId("tab-changes").click();
+    else await page.getByRole("button", { name: "Close panel", exact: true }).click();
     await expect(page.getByTestId("file-diff")).toHaveCount(0);
     await showDetails(page);
     await expect(branch).toHaveText("main");
