@@ -873,10 +873,10 @@ export function createApprovalService(
     if (missing) return `start_${missing}`;
     const input = await startCheckInput(tx, proof, row.actionHash, action);
     if (!input) return "start_unchecked";
-    // ADR-0202: on words alone, a send to a chat others share a word with needed the second question too.
-    const pick = action.kind === "whatsapp" ? pickOf(input, action, checked.actionHash) : undefined;
-    if (pick === null) return "start_chat";
-    return checkDigest(input, pick?.input) === checked.inputSha256 ? null : "start_unchecked";
+    // ADR-0202, "no B": on words alone, only a chat the person's words reach alone; any other candidate is the card's.
+    if (action.kind === "whatsapp" && pickOf(input, action, checked.actionHash) !== undefined)
+      return "start_chat";
+    return checkDigest(input) === checked.inputSha256 ? null : "start_unchecked";
   }
 
   /** The cards of this chat that waited when the person wrote, newest first. */
@@ -1111,14 +1111,14 @@ export function createApprovalService(
         return null;
       const hash = actionHash(p.kind, p.atoms);
       const input = await startCheckInput(tx, proof, hash, p.action);
-      // ADR-0202: the second question, from the chats the words reach (null: the card decides, unasked).
+      // ADR-0202, "no B": a send goes on words only when the person's own words reach this one chat and no other;
+      // with more than one candidate, or one reached only through what they were shown, the card decides, unasked.
       const pick = input && p.action.kind === "whatsapp" ? pickOf(input, p.action, hash) : undefined;
       return {
         messageId: proof.messageId,
         actionHash: hash,
-        input: pick === null ? null : input,
+        input: pick === undefined ? input : null,
         ...(always ? { kept: true as const } : {}),
-        ...(pick ? { pick } : {}),
       };
     },
 

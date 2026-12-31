@@ -126,8 +126,8 @@ beforeAll(async () => {
       { jid: JIDS.marta, group: false, name: "Marta", nameSource: "contact", lastAt: null },
       { jid: JIDS.martaParty, group: true, name: "Cumple de Marta", nameSource: "subject", lastAt: null },
       { jid: JIDS.olga, group: false, name: "Olga", nameSource: "contact", lastAt: null },
-      // A Cyrillic capital O: it reads as "Olga Ruiz".
-      { jid: JIDS.olgaLook, group: false, name: "\u041Elga Ruiz", nameSource: "contact", lastAt: null },
+      // A Cyrillic capital O: it reads as "Olga Pons".
+      { jid: JIDS.olgaLook, group: false, name: "\u041Elga Pons", nameSource: "contact", lastAt: null },
       { jid: JIDS.luis, group: false, name: "Luis García", nameSource: "contact", lastAt: null },
       { jid: JIDS.anaFamily, group: true, name: "Ana y familia", nameSource: "subject", lastAt: null },
       { jid: JIDS.ortega, group: false, name: "Ortega", nameSource: "contact", lastAt: null },
@@ -382,21 +382,15 @@ describe("on the person's words (ADR-0202)", () => {
     await s.done(retried);
   });
 
-  it("at most three sends on words per message: the fourth chat waits on its card", async () => {
+  it("no B: one message for several people leaves each of its sends on its card, and nothing asks which chat", async () => {
     const { event } = await s.open("Dile a Bea Ruiz, Carlos Gil, Dani Sanz y Eva Mora que hoy no hay clase");
     const text = "canary-four Hoy no hay clase.";
-    // One message for several people: the second question names, each time, the chat being asked about.
-    let current = "";
-    pick.answer = async (p) => numberOf(p, current) ?? null;
-    for (const to of ["Bea Ruiz", "Carlos Gil", "Dani Sanz"]) {
-      current = to;
-      expect((await draft(event, { to, text })).answer, to).toMatchObject({ status: "sending" });
-    }
-    current = "Eva Mora";
-    isCard(await draft(event, { to: "Eva Mora", text }));
+    for (const to of ["Bea Ruiz", "Carlos Gil", "Dani Sanz", "Eva Mora"])
+      isCard(await draft(event, { to, text }));
     const { rows, jobs } = await sent(event.eventId);
-    expect(rows.map((r) => r.state)).toEqual(["queued", "queued", "queued", "pending"]);
-    expect(jobs).toHaveLength(3);
+    expect(rows.map((r) => r.state)).toEqual(["pending", "pending", "pending", "pending"]);
+    expect(jobs).toHaveLength(0);
+    expect(pick.calls).toHaveLength(0);
     await s.done(event);
   });
 
@@ -697,11 +691,13 @@ describe("review fixes (ADR-0202)", () => {
     }
   });
 
-  it("#1: a group named after someone is not a person of that name: the person's send still goes on words", async () => {
+  it("no B: a person whose name shares a word with a group's waits on its card, and neither question is asked", async () => {
     const { event } = await s.open("Dile a Marta que llego a las seis");
-    expect(
-      (await draft(event, { to: "Marta", text: "canary-marta Llego a las seis." })).answer,
-    ).toMatchObject({ status: "sending" });
+    isCard(await draft(event, { to: "Marta", text: "canary-marta Llego a las seis." }));
+    // The first question gets nothing to read (its model is never called), the second is not asked.
+    expect(judge.calls.map((c) => c.input)).toEqual([null]);
+    expect(pick.calls).toHaveLength(0);
+    expect((await sent(event.eventId)).jobs).toHaveLength(0);
     await s.done(event);
   });
 
@@ -746,66 +742,27 @@ describe("review fixes (ADR-0202)", () => {
     await s.done(event);
   });
 
-  it("B: the second question reads the chats that share a word with it, allowed or not, and never which one was chosen; the first, the agent and the audit never read them", async () => {
+  it("no B: a chat that other chats share a word with, allowed or not, waits on its card; nothing asks which, and no other name is read", async () => {
     const since = (await s.su.query("select clock_timestamp() as at")).rows[0].at;
     await s.su.query("update app.messaging_personal_chats set allowed = false where id = $1", [chats.luis]);
     try {
+      // "Ana García" beside "Ana", "Ana y familia" and "Luis García" (not allowed): a second question would be asked.
+      pick.answer = async (p) => numberOf(p, "Ana García") ?? null;
       const { event } = await s.open("Dile a Ana García que llego a las seis");
-      const text = "canary-others Llego a las seis.";
-      const out = await draft(event, { to: "Ana García", text });
-      expect(out.answer).toMatchObject({ status: "sending" });
-      const first = judge.calls[0]?.input as Json;
-      expect(JSON.stringify(first)).not.toContain("Luis");
-      expect(first.untrusted).not.toHaveProperty("other_chats");
-      expect(pick.calls).toHaveLength(1);
-      const second = pick.calls[0] as PickCheckRequest;
-      expect(second.messageId).toBe(event.message.id);
-      expect(second.input.person).toEqual(first.person);
-      expect(second.input.untrusted.shown_to_person).toEqual(first.untrusted.shown_to_person);
-      expect(Object.keys(second.input.untrusted).sort()).toEqual(["chats", "shown_to_person"]);
-      // People and groups the person's words reach, as the owner sees them, nothing else.
-      expect(second.input.untrusted.chats.map((c) => `${c.name}:${c.group}`).sort()).toEqual([
-        "Ana García:false",
-        "Ana y familia:true",
-        "Ana:false",
-        "Luis García:false",
-      ]);
-      expect(second.input.untrusted.chats.map((c) => c.n)).toEqual([1, 2, 3, 4]);
-      for (const c of second.input.untrusted.chats)
-        expect(Object.keys(c).sort()).toEqual(["group", "n", "name"]);
-      expect(JSON.stringify(second)).not.toMatch(/canary|proposed|chosen/);
+      const out = await draft(event, { to: "Ana García", text: "canary-others Llego a las seis." });
+      isCard(out);
+      expect(judge.calls.map((c) => c.input)).toEqual([null]);
+      expect(pick.calls).toHaveLength(0);
+      expect((await sent(event.eventId)).jobs).toHaveLength(0);
       expect(JSON.stringify(out)).not.toContain("Luis");
       const audits = await s.su.query(
         "select metadata::text as m from app.audit_events where organization_id = $1 and occurred_at >= $2",
         [s.orgA, since],
       );
-      expect(audits.rows.length).toBeGreaterThan(0);
       for (const a of audits.rows) expect(a.m).not.toMatch(/Luis|Garc/);
       await s.done(event);
     } finally {
       await s.su.query("update app.messaging_personal_chats set allowed = true where id = $1", [chats.luis]);
-    }
-  });
-
-  it("B: another chat's number, unclear or no answer waits on its card, and the no is kept", async () => {
-    const answers: Array<[string, (p: PickCheckRequest) => Promise<Picked>]> = [
-      ["other", async (p) => numberOf(p, "Ana") ?? null],
-      ["unclear", async () => "unclear"],
-      ["none", async () => null],
-    ];
-    for (const [name, answer] of answers) {
-      pick.answer = answer;
-      const { event } = await s.open("Dile a Ana García que llego a las seis");
-      isCard(await draft(event, { to: "Ana García", text: `canary-pick-${name} Llego a las seis.` }));
-      expect((await sent(event.eventId)).jobs).toHaveLength(0);
-      const audit = await s.su.query(
-        "select metadata from app.audit_events where action = 'whatsapp.send_checked' and metadata->>'messageId' = $1",
-        [event.message.id],
-      );
-      expect(audit.rows[0]?.metadata).toMatchObject(
-        name === "none" ? { verdict: "unchecked" } : { verdict: "unclear", reasons: ["chat"] },
-      );
-      await s.done(event);
     }
   });
 
