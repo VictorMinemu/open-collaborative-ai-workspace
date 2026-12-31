@@ -100,6 +100,7 @@ type Transition =
         | "account_replaced"
         | "account_unavailable"
         | "restart"
+        | "skipped"
         | "unjoined"
         | "paused_usage"
         | "paused_account"

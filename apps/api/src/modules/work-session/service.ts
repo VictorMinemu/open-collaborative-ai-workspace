@@ -5,6 +5,7 @@ import {
   type AssistantSegment,
   ATTACHMENT_DEFAULT_MAX_BYTES,
   type Attachment,
+  BACKGROUND_ENDED_MESSAGE,
   BOT_WORK_ZONE_LIMITS,
   CONNECTOR_BRIDGE_SERVER,
   type CommandOutput,
@@ -21,6 +22,7 @@ import {
   type HelloFrame,
   InterruptPayload,
   isFullAccessReport,
+  MESSAGE_SKIPPED_MESSAGE,
   minMode,
   NO_GIT_WORKTREE_MESSAGE,
   onlyRelativePaths,
@@ -45,6 +47,7 @@ import {
   SessionTitle,
   type SessionToolsGrant,
   type SessionVisibilityKind,
+  STOP_UNPROVEN_MESSAGE,
   sameFolderGeneration,
   steerSupported,
   TERMINAL_COMMAND_BYTES,
@@ -1042,7 +1045,8 @@ export class WorkSessionService implements DeviceSessionHandler {
           sql`${deviceCommands.payload} #>> '{controlTarget,attemptId}'=${attemptId}`,
           or(
             inArray(deviceCommands.status, ["pending", "sent"]),
-            sql`${deviceCommands.payload} ? 'replacementPromptId'`,
+            // One replacement for a turn. A plain Stop may follow: the second one ends the runtime (ADR-0203).
+            replacement ? sql`${deviceCommands.payload} ? 'replacementPromptId'` : undefined,
           ),
         ),
       )
@@ -3215,7 +3219,7 @@ export class WorkSessionService implements DeviceSessionHandler {
         if (skillsPending(s)) return null;
       }
       // A runtime drops an id it has already had: without an unused writing the turn would never end.
-      if ((await nextDeliveryId(tx, s.id, next.id)) === null) {
+      if ((await nextDeliveryId(tx, { deviceId: s.deviceId, workSessionId: s.id }, next.id)) === null) {
         await this.refusePrompt(tx, s, next, "sent_too_often");
         await this.setStatus(tx, s, s.status, { lastError: SENT_TOO_OFTEN });
         continue;
@@ -6653,6 +6657,7 @@ export class WorkSessionService implements DeviceSessionHandler {
     grant?: CheckoutStart,
     requestReplay?: (request: AssistantResend) => void,
     replaying = false,
+    deliveryId?: string,
   ): Promise<number | undefined> {
     if (!isVerifiedDeviceSocket(device)) return;
     const assistantSegments = !!requestReplay;
@@ -6792,7 +6797,7 @@ export class WorkSessionService implements DeviceSessionHandler {
         return;
       const issued =
         ev.type === "prompt.started" || ev.type === "prompt.completed" || ev.type === "prompt.steered"
-          ? await this.acceptPromptEvent(tx, s, ev)
+          ? await this.acceptPromptEvent(tx, s, ev, deliveryId)
           : true;
       if (!issued) return;
       if (ev.type === "approval.resolved" && !(await this.acceptApprovalOutcome(tx, s, ev))) return;
@@ -6882,6 +6887,7 @@ export class WorkSessionService implements DeviceSessionHandler {
     tx: Tx,
     s: SessionRow,
     ev: Extract<SessionEvent, { type: "prompt.started" | "prompt.completed" | "prompt.steered" }>,
+    deliveryId = ev.promptId,
   ): Promise<boolean | ExecutionGrant> {
     if (!UUID_RE.test(ev.promptId)) return false;
     const [command] = await tx
@@ -6925,6 +6931,8 @@ export class WorkSessionService implements DeviceSessionHandler {
       .for("share", { of: deviceCommands });
     if (!command || (command.status !== "sent" && command.status !== "acked")) return false;
     const p = command.prompt;
+    // An earlier delivery of the same prompt says nothing about the one that runs now.
+    if (p.status !== "queued" && deliveryId !== (command.payload.deliveryId ?? p.id)) return false;
     if (ev.type === "prompt.completed") return true;
     if (!p.steeredInto) return ev.type === "prompt.started" && command.payload.delivery !== "steer";
     // A prompt ID survives account replacement. The immutable issued command
@@ -7126,7 +7134,7 @@ export class WorkSessionService implements DeviceSessionHandler {
     s: SessionRow,
     ev: Extract<SessionEvent, { type: "prompt.completed" }>,
   ): Promise<Extract<SessionEvent, { type: "prompt.completed" }>> {
-    const { steerEnded: _device, paused: _paused, ...plain } = ev;
+    const { steerEnded: _device, paused: _paused, unsent: _unsent, ...plain } = ev;
     if (!UUID_RE.test(ev.promptId)) return plain;
     const [p] = await tx
       .select()
@@ -7140,6 +7148,8 @@ export class WorkSessionService implements DeviceSessionHandler {
       );
     if (!p) return plain;
     if (p.steeredInto) return p.status === "dispatched" ? { ...plain, steerEnded: true } : plain;
+    // ADR-0203: a turn that goes on had begun before, whatever became of this delivery.
+    if (ev.interrupted && p.status === "dispatched" && !p.pause?.continues) return { ...plain, unsent: true };
     // ADR-0178: the turn met a wall that takes no right away; it waits and goes on.
     const wall = await pauseFor(tx, s, p, ev, await this.stopping(tx, s, p.id));
     return wall?.kind === "paused" ? { ...plain, paused: wall.reason } : plain;
@@ -7347,7 +7357,12 @@ export class WorkSessionService implements DeviceSessionHandler {
             ? null
             : p?.status === "failed" && wall && wall !== "restart"
               ? GAVE_UP_TEXT[wall]
-              : undefined,
+              : // What a Stop or a dropped message said ends with the wait, or with the next turn that ran (ADR-0203).
+                s.lastError === STOP_UNPROVEN_MESSAGE ||
+                  (p?.status === "completed" &&
+                    (s.lastError === MESSAGE_SKIPPED_MESSAGE || s.lastError === BACKGROUND_ENDED_MESSAGE))
+                ? null
+                : undefined,
         );
         if (s.folderPreparationId) return;
         // Refresh the Changes panel after every turn.

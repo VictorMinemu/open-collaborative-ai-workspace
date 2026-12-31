@@ -1,4 +1,9 @@
-import { MODEL_PROXY_TOKEN_TTL_SECONDS } from "@ocw/contracts";
+import {
+  BACKGROUND_ENDED_MESSAGE,
+  MESSAGE_SKIPPED_MESSAGE,
+  MODEL_PROXY_TOKEN_TTL_SECONDS,
+  STOP_UNPROVEN_MESSAGE,
+} from "@ocw/contracts";
 import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { TestClient } from "../../testing";
@@ -366,6 +371,69 @@ describe("a turn that met the accounts' usage limit", () => {
     await w.su.query("update app.account_pool_accounts set cooldown_until = null");
     await sweep();
     expect((await promptRow(t.promptId)).status).toBe("cancelled");
+  });
+
+  it("a message that the runtime dropped fails, and goes again only when a person asks (ADR-0203)", async () => {
+    await addToken("A", TA);
+    const s = await running();
+    const drop = async (promptId: string) => {
+      w.device.event(s.id, { type: "session.error", message: MESSAGE_SKIPPED_MESSAGE });
+      completed(s.id, promptId, { isError: true });
+      await eventually(async () => (await promptRow(promptId)).status === "failed");
+    };
+    const goOn = () => w.client.request("POST", `/api/v1/work-sessions/${s.id}/continue`);
+    await drop(s.promptId);
+    await sweep();
+    expect(await dto(s.id)).toMatchObject({ status: "idle", lastError: MESSAGE_SKIPPED_MESSAGE });
+    expect((await promptRow(s.promptId)).status).toBe("failed");
+
+    expect((await w.other.client.request("POST", `/api/v1/work-sessions/${s.id}/continue`)).status).toBe(404);
+    await ok(goOn());
+    // The same words, with an id that the runtime has not had.
+    expect(await again(s.id)).toMatchObject({
+      promptId: sentAgain(s.promptId),
+      text: "Summarize a fixture.",
+    });
+    expect((await dto(s.id)).lastError).toBeNull();
+    // Once is enough.
+    await ok(goOn());
+    started(s.id, s.promptId);
+    completed(s.id, s.promptId);
+    await eventually(async () => (await promptRow(s.promptId)).status === "completed");
+
+    // A later message that ran leaves nothing to try again.
+    const next = await s.prompt();
+    await drop(next.id);
+    const last = await s.prompt();
+    started(s.id, last.id);
+    completed(s.id, last.id);
+    await eventually(async () => (await promptRow(last.id)).status === "completed");
+    expect((await dto(s.id)).lastError).toBeNull();
+    await ok(goOn());
+    expect((await promptRow(next.id)).status).toBe("failed");
+  });
+
+  it("what a Stop had to say is gone once it is no longer true (ADR-0203)", async () => {
+    await addToken("A", TA);
+    const s = await running();
+    const say = (message: string) => w.device.event(s.id, { type: "session.error", message });
+    say(STOP_UNPROVEN_MESSAGE);
+    await eventually(async () => (await dto(s.id)).lastError === STOP_UNPROVEN_MESSAGE);
+    completed(s.id, s.promptId, { isError: true, interrupted: true });
+    await eventually(async () => (await promptRow(s.promptId)).status === "cancelled");
+    expect(await dto(s.id)).toMatchObject({ status: "idle", lastError: null });
+
+    const next = await s.prompt();
+    started(s.id, next.id);
+    say(BACKGROUND_ENDED_MESSAGE);
+    completed(s.id, next.id, { isError: true, interrupted: true });
+    await eventually(async () => (await promptRow(next.id)).status === "cancelled");
+    expect((await dto(s.id)).lastError).toBe(BACKGROUND_ENDED_MESSAGE);
+    const last = await s.prompt();
+    started(s.id, last.id);
+    completed(s.id, last.id);
+    await eventually(async () => (await promptRow(last.id)).status === "completed");
+    expect((await dto(s.id)).lastError).toBeNull();
   });
 
   it("a person's Stop, an archive and a lost right are not undone", async () => {

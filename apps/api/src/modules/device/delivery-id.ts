@@ -29,33 +29,38 @@ export function deliveryId(id: string, nth: number): string | null {
   return id.toLowerCase().replace(/[a-f]/gu, (c) => (Math.floor(nth / 2 ** bit++) % 2 ? c.toUpperCase() : c));
 }
 
-const deliveriesOf = (tx: Tx, workSessionId: string, promptId: string) =>
+/** A session never changes its device, and the index of the commands starts with it. */
+type SessionOf = { deviceId: string; workSessionId: string };
+
+const deliveriesOf = (tx: Tx, { deviceId, workSessionId }: SessionOf, promptId: string) =>
   and(
     eq(deviceCommands.organizationId, tenantOf(tx).organizationId),
+    eq(deviceCommands.deviceId, deviceId),
     eq(deviceCommands.workSessionId, workSessionId),
     eq(deviceCommands.kind, "prompt"),
     sql`${deviceCommands.payload}->>'promptId'=${promptId}`,
   );
 
 /** How the next delivery of a prompt writes its id; null when no unused writing is left. */
-export async function nextDeliveryId(tx: Tx, workSessionId: string, promptId: string) {
+export async function nextDeliveryId(tx: Tx, of: SessionOf, promptId: string) {
   const [before] = await tx
     .select({ n: count() })
     .from(deviceCommands)
-    .where(deliveriesOf(tx, workSessionId, promptId));
+    .where(deliveriesOf(tx, of, promptId));
   return deliveryId(promptId, before?.n ?? 0);
 }
 
 /** The private fields of a command about prompt `promptId` or its running turn. The caller holds the session lock. */
 export async function deliveryFields(
   tx: Tx,
-  cmd: { workSessionId: string | null; kind: string; payload: Record<string, unknown> },
+  cmd: { deviceId: string; workSessionId: string | null; kind: string; payload: Record<string, unknown> },
 ): Promise<{ deliveryId?: string; targetDeliveryId?: string }> {
   if (!cmd.workSessionId || (cmd.kind !== "prompt" && cmd.kind !== "interrupt")) return {};
+  const of = { deviceId: cmd.deviceId, workSessionId: cmd.workSessionId };
   const fields: { deliveryId?: string; targetDeliveryId?: string } = {};
   const { promptId, controlTarget } = cmd.payload;
   if (cmd.kind === "prompt" && typeof promptId === "string") {
-    const id = await nextDeliveryId(tx, cmd.workSessionId, promptId);
+    const id = await nextDeliveryId(tx, of, promptId);
     if (id === null) throw conflict(SENT_TOO_OFTEN, "sent_too_often");
     if (id !== promptId) fields.deliveryId = id;
   }
@@ -64,7 +69,7 @@ export async function deliveryFields(
     const [last] = await tx
       .select({ id: sql<string | null>`${deviceCommands.payload}->>'deliveryId'` })
       .from(deviceCommands)
-      .where(deliveriesOf(tx, cmd.workSessionId, target))
+      .where(deliveriesOf(tx, of, target))
       .orderBy(desc(deviceCommands.createdAt), desc(deviceCommands.id))
       .limit(1);
     if (last?.id) fields.targetDeliveryId = last.id;
@@ -81,6 +86,12 @@ export function withDeliveryIds(payload: Record<string, unknown>): Record<string
   const running = targetDeliveryId ?? (target?.promptId === payload.promptId ? own : undefined);
   if (target && typeof running === "string") wire.controlTarget = { ...target, promptId: running };
   return wire;
+}
+
+/** How the device wrote the prompt of its event, which says of which delivery it tells. Before `canonicalPromptIds`. */
+export function eventDeliveryId(frame: unknown): string | undefined {
+  const { event } = (frame ?? {}) as { event?: { promptId?: unknown } | null };
+  return typeof event?.promptId === "string" ? event.promptId : undefined;
 }
 
 /**

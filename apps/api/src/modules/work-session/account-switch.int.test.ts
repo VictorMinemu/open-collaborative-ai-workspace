@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { WORK_SESSION_GRAINS as G } from "@ocw/contracts";
 import pg from "pg";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
 import { eventually, FakeDevice, sentAgain } from "../../testing-device";
 import { afterPromptDenial, prepareSessionActions } from "../../testing-work-session-core";
@@ -180,6 +180,7 @@ async function limitTurn(
 }
 
 beforeAll(async () => {
+  vi.stubEnv("OCW_DEVICE_OFFLINE_GRACE_MS", "300");
   stack = await startTestStack();
   su = new pg.Client({ connectionString: stack.db.superuserUrl });
   await su.connect();
@@ -203,6 +204,7 @@ afterAll(async () => {
   for (const d of [pool, other, noLogin]) await d?.device.close().catch(() => {});
   await su?.end();
   await stack?.stop();
+  vi.unstubAllEnvs();
 });
 
 /** Every test starts from an empty pool with the default policy. */
@@ -318,6 +320,49 @@ const setEnabled = (id: string, enabled: boolean) =>
 
 describe("a turn sent again is a new message for the runtime and the same prompt for everybody else", () => {
   const TARGET = { attemptId: expect.any(String) };
+
+  it("the end of its first delivery, told late, does not end the second one", async () => {
+    const a = await addToken("A", TA);
+    await addToken("B", TB);
+    const paired = await pairDevice(stack, sam, "Flaky Mac");
+    const opts = { accountPool: 1 } as const;
+    const flaky: Dev = {
+      ...paired,
+      device: await FakeDevice.connect(stack.baseUrl, paired.token, undefined, opts),
+      projectId: "",
+    };
+    flaky.device.send({
+      type: "projects.sync",
+      projects: [{ localId: "lp_flaky", name: "flaky-repo", gitRemote: null, defaultBranch: "main" }],
+    });
+    await flaky.device.next((f) => f.type === "projects.ack");
+    const projects = (await ok(sam.request("GET", "/api/v1/projects"))).projects as Json[];
+    flaky.projectId = projects.find((p) => p.name === "flaky-repo")!.id;
+    const { id } = await startIdle(flaky);
+    const p = await prompt(id);
+    const first = await flaky.device.command("prompt", id);
+    flaky.device.ack(first.id);
+    flaky.device.event(id, { type: "prompt.started", promptId: p });
+    limited(flaky, id, { promptId: p, accountId: a, resetsAt: hours(1) });
+    await eventually(async () => (await promptRow(p)).status === "queued");
+    // The link is lost for long before the turn's end is told. The process lives on.
+    await flaky.device.close();
+    await eventually(async () => (await sessionRow(id)).status === "host_offline");
+    flaky.device = await FakeDevice.connect(stack.baseUrl, paired.token, [id], opts);
+    const again = await flaky.device.command("prompt", id);
+    expect(again.payload.promptId).toEqual(sentAgain(p));
+    flaky.device.lateEvent(id, {
+      type: "prompt.completed",
+      promptId: p,
+      usage: { inputTokens: 1, outputTokens: 0 },
+      isError: true,
+    });
+    flaky.device.ack(again.id);
+    flaky.device.event(id, { type: "prompt.started", promptId: p });
+    await eventually(async () => (await promptRow(p)).status === "running");
+    await finishTurn(flaky, id, again);
+    await flaky.device.close();
+  });
 
   it("the runtime's own frames, a steer and Stop all name it as that delivery wrote it", async () => {
     const a = await addToken("A", TA);

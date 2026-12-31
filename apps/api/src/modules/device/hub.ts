@@ -198,6 +198,8 @@ export interface DeviceSessionHandler {
     grant?: CheckoutStart,
     requestReplay?: (request: AssistantResend) => void,
     replaying?: boolean,
+    /** The prompt of the event as the device wrote it (`eventDeliveryId`). */
+    deliveryId?: string,
   ): Promise<number | undefined>;
   /** Settle a typed refusal and its session atomically, in session-first lock order. */
   onCheckoutConflict?(
@@ -2213,7 +2215,12 @@ export class DeviceHub {
   }
 
   /** This method runs on the ordered link chain. A send failure must leave the event replayable. */
-  async onEvent(device: VerifiedDeviceSocket, frame: EventFrame, socket: WebSocket): Promise<void> {
+  async onEvent(
+    device: VerifiedDeviceSocket,
+    frame: EventFrame,
+    socket: WebSocket,
+    deliveryId?: string,
+  ): Promise<void> {
     const current = () => this.isReadySocket(device.deviceId, socket);
     if (!current()) return;
     const link = this.links.get(device.deviceId);
@@ -2265,6 +2272,7 @@ export class DeviceHub {
             }
           : undefined,
         !!held,
+        deliveryId,
       );
       const resend = replay;
       if (resend && gaps && current()) {

@@ -98,6 +98,124 @@ async function countStops(id: string) {
   ).rows[0]!.n;
 }
 
+it("sends a second Stop while the first has not ended the turn, also after a replacement (ADR-0203)", async () => {
+  for (const replaces of [false, true]) {
+    const { id, first, device, current } = await running();
+    const controlTarget = { promptId: first, attemptId: current.expectedAttemptId };
+    const stop = () => admin.request("POST", `${url(id)}/interrupt`);
+    if (replaces) expect((await post(id, await request(id, first))).status).toBe(200);
+    else expect((await stop()).status).toBe(200);
+    const asked = await device.command("interrupt", id);
+    // Still on its way to the computer: once is enough.
+    expect((await stop()).body).toMatchObject({ error: { code: "interrupt_pending" } });
+    device.ack(asked.id);
+    await deviceBarrier(device);
+    expect((await stop()).status).toBe(200);
+    const second = await device.command("interrupt", id);
+    expect(second.payload).toEqual({ controlTarget });
+    device.ack(second.id);
+    end(device, id, first, true);
+    await deviceBarrier(device);
+    expect(await countStops(id)).toBe(2);
+  }
+});
+
+/** The lines of the session's timeline that end a message. */
+const ends = async (id: string) =>
+  (
+    await su.query<{ event: Record<string, unknown> }>(
+      `select payload->'event' as event from app.stream_events
+        where stream_id=$1 and payload->'event'->>'type'='prompt.completed' order by seq`,
+      [`ws:${id}`],
+    )
+  ).rows.map((r) => r.event);
+
+it("Stop while the session starts: the next message is never sent and says so, and the queue goes on (ADR-0203)", async () => {
+  const { device } = core;
+  const made = await admin.request("POST", "/api/v1/work-sessions", {
+    projectId: core.projectId,
+    runtime: "claude-code",
+    title: "Starting",
+    visibility: { kind: "project" },
+    prompt: "Not this one",
+  });
+  expect(made.status, JSON.stringify(made.body)).toBe(200);
+  const id = String((made.body as { id: string }).id);
+  const starting = await device.command("session.start", id);
+  const first = (await sessionView(admin, id)).prompts[0]!.id;
+  const second = await submitPrompt(admin, id);
+  const third = await submitPrompt(admin, id);
+  expect((await sessionView(admin, id)).session.status).toBe("provisioning");
+
+  // One press, one message: the one that would be sent next.
+  expect((await admin.request("POST", `${url(id)}/interrupt`, {})).status).toBe(200);
+  const stopped = await sessionView(admin, id);
+  expect(stopped.prompts.map((p) => [p.id, p.status])).toEqual([
+    [first, "cancelled"],
+    [second, "queued"],
+    [third, "queued"],
+  ]);
+  expect(stopped.session.status).toBe("provisioning");
+  expect(await ends(id)).toEqual([
+    {
+      type: "prompt.completed",
+      promptId: first,
+      usage: { inputTokens: 0, outputTokens: 0 },
+      interrupted: true,
+      unsent: true,
+    },
+  ]);
+  expect(await audit(id, "work_prompt.cancelled")).toMatchObject([
+    { metadata: { cause: "stopped_waiting" } },
+  ]);
+
+  device.ack(starting.id);
+  const sent = await device.command("prompt", id);
+  expect(sent.payload.promptId).toBe(second);
+  expect(sent.payload.text).not.toBe("Not this one");
+  device.ack(sent.id);
+
+  // On its way to the computer, which ends it before the runtime had it.
+  await deviceBarrier(device);
+  expect((await admin.request("POST", `${url(id)}/interrupt`, {})).status).toBe(200);
+  const stop = await device.command("interrupt", id);
+  device.ack(stop.id);
+  end(device, id, second, true);
+  const last = await device.command("prompt", id);
+  expect(last.payload.promptId).toBe(third);
+  device.ack(last.id);
+  expect((await ends(id)).at(-1)).toMatchObject({ promptId: second, interrupted: true, unsent: true });
+
+  // One that began is a turn that a person stopped, whatever the computer says of it.
+  device.event(id, { type: "prompt.started", promptId: third });
+  device.event(id, {
+    type: "prompt.completed",
+    promptId: third,
+    interrupted: true,
+    unsent: true,
+    usage: { inputTokens: 0, outputTokens: 0 },
+  });
+  await deviceBarrier(device);
+  expect((await ends(id)).at(-1)).not.toHaveProperty("unsent");
+});
+
+it("Stop while the session starts with nothing to send is still nothing to stop", async () => {
+  const { device } = core;
+  const made = await admin.request("POST", "/api/v1/work-sessions", {
+    projectId: core.projectId,
+    runtime: "claude-code",
+    title: "Empty",
+    visibility: { kind: "project" },
+  });
+  const id = String((made.body as { id: string }).id);
+  const starting = await device.command("session.start", id);
+  expect((await admin.request("POST", `${url(id)}/interrupt`, {})).body).toMatchObject({
+    error: { code: "not_running" },
+  });
+  device.ack(starting.id);
+  await deviceBarrier(device);
+});
+
 it("race a stop and replacement against natural completion", async () => {
   for (const order of [
     ["stop", "original", "target", "joined"],

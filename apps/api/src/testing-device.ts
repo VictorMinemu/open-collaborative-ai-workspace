@@ -226,6 +226,7 @@ export class FakeDevice {
   readonly frames: Frame[] = [];
   /** 07.13 (PD-12): binary frames from the API, kept as they came (never parsed as JSON). */
   readonly binaries: Buffer[] = [];
+  private readonly delivered = new Map<string, string>();
   private cursor = 0;
   closed = false;
   /** The API this link was opened against and the device JWT it used (null for a raw device token). */
@@ -234,7 +235,13 @@ export class FakeDevice {
   private constructor(readonly ws: WebSocket) {
     ws.on("message", (d, isBinary) => {
       if (isBinary) this.binaries.push(asBuffer(d));
-      else this.frames.push(JSON.parse(d.toString()) as Frame);
+      else {
+        const frame = JSON.parse(d.toString()) as Frame;
+        const { promptId } = (frame.payload ?? {}) as { promptId?: unknown };
+        if (frame.type === "command" && frame.kind === "prompt" && typeof promptId === "string")
+          this.delivered.set(promptId.toLowerCase(), promptId);
+        this.frames.push(frame);
+      }
     });
     ws.on("close", () => {
       this.closed = true;
@@ -665,7 +672,21 @@ export class FakeDevice {
 
   seq = Date.now() * 1000;
   event(sessionId: string, event: Record<string, unknown>, localSeq = ++this.seq) {
-    this.send({ type: "event", sessionId, localSeq, event });
+    this.send({ type: "event", sessionId, localSeq, event: this.asDelivered(event) });
+  }
+
+  /** The same with the ids as given: a late event of an earlier delivery. */
+  lateEvent(sessionId: string, event: Record<string, unknown>) {
+    this.send({ type: "event", sessionId, localSeq: ++this.seq, event });
+  }
+
+  /** A runtime names a prompt as its last delivery wrote it. */
+  private asDelivered(event: Record<string, unknown>) {
+    const written = { ...event };
+    for (const key of ["promptId", "intoPromptId"])
+      if (typeof event[key] === "string")
+        written[key] = this.delivered.get(event[key].toLowerCase()) ?? event[key];
+    return written;
   }
 
   /**
