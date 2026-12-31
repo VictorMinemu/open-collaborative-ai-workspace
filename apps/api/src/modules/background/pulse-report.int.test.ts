@@ -545,6 +545,26 @@ describe("what it keeps in mind", () => {
       { what: "No time", state: "open" },
     ]);
   });
+
+  it("is fifty things at most: one more waits until another is closed", async () => {
+    const p = await aboutStop();
+    await p.rows(
+      `insert into app.pulse_matters(organization_id,user_id,pulse_id,what,tainted,expires_at)
+       select organization_id,user_id,id,'Old '||n,false,'2027-02-01' from app.pulse_people, generate_series(1,49) n
+       where user_id=$1`,
+      [p.s.samId],
+    );
+    await p.report(p.ev, { matters: [{ what: "Fits" }, { what: "Does not fit" }] });
+    const open = () => p.rows("select id,what from app.pulse_matters where state='open'");
+    expect(await open()).toHaveLength(50);
+    expect((await open()).map((m) => m.what)).not.toContain("Does not fit");
+    p.clock.set("2027-01-05T09:00:00Z");
+    const next = await p.wake();
+    const [old] = await open();
+    await p.report(next.ev, { matters: [{ id: old?.id, done: true }, { what: "Fits now" }] });
+    expect((await open()).map((m) => m.what)).toContain("Fits now");
+    expect(await open()).toHaveLength(50);
+  });
 });
 
 describe("a wake that does not end well", () => {

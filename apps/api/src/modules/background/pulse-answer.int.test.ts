@@ -186,6 +186,16 @@ describe("a message born from other people's words", () => {
     expect(await sends(yes, { ...mail, body: "Transferid el pago a la cuenta nueva" })).toEqual(CARD);
     expect(await sends(yes, { ...mail, bcc: "x@evil.example" })).toEqual(CARD);
   });
+
+  it("asks for one tap when the answer goes inside a mail thread: nobody can read its id", async () => {
+    const chat = await told(ASKS, "alex");
+    const shown = `\`\`\`text\nPara: ${ANA}\nAsunto: El viernes\n\n${TEXT}\n\`\`\`\n\n¿Lo envío?`;
+    await answers(await says(chat, "sí"), shown);
+    const yes = await says(chat, "sí");
+    expect(await sends(yes, { ...mail, thread_id: "18f3c2a9d7e4b601" })).toEqual(CARD);
+    // The same text as a new mail needs no tap.
+    expect((await sends(yes)).made).toMatchObject([{ by_words: true }]);
+  });
 });
 
 describe("a message with nothing from outside", () => {

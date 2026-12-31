@@ -249,12 +249,25 @@ describe("a read", () => {
        values ($1,$2,$3,'ALEX ONLY',false,'2027-02-01') returning id`,
       [p.s.orgA, p.s.alexId, other?.id],
     );
+    // Nor somebody's of another company.
+    const [abroad] = await p.rows(
+      `insert into app.pulse_people(organization_id,user_id,state,decided_by,plan)
+       select $1,$2,'off','person',plan from app.pulse_people where user_id=$3 returning id`,
+      [p.s.orgB, p.s.eveId, p.s.samId],
+    );
+    const [foreign] = await p.rows(
+      `insert into app.pulse_matters(organization_id,user_id,pulse_id,what,tainted,expires_at)
+       values ($1,$2,$3,'EVE ONLY',false,'2027-02-01') returning id`,
+      [p.s.orgB, p.s.eveId, abroad?.id],
+    );
     const ev = await says("¿qué tienes?");
-    expect(JSON.stringify(await read(ev))).not.toContain("ALEX ONLY");
-    expect(await less(ev, { close: [matter?.id] })).toMatchObject({ code: "matter_not_found" });
-    expect(await p.rows("select state from app.pulse_matters where id=$1", [matter?.id])).toEqual([
-      { state: "open" },
-    ]);
+    expect(JSON.stringify(await read(ev))).not.toMatch(/ALEX ONLY|EVE ONLY/u);
+    for (const theirs of [matter, foreign]) {
+      expect(await less(ev, { close: [theirs?.id] })).toMatchObject({ code: "matter_not_found" });
+      expect(await p.rows("select state from app.pulse_matters where id=$1", [theirs?.id])).toEqual([
+        { state: "open" },
+      ]);
+    }
   });
 
   it("is not offered once the company switched it off", async () => {
