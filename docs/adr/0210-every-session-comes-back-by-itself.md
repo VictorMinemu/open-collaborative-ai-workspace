@@ -31,10 +31,13 @@ Then the daemon looks at every process of this user:
 - What carries the lease's own mark in its environment (`OCW_CHECKOUT_LEASE`), and what hangs from it, is the old agent.
   Its supervisor is gone, so nobody can read or stop it: it is ended, first asked and then killed.
 - What may be of it is never ended, and the folder waits: a program in the folder that hides its environment and that
-  nobody holds, an agent of a runtime from before this mark, or a command that Codex gave a bare environment.
+  nobody holds, an agent of a runtime from before this mark, or a command that Codex gave a bare environment. What started
+  before the lease, or hangs from somebody's terminal or app, is not of it.
+- An application that the agent opened on macOS has the agent's whole environment, but the system runs it and the person
+  uses it. It is never ended, here or by Stop, and keeps no folder.
 - The person's own terminals, servers and agents keep no folder. A record made by this runtime says so in its generation
   (a UUID of version 8), so an agent without the mark is known to be another one's.
-- A record of an earlier start of the computer is dead without looking.
+- A record of an earlier start of the computer is dead, unless a program with its own mark says that only the clock moved.
 - If the system does not say what runs, nothing is cleared.
 
 Only Tandem's own records are read, under the same lock that gives a folder. One writer per working tree stays as it was.

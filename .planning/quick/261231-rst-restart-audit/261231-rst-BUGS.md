@@ -22,7 +22,7 @@
 | B13 C | A child that only came back counted as at work; one that ended with a message waiting never told its parent | The states of a return were read as work | 3 | Told apart | `child-sessions.int.test.ts` |
 | B14 C | A message that was on its way when the link dropped failed as "folder unavailable" or lost its files | A delivery ended by its link was remembered as an answer | 2 | It has no outcome and runs again on the next link; files are copied once | `daemon.test.ts` |
 | B15 C | Agents went on alone after the close | One part of the shutdown that hung held up the end of the agents until the daemon was killed | 1 | Each part has a time limit | `daemon.test.ts` |
-| B16 S | Shutting down the Mac was cancelled by the app | It put its own end off to ask the runtime, and macOS cancels the shutdown then | 2 | During a system shutdown it ends at once | types and the desktop suite only |
+| B16 S | Shutting down the Mac was cancelled by the app | It put its own end off to ask the runtime, and macOS cancels the shutdown then | 2 | During a system shutdown it ends at once, also when the person had just chosen Quit | types and the desktop suite only |
 | B17 S | On a server, one command that took all the memory ended every session | systemd's default ends the whole service | 1 | `OOMPolicy=continue` in newly written units | `systemd.test.ts` for the text |
 | B18 S | Closing the terminal of a runtime started by hand left its agents | SIGHUP was not a stop | 2 | It is one | none of its own |
 | B19 C | After opening, the whole list was reordered, Settled sessions came out of it and read "Starting" | Losing and getting a process counted as activity | 3 | Time and place are kept; "Reconnecting" or "Waiting" | `restart.int.test.ts`, `model.test.ts` |
@@ -33,6 +33,7 @@
 | B24 C | A session whose agent was removed or not ready ignored a change to the other agent | The old agent was asked about first, and it never answered | 2 | The change goes first, at once | `runtime-switch.int.test.ts` |
 | B25 C | A conversation was replaced by a summary because the computer went off at that moment, or by Try again while it was off | Off was read as "cannot be proven" | 2 | Nothing is decided about a computer that is off | `restart.int.test.ts` |
 | B26 C | A session with Full access stayed away after its owner had withdrawn that while the runtime was closed | Only sessions of agents were decided again at the return | 2 | It goes on with less, as one that is connected does | `restart.int.test.ts` |
+| B27 C | An application that the agent had opened on a Mac (a browser, an editor) could be ended by Stop or at the next start | `open` hands over the agent's whole environment, its marks included | 2 | What the system started as an application is the person's | `turn-processes.test.ts`, `checkout-leftovers.test.ts` |
 
 Sessions that B1 or B10 had ended in the last seven days return by themselves, except those whose waiting message is
 older than two days (Try again brings them back): migration
@@ -44,6 +45,13 @@ killed twice in a row, and killed with a network drop.
 An independent review of the server and the screen found B24 to B26 and five faults of this change itself (tries counted
 together, a message with chosen files sent without them, a wrong sentence for an unread message, a new session that lost
 the choice about a busy folder, old messages run by the migration). All are fixed, each with a test that failed before.
+
+A second one of the runtime and the app found B27 and six faults of this change: on Linux a program that hides itself
+(`ssh-agent`, the session manager's helper) kept every dead lease until the next restart; `CODEX_HOME` set by the person,
+or their Codex in a terminal, did the same; a question asked while the link was closing was still refused; a clock that
+jumped could release a folder with its agent alive; a Claude Code left by a runtime before 0.8.4 was not recognised; and
+B16 missed a quit already begun. All are fixed. All but the last have a test that failed before, and the Linux ones also
+ran in a container with a real `ssh-agent`.
 
 ## Not fixed, and why
 
