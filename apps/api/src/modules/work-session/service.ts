@@ -262,7 +262,7 @@ import {
   type SkillsRefreshMode,
   skillsPending,
 } from "./skills-refresh";
-import { ACTIVE_STATES, IN_FLIGHT, mayTransition, UUID_RE } from "./states";
+import { ACTIVE_STATES, AT_REST, IN_FLIGHT, mayTransition, UUID_RE } from "./states";
 import { decideTitleRequest, heuristicTitle, loadTitleContext } from "./title";
 import {
   type DeliverySource,
@@ -2034,7 +2034,10 @@ export class WorkSessionService implements DeviceSessionHandler {
       .update(workSessions)
       .set({
         status,
-        updatedAt: sql`clock_timestamp()`,
+        // ADR-0210: a computer that goes and comes back is no activity. The session keeps its time, and so its place.
+        ...(source !== "reopen" && AT_REST.has(left) && AT_REST.has(status)
+          ? {}
+          : { updatedAt: sql`clock_timestamp()` }),
         // Provisioning after a park only schedules the replacement. A live
         // inventory or launch receipt establishes the actual return.
         ...(entered && status === "host_offline"
@@ -7583,7 +7586,8 @@ export class WorkSessionService implements DeviceSessionHandler {
       .update(workSessions)
       .set({
         effectiveSettings: parsed.data,
-        updatedAt: sql`now()`,
+        // A returning agent repeats its settings: that is no activity (ADR-0210).
+        ...(s.settingsPending ? { updatedAt: sql`now()` } : {}),
         ...(settled ? { settingsPending: false } : {}),
       })
       .where(eq(workSessions.id, s.id));

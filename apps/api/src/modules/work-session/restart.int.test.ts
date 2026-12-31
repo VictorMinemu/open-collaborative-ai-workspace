@@ -336,6 +336,31 @@ describe("a turn that a restart cut", () => {
     expect((await take(c, again.id)).promptId).toBe(again.promptId);
   });
 
+  it("leaves a quiet session with its time, and so in its place in the list (ADR-0210)", async () => {
+    const c = await computer();
+    const id = await open(c);
+    const settings = { type: "session.settings", model: "m", permissionMode: "default" };
+    c.device.event(id, settings);
+    await deviceBarrier(c.device);
+    const old = "2026-12-01T09:00:00.000Z";
+    await su.query("update app.work_sessions set updated_at=$2 where id=$1", [id, old]);
+    await c.device.close();
+    await eventually(async () => (await session(id)).status === "host_offline");
+    await restart(c);
+    expect((await session(id)).resuming).toMatchObject({ promptId: null });
+    await up(c, id);
+    c.device.event(id, settings);
+    await deviceBarrier(c.device);
+    const back = await session(id);
+    expect(back.status).toBe("idle");
+    expect(new Date(back.updatedAt).toISOString()).toBe(old);
+    // What a person asks for is activity.
+    const promptId = await ask(id, "Go");
+    await take(c, id);
+    await finish(c, id, promptId);
+    expect(new Date((await session(id)).updatedAt).getTime()).toBeGreaterThan(new Date(old).getTime());
+  });
+
   it("does nothing on a short network drop: the sessions are alive", async () => {
     const c = await computer();
     const { id, promptId } = await working(c);

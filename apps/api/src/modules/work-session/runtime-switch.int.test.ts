@@ -398,6 +398,8 @@ describe("moving a session to another agent (ADR-0158)", () => {
   });
 
   it("finishes the move after the device comes back without the old process", async () => {
+    // The sessions of the tests before would come back too, and ahead of this one (ADR-0210).
+    await su.query("update app.work_sessions set status='completed' where device_id=$1", [deviceId]);
     const id = await startSession(owner, device, projectId);
     await turn(id, "Hello", "Hi.");
     expect((await put(id, toCodex)).status).toBe(200);
