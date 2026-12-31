@@ -341,7 +341,11 @@ test("1. two bots, both switches on; Scout writes and reads its own file in its 
   await expect
     .poll(() => confinedOf(cellAlsoAllow(scout.id)), { timeout: 60_000 })
     .toEqual([...SANDBOX_TOOL_NAMES, ...BROWSER_TOOL_NAMES].sort());
-  expect(await enableBotSandbox(sam, echo.id)).toEqual({ sandbox: true, browser: false });
+  // A new personal agent has its browser on (ADR-0155): Echo is the one without it here.
+  expect(await enableBotSandbox(sam, echo.id, { sandbox: true, browser: false })).toEqual({
+    sandbox: true,
+    browser: false,
+  });
   await expect
     .poll(() => confinedOf(cellAlsoAllow(echo.id)), { timeout: 60_000 })
     .toEqual([...SANDBOX_TOOL_NAMES].sort());
