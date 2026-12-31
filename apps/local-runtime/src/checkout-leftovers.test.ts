@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { reserveCheckout } from "./checkout.js";
-import { clearLeftovers, type Leftover, parseLeftovers } from "./checkout-leftovers.js";
+import { clearLeftovers, type Leftover, newGeneration, parseLeftovers } from "./checkout-leftovers.js";
 import type { Proc, ProcessSource } from "./turn-processes.js";
 
 /** ADR-0210: what an app that did not close well leaves of its folders. Every case ends real processes. */
@@ -37,7 +37,7 @@ afterEach(() => {
 const agent = `
 const {spawn}=require("node:child_process");
 if(process.env.WORKER){
-  const env=process.env.WORKER==="legacy"?{OCW_CLI_RUN:"earlier",PATH:process.env.PATH}:process.env;
+  const env=process.env.WORKER==="unmarked"?{CODEX_THREAD_ID:"x",PATH:process.env.PATH}:process.env;
   spawn(process.execPath,["-e",'const fs=require("node:fs");fs.writeFileSync("worker",String(process.pid));setInterval(()=>{if(fs.existsSync("allow-exit"))process.exit()},20)'],
     {detached:true,stdio:"ignore",env}).unref();
 }
@@ -159,9 +159,9 @@ it.runIf(process.platform !== "win32")(
 );
 
 it.runIf(process.platform !== "win32")(
-  "waits for an agent of a runtime from before the mark, and never ends it",
+  "waits for an agent that may have lost the mark, and never ends it",
   async () => {
-    const { child, exit, helpers: own } = await running({ WORKER: "legacy" });
+    const { child, exit, helpers: own } = await running({ WORKER: "unmarked" });
     const worker = Number(readFileSync(join(folder, "worker"), "utf8"));
     for (const pid of [...own, child.pid!]) process.kill(pid, "SIGKILL");
     await exit;
@@ -296,6 +296,18 @@ describe("what may still be alive", () => {
     expect((await at("CLAUDECODE=1 PATH=/bin")).cleared).toBe(false);
     expect((await at("CODEX_THREAD_ID=x PATH=/bin")).cleared).toBe(false);
     expect((await at("PATH=/bin")).cleared).toBe(true);
+    const older = proc(10, { started: new Date(Date.now() - 600_000).toUTCString().replace(" GMT", "") });
+    expect((await run([older], { 10: { env: "CLAUDECODE=1", cwd: folder } })).cleared).toBe(true);
+  });
+  it("does not wait for the person's own agent when the lease's agent would carry its mark", async () => {
+    const made = newGeneration();
+    expect(made).toMatch(/^[0-9a-f]{12}8[0-9a-f]{19}$/u);
+    const at = (env: string) => run([proc(10)], { 10: { env, cwd: folder } }, { nonce: made });
+    expect((await at("CLAUDECODE=1 PATH=/bin")).cleared).toBe(true);
+    expect((await at("OCW_CLI_RUN=x PATH=/bin")).cleared).toBe(true);
+    // Codex may have taken the mark from what it runs.
+    expect((await at("CODEX_THREAD_ID=x PATH=/bin")).cleared).toBe(false);
+    expect((await at(`OCW_CHECKOUT_LEASE=${made}`)).killed).toEqual([10]);
   });
   it("keeps every lease when the look at the processes failed", async () => {
     expect((await run([proc(10)], { [process.pid]: { env: null, cwd: null } })).cleared).toBe(false);

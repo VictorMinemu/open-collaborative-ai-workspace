@@ -1,5 +1,5 @@
 import { type ChildProcessWithoutNullStreams, execFile, spawn } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import {
   closeSync,
   constants,
@@ -20,7 +20,13 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { CheckoutArtifact, matchesCheckoutExecutable } from "@ocw/contracts";
-import { clearLeftovers, LEASE_MARK, type LeaseRecords, parseLeftovers } from "./checkout-leftovers.js";
+import {
+  clearLeftovers,
+  LEASE_MARK,
+  type LeaseRecords,
+  newGeneration,
+  parseLeftovers,
+} from "./checkout-leftovers.js";
 import type { StartSessionOptions } from "./runtime.js";
 
 type Revision = { kind: "commit"; sha: string } | { kind: "unborn" } | { kind: "non_git" };
@@ -373,7 +379,7 @@ async function offerClaim(cwd: string, tree: Tree) {
     }
     return done;
   };
-  const nonce = randomUUID().replaceAll("-", "");
+  const nonce = newGeneration();
   const offer = (generation: string) =>
     [cwd, tree.root, tree.cwd, tree.git ? "G" : "N", generation, ""].join("\0");
   const reply = await exchange(offer(nonce));
@@ -406,7 +412,7 @@ async function offerClaim(cwd: string, tree: Tree) {
       finished: (confirmed: boolean) => void,
     ) => {
       if (closed || retiring || !lost) throw unavailable();
-      const writer = randomUUID().replaceAll("-", "");
+      const writer = newGeneration();
       generations.push(writer);
       return supervise(helper, offer(writer), writer, nonce, options, current, finished);
     },

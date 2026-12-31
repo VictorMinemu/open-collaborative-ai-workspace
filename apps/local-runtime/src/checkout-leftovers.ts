@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { dirname, isAbsolute } from "node:path";
 import { type Boot, currentBoot, fromEarlierBoot } from "./boot-session.js";
@@ -12,6 +13,16 @@ import { below, CLI_MARK, type Proc, type ProcessSource, systemProcesses } from 
 
 /** What every process below a repository's supervisor inherits: the generation of its lease. */
 export const LEASE_MARK = "OCW_CHECKOUT_LEASE";
+
+/**
+ * A generation whose agent carries that mark. It is a UUID with version 8, where runtimes from before the mark wrote a 4:
+ * the record itself then says that an agent without the mark is another one's.
+ */
+export function newGeneration(): string {
+  const id = randomUUID().replaceAll("-", "");
+  return `${id.slice(0, 12)}8${id.slice(13)}`;
+}
+const carriesMark = (nonce: string) => nonce[12] === "8";
 
 export interface Leftover {
   nonce: string;
@@ -61,6 +72,10 @@ function chains() {
 
 /** Our mark (since 0.8.4), and what the CLIs themselves put into everything they run. */
 const AGENT = new RegExp(`^(?:${CLI_MARK}|CLAUDECODE|CODEX_[A-Z_]+)=`, "u");
+/** Codex can be set to give its commands almost nothing of its own environment, so they may have lost the mark. */
+const mayHaveLostMark = (names: string[]) =>
+  names.some((w) => w.startsWith("CODEX_")) &&
+  !names.some((w) => w.startsWith(`${CLI_MARK}=`) || w.startsWith("CLAUDECODE="));
 const words = (env: string | null) => (env ?? "").split(/\s/u);
 /** The folders that a shell wrote in its environment. A value may hold spaces: it ends where the next name starts. */
 const visited = (env: string | null) =>
@@ -103,6 +118,8 @@ async function remains(records: Leftover[], source: ProcessSource) {
         // person's: their own servers and terminals keep no folder from anybody.
         const names = words(env);
         if (!names.some((w) => AGENT.test(w)) || names.some((w) => w.startsWith(`${LEASE_MARK}=`))) continue;
+        // The person's own Claude Code may work in the same folder, and leave a server there for days.
+        if ((carriesMark(nonce) && !mayHaveLostMark(names)) || before(p, madeAt)) continue;
         if (root === null || cwd === null) doubt = true;
         for (const path of [cwd, ...visited(env)]) doubt ||= root !== null && (await inside(path, root));
       } else if (root !== null && (!source.adoptedByInit || p.ppid <= 1) && !before(p, madeAt))
