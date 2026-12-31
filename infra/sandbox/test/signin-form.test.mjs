@@ -819,11 +819,19 @@ describe("sign-in forms", { concurrency: 6 }, () => {
 
   test("parts of a form: a button that lets the click through was not pressed", async () => {
     await parts("not_sent", ["through", "through-any"]);
+    // Its words take the click.
+    assert.equal(await part("through-words"), "sent");
   });
 
   test("parts of a form: an Enter that sends nothing is no answer, one the page listens to is", async () => {
-    await parts("not_sent", ["enter-none"], { submit: null });
-    assert.equal(await part("enter-script", { submit: null }), "sent");
+    await parts("not_sent", ["enter-none", "enter-loose"], { submit: null });
+    await parts("sent", ["enter-script", "enter-slow", "enter-hidden"], { submit: null });
+    // A field that is none of the card's counts too.
+    const c = await open(`${SHAPE}/parts?enter-other`);
+    const made = await card(c, { fields: { password: "Password" } });
+    const out = await answer(c, made.plan, { password: "Enter-Sentinel-2" }, SHAPE);
+    assert.deepEqual(out, { ok: false, code: "not_sent" });
+    await close(c);
   });
 
   test("parts of a form: without a named button the card says the one an Enter presses", async () => {
@@ -842,6 +850,7 @@ describe("sign-in forms", { concurrency: 6 }, () => {
   test("parts of a form: a form that asks more than the card is not one a saved password goes to alone", async () => {
     for (const [how, alone] of [
       ["asks-more", false],
+      ["asks-list", false],
       ["says-more", true],
     ]) {
       const c = await open(`${SHAPE}/parts?${how}`);
@@ -852,15 +861,19 @@ describe("sign-in forms", { concurrency: 6 }, () => {
   });
 
   test("parts of a form: a window the page opens takes no password to another site either", async () => {
-    for (const how of ["window-form", "window-hash"]) {
+    for (const how of ["window-form", "window-hash", "window-late", "window-many"]) {
       const mine = { username: how, password: `Window-Sentinel-${how}` };
       const c = await open(`${SHAPE}/parts?${how}`);
       const made = await card(c, { fields: { username: "Email", password: "Password" }, submit: "Next" });
       assert.deepEqual(await answer(c, made.plan, mine, SHAPE), { ok: true }, how);
       const ways = await card(c, { options: ["button::Send me a text"] });
       await choose(c, ways.plan, "o1", SHAPE);
+      if (how === "window-many") await prove(c, { site: siteOf(SHAPE) });
       await new Promise((r) => setTimeout(r, 2_500));
-      assert.ok(!JSON.stringify(site.state.taken).includes(mine.password), how);
+      assert.deepEqual(
+        site.state.taken.filter((x) => x.includes(how)),
+        [],
+      );
       await close(c);
     }
   });
@@ -880,6 +893,37 @@ describe("sign-in forms", { concurrency: 6 }, () => {
     assert.equal(made.fields[0].secret, false);
     assert.deepEqual(await answer(c, made.plan, { text: "acme-corp" }, SHAPE), { ok: true });
     await close(c);
+  });
+
+  test("a guess the bot leaves in an address says nothing, before the answer or after it", async () => {
+    const lock = { siteLock: SHAPES, siteLockSubdomains: true, linkedHosts: [] };
+    const next = (guess) => encodeURIComponent(`https://${EVIL}/file2?g=${guess}`);
+    for (const password of ["7391", "Guess-Sentinel-1"]) {
+      const before = [];
+      for (const guess of [password, password.replace("1", "2")]) {
+        const c = await open(`${SHAPE}/onward?form&next=${next(guess)}`);
+        const made = await card(c, { fields: { username: "Email", password: "Password" }, submit: "Log in" });
+        before.push(await answer(c, made.plan, { username: "ana", password }, SHAPE));
+        await close(c);
+      }
+      assert.deepEqual(before[0], before[1], password);
+      const c = await open(`${SHAPE}/parts?table`);
+      const made = await card(c, { fields: { username: "Email", password: "Password" }, submit: "Log in" });
+      await answer(c, made.plan, { username: "ana", password }, SHAPE);
+      await agent.ok("contextLock", { contextId: c, memberId: randomUUID(), ...lock });
+      const after = [];
+      for (const guess of [password, password.replace("1", "2")]) {
+        // Escaped more often than one address is read.
+        const deep = `%25${guess.charCodeAt(0).toString(16)}${guess.slice(1)}`;
+        const url = `${SHAPE}/onward?next=${next(deep)}`;
+        const there = await agent.call("contextNavigate", { contextId: c, url });
+        await new Promise((r) => setTimeout(r, 600));
+        const seen = await agent.call("contextSnapshot", { contextId: c });
+        after.push([there.error?.code, there.result?.blockedNavigation, seen.result?.blockedNavigation]);
+      }
+      assert.deepEqual(after[0], after[1], password);
+      await close(c);
+    }
   });
 
   test("an address the bot opens does not tell it whether it guessed a password", async () => {

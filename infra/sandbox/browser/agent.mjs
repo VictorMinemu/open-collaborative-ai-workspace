@@ -37,6 +37,7 @@ import {
   createSignInDriver,
   installSignInWorld,
   knownFrom,
+  saidIn,
   scrubTyped,
   takesAway,
 } from "./signin-form.mjs";
@@ -374,9 +375,7 @@ const saidByBot = (ctx, text) => {
   ctx.said = (ctx.said + text).slice(-8_192);
   for (const s of [...knownFrom(text, ctx.typed), ...knownFrom(ctx.said, ctx.typed)]) ctx.known.add(s);
   // Nor is one it guessed: a page that is stopped for it (`leaks`) would tell the bot that it was right.
-  for (const s of ctx.given.keys())
-    if (ctx.said.includes(s) || takesAway([text], null, [s]) || takesAway([ctx.said], null, [s]))
-      ctx.given.delete(s);
+  for (const s of ctx.given.keys()) if (saidIn(text, s) || saidIn(ctx.said, s)) ctx.given.delete(s);
 };
 
 async function pageState(ctx) {
@@ -452,10 +451,11 @@ const READ_MAX = 4_000_000;
  */
 async function leaks(ctx, req) {
   const url = req.url();
+  const page = pageOf(req);
+  const opened = page === null && ctx.opening.delete(url);
   if (ctx.given.size === 0 || !/^https?:/.test(url)) return null;
   // What the person sends with their own hands is theirs, and a page may send to its own host what they typed there.
   if (ctx.takeover && Date.now() - ctx.handAt < LIMITS.handSendsMs) return null;
-  const page = pageOf(req);
   if (page === ctx.page && url.startsWith("https:") && hostOf(url) === hostOf(page.url())) return null;
   const secrets = notFor(ctx, url);
   if (secrets.length === 0) return null;
@@ -468,11 +468,12 @@ async function leaks(ctx, req) {
   if (takesAway([url, referer], body, secrets)) return "secret";
   // Sent by the site it was given to, in letters that can't be read here.
   if (takesAway([], new URL(url).search.slice(1), here)) return "secret";
-  // Where a window goes on to says nothing of what follows its #, and none is kept (`onPopup`).
-  return page && page !== ctx.page && !ctx.probing ? "unseen" : null;
+  // A window's own way says nothing of what follows its #, unless this page opened it there. None is kept (`onPopup`).
+  if (page === ctx.page || ctx.probes.has(page) || (page === null && opened)) return null;
+  return "unseen";
 }
 
-/** The page of a request; null for the first one of a window, which has none yet. */
+/** The page of a request; null while a window has shown nothing yet. */
 function pageOf(req) {
   try {
     return req.frame().page();
@@ -507,10 +508,9 @@ async function onRoute(ctx, route) {
   const req = route.request();
   if (!req.isNavigationRequest()) return route.fallback();
   const leak = await leaks(ctx, req);
-  if (leak) {
-    if (leak === "secret") ctx.stopped = true;
-    return route.abort("aborted");
-  }
+  if (leak === "secret") ctx.stopped = true;
+  // What the site lock stops is stopped by it, and said as ever: a leak looks no different to the bot.
+  const pass = () => (leak ? route.abort("aborted") : route.fallback());
   // A pop-up's first navigation is issued before its frame exists, so `frame()` throws for it: treat that as top
   // level (a subframe's navigation always has its frame).
   let topLevel = true;
@@ -519,18 +519,18 @@ async function onRoute(ctx, route) {
   } catch {
     topLevel = true;
   }
-  if (!topLevel) return route.fallback();
+  if (!topLevel) return pass();
   const host = hostOf(req.url());
-  if (!ctx.siteLock || hostInSite(ctx.siteLock, ctx.siteLockSubdomains, host)) return route.fallback();
+  if (!ctx.siteLock || hostInSite(ctx.siteLock, ctx.siteLockSubdomains, host)) return pass();
   if (
     (ctx.signingIn || signsInByHand(ctx, req.url()) || (ctx.allowCrossSite && host === ctx.approvedHost)) &&
     host
   )
-    return route.fallback();
+    return pass();
   // ADR-0152: the site may send the page through the identity provider host the person signed in on (a silent renewal).
   // Not the bot: nothing on that host loads while it opens an address there or acts on a page.
   const linked = ctx.linkedHosts.includes(host ?? "");
-  if (linked && ctx.openingHost !== host && !ctx.acting) return route.fallback();
+  if (linked && ctx.openingHost !== host && !ctx.acting) return pass();
   const blocked = clip(host ?? "unknown", LIMITS.hostMax);
   ctx.opBlocked = { host: blocked };
   emit("blockedNavigation", { contextId: ctx.id, host: blocked });
@@ -541,7 +541,9 @@ async function onRoute(ctx, route) {
 /** Single-tab policy: a pop-up is never kept. An allowed one is opened in the context's page instead. */
 async function onPopup(ctx, popup) {
   // A page the agent opened itself to see whether a sign-in holds (`proveSignIn`) closes by its own hand.
-  if (popup === ctx.page || ctx.probing) return;
+  await ctx.probe;
+  if (popup === ctx.page || ctx.probes.has(popup)) return;
+  if (ctx.probing) return void (await popup.close().catch(() => {}));
   if (ctx.privateOperation) {
     ctx.navCount++;
     await popup.close().catch(() => {});
@@ -612,6 +614,8 @@ async function contextOpen(input) {
     /** ADR-0188: each secret of a card in this sign-in, with the sites it was given for; whether one was stopped leaving. */
     given: new Map(),
     carrying: carriers(),
+    /** Where the page is opening a window. */
+    opening: new Set(),
     stopped: false,
     /** The fields of the last card whose answers are hidden, whatever the caller says of them. */
     secretFields: new Set(),
@@ -623,6 +627,9 @@ async function contextOpen(input) {
     /** ADR-0188: the platform lets the bot look at this page of a sign-in (this op only). */
     looking: false,
     probing: false,
+    /** The pages it opens itself for that, and the one it is opening. */
+    probes: new Set(),
+    probe: null,
     /** The last page a card asked something on, and what it called its fields; the addresses of every one. */
     door: null,
     asked: new Set(),
@@ -691,6 +698,10 @@ async function contextOpen(input) {
     });
     for (const event of ["Page.frameRequestedNavigation", "Page.windowOpen"])
       ctx.cdp.on(event, ({ url }) => noteFragment(ctx, url));
+    ctx.cdp.on("Page.windowOpen", ({ url }) => {
+      const [address] = url.split("#");
+      if (ctx.opening.size < 50 && address.length <= 2_048) ctx.opening.add(address);
+    });
     await setWorldScript(ctx);
     phase("cdp", since);
     attachPage(ctx);
@@ -1886,10 +1897,13 @@ async function contextSignIn(input) {
       // A code is written without its spaces: hide what reaches the page too.
       for (const v of [value, value.replace(/\s+/g, "")]) {
         ctx.typed.add(v);
+        // What the bot said before the answer is no news to it either.
+        const said = `${ctx.said}\n${ctx.page.url()}`;
+        for (const x of knownFrom(said, [v])) ctx.known.add(x);
         const home = (url) =>
           new URL(url).origin === origin || (site !== null && hostInSite(site, true, new URL(url).host));
         // The name of a company is no secret: the site sends the person there with it.
-        if (once.has(id) || ctx.secretFields.has(id))
+        if ((once.has(id) || ctx.secretFields.has(id)) && !saidIn(said, v))
           ctx.given.set(v, new Set([...(ctx.given.get(v) ?? []), home]));
         if (once.has(id)) ctx.typedCodes.add(v);
       }
@@ -1923,7 +1937,17 @@ async function prove(ctx, driver, input) {
   ctx.probing = true;
   try {
     const state = await proveSignIn({
-      person: ctx.context,
+      person: {
+        newPage: () => {
+          const made = ctx.context.newPage();
+          ctx.probe = made.then(
+            (p) => ctx.probes.add(p),
+            () => {},
+          );
+          return made;
+        },
+        newCDPSession: (p) => ctx.context.newCDPSession(p),
+      },
       stranger: () => browser.newContext({ viewport: ctx.viewport, serviceWorkers: "block" }),
       site: siteOfInput(input) ?? hostOf(url),
       door: ctx.door,
@@ -1941,6 +1965,7 @@ async function prove(ctx, driver, input) {
     // A visit that outlived the proof is no page of the person's.
     for (const p of ctx.context.pages()) if (p !== ctx.page) await p.close().catch(() => {});
     ctx.probing = false;
+    ctx.probes.clear();
   }
 }
 

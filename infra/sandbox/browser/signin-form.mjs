@@ -607,8 +607,8 @@ export function installSignInWorld() {
     for (const x of partsOf(form))
       if (isComponent(x)) theirs.push(...[x, ...all(x)].filter((y) => roleOf(y) === "button" && visible(y)));
     // Something else it asks, and still empty: the person has to see it.
-    const asksMore = partsOf(form).some(
-      (x) => isTextInput(x) && visible(x, REAL_PX) && !x.value && !x.readOnly && !ours.includes(x),
+    const asksMore = (form ? questions(fields[0].els[0]) : []).some(
+      (x) => !x.value && !x.readOnly && !x.disabled && !ours.includes(x),
     );
     const unsure = (x) => !ours.some((el) => contains(x, el) || contains(el, x));
     const oneForm =
@@ -835,8 +835,6 @@ export function installSignInWorld() {
     const senders = sendersOf(el);
     if ([el, ...senders].some((x) => x.matches(":disabled")) || el.getAttribute("aria-disabled") === "true")
       return { wait: "off" };
-    // Drawn as asleep: a click goes through it.
-    if (styleOf(el).pointerEvents === "none") return { wait: "off" };
     if (!sameButton(el, press.words, frames) || senders.some(pays) || !sameForm(el)) return { held: true };
     // A way out of the form, such as "Continue with …", does not send it.
     if ([...(press.last ? [el] : []), ...senders].some((x) => unanswered(x, frames)))
@@ -854,6 +852,8 @@ export function installSignInWorld() {
       next = inner && inner !== top ? inner : null;
       top = next ?? top;
     }
+    // Drawn as asleep: a click goes through it.
+    if (styleOf(el).pointerEvents === "none" && !(top && contains(el, top))) return { wait: "off" };
     if (top && frames.some((f) => present(f) && contains(top, f) && !contains(top, el)))
       return { held: true };
     return { x, y, hit: !!top && contains(el, top) };
@@ -870,7 +870,7 @@ export function installSignInWorld() {
   /**
    * Focuses the last filled field for an Enter key; false when the page moved the focus elsewhere. `held`: the Enter would
    * press another button than the card's, or send what `target` would not. `unheard`: the browser sends nothing for it, two
-   * fields without a button; only the page's own script may.
+   * fields without a button or none in a form; only the page's own script may.
    */
   const focusLast = (...frames) => {
     const el = press.last;
@@ -881,7 +881,10 @@ export function installSignInWorld() {
     el.focus();
     if (treeOf(el).activeElement !== el) return false;
     const form = formOf(el);
-    return form && !first && controlsOf(form).filter(isTextInput).length > 1 ? "unheard" : true;
+    const written = (x) =>
+      x.localName === "input" &&
+      !/^(hidden|checkbox|radio|submit|button|image|reset|file|range|color)$/.test(x.type);
+    return first || (form && controlsOf(form).filter(written).length < 2) ? true : "unheard";
   };
 
   /** A click that picks from such a list: an option of it, or the open list itself. */
@@ -1040,6 +1043,20 @@ export function takesAway(addresses, body, secrets) {
   );
 }
 
+/** Whether the bot's own `text` holds `secret`, escaped any number of times: whoever opens an address undoes some of it. */
+export function saidIn(text, secret) {
+  const s = flat(secret);
+  let x = bytesOf(text);
+  for (let i = 0; i < 64; i += 1) {
+    if (readingsOf(x).some((r) => r.includes(s)) || takesAway([Buffer.from(x, "latin1")], null, [secret]))
+      return true;
+    const next = unescaped(x);
+    if (next === x) return false;
+    x = next;
+  }
+  return false;
+}
+
 /**
  * Addresses a page was sent to with a secret after their `#`, which their request does not say. A page can ask for any
  * number of them, of any length: past a few, every address counts as one.
@@ -1174,9 +1191,9 @@ export function createSignInDriver({ cdp, world, click, enter, loading }) {
 
   /**
    * "held": what is there is not the card's button any more, a robot check waits, or the page can't be checked: nothing was
-   * pressed.
+   * pressed. `before`: how the page looked without the answer.
    */
-  async function press(filled) {
+  async function press(filled, before) {
     const doc = await call("doc");
     const held = async () => ((await movesOn(doc)) ? null : "held");
     let waits = null;
@@ -1221,10 +1238,16 @@ export function createSignInDriver({ cdp, world, click, enter, loading }) {
     const ready = await call("focusLast", [], frames).catch(() => "held");
     if (ready === "held") return held();
     if (ready) {
-      const before = ready === "unheard" ? await shape() : null;
       await enter();
-      if (ready !== "unheard" || (await movesOn(doc, 10))) return null;
-      return (await shape()) === before ? "held" : null;
+      if (ready !== "unheard") return null;
+      // As long as a network takes: it moves on, or says something. It may have, before the Enter: many send a code by
+      // themselves.
+      for (let i = 0; i < 25; i += 1) {
+        if (await movesOn(doc, 1)) return null;
+        const now = await shape();
+        if (now !== null && before !== null && now !== before) return null;
+      }
+      return "held";
     }
     // The page took the focus elsewhere: it goes on by itself with what was written. A choice that never stood still was
     // not pressed.
@@ -1236,7 +1259,8 @@ export function createSignInDriver({ cdp, world, click, enter, loading }) {
     const done = await call(fn, args, frames);
     if (!done?.ok) return { ok: false, code: done?.code ?? "changed" };
     await sleep(200);
-    if ((await press(fn === "fill").catch(() => null)) === "held") return { ok: false, code: "not_sent" };
+    if ((await press(fn === "fill", before).catch(() => null)) === "held")
+      return { ok: false, code: "not_sent" };
     await settled(before);
     return { ok: true };
   }
