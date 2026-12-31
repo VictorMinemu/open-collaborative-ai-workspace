@@ -7,14 +7,9 @@ import { Id, IsoDateTime } from "./common";
 
 export const PULSE_REPORT_LIMITS = {
   messageMax: 1_200,
-  /** A text to send for the person, shown whole so that their yes covers exactly it. */
-  draftMax: 4_000,
   aboutMax: 10,
   keyMax: 200,
   stateMax: 80,
-  /** Pieces of a draft that only the person can give. */
-  gapsMax: 10,
-  gapMax: 200,
   /** How much of what somebody else wrote stands beside a fact. */
   wordsMax: 240,
   /** Matters one report may add or change. */
@@ -60,9 +55,6 @@ export type PulseMatterChange = z.infer<typeof PulseMatterChange>;
 
 const report = {
   message: z.string().trim().min(1).max(PULSE_REPORT_LIMITS.messageMax).nullable().default(null),
-  draft: z.string().trim().min(1).max(PULSE_REPORT_LIMITS.draftMax).nullable().default(null),
-  /** What the draft still needs from the person. With one, no yes sends it: it is shown again whole first. */
-  gaps: z.array(line(PULSE_REPORT_LIMITS.gapMax)).max(PULSE_REPORT_LIMITS.gapsMax).default([]),
   about: z.array(PulseAbout).max(PULSE_REPORT_LIMITS.aboutMax).default([]),
   matters: z.array(PulseMatterChange).max(PULSE_REPORT_LIMITS.mattersMax).default([]),
   /** Only in the introduction: the profile this person confirmed says that they never want to be written to first. */
@@ -70,40 +62,27 @@ const report = {
 };
 type ReportValue = {
   message: string | null;
-  draft: string | null;
-  gaps: string[];
   about: PulseAbout[];
   unwanted: boolean;
 };
-const spoken = (r: ReportValue) => r.message !== null || r.draft === null;
 const located = (r: ReportValue) => r.message === null || r.about.length > 0;
-const NEEDS_MESSAGE = { path: ["draft"], message: "A draft needs a message." };
-const drafted = (r: ReportValue) => r.draft !== null || !r.gaps.length;
-const NEEDS_DRAFT = { path: ["gaps"], message: "Only a draft has gaps." };
 const quiet = (r: ReportValue) => !r.unwanted || r.message === null;
 const NEEDS_SILENCE = { path: ["message"], message: "Who does not want to be written to gets no message." };
 /** Without it the API could not tell that this was already said. */
 const NEEDS_ABOUT = { path: ["about"], message: "Say what the message is about." };
 
-export const PulseReport = z
-  .strictObject(report)
-  .refine(spoken, NEEDS_MESSAGE)
-  .refine(located, NEEDS_ABOUT)
-  .refine(drafted, NEEDS_DRAFT)
-  .refine(quiet, NEEDS_SILENCE);
+export const PulseReport = z.strictObject(report).refine(located, NEEDS_ABOUT).refine(quiet, NEEDS_SILENCE);
 export type PulseReport = z.infer<typeof PulseReport>;
 
 /** `POST /agent-channel/v1/pulse-reports` (`ocw_pulse_report`): once per wake, also when there is nothing to say. */
 export const AgentChannelPulseReport = z
   .strictObject({ eventId: Id, agentId: Id, ...report })
-  .refine(spoken, NEEDS_MESSAGE)
   .refine(located, NEEDS_ABOUT)
-  .refine(drafted, NEEDS_DRAFT)
   .refine(quiet, NEEDS_SILENCE);
 export type AgentChannelPulseReport = z.infer<typeof AgentChannelPulseReport>;
 
-/** What a report leaves waiting for the second look. The draft stays whole: a yes covers exactly it. */
-export type PulsePending = Pick<PulseReport, "message" | "draft" | "gaps" | "about"> & {
+/** What a report leaves waiting for the second look. */
+export type PulsePending = Pick<PulseReport, "message" | "about"> & {
   /** The matters this same report closed. Any other one that closes meanwhile was closed by the person. */
   closed?: string[];
 };
@@ -127,7 +106,7 @@ export type AgentChannelPulseReportResponse = z.infer<typeof AgentChannelPulseRe
 export const PULSE_REPORT_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
 
 export const PULSE_REPORT_TOOL_DESCRIPTION =
-  "End a wake. Call it once, with nothing in it when there is no reason to write: then the person hears nothing. message is what they read, draft a text ready to send for them, about the keys of what it is about, matters what you want to keep in mind and when to think about it again. The platform decides whether the message is sent now.";
+  "End a wake. Call it once, with nothing in it when there is no reason to write: then the person hears nothing. message is what they read, about the keys of what it is about, matters what you want to keep in mind and when to think about it again. The platform decides whether the message is sent now.";
 
 // ---------------------------------------------------------------- what a wake is told
 
@@ -247,9 +226,6 @@ export const PulseJudgeInput = z.discriminatedUnion("ask", [
     ask: z.literal("second_look"),
     localTime: z.string().max(60),
     message: z.string().max(PULSE_REPORT_LIMITS.messageMax),
-    draft: z.string().max(PULSE_REPORT_LIMITS.draftMax).nullable(),
-    /** The pieces of the draft that the agent said only the person can give. */
-    gaps: z.array(z.string().max(PULSE_REPORT_LIMITS.gapMax)).max(PULSE_REPORT_LIMITS.gapsMax),
     /** The facts it is about, as the API reads them now. */
     about: PulseFacts.shape.items,
     /** Why it may matter: the person's own last words to the agent, and what the agent has on its mind. */

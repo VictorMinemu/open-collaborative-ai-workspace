@@ -117,7 +117,7 @@ describe("the tool", () => {
     ).not.toMatchObject({ block: true });
     expect(await call(SPOKEN)).toEqual({ text: PULSE_REPORT_TOOL_SENTENCES.taken, details: { ok: true } });
     expect(api.pulseReports).toEqual([
-      { eventId: EVENT, agentId: BOT, ...SPOKEN, draft: null, gaps: [], matters: [], unwanted: false },
+      { eventId: EVENT, agentId: BOT, ...SPOKEN, matters: [], unwanted: false },
     ]);
     expect(guard.activeTurn(SESSION)?.task?.reported).toBe(true);
     expect(logs.join("\n")).not.toContain("Acme");
@@ -128,7 +128,6 @@ describe("the tool", () => {
     begin();
     await call({
       message: "",
-      draft: null,
       about: [],
       matters: [{ id: MATTER, what: "", lookAgainAt: null }],
     });
@@ -137,8 +136,6 @@ describe("the tool", () => {
         eventId: EVENT,
         agentId: BOT,
         message: null,
-        draft: null,
-        gaps: [],
         about: [],
         matters: [{ id: MATTER, lookAgainAt: null }],
         unwanted: false,
@@ -156,8 +153,7 @@ describe("the tool", () => {
     for (const params of [
       { message: "Nothing says what this is about." },
       { ...SPOKEN, message: "m".repeat(PULSE_REPORT_LIMITS.messageMax + 1) },
-      { ...SPOKEN, draft: "d".repeat(PULSE_REPORT_LIMITS.draftMax + 1) },
-      { draft: "Alone" },
+      { ...SPOKEN, draft: "Hi Ana," },
       { ...SPOKEN, conversationId: CHAT },
       { matters: [{ what: "No zone", lookAgainAt: "tomorrow" }] },
     ])
@@ -328,10 +324,7 @@ describe("parity with packages/contracts (ADR-0198)", () => {
       ids,
       { ...ids, ...SPOKEN },
       { ...ids, ...SPOKEN, draft: "Hi Ana," },
-      { ...ids, ...SPOKEN, draft: "Hi Ana, [day]", gaps: ["[day]"] },
-      { ...ids, ...SPOKEN, gaps: ["[day]"] },
       { ...ids, message: "No key" },
-      { ...ids, draft: "Alone" },
       { ...ids, matters: [{ what: "Call Ana", lookAgainAt: "2027-01-05T09:00:00+01:00" }] },
       { ...ids, matters: [{ why: "No words" }] },
       { ...ids, unwanted: true },

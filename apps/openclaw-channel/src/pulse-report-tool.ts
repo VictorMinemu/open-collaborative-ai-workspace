@@ -20,7 +20,7 @@ import { PULSE_REPORT_TOOL } from "./turn-scoped-tools.js";
  * `ocw_pulse_report` (ADR-0198): the one answer of a wake of Pulse. The agent says what it would tell the person, or
  * nothing, and what it keeps in mind; the API decides whether the message is sent. A thin, credential-free caller like
  * `ocw_watch_report`: it posts only the turn's ids and the report, never a person or a chat. A text over the limit is
- * refused and not cut, because a person may say yes to exactly what they read. A report the API took marks the turn
+ * refused and not cut, because a person may say yes to what they read. A report the API took marks the turn
  * (`ActiveTurn.task.reported`), which then ends in silence. Logs carry ids and codes only.
  */
 
@@ -48,7 +48,7 @@ export const PULSE_REPORT_TOOL_SENTENCES = {
   no_turn: "There is no active conversation turn, so I can't use this tool now.",
   unknown_turn: "This wake is no longer active. End your turn.",
   unreachable: "The workspace didn't take the report. Call it once more with the same report.",
-  bad_params: `Check the report: message up to ${LIMITS.messageMax} characters with at least one key in about; draft up to ${LIMITS.draftMax} and only with a message; up to ${LIMITS.mattersMax} matters, a new one with what, an open one with its id, and lookAgainAt as a date and time with its offset.`,
+  bad_params: `Check the report: message up to ${LIMITS.messageMax} characters with at least one key in about; up to ${LIMITS.mattersMax} matters, a new one with what, an open one with its id, and lookAgainAt as a date and time with its offset.`,
 } as const;
 
 const record = (v: unknown): Record<string, unknown> =>
@@ -66,10 +66,9 @@ export function pulseReportOf(
   t: { eventId: string; agentId: string },
   params: unknown,
 ): AgentChannelPulseReport | null {
-  const { about, matters, gaps, ...rest } = filled(params);
+  const { about, matters, ...rest } = filled(params);
   const body = AgentChannelPulseReport.safeParse({
     ...rest,
-    gaps: Array.isArray(gaps) ? gaps.filter((g) => g !== "" && g !== null) : (gaps ?? []),
     about: Array.isArray(about) ? about.map((a) => filled(a)) : (about ?? []),
     matters: Array.isArray(matters) ? matters.map((m) => filled(m, ["lookAgainAt"])) : (matters ?? []),
     eventId: t.eventId,
@@ -92,17 +91,6 @@ export const PULSE_REPORT_PARAMETERS = {
   additionalProperties: false,
   properties: {
     message: text(LIMITS.messageMax, "What the person reads. Leave it out when there is no reason to write."),
-    draft: text(
-      LIMITS.draftMax,
-      "A text ready to send for them, whole: who it goes to with the exact address, the subject and the account it leaves from on its first lines, then the words as they would go out. Only with a message.",
-    ),
-    gaps: {
-      type: "array",
-      maxItems: LIMITS.gapsMax,
-      description:
-        "Each piece of the draft that this person still has to say or decide, as it stands there. With one, their yes does not send it.",
-      items: text(LIMITS.gapMax, "The gap, with its square brackets."),
-    },
     about: {
       type: "array",
       maxItems: LIMITS.aboutMax,

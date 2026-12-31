@@ -251,12 +251,10 @@ it("never cuts an emoji in half: the database takes no half of one, and Pulse wo
       }) as Promise<Res>,
     );
   await say(chat.chat.id, upTo(1_000));
-  // A message of Pulse with a draft past the size, and its long answer.
+  // A message of Pulse as long as it may be, and its long answer.
   const { ev } = await p.wake();
-  const message = "I will write here.";
   await p.report(ev, {
-    message,
-    draft: upTo(L.messageMax - message.length - 2),
+    message: upTo(L.messageMax),
     about: [{ key: "introduction" }],
   });
   await p.look();

@@ -15,7 +15,6 @@ import {
 import { type agentTurns, coordinationCases, orgMembers, personRequests, type Tx, tenantOf } from "@ocw/db";
 import { desc, eq, or } from "drizzle-orm";
 import { HttpError } from "../../lib/errors";
-import { unfinishedDraft } from "../approval";
 import { orgResource } from "../organization";
 import { plainLine, type RunDeps } from "./person-request-run";
 import {
@@ -124,15 +123,13 @@ export function teammateTool(deps: RunDeps) {
     // In a chat with nothing from outside the agent writes it. Otherwise a text there could pick the reader or put its own
     // words, or something the agent knows, in the message: what goes out is the person's, to whom they named.
     let { message } = call;
-    // ADR-0198: nor what Pulse left with a gap in this chat, until they see it whole.
-    const mixed = await isMixed(tx, turn);
-    if (mixed || (isPersonTurn(turn) && (await unfinishedDraft(tx, turn)))) {
+    if (await isMixed(tx, turn)) {
       const said = isPersonTurn(turn) ? await whatTheySaid(tx, turn) : null;
       const own = said && wordsToSend(said, person.userId, message);
       if (!own || own.length > PERSON_REQUEST_LIMITS.messageChars)
         return refused(
           said && isAbout(said, person.userId) ? "say_it" : "say_who",
-          `Nothing was sent. ${mixed ? "This chat holds other people's words." : "A draft in this chat lacked something."} Call again with the exact words the person typed for ${short(person)}, or show them the text on its own line after "Para ${short(person)}:" and ask if you send it. Their yes is enough.`,
+          `Nothing was sent. This chat holds other people's words. Call again with the exact words the person typed for ${short(person)}, or show them the text on its own line after "Para ${short(person)}:" and ask if you send it. Their yes is enough.`,
         );
       message = own;
     }

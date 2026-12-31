@@ -25,7 +25,6 @@ import {
   corrects,
   destinationsAllowed,
   filesGiven,
-  finishedTextShown,
   type ProvedConsent,
   personNamed,
   proveConsent,
@@ -192,8 +191,6 @@ export async function chatPermission(
     if (!(await destinationsAllowed(tx, proof, c.args, level))) return refuse("recipient");
     // What was read a moment ago must not choose the text either: the person wrote it or read the draft.
     if (now && goesOut && !(await textShown(tx, proof, c.args))) return refuse("outside_content");
-    // ADR-0198: nor does a yes send a draft of Pulse that lacked something, where no text is compared.
-    if (!now && goesOut && !(await finishedTextShown(tx, proof, c.args))) return refuse("outside_content");
   }
   const digest = sha256Hex(
     canonicalJson([c.tool, c.argumentsSha256, c.source.kind, c.source.id, c.connectionId]),

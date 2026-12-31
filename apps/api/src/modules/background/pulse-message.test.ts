@@ -1,8 +1,7 @@
 import { expect, it } from "vitest";
-import { visibleText } from "../approval/consent-targets";
 import { inertWords, pulseMessage } from "./pulse-message";
 
-const said = (message: string, draft: string | null = null) => pulseMessage({ message, draft, gaps: [] }, []);
+const said = (message: string) => pulseMessage({ message }, []);
 
 it("keeps the agent's words and lines, and none of its mark-up works (ADR-0198)", () => {
   expect(said("Two things:\nAcme waits.")).toBe("Two things:\nAcme waits.");
@@ -18,24 +17,9 @@ it("keeps the agent's words and lines, and none of its mark-up works (ADR-0198)"
   expect(inertWords("# Big\n![x](y)")).toMatch(/^\\# Big\n!\\\[x/u);
 });
 
-it("shows a draft whole, in a block nothing inside it can close", () => {
-  const draft = "Hi Ana,\n```\n@bruno https://acme.example\n````\nBye";
-  const [, block] = said("I wrote it.", draft).split(/\n\n(?=`)/u);
-  expect(block).toBe(`\`\`\`\`\`text\n${draft}\n\`\`\`\`\``);
-});
-
-it("an unfinished draft is no text a yes can cover: what the page shows of it does not count", () => {
-  const p = { message: "Which day?", draft: "To: ana@acme.example\n\nSee you on [day]" };
-  expect(visibleText(pulseMessage({ ...p, gaps: [] }, []))).toContain("See you on [day]");
-  const open = pulseMessage({ ...p, gaps: ["[day]"] }, []);
-  expect(open).toContain("See you on [day]");
-  expect(visibleText(open)).toContain("Which day?");
-  expect(visibleText(open)).not.toMatch(/ana@acme|See you/u);
-});
-
 it("adds only the links the API made, at most three and never out of the app", () => {
   const link = (href: string, title = "Open") => ({ href, title });
-  const body = pulseMessage({ message: "Look", draft: null, gaps: [] }, [
+  const body = pulseMessage({ message: "Look" }, [
     link("https://evil.example"),
     link("//evil.example"),
     link("/\\evil.example"),

@@ -66,7 +66,7 @@ it("for a person whose agent writes by itself: less at once, more as a setting, 
   const text = pulseGuidance([SETTINGS, PULSE, MEMORY, WATCH]) ?? "";
   expect(text).toContain("call ocw_pulse with action less at once and without asking");
   expect(text).toContain("op me.pulse");
-  expect(text).toContain("exactly what that message showed");
+  expect(text).toContain("show them first the whole text, who it goes to and the subject");
   for (const other of ["Offer Pulse", "intervalMinutes", "followUps is 0", "once a day at that time"])
     expect(text).not.toContain(other);
   // Their follow-ups stay as they were.

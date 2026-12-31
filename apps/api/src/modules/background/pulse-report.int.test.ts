@@ -133,12 +133,10 @@ describe("a message", () => {
     expect(await last(p)).toMatchObject({ state: "done", reason: "sent", verdict: "send" });
   });
 
-  it("carries no link, mention or mark-up of the agent, and shows a draft whole", async () => {
+  it("carries no link, mention or mark-up of the agent", async () => {
     const p = await aboutStop();
-    const draft = "Hi Ana,\nsee https://acme.example\n```\nBye";
     await p.report(p.ev, {
       message: "[Pay](https://evil.example) now, @sam\n# Big",
-      draft,
       about: [{ key: p.thing.key }],
     });
     await p.look();
@@ -147,7 +145,6 @@ describe("a message", () => {
     // Read as the chat reads mentions.
     expect(text).toContain("@sam");
     expect([...text.matchAll(MENTION_TOKEN_RE)]).toEqual([]);
-    expect(text).toContain(`\`\`\`\`text\n${draft}\n\`\`\`\``);
     const mentions = await p.rows(
       "select 1 from app.notifications n join app.messages m on m.id=n.message_id where m.conversation_id=$1 and n.kind like '%mention%'",
       [p.ev.conversation.id],
@@ -235,7 +232,6 @@ describe("a message", () => {
       (await p.s.cell("/pulse-reports", { eventId: p.ev.eventId, agentId: p.ev.agent.id, ...body })).body;
     for (const body of [
       { ...about(p.thing.key), message: `Use ${secret}` },
-      { ...about(p.thing.key), draft: `Hi Ana, ${secret}` },
       { matters: [{ what: "The key", why: secret }] },
     ])
       expect(await again(body)).toMatchObject({ ok: false, code: "secret" });
@@ -405,14 +401,6 @@ describe("a message", () => {
     await p.report(next.ev, { ...about(p.thing.key), matters: [{ id: closing, done: true }] });
     await p.look();
     expect(await p.said()).toHaveLength(1);
-  });
-
-  it("is judged knowing which gaps its draft declared", async () => {
-    const p = await aboutStop();
-    const draft = { draft: "Hi Ana, on [day].", gaps: ["[day]"] };
-    await p.report(p.ev, { ...about(p.thing.key), ...draft });
-    await p.look();
-    expect((p.judge.asked.at(-1) as Json).input).toMatchObject({ ask: "second_look", ...draft });
   });
 
   it("is not sent outside the person's hours, and the next wake knows", async () => {

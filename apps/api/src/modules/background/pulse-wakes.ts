@@ -545,8 +545,6 @@ export async function sendPending(
 const wordsOf = (r: PulseReport): string =>
   [
     r.message ?? "",
-    r.draft ?? "",
-    ...r.gaps,
     ...r.about.flatMap((a) => [a.key, a.state ?? ""]),
     ...r.matters.flatMap((m) => [m.what ?? "", m.why ?? ""]),
   ].join("\n");
@@ -571,7 +569,7 @@ export function pulsePort(
       if (!wake || wake.agentId !== turn.agentId) return "not_in_turn";
       if (wake.state !== "running")
         return wake.state === "reported" || wake.state === "done" ? "already_reported" : "ended";
-      // Before anything is stored. Cutting it out would leave a draft that is no longer what the person says yes to.
+      // Before anything is stored. Cutting it out would leave a message that says something else.
       if (hasChatSecret(wordsOf(report))) return "secret";
       const w = { ...wake, tainted: wake.tainted || turn.tainted };
       const closed = await keepMatters(tx, person, w, report.matters, now);
@@ -581,13 +579,13 @@ export function pulsePort(
         if (report.unwanted && w.cause === "introduction") await leaveAlone(tx, deps, person, now);
         return null;
       }
-      const { message, draft, gaps, about } = report;
+      const { message, about } = report;
       await tx
         .update(W)
         .set({
           state: "reported",
           tainted: w.tainted,
-          pending: { message, draft, gaps, about, closed },
+          pending: { message, about, closed },
           leaseUntil: now.toISOString(),
         })
         .where(eq(W.id, w.id));

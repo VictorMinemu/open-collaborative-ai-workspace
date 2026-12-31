@@ -81,8 +81,6 @@ function textOf(input: PulseJudgeInput): string {
           ...input.said.map((s) => s.text),
           ...input.matters.flatMap((m) => [m.what, m.why ?? ""]),
           input.message,
-          input.draft ?? "",
-          ...input.gaps,
           ...input.earlier.flatMap((m) => [m.text, m.answer ?? ""]),
         ]
   ).join("\n");

@@ -3,12 +3,9 @@ import {
   type AgentChannelPulseResponse,
   PULSE_OWN_SENTENCES,
   PULSE_PAUSE_DAYS_MAX,
-  PULSE_REPORT_LIMITS,
   type PulseLess,
   type PulseOwnRefusal,
   type PulseOwnSettings,
-  type PulseOwnView,
-  type PulsePending,
   PulsePlan,
   pulsePlanWhen,
 } from "@ocw/contracts";
@@ -212,19 +209,6 @@ export function pulseTalk(
   };
 }
 
-/**
- * What the agent wrote, for a turn in any of its chats. The rule of an unfinished draft (`unfinished-draft.ts`) holds
- * only in the chat that showed it, so nowhere else does the agent get one to copy.
- */
-function toldOf(p: PulsePending | null): Pick<PulseOwnView["messages"][number], "text" | "draft"> {
-  const message = p?.message ?? "";
-  if (!p?.draft) return { text: message, draft: null };
-  const text = `${message}\n\n${p.draft}`;
-  return p.gaps.length || text.length > PULSE_REPORT_LIMITS.messageMax
-    ? { text: message, draft: "left_out" }
-    : { text, draft: "whole" };
-}
-
 /** One call of `ocw_pulse`. A refusal changes nothing. */
 async function ownPulse(
   tx: Tx,
@@ -245,9 +229,9 @@ async function ownPulse(
     pulse: {
       ...settingsOf(person, now),
       matters: matters.map(({ tainted: _, ...m }) => m),
-      messages: history.messages.map(({ at, fate }, i) => ({
+      messages: history.messages.map(({ at, text, fate }) => ({
         at,
-        ...toldOf(history.pending[i] ?? null),
+        text,
         fate,
       })),
     },

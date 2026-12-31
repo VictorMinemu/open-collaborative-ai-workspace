@@ -369,7 +369,6 @@ export async function pulseHistory(tx: Tx, p: { pulseId: string; userId: string 
   /** The next message of Pulse in the same chat: what came after it answers that one. */
   const before = new Map<string, number>();
   for (const w of wakes) {
-    const { message = "", draft = null } = w.pending ?? {};
     const sent = w.messageId ? posted.get(w.messageId) : undefined;
     let answer: string | null = null;
     if (sent) {
@@ -406,12 +405,12 @@ export async function pulseHistory(tx: Tx, p: { pulseId: string; userId: string 
     tainted ||= w.tainted;
     list.push({
       at: iso(w.finishedAt ?? w.createdAt),
-      text: cutChars([message, draft].filter(Boolean).join("\n\n"), LIMITS.messageMax).text,
+      text: cutChars(w.pending?.message ?? "", LIMITS.messageMax).text,
       fate,
       answer,
     });
   }
-  return { messages: list, pending: wakes.map((w) => w.pending), tainted };
+  return { messages: list, tainted };
 }
 
 /** What the agent has on its mind, the soonest first. */

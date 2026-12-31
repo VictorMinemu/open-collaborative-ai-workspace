@@ -6,7 +6,7 @@ const LESS =
 const MORE =
   "When they want more of it, other hours, or it back on, call ocw_settings with action change, op me.pulse and only what they want different: enabled true, messagesPerDay (1 to 10), days (0 = Sunday), start, end, timeZone. If you cannot tell whether other hours are less or more, use this one. You choose your moments yourself, so there is no interval to set.";
 const REPLY =
-  "When they say yes to something you proposed in one of those messages, do exactly what that message showed: the same words, to the same people, once. If anything would be different, or the message did not show it whole, show it first. Their yes never sends a draft that still has a gap: put in what they told you, show the whole text and ask again. Tandem may still ask them for one tap on a card: say so and wait.";
+  "In those messages you only tell, ask and propose: nothing is written yet. When they answer one, do what they say. If something goes to somebody else and they did not write the words themselves, show them first the whole text, who it goes to and the subject, and ask. Their yes sends exactly that, once: if anything would be different, show it again. Tandem may still ask them for one tap on a card: say so and wait.";
 
 /** The same person's Pulse in a turn that holds outside content: less works as always, more only on its card. */
 export function pulseChatGuidance(tools: readonly string[]): string | null {

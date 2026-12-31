@@ -2947,14 +2947,9 @@ export type AgentChannelWatchReportResponse = z.infer<typeof AgentChannelWatchRe
  */
 export const PULSE_REPORT_LIMITS = {
   messageMax: 1_200,
-  /** A text to send for the person, shown whole so that their yes covers exactly it. */
-  draftMax: 4_000,
   aboutMax: 10,
   keyMax: 200,
   stateMax: 80,
-  /** Pieces of a draft that only the person can give. */
-  gapsMax: 10,
-  gapMax: 200,
   /** How much of what somebody else wrote stands beside a fact. */
   wordsMax: 240,
   /** Matters one report may add or change. */
@@ -2969,7 +2964,7 @@ export const PULSE_REPORT_LIMITS = {
 export const PULSE_REPORT_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
 /** Contracts `PULSE_REPORT_TOOL_DESCRIPTION`. */
 export const PULSE_REPORT_TOOL_DESCRIPTION =
-  "End a wake. Call it once, with nothing in it when there is no reason to write: then the person hears nothing. message is what they read, draft a text ready to send for them, about the keys of what it is about, matters what you want to keep in mind and when to think about it again. The platform decides whether the message is sent now.";
+  "End a wake. Call it once, with nothing in it when there is no reason to write: then the person hears nothing. message is what they read, about the keys of what it is about, matters what you want to keep in mind and when to think about it again. The platform decides whether the message is sent now.";
 
 const pulseLine = (max: number) =>
   z
@@ -2984,8 +2979,6 @@ export const AgentChannelPulseReport = z
     eventId: Id,
     agentId: Id,
     message: z.string().trim().min(1).max(PULSE_REPORT_LIMITS.messageMax).nullable().default(null),
-    draft: z.string().trim().min(1).max(PULSE_REPORT_LIMITS.draftMax).nullable().default(null),
-    gaps: z.array(pulseLine(PULSE_REPORT_LIMITS.gapMax)).max(PULSE_REPORT_LIMITS.gapsMax).default([]),
     about: z
       .array(
         z.strictObject({
@@ -3011,9 +3004,7 @@ export const AgentChannelPulseReport = z
       .default([]),
     unwanted: z.boolean().default(false),
   })
-  .refine((r) => r.message !== null || r.draft === null)
   .refine((r) => r.message === null || r.about.length > 0)
-  .refine((r) => r.draft !== null || !r.gaps.length)
   .refine((r) => !r.unwanted || r.message === null);
 export type AgentChannelPulseReport = z.infer<typeof AgentChannelPulseReport>;
 
@@ -3070,9 +3061,7 @@ export const AgentChannelPulseResponse = z.union([
           lookAgainAt: z.string().nullable(),
         }),
       ),
-      messages: z.array(
-        z.object({ at: z.string(), text: z.string(), draft: z.string().nullable(), fate: z.string() }),
-      ),
+      messages: z.array(z.object({ at: z.string(), text: z.string(), fate: z.string() })),
     }),
     outside: z.boolean(),
   }),

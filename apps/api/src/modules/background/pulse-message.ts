@@ -21,27 +21,13 @@ export function inertWords(text: string): string {
     .replace(/^(\s*)([#|=]|-{3,})/gmu, "$1\\$2");
 }
 
-/** Not one of the labels that ADR-0150 reads as text: a yes covers nothing of what stands in such a block. */
-const UNFINISHED = "draft";
-
-/** The exact text, whole: what the person says yes to is what they see. No fence inside it can close this one. */
-function plainBlock(text: string, label: "text" | typeof UNFINISHED): string {
-  const longest = Math.max(0, ...[...text.matchAll(/`+/gu)].map((m) => m[0].length));
-  const fence = "`".repeat(Math.max(3, longest + 1));
-  return `${fence}${label}\n${text}\n${fence}`;
-}
-
 const inApp = (href: string) => /^\/(?![/\\])[^\s()<>\\]*$/u.test(href);
 
-/** A message of Pulse: the agent's words, a draft apart, and links the API made to what it is about. */
-export function pulseMessage(
-  p: Pick<PulsePending, "message" | "draft" | "gaps">,
-  links: readonly PulseLink[],
-): string {
+/** A message of Pulse: the agent's words, and links the API made to what it is about. */
+export function pulseMessage(p: Pick<PulsePending, "message">, links: readonly PulseLink[]): string {
   const shown = links.filter((l) => inApp(l.href)).slice(0, LINKS_MAX);
   return [
     inertWords(p.message ?? ""),
-    ...(p.draft ? [plainBlock(p.draft, p.gaps.length ? UNFINISHED : "text")] : []),
     ...(shown.length
       ? [
           shown

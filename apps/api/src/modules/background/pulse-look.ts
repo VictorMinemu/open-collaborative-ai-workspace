@@ -173,8 +173,6 @@ async function secondLook(
       ask: "second_look",
       localTime: localClock(PulsePlan.parse(person.plan), now),
       message: wake.pending.message,
-      draft: wake.pending.draft,
-      gaps: wake.pending.gaps,
       about: await withFirstWords(tx, check.about),
       said,
       matters: matters.map(({ tainted: _, ...m }) => m),
