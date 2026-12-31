@@ -41,8 +41,10 @@ import {
   type PromptHostFileRefs,
   PromptReferencePayload,
   RUNTIME_COMPATIBILITY_MANIFEST,
+  RuntimeCatalog,
   type RuntimeCompatibilityManifest,
   type RuntimeId,
+  RuntimeInfo,
   type RuntimeMaintenanceFrame,
   type RuntimeUpdateRunFrame,
   type RuntimeUpdatesLevel,
@@ -92,6 +94,7 @@ import {
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
 import type { FastifyBaseLogger } from "fastify";
 import type { WebSocket } from "ws";
+import { z } from "zod";
 import type { Core } from "../../core";
 import type { RedisBus } from "../../lib/redis";
 import type { AuditService } from "../audit";
@@ -2213,6 +2216,7 @@ export class DeviceHub {
             optIn: devices.fullAccessOptIn,
             hostKind: devices.hostKind,
             isolated: devices.isolatedServer,
+            catalogs: devices.runtimeCatalog,
           })
           .from(devices)
           .where(liveDevice(device))
@@ -2234,7 +2238,17 @@ export class DeviceHub {
             ...(frame.projectCreate ? projectCreateColumns(frame.projectCreate) : {}),
           })
           .where(eq(devices.id, device.deviceId))
-          .returning({ status: devices.status });
+          .returning({ status: devices.status, runtimeInfo: devices.runtimeInfo });
+        const kept = await this.catalogsLeftOut(tx, device.deviceId, {
+          reported: frame.catalogs,
+          stored: before.catalogs,
+          runtimeInfo: rows[0]!.runtimeInfo,
+        });
+        if (kept.length > 0)
+          await tx
+            .update(devices)
+            .set({ runtimeCatalog: [...frame.catalogs, ...kept] })
+            .where(eq(devices.id, device.deviceId));
         await this.opts.realtime.appendEvent(tx, `org:${device.organizationId}`, EventTypes.deviceUpdated, {
           deviceId: device.deviceId,
           status: rows[0]!.status,
@@ -2252,6 +2266,36 @@ export class DeviceHub {
       await this.handler?.onFolderServiceUnavailable?.(device);
     if (device.binding && frame.terminals) await this.terminalHandler?.onChanged(device);
     if (optedOut) await this.handler?.onAccessChanged(device, "device_opt_out");
+  }
+
+  /**
+   * The stored catalogs of the runtimes a report leaves out although they can still run there. Leaving one out does
+   * not say that it offers nothing: a device that works with the company's accounts cannot read a catalog until it has
+   * the API's `account.sources`, so its first report after a restart names none, and what is decided meanwhile (a
+   * session's mode, its model) would be decided on nothing. What the device allows is never kept: the opt-in and each
+   * runtime's supported modes come from this report, and the device enforces both itself.
+   */
+  private async catalogsLeftOut(
+    tx: Tx,
+    deviceId: string,
+    row: { reported: readonly RuntimeCatalog[]; stored: unknown; runtimeInfo: unknown },
+  ): Promise<RuntimeCatalog[]> {
+    const missing = z
+      .array(RuntimeCatalog)
+      .catch([])
+      .parse(row.stored)
+      .filter((c) => !row.reported.some((r) => r.runtime === c.runtime));
+    if (missing.length === 0) return [];
+    const infos = z.array(RuntimeInfo).catch([]).parse(row.runtimeInfo);
+    const sources = (await this.accountSourcesFor(tx, [deviceId]))?.get(deviceId);
+    return missing.filter((catalog) => {
+      const info = infos.find((i) => i.id === catalog.runtime);
+      if (!info?.installed || info.unavailable) return false;
+      const source = sources?.[catalog.runtime];
+      // An account of the company that only waits for its limit to end still serves the runtime.
+      const served = source?.source === "pool" || (source?.source === "none" && source.resetsAt !== null);
+      return info.loggedIn || served;
+    });
   }
 
   /**

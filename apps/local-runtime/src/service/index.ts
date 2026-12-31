@@ -441,7 +441,7 @@ export function createServiceManager(deps: ServiceDeps): ServiceManager {
     return current.confirmed ? current.running : null;
   }
 
-  async function stopConflict(t: Target) {
+  async function stopConflict(t: Target, requireNo: "turns" | "sessions") {
     return runtimeOwnerConflict(
       t.ocwHome,
       {
@@ -450,7 +450,7 @@ export function createServiceManager(deps: ServiceDeps): ServiceManager {
         kill: deps.kill,
         serviceActive: await isRunning(t),
       },
-      true,
+      requireNo,
     );
   }
 
@@ -677,7 +677,7 @@ export function createServiceManager(deps: ServiceDeps): ServiceManager {
           ],
         };
       }
-      const conflict = await stopConflict(t);
+      const conflict = await stopConflict(t, "sessions");
       if (conflict.kind !== "none") return { ok: false, error: conflict.message, lines: [] };
       const lines = [`Removed ${display(t.unitPath)}`];
       if (t.kind === "launchd") {
@@ -763,7 +763,7 @@ export function createServiceManager(deps: ServiceDeps): ServiceManager {
           lines: [],
         };
       }
-      const conflict = await stopConflict(t);
+      const conflict = await stopConflict(t, "turns");
       if (conflict.kind !== "none") return { ok: false, error: conflict.message, lines: [] };
       try {
         if (t.kind === "launchd") {
