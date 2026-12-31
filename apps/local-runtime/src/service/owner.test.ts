@@ -70,7 +70,7 @@ describe("protected service owner", () => {
       };
       const { d, killed, requests } = deps({ socket: true, serviceActive: true, protectedOwner: checks });
       const valid = async (expected: boolean) => {
-        expect((await runtimeOwnerConflict(home, d, true)).kind === "none").toBe(expected);
+        expect((await runtimeOwnerConflict(home, d, "sessions")).kind === "none").toBe(expected);
         expect(await runtimeIdle(home, d)).toBe(expected);
       };
       await valid(true);
@@ -125,7 +125,7 @@ describe("protected service owner", () => {
       d.readText = async () => {
         throw new Error("private lookup detail");
       };
-      expect((await runtimeOwnerConflict(home, d, true)).kind).toBe("unknown");
+      expect((await runtimeOwnerConflict(home, d, "sessions")).kind).toBe("unknown");
       d.readText = async () => null;
       d.controlRequest = async () => ({ ok: true, result: { host: "service", paired: false, sessions: [] } });
       await valid(false);

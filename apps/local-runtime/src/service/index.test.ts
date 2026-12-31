@@ -697,8 +697,12 @@ describe("service install on macOS (07.12, D-04, PD-11, RESEARCH Pitfall 9)", ()
 });
 
 /** A daemon answering on the control socket with these sessions. */
-function answering(sessions: unknown[]) {
-  return async () => ({ ok: true, result: { host: "service", paired: true, connected: true, sessions } });
+function answering(sessions: unknown[], running?: number) {
+  const appUpdate = running === undefined ? {} : { appUpdate: { state: "idle", running } };
+  return async () => ({
+    ok: true,
+    result: { host: "service", paired: true, connected: true, sessions, ...appUpdate },
+  });
 }
 
 const OLD = new Date("2026-01-01T00:00:00Z");
@@ -830,6 +834,21 @@ describe("re-install is idempotent (07.12, D-14, PD-11)", () => {
       }
     },
   );
+
+  it("restarts with sessions open at rest, and refuses while one works; uninstall wants none open", async () => {
+    const open = [{ sessionId: "s1" }, { sessionId: "s2" }];
+    const h = await installedUser(open);
+    const restarts = () => h.calls.filter((c) => c.includes("restart")).length;
+    h.deps.controlRequest = answering(open, 1);
+    expect(await serviceCommand(["restart"], h.deps)).toBe(1);
+    expect(h.lines.join("\n")).toContain("The runtime is working. Try again when it has finished.");
+    expect(restarts()).toBe(0);
+
+    h.deps.controlRequest = answering(open, 0);
+    expect(await serviceCommand(["uninstall"], h.deps)).toBe(1);
+    expect(await serviceCommand(["restart"], h.deps)).toBe(0);
+    expect(restarts()).toBe(1);
+  });
 
   it("changed unit and a daemon that does not answer: no restart (a session may be running)", async () => {
     const h = await installedUser([]);

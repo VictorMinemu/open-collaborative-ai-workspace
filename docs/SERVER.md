@@ -436,6 +436,9 @@ ocw-runtime service restart
 ocw-runtime service uninstall
 ```
 
+`restart` refuses while a turn, or a program in a terminal, is running. Sessions that are open but idle come back by
+themselves. `uninstall` refuses while any session is open.
+
 The service runs `ocw-runtime run` with the absolute paths of node and the runtime, restarts it on failure, writes no
 secret in the unit and opens no network port.
 

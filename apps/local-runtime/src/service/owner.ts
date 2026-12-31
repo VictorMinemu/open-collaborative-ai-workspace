@@ -93,6 +93,8 @@ export const ServiceDaemonStatus = z.object({
   host: z.literal("service"),
   paired: z.boolean(),
   sessions: z.array(z.unknown()),
+  /** What a restart would cut right now, as the daemon counts it for its own updates. Absent in an older one. */
+  appUpdate: z.object({ running: z.number().int().nonnegative() }).optional().catch(undefined),
 });
 
 const uncertain: OwnerConflict = {
@@ -103,7 +105,8 @@ const uncertain: OwnerConflict = {
 export async function runtimeOwnerConflict(
   home: string,
   deps: OwnerDeps,
-  requireIdle = false,
+  /** `turns`: nothing at work (an open session comes back after a restart). `sessions`: none open at all. */
+  requireNo?: "turns" | "sessions",
 ): Promise<OwnerConflict> {
   const desktop = await desktopDaemonAlive(home, deps).catch(() => null);
   if (desktop === null) return uncertain;
@@ -119,7 +122,11 @@ export async function runtimeOwnerConflict(
     const status = ServiceDaemonStatus.safeParse(reply.result);
     if (!reply.ok || !status.success || !(await verifiedOwner(home, status.data.paired, deps.protectedOwner)))
       return uncertain;
-    if (requireIdle && status.data.sessions.length > 0)
+    const working = status.data.appUpdate?.running;
+    if (requireNo === "turns" && working !== undefined) {
+      if (working > 0)
+        return { kind: "busy", message: "The runtime is working. Try again when it has finished." };
+    } else if (requireNo && status.data.sessions.length > 0)
       return {
         kind: "busy",
         message: "The runtime still has active sessions. Try again when all sessions have stopped.",
