@@ -5697,7 +5697,7 @@ export class WorkSessionService implements DeviceSessionHandler {
               );
           }
           // ADR-0200: a folder that is only late (a disk not mounted yet) is tried again; the queue is kept.
-          const wait = noGit || s.status !== "provisioning" ? null : startRetry(s, error);
+          const wait = noGit || s.status !== "provisioning" ? null : await startRetry(tx, s, error);
           if (wait) {
             s.startWait = wait;
             await tx.update(workSessions).set({ startWait: wait }).where(eq(workSessions.id, s.id));

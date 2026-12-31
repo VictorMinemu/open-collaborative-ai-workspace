@@ -40,8 +40,9 @@ What takes longer goes on, and only its own session waits for it.
 
 **In a repository the session waits for the old one.** No note is written there, because the supervisor lets no other CLI
 start beside it. "Folder busy" is now a start that failed only for now (ADR-0200): it is tried again after 1, 2, 5, 10,
-20 and 30 minutes, eight times at most, the queue is kept, and the session says why it waits. "Try now" does not wait. This
-holds for every session that ran before, also when another session has the folder.
+20 and 30 minutes, eight times at most, the queue is kept, and the session says why it waits. "Try now" does not wait. Only a
+session with a turn that was cut waits like this. Whoever writes to a session while another one has the folder is still told
+at once.
 
 **What a steer moved to the background belongs to its turn until it ends (ADR-0202).** The note stays at work, so a daemon
 that dies then leaves neither the old agent nor that command. Once another message has begun, a crash leaves the command as

@@ -53,7 +53,7 @@ const TRANSIENT_START: ReadonlyMap<string, string> = new Map([
   ["checkout_unavailable", LATE_FOLDER],
   [PROJECT_FOLDER_UNAVAILABLE, LATE_FOLDER],
   [SESSION_STILL_RUNNING, SESSION_STILL_RUNNING_MESSAGE],
-  // ADR-0209: in a repository, also what the agent of before a crash answers until its last command ends.
+  // ADR-0209: the answer in a repository until the last command of the agent of before the crash ends.
   [
     CHECKOUT_BUSY,
     "This session’s folder is still in use on the computer, by another session or by this one’s agent from before the restart.",
@@ -83,12 +83,31 @@ export function startFailureText(error: string | null) {
  * The wait of the LOCKED session after its start failed with `error`; null = the failure is final. Only a session that
  * ran before waits: the first start of a new one answers the person who is looking at it.
  */
-export function startRetry(s: SessionRow, error: string | null): StartWait | null {
+export async function startRetry(tx: Tx, s: SessionRow, error: string | null): Promise<StartWait | null> {
   if (!error || !TRANSIENT_START.has(error) || s.folderPreparationId || s.lastLocalSeq <= 0) return null;
+  // Whoever writes to a session while another one has the folder is told at once (ADR-0080).
+  if (error === CHECKOUT_BUSY && !(await hasCutTurn(tx, s))) return null;
   const count = (s.startWait?.count ?? 0) + 1;
   if (count >= MAX_STARTS) return null;
   const minutes = START_DELAY_MINUTES[Math.min(count, START_DELAY_MINUTES.length) - 1]!;
   return { count, at: new Date(Date.now() + minutes * 60_000).toISOString(), code: error };
+}
+
+/** A turn that a restart cut waits in the LOCKED session's queue. */
+async function hasCutTurn(tx: Tx, s: SessionRow) {
+  const [cut] = await tx
+    .select({ id: workPrompts.id })
+    .from(workPrompts)
+    .where(
+      and(
+        eq(workPrompts.organizationId, s.organizationId),
+        eq(workPrompts.workSessionId, s.id),
+        eq(workPrompts.status, "queued"),
+        sql`(${workPrompts.pause}->>'lost')::boolean`,
+      ),
+    )
+    .limit(1);
+  return !!cut;
 }
 
 /** A start that waits for its next try, and not only for its turn. */
