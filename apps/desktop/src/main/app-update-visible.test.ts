@@ -6,6 +6,7 @@ import {
   type AppUpdateDeps,
   appUpdateMenuModel,
   type DaemonKind,
+  offeredAction,
   UPDATE_SENTENCES,
   type UpdaterLike,
 } from "./app-update";
@@ -59,7 +60,7 @@ const poll = async (level: Level, running = 0, reported = true) => {
 const wait = async (ms: number) => {
   vi.setSystemTime(Date.now() + ms);
 };
-const menu = () => appUpdateMenuModel(controller.view()).map((i) => i.label);
+const menu = () => appUpdateMenuModel(controller.view(), (at) => `@${at}`).map((i) => i.label);
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -250,7 +251,11 @@ describe("a required release", () => {
       expect(notify).toHaveBeenCalledTimes(1);
       expect(notify.mock.calls[0]?.join(" ")).toMatch(/5 minutes to install v0\.8\.0.*postpone/);
       expect(controller.view()).toMatchObject({ required: true, schedule: { kind: "countdown" } });
-      expect(menu()).toEqual(["Restart to update to v0.8.0"]);
+      expect(menu()).toEqual([
+        `Required update: Tandem restarts at @${Date.now() + REQUIRED_NOTICE_MS}`,
+        "Restart to update to v0.8.0",
+        "Later",
+      ]);
       await wait(REQUIRED_NOTICE_MS - 1000);
       await poll(l);
       expect(hold).not.toHaveBeenCalled();
@@ -389,6 +394,32 @@ describe("a required release", () => {
     await wait(REQUIRED_NOTICE_MS);
     await poll("notify");
     expect(quit).toHaveBeenCalledTimes(1);
+  });
+
+  it("the menus say when it restarts or what it waits for, and offer Later while it is left", async () => {
+    await poll("automatic");
+    await poll("automatic");
+    expect(offeredAction(controller.view(), "postpone")).toBe(true);
+    controller.postpone();
+    expect(menu()).toEqual([
+      `Required update: Tandem restarts at @${Date.now() + REQUIRED_POSTPONE_MS}`,
+      "Restart to update to v0.8.0",
+    ]);
+    expect(offeredAction(controller.view(), "postpone")).toBe(false);
+    await wait(REQUIRED_POSTPONE_MS);
+    await poll("automatic", 2);
+    await wait(REQUIRED_NOTICE_MS);
+    await poll("automatic", 2);
+    expect(menu()).toEqual([
+      "Required update: waiting for 2 sessions to finish",
+      "Restart to update to v0.8.0",
+      "Later",
+    ]);
+    unsent = true;
+    await poll("automatic");
+    await wait(REQUIRED_NOTICE_MS);
+    await poll("automatic");
+    expect(menu()[0]).toBe("Required update: waiting for text you have not sent");
   });
 
   it("a wake from sleep gives the whole notice again", async () => {

@@ -13,7 +13,13 @@ const LABEL = "Open at login";
 test.skip(process.platform === "linux", "Linux has no such item");
 
 /** Loaded as the app's entry: a login item service of its own, a recorded dialog, then the real main process. */
-const entry = (options: { atLogin: boolean; paired: boolean; record?: object; answer: number }) => `
+const entry = (options: {
+  atLogin: boolean;
+  paired: boolean;
+  record?: object;
+  answer: number;
+  updated?: object;
+}) => `
 const { app, dialog, safeStorage } = require("electron");
 const { join } = require("node:path");
 const { writeFileSync } = require("node:fs");
@@ -59,6 +65,8 @@ async function withApp(
     JSON.stringify({ checkedAt: new Date().toISOString(), version: null, url: null }),
     { mode: 0o600 },
   );
+  if (options.updated)
+    writeFileSync(join(userData, "update-attempt.json"), JSON.stringify(options.updated), { mode: 0o600 });
   // A copy without the local runtime beside it, so no daemon is left behind.
   const application = join(root, "desktop");
   mkdirSync(application);
@@ -145,6 +153,26 @@ test("opened at login it shows no window", async () => {
     // The person opens it: the window comes.
     await app.evaluate(({ app: electronApp }) => void electronApp.emit("activate"));
     await expect.poll(() => app.windows().length).toBe(1);
+  });
+});
+
+test("an update that found no window open shows none, and the person opens it", async () => {
+  const updated = { version: "0.0.1", windowlessAt: Date.now() };
+  await withApp({ atLogin: false, paired: false, answer: 0, updated }, async (app) => {
+    await expect.poll(() => item(app)).toBe(false);
+    await new Promise((done) => setTimeout(done, 2000));
+    expect(app.windows()).toHaveLength(0);
+    await app.evaluate(({ app: electronApp }) => void electronApp.emit("activate"));
+    await expect.poll(() => app.windows().length).toBe(1);
+    await expect
+      .poll(() => app.evaluate(({ app: electronApp }) => electronApp.isHidden?.() ?? false))
+      .toBe(false);
+  });
+});
+
+test("an update that found a window open opens it again", async () => {
+  await withApp({ atLogin: false, paired: false, answer: 0, updated: { version: "0.0.1" } }, async (app) => {
+    await app.firstWindow();
   });
 });
 

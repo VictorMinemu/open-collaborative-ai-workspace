@@ -210,7 +210,7 @@ import { acquireSingleInstanceLock } from "./single-instance";
 import { DaemonSupervisor } from "./supervisor";
 import { offeredTitleBarAction, releasePage, titleBarUpdate } from "./title-bar-update";
 import { hasUnsentWork } from "./unsent-work";
-import { failedAttempt, recordUpdateAttempt } from "./update-attempt";
+import { readUpdateAttempt, recordUpdateAttempt } from "./update-attempt";
 import { initialUpdateChannel, type UpdateChannel } from "./update-channel";
 import {
   checkForUpdate,
@@ -277,6 +277,8 @@ let updateHold: (UpdateOwner & { holdId: string }) | null = null;
 let holdOwner: UpdateOwner | undefined;
 let externalDaemon = false;
 let updateRequested = false;
+/** No window was open when the update asked for its restart. */
+let restartsWithoutWindow = false;
 let installReady = false;
 let lastReport: DaemonStatusPayload | null = null;
 const powerStatus = new PowerStatus();
@@ -837,6 +839,9 @@ function runUpdateAction(action: AppUpdateMenuAction, url?: string): void {
     case "cancelWait":
       controller.cancelWait();
       return;
+    case "postpone":
+      controller.postpone();
+      return;
     case "openRelease":
       if (url) openReleasePage(url);
       return;
@@ -859,11 +864,15 @@ function chooseUpdateChannel(next: UpdateChannel): void {
   void store.update({ updateChannel: next }).catch(() => log("Could not save the update channel"));
 }
 
+/** The hour as the system writes it: the app's own language may write another one. */
+const menuClock = (at: number) =>
+  new Intl.DateTimeFormat(app.getSystemLocale() || undefined, { timeStyle: "short" }).format(at);
+
 /** The controller's lines followed by a separator, at the top of the tray and the Runtime menu (D-09). */
 function appUpdateItems(): MenuItemConstructorOptions[] {
   if (!appUpdate) return [];
   const view = appUpdate.view();
-  const items = appUpdateMenuModel(view);
+  const items = appUpdateMenuModel(view, menuClock);
   const channels = updateChannelMenu(view);
   if (items.length === 0 && !channels) return [];
   return [
@@ -936,7 +945,7 @@ function sendTitleBarUpdate(view: AppUpdateView | undefined): void {
 /** The controller changed: rebuild the menus (only when a line changed), the title bar and the onboarding window. */
 function onAppUpdateChange(): void {
   const view = appUpdate?.view();
-  const key = view ? JSON.stringify([appUpdateMenuModel(view), updateChannelMenu(view)]) : "";
+  const key = view ? JSON.stringify([appUpdateMenuModel(view, menuClock), updateChannelMenu(view)]) : "";
   if (key !== appUpdateChromeKey) {
     appUpdateChromeKey = key;
     refreshChrome();
@@ -1051,6 +1060,8 @@ function setUpAppUpdate(mode: UpdaterMode): void {
     daemon: appDaemonKind,
     shutdown,
     quit: () => {
+      // Asked before the quit closes them. Every other window goes with the main one.
+      restartsWithoutWindow = !mainWindow && !onboardingWindow;
       updateRequested = true;
       try {
         app.quit();
@@ -1062,7 +1073,7 @@ function setUpAppUpdate(mode: UpdaterMode): void {
     // Review WR-01: an install that did not start relaunches this version and is reported once at the next start.
     relaunch: () => app.relaunch(),
     recordFailure: (version) => recordInstallFailure(app.getPath("userData"), version),
-    recordAttempt: (version) => recordUpdateAttempt(app.getPath("userData"), version),
+    recordAttempt: (version) => recordUpdateAttempt(app.getPath("userData"), version, restartsWithoutWindow),
     unsentWork: () =>
       hasUnsentWork(
         BrowserWindow.getAllWindows()
@@ -1083,7 +1094,7 @@ function setUpAppUpdate(mode: UpdaterMode): void {
  *   read) and the removal of leftover staging folders or old bundles beside the app when that folder is writable.
  * - Linux AppImage: the file now has a new versioned name, so shortcuts to the old one break; the new name is stored.
  */
-async function afterUpdateNotices(mode: UpdaterMode): Promise<void> {
+async function afterUpdateNotices(mode: UpdaterMode, failed: string | null): Promise<void> {
   try {
     const testApp = process.platform === "darwin" && mode.kind === "test" ? mode.macTestApp : null;
     // The macOS swap's result, or an install that did not start on any platform (review WR-01), read once.
@@ -1093,7 +1104,6 @@ async function afterUpdateNotices(mode: UpdaterMode): Promise<void> {
       const notice = installFailureNotice(result, app.getVersion());
       if (notice) notify(notice.title, notice.body);
       // ADR-0162: an installer that did not finish leaves no result. The title bar says it and offers to try again.
-      const failed = await failedAttempt(userData, app.getVersion());
       const version = result?.outcome === "failed" ? result.version : failed;
       if (version) appUpdate?.installFailed(version);
     }
@@ -2714,7 +2724,10 @@ async function main(): Promise<void> {
   // Opened at login: the tray and the runtime, without a window.
   const atLogin = openedAtLogin(process.platform, process.argv, loginSystem);
   await loginItem.start(atLogin);
-  if (!atLogin) {
+  // Opened again by an update that found no window open: the same. macOS had brought the app to the front.
+  const attempt = await readUpdateAttempt(app.getPath("userData"), app.getVersion());
+  if (attempt.withoutWindow) app.hide?.();
+  if (!atLogin && !attempt.withoutWindow) {
     if (store.config.onboarded && store.config.webUrl) openMain();
     else openOnboarding();
   }
@@ -2724,7 +2737,7 @@ async function main(): Promise<void> {
 
   // Before the daemon starts: the first automatic check waits for its first status, so the leftover sweep is done
   // before any download can stage a new update beside the app.
-  await afterUpdateNotices(updateMode);
+  await afterUpdateNotices(updateMode, attempt.failed);
   if (quitting) return;
   await startDaemon();
   if (quitting) return;
