@@ -140,7 +140,12 @@ export interface ProvedConsent {
 
 export interface DecideInput {
   /** ADR-0150: the person's message that decides it, instead of their tap. */
-  consent?: { messageId: string; scope: "once" | "ongoing" | "answer"; digest: string };
+  consent?: {
+    messageId: string;
+    scope: "once" | "ongoing" | "answer";
+    digest: string;
+    claim?: ConsentProof["claim"];
+  };
   id: string;
   deciderUserId: string;
   outcome: "approved" | "denied";
@@ -287,6 +292,8 @@ function isConsentReplay(err: unknown): boolean {
 }
 
 const notFoundError = () => notFound(NOT_FOUND, "approval_not_found");
+/** ADR-0150: the person wrote again between the proof of their message and the decision's lock. */
+const CONSENT_CHANGED = "chat_consent_changed";
 
 type Locked = ApprovalRow & { expired: boolean };
 
@@ -902,7 +909,12 @@ export function createApprovalService(
             deciderUserId: c.proof.turn.userId,
             outcome: "approved",
             actionHash: hash,
-            consent: { messageId: c.proof.messageId, scope: c.proof.scope, digest: c.digest },
+            consent: {
+              messageId: c.proof.messageId,
+              scope: c.proof.scope,
+              digest: c.digest,
+              claim: c.proof.claim,
+            },
           }),
         (out) => out.status === "applied" || out.status === "approved",
       );
@@ -912,7 +924,9 @@ export function createApprovalService(
       }
     } catch (err) {
       if (!(err instanceof HttpError) && !isConsentReplay(err)) throw err;
-      reportConsent({ card: err instanceof HttpError ? "failed" : "used" });
+      reportConsent({
+        card: err instanceof HttpError ? (err.code === CONSENT_CHANGED ? "message" : "failed") : "used",
+      });
       return false;
     }
     const row = await readRow(tx, id);
@@ -1175,7 +1189,12 @@ export function createApprovalService(
               outcome: input.outcome,
               actionHash: row.actionHash,
               shownOnCard: true,
-              consent: { messageId: proof.messageId, scope: "answer", digest: row.actionHash },
+              consent: {
+                messageId: proof.messageId,
+                scope: "answer",
+                digest: row.actionHash,
+                claim: proof.claim,
+              },
             }),
           (r) => r.status !== "failed",
         );
@@ -1183,6 +1202,7 @@ export function createApprovalService(
       } catch (err) {
         if (!(err instanceof HttpError) && !isConsentReplay(err)) throw err;
         const code = err instanceof HttpError ? err.code : "approval_already_decided";
+        if (code === CONSENT_CHANGED) return refuse("message");
         return refuse(
           code === "approval_already_decided" || code === "approval_expired" ? "already_decided" : "failed",
         );
@@ -1230,6 +1250,14 @@ export function createApprovalService(
         (row.kind === DELEGATE_KIND || (review && (await kind.link?.(tx, row))?.display === "review_only"))
       )
         throw conflict("Review only the displayed change", "approval_scope_unavailable");
+      // ADR-0150: the person's message is their last word. Proved before this decision took the chat's lock, it is
+      // proved again once it holds it: a message they posted in between (a "wait") leaves the card waiting.
+      if (input.consent?.claim && input.outcome === "approved") {
+        await lockDecisionStreams(tx, kind, row, input.deciderUserId);
+        const again = await proveConsent(tx, input.consent.claim);
+        if (!again.ok || again.proof.messageId !== input.consent.messageId)
+          throw conflict("The person wrote again since their message.", CONSENT_CHANGED);
+      }
       const scope = input.scope ?? "once";
       if (
         scope !== "once" &&

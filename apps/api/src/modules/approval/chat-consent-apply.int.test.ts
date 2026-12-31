@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { CHAT_CONSENT_HEADER } from "@ocw/contracts";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   finishFixtureTurns,
   startTestStack,
@@ -476,6 +476,208 @@ it("a no to a change is not a yes to proposing it again, and a yes closes the co
   expect((await manage(await says("vale, ahora sí, páusala"))).consent).toMatch(/^applied;/u);
   expect(await state()).toBe("paused");
   expect(await waiting()).toBe(0);
+});
+
+describe("the person's last word (ADR-0150)", () => {
+  const answer = (t: Json, body: Json) => cell(t, "/approvals/answer", body, null);
+  const clean = () =>
+    su.query("update app.agent_turns set tainted = false, member_data = false, session_output_read = false");
+  /** The «wait» queued behind the running turn would hold the next message back: the test drops it. */
+  const settle = async () => {
+    await su.query("delete from app.bot_chat_queue where conversation_id = $1", [dmId]);
+    await finishFixtureTurns(stack, su, dmId);
+    await clearWaiting();
+  };
+  afterEach(settle);
+
+  /** A second connection holding a waiting request's row in its open transaction, as the decision's `lockRow` takes it. */
+  async function holdRow(approvalId: string) {
+    const holder = new pg.Client({ connectionString: stack.db.superuserUrl });
+    await holder.connect();
+    await holder.query("begin");
+    await holder.query("select 1 from app.approval_requests where id = $1 for update", [approvalId]);
+    return holder;
+  }
+  /** The decision's transaction proved the message (it holds `lockConsentMessage`) and now waits on a lock. */
+  async function provedAndWaiting(messageId: string) {
+    const { rows: found } = await su.query(
+      `with k as (select hashtextextended('chat_consent:' || c.organization_id || ':' || $1, 0) as key
+                    from app.messages c where c.id = $1::uuid)
+       select exists(
+         select 1 from pg_locks w, k
+          where not w.granted and cardinality(pg_blocking_pids(w.pid)) > 0
+            and exists(select 1 from pg_locks a
+                        where a.pid = w.pid and a.granted and a.locktype = 'advisory'
+                          and a.classid::bigint = ((k.key >> 32) & 4294967295) and a.objid::bigint = (k.key & 4294967295))
+       ) as waiting`,
+      [messageId],
+    );
+    return found[0]?.waiting === true;
+  }
+  /**
+   * Runs `decision` until it proved `messageId` and waits for the held request row, has the person post `text`
+   * through the chat's own route meanwhile (committed before the decision goes on), then lets the decision go.
+   */
+  async function crossed<T>(approvalId: string, messageId: string, decision: () => Promise<T>, text: string) {
+    const holder = await holdRow(approvalId);
+    let pending: Promise<T> | undefined;
+    try {
+      pending = decision();
+      await eventually(() => provedAndWaiting(messageId));
+      await ok(sam.request("POST", `/api/v1/conversations/${dmId}/messages`, { body: text }));
+      await holder.query("commit");
+    } catch (err) {
+      await holder.query("rollback").catch(() => {});
+      throw err;
+    } finally {
+      await holder.end();
+    }
+    return pending as Promise<T>;
+  }
+
+  it("a «wait» posted while a written yes is being applied keeps the card waiting", async () => {
+    await clean();
+    const id = await session();
+    const card = await cell(
+      await says("¿le cambiarías el nombre?"),
+      "/work-zone/control",
+      rename(id, "W"),
+      null,
+    );
+    const yes = await says("venga, dale");
+    const out = await crossed(
+      card.approvalId,
+      yes.messageId,
+      () => answer(yes, { outcome: "approved" }),
+      "espera, todavía no",
+    );
+    expect(out).toMatchObject({ ok: false, code: "message" });
+    expect(await title(id)).toBe("Billing work");
+    expect(await request(card.approvalId)).toMatchObject({ status: "pending", consent_message_id: null });
+  });
+
+  // Which card a bare yes is for is the agent's to ask; a yes to both, in a chat nothing from outside reached, is both.
+  // Once outside content reached it, a yes answers only the one card shown alone since the person's previous message.
+  it("a yes to two cards approves both in a clean chat, and neither once outside content reached it", async () => {
+    await clean();
+    const twoCards = async (names: [string, string]) => {
+      const ids = [await session(), await session()];
+      const t = await says("¿qué nombres les pondrías?");
+      const cards = [
+        await cell(t, "/work-zone/control", rename(ids[0] as string, names[0]), null),
+        await cell(t, "/work-zone/control", rename(ids[1] as string, names[1]), null),
+      ];
+      return { ids, cards };
+    };
+    const clear = await twoCards(["F1", "F2"]);
+    const both = await says("sí a las dos");
+    expect(await answer(both, { outcome: "approved" })).toMatchObject({ ok: false, code: "choose" });
+    for (const card of clear.cards)
+      expect(await answer(both, { outcome: "approved", approvalId: card.approvalId })).toMatchObject({
+        ok: true,
+        status: "applied",
+      });
+    expect(await Promise.all(clear.ids.map((id) => title(id as string)))).toEqual(["F1", "F2"]);
+
+    await says("lee esta web", { tainted: true });
+    const read = await twoCards(["F3", "F4"]);
+    const again = await says("sí a las dos");
+    for (const card of read.cards) {
+      expect(await answer(again, { outcome: "approved", approvalId: card.approvalId })).toMatchObject({
+        ok: false,
+        code: "review_needed",
+      });
+      expect((await request(card.approvalId)).status).toBe("pending");
+    }
+    expect(await Promise.all(read.ids.map((id) => title(id as string)))).toEqual([
+      "Billing work",
+      "Billing work",
+    ]);
+  });
+
+  /** Whether `n` transactions wait on a lock. */
+  const waiters = (n: number) => async () =>
+    (await su.query("select count(distinct pid)::int as n from pg_locks where not granted")).rows[0].n >= n;
+  /** A second connection holding the chat's stream, as a message post or a decision takes it. */
+  async function holdChat() {
+    await su.query(
+      "insert into app.streams (id, organization_id, last_seq) values ($1, $2, 0) on conflict (id) do nothing",
+      [`conv:${dmId}`, orgId],
+    );
+    const holder = new pg.Client({ connectionString: stack.db.superuserUrl });
+    await holder.connect();
+    await holder.query("begin");
+    await holder.query("select 1 from app.streams where id = $1 for update", [`conv:${dmId}`]);
+    return holder;
+  }
+
+  // The post and the decision queue on the chat's stream in both orders: neither waits on the other in a circle.
+  it.each(["decision", "post"] as const)(
+    "a «wait» and a written yes that reach the chat's lock together, the %s first, both finish",
+    async (first) => {
+      await clean();
+      const id = await session();
+      const card = await cell(
+        await says("¿le cambiarías el nombre?"),
+        "/work-zone/control",
+        rename(id, "Q"),
+        null,
+      );
+      const yes = await says("venga, dale");
+      const holder = await holdChat();
+      const post = () =>
+        ok(sam.request("POST", `/api/v1/conversations/${dmId}/messages`, { body: "espera" }));
+      const decide = () => answer(yes, { outcome: "approved" });
+      let both: Promise<[Json, Json]> | undefined;
+      try {
+        if (first === "decision") {
+          const decision = decide();
+          await eventually(() => provedAndWaiting(yes.messageId));
+          const posted = post();
+          await eventually(waiters(2));
+          both = Promise.all([decision, posted]);
+        } else {
+          const posted = post();
+          await eventually(waiters(1));
+          const decision = decide();
+          await eventually(() => provedAndWaiting(yes.messageId));
+          both = Promise.all([decision, posted]);
+        }
+        await holder.query("commit");
+      } catch (err) {
+        await holder.query("rollback").catch(() => {});
+        throw err;
+      } finally {
+        await holder.end();
+      }
+      const [decided, posted] = await both;
+      expect(posted.id).toEqual(expect.any(String));
+      if (first === "decision") {
+        expect(decided).toMatchObject({ ok: true, status: "applied" });
+        expect(await title(id)).toBe("Q");
+      } else {
+        expect(decided).toMatchObject({ ok: false, code: "message" });
+        expect(await title(id)).toBe("Billing work");
+        expect((await request(card.approvalId)).status).toBe("pending");
+      }
+    },
+  );
+
+  it("a «wait» posted while the message's own permission is being applied leaves its card", async () => {
+    await clean();
+    const id = await session();
+    const twin = await cell(await says("¿la renombrarías a V?"), "/work-zone/control", rename(id, "V"), null);
+    const t = await says("sí, renómbrala a V");
+    const out = await crossed(
+      twin.approvalId,
+      t.messageId,
+      () => cell(t, "/work-zone/control", rename(id, "V")),
+      "no, espera",
+    );
+    expect(out.consent).toBe("card;message");
+    expect(await title(id)).toBe("Billing work");
+    expect((await request(twin.approvalId)).status).toBe("pending");
+  });
 });
 
 describe("the limits stay", () => {
