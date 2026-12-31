@@ -95,36 +95,63 @@ const visited = (env: string | null) =>
     .map((m) => m[1]!.trim())
     .filter((path) => isAbsolute(path));
 
+const ownOf = (all: Proc[]) =>
+  new Set([process.pid, ...below(all, new Set([process.pid])).map((p) => p.pid)]);
+const idOf = (p: Proc) => `${p.pid}@${p.started}`;
+/** How often what was born during a look is looked at too. A busy computer starts something at any moment. */
+const ROUNDS = 4;
+
+/**
+ * Everything that runs and what it shows. What ends while it is looked at shows nothing, and it may have left a child: so
+ * whatever has appeared meanwhile is looked at too, before the one that is gone stops counting.
+ */
+async function lookAtAll(source: ProcessSource) {
+  let all = await source.list();
+  if (!all) return null;
+  let own = ownOf(all);
+  const seen = await source.look([process.pid, ...all.map((p) => p.pid).filter((pid) => !own.has(pid))]);
+  // A system that cannot even show this process says nothing about the others.
+  if (!seen.get(process.pid)?.cwd) return null;
+  const blank = (p: Proc) => !own.has(p.pid) && !seen.get(p.pid)?.env && !seen.get(p.pid)?.cwd;
+  for (let round = 1; all.some(blank); round++) {
+    const now = await source.list();
+    if (!now) return null;
+    const known = new Set(all.map(idOf));
+    const there = new Set(now.map(idOf));
+    if (all.every((p) => !blank(p) || there.has(idOf(p)))) break;
+    if (round === ROUNDS) {
+      all = all.filter((p) => !blank(p) || there.has(idOf(p)));
+      break;
+    }
+    own = ownOf(now);
+    const born = now.filter((p) => !known.has(idOf(p)) && !own.has(p.pid)).map((p) => p.pid);
+    for (const pid of born) seen.delete(pid);
+    for (const [pid, look] of await source.look(born)) seen.set(pid, look);
+    all = now;
+  }
+  return { all, seen };
+}
+
 /**
  * What of `records` may still be at work. `ours`: certainly that lease's. `doubt`: it cannot be told. `old`: a record of
  * an earlier start of the computer, of which only a mark could say that it is not.
  */
 async function remains(records: Leftover[], old: (r: Leftover) => boolean, source: ProcessSource) {
-  const all = await source.list();
-  if (!all) return null;
+  const looked = await lookAtAll(source);
+  if (!looked) return null;
+  const { all, seen } = looked;
   // This daemon and what it runs answer for themselves, and are never ended here.
-  const own = new Set([process.pid, ...below(all, new Set([process.pid])).map((p) => p.pid)]);
+  const own = ownOf(all);
   // An agent may have started this very daemon from its terminal: then it is still at work.
   const above = new Set<number>();
   const byPid = new Map(all.map((p) => [p.pid, p]));
   for (let up = byPid.get(process.pid); up && up.ppid > 1 && !above.has(up.ppid); up = byPid.get(up.ppid))
     above.add(up.ppid);
   const strangers = all.filter((p) => !own.has(p.pid));
-  const seen = await source.look([process.pid, ...strangers.map((p) => p.pid)]);
-  // A system that cannot even show this process says nothing about the others.
-  if (!seen.get(process.pid)?.cwd) return null;
   const of = (p: Proc): Look => seen.get(p.pid) ?? { env: null, cwd: null };
   const apps = new Set(strangers.filter((p) => openedApp(p, of(p))).map((p) => p.pid));
   for (const p of below(all, apps)) apps.add(p.pid);
-  // What ended while it was looked at shows nothing either. On a busy computer there is always one of those.
-  const blank = strangers.some((p) => of(p).env === null && of(p).cwd === null);
-  const now = blank ? await source.list() : all;
-  if (!now) return null;
-  const there = new Set(now.map((p) => `${p.pid}@${p.started}`));
-  const others = strangers.filter(
-    (p) =>
-      !apps.has(p.pid) && (of(p).env !== null || of(p).cwd !== null || there.has(`${p.pid}@${p.started}`)),
-  );
+  const others = strangers.filter((p) => !apps.has(p.pid));
   const agent = (env: string) => words(env).some((w) => AGENT.test(w));
   /** Who runs it is there: somebody's own agent, in their terminal or in another app. Only macOS says it for sure. */
   const held = (p: Proc) => {

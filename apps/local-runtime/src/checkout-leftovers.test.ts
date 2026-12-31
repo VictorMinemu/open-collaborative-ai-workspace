@@ -311,6 +311,29 @@ describe("what may still be alive", () => {
     );
     expect(cleared).toEqual([nonce]);
   });
+  it("finds the child that a program of the lease left while it was looked at", async () => {
+    let lists = 0;
+    const killed: number[] = [];
+    const source: ProcessSource = {
+      adoptedByInit: true,
+      startedAt: (p) => Date.parse(`${p.started} UTC`),
+      list: async () =>
+        [proc(process.pid, { ppid: 8 }), proc(lists++ ? 11 : 10)].filter((p) => !killed.includes(p.pid)),
+      look: async (pids) =>
+        new Map([
+          [process.pid, { env: "A=b", cwd: "/" }],
+          ...(pids.includes(11) ? [[11, { env: `OCW_CHECKOUT_LEASE=${nonce}`, cwd: "/" }] as const] : []),
+        ]),
+      kill: (pid) => void killed.push(pid),
+    };
+    const { cleared } = await clearLeftovers(
+      { list: async () => [{ nonce, madeAt: Date.now(), root: "1:2" }], discard: async () => undefined },
+      source,
+      boot,
+      { term: 50, kill: 50, step: 1, settle: 10 },
+    );
+    expect({ cleared, killed }).toEqual({ cleared: [nonce], killed: [11] });
+  });
   it("tells an agent of an older runtime from the person's own server", async () => {
     const at = (env: string) => run([proc(10)], { 10: { env, cwd: folder } });
     expect((await at("CLAUDECODE=1 PATH=/bin")).cleared).toBe(false);
