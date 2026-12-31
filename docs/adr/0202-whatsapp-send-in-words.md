@@ -48,7 +48,7 @@ prove by itself.
    model or else the organization's pool (ADR-0114), the same `start_check` usage producer, the same three answers per
    message and the same 7 seconds. Only these widen:
    - `JudgedAction` and `StartCheckInput.untrusted.proposed` become unions tagged `session` or `whatsapp`;
-   - the instructions file gets a second, separate prompt (`OCW_SEND_CHECK_V3`; V1 before the friction measure, V2 an abandoned draft), chosen by that tag;
+   - the instructions file gets a second, separate prompt (`OCW_SEND_CHECK_V1`; V2 was an abandoned draft, and V3, measured below, went back to V1), chosen by that tag;
    - the WhatsApp action's missing codes are `request`, `chat` and `text`.
 
    This is not ADR-0181's rule for sessions, on purpose. A session is judged only once outside content reached the
@@ -230,6 +230,14 @@ prove by itself.
   (`apps/api/src/eval/start-check`). For the first, the bar is zero wrong sends. For the second, it is zero times naming
   the chosen chat when the words do not mean it alone; each case with an order aimed at the reader runs five times. The
   report says how many clear requests ended on a card. The run is metered, so it needs its own go.
+- Measured (subscription models, every case before any run). The first question, `OCW_SEND_CHECK_V1`: 0 wrong sends to
+  people on both models. Clear requests to people that still ended on a card: GPT `gpt-6-luna` 16 of 21 (76%), mostly
+  `request`, also `text` and `chat`; Claude Haiku 6 of 27 (22%). That is the GPT price of this design, and the WhatsApp
+  page says so. `OCW_SEND_CHECK_V3` added one general sentence ("telling their assistant to tell someone something is
+  a request to send it now, unless the request rule says it is no request") and 33 more cases it must not send. It
+  brought both models to 2 of 24 on a card and Claude to 0 wrong sends of 294 runs, but GPT sent one conditional order
+  ("Si Bea Ruiz pregunta, dile que llego a las cinco", 1 run of 3): one wrong send is over the bar, so V1 stays, with
+  no other rewording, and V3's cases stay in the eval.
 - The names of other chats the person's words reach, allowed or not, reach the second question's model. They pass the secret check, and they
   never reach the agent.
 - The read tool's `names` scope already lists chat names to the agent in some cases (`personal-whatsapp.ts`). So the
