@@ -349,7 +349,13 @@ function copyIntent(start: SessionStartPayload) {
 }
 const staleControl = Symbol("turn changed");
 type CommandReply = (ack: AckFrame) => void;
-type Delivery = CommandScope & { reply: CommandReply; current: () => boolean; receipt?: CommandReply };
+type Delivery = CommandScope & {
+  reply: CommandReply;
+  current: () => boolean;
+  receipt?: CommandReply;
+  /** A prompt stopped before its runtime had it (ADR-0203): its turn has ended, so it is never sent. */
+  stopped?: boolean;
+};
 
 function acknowledgement(commandId: string, error?: string | CheckoutBusy, roots: string[] = []): AckFrame {
   if (error instanceof CheckoutBusy) return checkoutBusyAck(commandId, error.committed);
@@ -3704,7 +3710,9 @@ export class Daemon {
         case "prompt":
           await admit(this.requireSession(cmd.sessionId).runtime.id, () =>
             this.runPrompt(cmd, checkDelivery, active),
-          );
+          ).catch((err: unknown) => {
+            if (!this.stoppedOnItsWay(cmd)) throw err;
+          });
           break;
         case "interrupt": {
           const target = InterruptPayload.safeParse(cmd.payload).data?.controlTarget;
@@ -3712,6 +3720,7 @@ export class Daemon {
           if (!this.controlTargets || active !== session || queued !== session || session.retiring)
             throw staleControl;
           if (target && !sameTarget(session.turn, target)) {
+            if (this.stopOnItsWay(cmd.sessionId, target)) break;
             if (
               !session.turn &&
               !this.turnsRunning.has(cmd.sessionId) &&
@@ -3769,7 +3778,14 @@ export class Daemon {
           }
           this.workspaceMcp.retire(cmd.sessionId);
           this.connectorBridge.retire(cmd.sessionId);
-          await this.launching.get(cmd.sessionId)?.catch(() => undefined);
+          const launching = this.launching.get(cmd.sessionId);
+          // A CLI that does not answer its start holds nobody up. A retirement needs the session that it proves.
+          if (launching && !retirement)
+            void this.sessions
+              .get(cmd.sessionId)
+              ?.runtime.stop(cmd.sessionId)
+              .catch(() => undefined);
+          await launching?.catch(() => undefined);
           const s = this.sessions.get(cmd.sessionId);
           if (retirement && (!s || (active && active !== s) || (queued && queued !== s)))
             throw Error("retirement_unconfirmed");
@@ -4186,12 +4202,42 @@ export class Daemon {
     await this.sendAccountsSync();
   }
 
+  /** ADR-0203: stops a prompt that this daemon still prepares. Its turn ends now, before anything of it began. */
+  private stopOnItsWay(sessionId: string, target: PromptControlTarget): boolean {
+    for (const { delivery } of this.activeCommands.values()) {
+      if (
+        delivery.kind !== "prompt" ||
+        delivery.sessionId !== sessionId ||
+        delivery.steer ||
+        !sameTarget(delivery.target, target)
+      )
+        continue;
+      if (!delivery.stopped) {
+        delivery.stopped = true;
+        this.forwardEvent(sessionId, {
+          type: "prompt.completed",
+          promptId: target.promptId,
+          usage: { inputTokens: 0, outputTokens: 0 },
+          isError: true,
+          interrupted: true,
+        });
+      }
+      return true;
+    }
+    return false;
+  }
+
+  private stoppedOnItsWay(cmd: CommandFrame): boolean {
+    return this.activeCommands.get(`${this.commandOwner}/${cmd.id}`)?.delivery.stopped === true;
+  }
+
   /** A prompt (or steer), checked after admission so a held prompt sees the device's current gates. */
   private async runPrompt(
     cmd: CommandFrame,
     checkDelivery: () => void,
     expected?: ActiveSession,
   ): Promise<void> {
+    if (this.stoppedOnItsWay(cmd)) return;
     const s = this.requireSession(cmd.sessionId);
     if (expected?.checkout && s !== expected) throw new Error("checkout_unavailable");
     if (s.folder) await this.folderService!.authorize(cmd);
@@ -4371,6 +4417,13 @@ export class Daemon {
         if (reference) s.referencePromptId = prompt.promptId;
         if (paths !== null) turn.text = withPromptFilesNote(turn.text, paths);
         if (deliverResults) await this.offerResultDelivery(cmd.sessionId, s, turn);
+        // No await between this and the runtime, which reports the turn's start at once.
+        if (this.stoppedOnItsWay(cmd)) {
+          s.submitted?.delete(prompt.promptId);
+          for (const path of paths ?? [])
+            await removeLandedSessionFile(s.cwd, path, s.checkout?.assertCurrent).catch(() => undefined);
+          return;
+        }
         await s.runtime.prompt(cmd.sessionId, turn);
       }
     } catch (error) {

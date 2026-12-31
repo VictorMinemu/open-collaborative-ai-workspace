@@ -1,4 +1,11 @@
-import { CONNECTOR_BRIDGE_SERVER, compareRuntimeVersions, OCW_MCP_SERVER } from "@ocw/contracts";
+import {
+  BACKGROUND_ENDED_MESSAGE,
+  CONNECTOR_BRIDGE_SERVER,
+  compareRuntimeVersions,
+  MESSAGE_SKIPPED_MESSAGE,
+  OCW_MCP_SERVER,
+  STOP_UNPROVEN_MESSAGE,
+} from "@ocw/contracts";
 import { createClaudeConnectorsServer } from "../connectors/claude-server.js";
 import { CONNECTOR_STATUS_TEXT } from "../connectors/tools.js";
 import {
@@ -38,6 +45,7 @@ import { projectReservesWorkspace } from "./tool-policy.js";
 // - runtime updates never cut a turn (07.11 D-03a): `retireIdle()` closes only the CLI processes of sessions with
 //   no turn in flight; such a session is `dormant` and relaunches with `resume` on its next prompt or settings change.
 
+import { spawn } from "node:child_process";
 import { randomUUID, type UUID } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
@@ -77,6 +85,7 @@ import { AsyncQueue } from "../async-queue.js";
 import { browserMcpServer } from "../browser/claude-server.js";
 import type { SessionBrowserTools } from "../browser/manager.js";
 import { adapterCheckout, type CheckoutBinding } from "../checkout.js";
+import { CliRun, Halt, STOP_TIMES, type StopTimes } from "../cli-run.js";
 import { ocwHome } from "../config.js";
 import { filterEnv, findExecutable } from "../exec-path.js";
 import { errorMessage, type Logger, silentLogger } from "../logger.js";
@@ -134,6 +143,8 @@ import {
 
 export const APPROVAL_TIMEOUT_MS = 10 * 60 * 1000;
 const STOP_GRACE_MS = 5_000;
+/** How long `interrupt` waits for a CLI that does not answer. The Stop itself goes on. */
+const STOP_ANSWER_MS = 1_000;
 
 /** 07.18 (A-01 fallback): a resume under the next account failed; never a silent fresh start (shared with Codex). */
 export { ACCOUNT_SWITCH_FAILED_MESSAGE };
@@ -169,6 +180,8 @@ export interface QueryHandle extends AsyncIterable<SDKMessage> {
    * true = withdrawn, it never runs; false = already dequeued for execution (the CLI runs it). Absent on older SDKs.
    */
   cancelAsyncMessage?(uuid: string): Promise<boolean>;
+  /** Ends a background task. The CLI does not go on by itself then, as it does when the task ends in any other way. */
+  stopTask?(taskId: string): Promise<void>;
   /** ADR-0135: the permission rules the CLI applies (`list_permission_rules`, untyped on the SDK's `Query`). */
   listPermissionRules?(): Promise<unknown>;
 }
@@ -205,6 +218,7 @@ export interface ClaudeCodeRuntimeOptions extends FullAccessGateOptions {
   ownTurnStartMs?: number;
   /** How long a resuming CLI may take to say whether it has the conversation (default 20 s). */
   resumeAnswerMs?: number;
+  stopTimes?: StopTimes;
   /** Whether anything of a conversation is saved on this computer, in whatever project (the SDK's own reader). */
   hasSaved?: (runtimeSessionId: string) => Promise<boolean>;
 }
@@ -225,6 +239,8 @@ export const OWN_STEER_REFUSED_MESSAGE =
 export const CATALOG_TTL_MS = 10 * 60 * 1000;
 
 type ApprovalOutcome = Exclude<ApprovalDecision, "session"> | "expired";
+
+type TurnCompleted = Extract<SessionEvent, { type: "prompt.completed" }>;
 
 interface PendingApproval {
   settle(outcome: ApprovalOutcome, comment?: string): void;
@@ -263,6 +279,19 @@ type SessionAccount =
 
 interface Session {
   checkout?: CheckoutBinding;
+  /** The current CLI process and what hangs from it (ADR-0203); null once it is closed. */
+  run: CliRun | null;
+  /** The Stop at work; null while nobody pressed it. */
+  halt: Halt<TurnCompleted> | null;
+  /** Until its start is over: resolved by `stop`, which ends the start there. */
+  starting: PromiseWithResolvers<void> | null;
+  /** The running turn's message, until the CLI says that it took it. */
+  untaken: string | null;
+  /** Whether this CLI tells when it queues a message (`command_lifecycle`). */
+  tellsQueue: boolean;
+  /** The CLI's background tasks now, and those that were there when the turn began. */
+  tasks: ReadonlySet<string>;
+  earlierTasks: ReadonlySet<string>;
   folder?: FolderAdapterGrant;
   /** ADR-0186: reads its project and nothing else, whatever a later message or setting says. */
   readOnly: boolean;
@@ -495,6 +524,8 @@ export class ClaudeCodeRuntime implements AgentRuntime {
   private readonly ownTurnStartMs: number;
   private readonly resumeAnswerMs: number;
   private readonly hasSaved: (runtimeSessionId: string) => Promise<boolean>;
+  private readonly stopTimes: StopTimes;
+  private readonly runs = new WeakMap<Options, CliRun>();
   private catalogCache: { at: number; value: RuntimeCatalog } | null = null;
   private catalogInFlight: Promise<RuntimeCatalog | null> | null = null;
   /** 07.18.1 (D-12): the pool's device-scoped catalog credential (model list only). Memory only, never logged. */
@@ -510,6 +541,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     this.allowFullAccess = opts.allowFullAccess ?? (() => false);
     this.ownTurnStartMs = opts.ownTurnStartMs ?? OWN_TURN_START_MS;
     this.resumeAnswerMs = opts.resumeAnswerMs ?? RESUME_ANSWER_MS;
+    this.stopTimes = opts.stopTimes ?? STOP_TIMES;
     this.hasSaved = opts.hasSaved ?? (async (id) => (await getSessionMessages(id, { limit: 1 })).length > 0);
   }
 
@@ -723,9 +755,17 @@ export class ClaudeCodeRuntime implements AgentRuntime {
 
     const input = new AsyncQueue<SDKUserMessage>();
     const abort = new AbortController();
+    const starting = Promise.withResolvers<void>();
     const session: Session = {
       id: options.sessionId,
       checkout: adapterCheckout(options),
+      run: null,
+      halt: null,
+      starting,
+      untaken: null,
+      tellsQueue: false,
+      tasks: new Set(),
+      earlierTasks: new Set(),
       folder: options.folderIsolation,
       readOnly: options.readOnly === true,
       cwd: options.cwd,
@@ -820,12 +860,13 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     session.servers = sdkOptions.mcpServers ?? {};
     let q = this.queryFn({ prompt: input, options: sdkOptions });
     session.q = q;
+    session.run = this.runs.get(sdkOptions) ?? null;
     this.sessions.set(session.id, session);
-    if (session.resumeId && !session.folder && (await this.neverSaved(q, session.resumeId)))
+    if (session.resumeId && !session.folder && (await this.neverSaved(q, session.resumeId, starting.promise)))
       q = await this.startAnew(session, mode.data);
+    session.starting = null;
     if (session.stopping) {
-      session.abort.abort();
-      q.close();
+      await this.kill(session);
       throw new RuntimeError("session is stopping", "invalid_state");
     }
     if (session.browser) {
@@ -864,7 +905,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
    * resume. The CLI says so as it starts, before it reads any message, and ends. What is saved is read as well: a
    * conversation that exists is never replaced by a new one, whatever the CLI says.
    */
-  private async neverSaved(q: QueryHandle, id: string): Promise<boolean> {
+  private async neverSaved(q: QueryHandle, id: string, stopped: Promise<void>): Promise<boolean> {
     let timer: NodeJS.Timeout | undefined;
     try {
       const missing = await Promise.race([
@@ -875,13 +916,21 @@ export class ClaudeCodeRuntime implements AgentRuntime {
         new Promise<false>((resolve) => {
           timer = setTimeout(() => resolve(false), this.resumeAnswerMs);
         }),
+        stopped.then(() => false),
       ]);
-      return missing && !(await this.hasSaved(id));
-    } catch (err) {
-      this.log.warn("could not read whether a conversation is saved", { error: redact(errorMessage(err)) });
-      return false;
+      return missing && !(await this.isSaved(id));
     } finally {
       clearTimeout(timer);
+    }
+  }
+
+  /** What cannot be read counts as saved: a conversation that exists is never given up. */
+  private async isSaved(id: string): Promise<boolean> {
+    try {
+      return await this.hasSaved(id);
+    } catch (err) {
+      this.log.warn("could not read whether a conversation is saved", { error: redact(errorMessage(err)) });
+      return true;
     }
   }
 
@@ -907,6 +956,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     s.servers = options.mcpServers ?? {};
     const q = this.queryFn({ prompt: s.input, options });
     s.q = q;
+    s.run = this.runs.get(options) ?? null;
     this.emit(s, { type: "session.started", runtime: "claude-code", runtimeSessionId });
     return q;
   }
@@ -917,6 +967,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
    * PreToolUse hook and canUseTool (D-04); anything else → bypass disabled outright.
    */
   private launchOptions(s: Session, mode: PermissionMode, resume: string | null): Options {
+    const run = new CliRun(s.cwd, s.checkout?.physical.git === true, this.stopTimes);
     const bypass = mode === "fullAccess";
     if (bypass && !this.allowFullAccess()) {
       throw new RuntimeError("Full access is not enabled on this device", "permission_mode_rejected");
@@ -977,7 +1028,11 @@ export class ClaudeCodeRuntime implements AgentRuntime {
         ...(credential.flagEnv ? { env: credential.flagEnv } : {}),
         ...(personal ? PERSONAL_SETUP_PINS : {}),
       },
-      env: s.readOnly ? { ...credential.env, CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" } : credential.env,
+      env: {
+        ...credential.env,
+        ...(s.readOnly ? { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" } : {}),
+        ...run.env,
+      },
       abortController: s.abort,
       stderr: (data: string) => {
         if (!s.workspace && !s.connectors) this.log.debug(`[claude-code ${s.id}] ${redact(data.trimEnd())}`);
@@ -1001,20 +1056,28 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     if (resume) o.resume = resume;
     if (this.claudePath) o.pathToClaudeCodeExecutable = this.claudePath;
     const checkout = s.checkout;
-    if (checkout) {
-      // The SDK may invoke this after launchOptions returns. A retired query
-      // must not claim its replacement's permission to spawn.
-      let used = false;
-      o.spawnClaudeCodeProcess = (request) => {
-        if (used || s.stopping || o.abortController !== s.abort || s.abort.signal.aborted)
-          throw new RuntimeError("checkout_unavailable", "runtime_unavailable");
-        used = true;
-        const child = checkout.spawn({ ...request, cwd: request.cwd ?? s.cwd });
-        child.stderr.setEncoding("utf8");
-        child.stderr.on("data", (chunk: string) => o.stderr?.(chunk));
-        return child;
-      };
-    }
+    // The SDK may invoke this after launchOptions returns. A retired query
+    // must not claim its replacement's permission to spawn.
+    let used = false;
+    o.spawnClaudeCodeProcess = (request) => {
+      if (used || s.stopping || o.abortController !== s.abort || s.abort.signal.aborted)
+        throw new RuntimeError("checkout_unavailable", "runtime_unavailable");
+      used = true;
+      const launch = { ...request, cwd: request.cwd ?? s.cwd };
+      const child = checkout
+        ? checkout.spawn(launch)
+        : spawn(launch.command, launch.args, {
+            cwd: launch.cwd,
+            env: launch.env,
+            stdio: ["pipe", "pipe", "pipe"],
+            signal: launch.signal,
+            windowsHide: true,
+          });
+      child.stderr.setEncoding("utf8");
+      child.stderr.on("data", (chunk: string) => o.stderr?.(chunk));
+      return run.own(child);
+    };
+    this.runs.set(o, run);
     return o;
   }
 
@@ -1071,6 +1134,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
   private async launch(s: Session, mode: PermissionMode, options: Options): Promise<void> {
     if (s.checkout) await s.checkout.waitForWriter();
     if (s.stopping) throw new RuntimeError("session is stopping", "invalid_state");
+    if (s.halt?.closing) throw new RuntimeError("the turn was stopped", "invalid_state");
     // The old query may have taken time to close after constructing its replacement.
     if (mode === "fullAccess" && !this.allowFullAccess()) {
       throw new RuntimeError("Full access is not enabled on this device", "permission_mode_rejected");
@@ -1083,6 +1147,8 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     const q = this.queryFn({ prompt: s.input, options });
     s.dormant = false;
     s.q = q;
+    s.tasks = new Set();
+    s.run = this.runs.get(options) ?? null;
     s.accountSwitching = accountSwitch(s);
     s.launchedAccountRef = s.account?.ref ?? null;
     s.launchedKind = s.account?.kind ?? "own";
@@ -1177,8 +1243,12 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     // Review CR-03: a held settings change or another account for the next turn would not reach a steer the CLI runs
     // as a turn of its own, so the steer waits for a normal turn instead (set up by `dispatch`).
     // ADR-0135: neither would another person's message, which must not run beside the owner's setup (or without it).
+    // ADR-0203: a turn that is being stopped takes nothing more; what is sent now runs after it.
     const held =
-      s.pending !== null || accountRelaunchNeeded(s) || (prompt.personalSetup === true) !== s.personalSetup;
+      s.interruptRequested ||
+      s.pending !== null ||
+      accountRelaunchNeeded(s) ||
+      (prompt.personalSetup === true) !== s.personalSetup;
     if (
       !live ||
       held ||
@@ -1284,20 +1354,118 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     for (const resolve of s.skillsWaiters.splice(0)) resolve();
   }
 
+  /**
+   * ADR-0203: the turn ends once nothing it started runs. This answers as soon as the CLI took the question, or after a
+   * moment when it does not: the turn's end says the rest. Asked again meanwhile, it closes the whole CLI.
+   */
   async interrupt(sessionId: string): Promise<void> {
     const s = this.get(sessionId);
     if (!s.running) return;
+    if (s.halt) {
+      s.halt.force();
+      return;
+    }
     s.interruptRequested = true;
     this.settleAllApprovals(s, "deny", "Interrupted");
     // Review WR-04: Stop also stops every steer the CLI has not run yet (a joined one ends with the interrupted turn).
     if (s.ownWait) s.ownWait.item.stop = true;
     for (const item of s.steering) if (item.state !== "joined") item.stop = true;
+    let answered = 0;
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, STOP_ANSWER_MS);
+      this.halt(s, async () => {
+        await this.askToStop(s);
+        if (answered++ > 0) return;
+        await this.withdrawSteers(s, "stop");
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+  }
+
+  /** Stops the running turn for whoever decided it: a person, or this adapter. */
+  private halt(s: Session, ask: () => Promise<void> = () => this.askToStop(s)): void {
+    s.interruptRequested = true;
+    if (s.halt) return;
+    const halt = new Halt<TurnCompleted>();
+    s.halt = halt;
+    const failed = (err: unknown) =>
+      this.log.error("stop failed", { sessionId: s.id, error: errorMessage(err) });
+    void halt
+      .drive(
+        () => void ask().catch(failed),
+        () => this.closeStopped(s, halt),
+        this.stopTimes,
+      )
+      .catch(failed);
+  }
+
+  private async askToStop(s: Session): Promise<void> {
     try {
       await s.q?.interrupt();
     } catch (err) {
-      this.log.warn("interrupt failed", { sessionId, error: errorMessage(err) });
+      this.log.warn("interrupt failed", { sessionId: s.id, error: errorMessage(err) });
     }
-    await this.withdrawSteers(s, "stop");
+  }
+
+  /** After the CLI stopped the turn: ends what the turn left at work. False: that is not certain (`CliRun.endTurn`). */
+  private async endTurnWork(s: Session, q: QueryHandle): Promise<boolean> {
+    if (!s.run) return true;
+    try {
+      for (const task of s.tasks) if (!s.earlierTasks.has(task)) await q.stopTask?.(task);
+    } catch (err) {
+      this.log.warn("a background task did not stop", { sessionId: s.id, error: redact(errorMessage(err)) });
+      return false;
+    }
+    return s.run.endTurn();
+  }
+
+  /**
+   * The CLI did not end the turn, or what the turn left cannot be told apart: all of it is closed, and the turn ends
+   * only once nothing of it runs. The next message wakes the session with its conversation.
+   */
+  private async closeStopped(s: Session, halt: Halt<TurnCompleted>): Promise<void> {
+    const prompt = s.running;
+    let older = false;
+    // A process that was on its way when Stop was pressed is closed as well.
+    for (let run = s.run; run; run = s.run === run ? null : s.run) {
+      older ||= run.older;
+      if (s.q) s.retired.add(s.q);
+      await run.close({
+        held: halt.held,
+        stuck: () => {
+          this.log.warn("something of a stopped turn may still run", { sessionId: s.id });
+          this.emit(s, { type: "session.error", message: STOP_UNPROVEN_MESSAGE });
+        },
+      });
+    }
+    halt.held();
+    await this.closeQuery(s);
+    if (s.stopping || s.running !== prompt || !prompt) return;
+    s.q = null;
+    s.run = null;
+    s.dormant = true;
+    this.settleSkills(s);
+    // Stopped before Claude Code saved anything, there is no conversation to resume.
+    const id = s.mapper.runtimeSessionId ?? s.resumeId;
+    if (id && !(await this.isSaved(id))) s.mapper.runtimeSessionId = s.resumeId = null;
+    if (older) this.emit(s, { type: "session.error", message: BACKGROUND_ENDED_MESSAGE });
+    const end = halt.completed;
+    if (s.ownWait) clearTimeout(s.ownWait.timer);
+    s.ownWait = null;
+    s.mapper.currentPromptId = null;
+    this.emit(s, end ?? steerCompleted(prompt.promptId, { isError: true, interrupted: true }));
+    for (const item of s.steering.splice(0)) {
+      const joined = item.state === "joined" && end;
+      this.emit(
+        s,
+        steerCompleted(item.prompt.promptId, {
+          isError: joined ? end.isError === true : true,
+          interrupted: true,
+        }),
+      );
+    }
+    await this.onTurnComplete(s);
   }
 
   resolveApproval(
@@ -1323,10 +1491,21 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     const s = this.sessions.get(sessionId);
     if (!s) return;
     s.stopping = true;
+    if (s.starting) {
+      // `start` ends the process.
+      s.starting.resolve();
+      this.sessions.delete(sessionId);
+      return;
+    }
     s.queue.length = 0;
     this.settleSkills(s);
-    if (s.running) await this.interrupt(sessionId);
     this.settleAllApprovals(s, "deny", "Session stopped");
+    // A frozen CLI answers nothing, so nothing here waits for it longer than the grace.
+    const grace = new Promise<false>((r) => setTimeout(() => r(false), STOP_GRACE_MS).unref());
+    if (s.running && !s.halt) {
+      s.interruptRequested = true;
+      await Promise.race([this.askToStop(s), grace]);
+    }
     if (s.dormant) {
       // No process to close: the retired query already ended without reporting.
       await s.applying;
@@ -1335,25 +1514,35 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       return;
     }
     s.input.close();
-    const finished = await Promise.race([
-      s.done.then(() => true),
-      new Promise<boolean>((r) => setTimeout(() => r(false), STOP_GRACE_MS).unref()),
-    ]);
-    if (!finished) {
-      s.abort.abort();
-      try {
-        s.q?.close();
-      } catch {
-        // already closed
+    const { q, halt } = s;
+    if (halt?.closing) await Promise.race([s.done, grace]);
+    else {
+      halt?.end();
+      if (!(await Promise.race([s.done.then(() => true), grace]))) {
+        await this.kill(s);
+        await s.done.catch(() => undefined);
       }
-      await s.done.catch(() => undefined);
     }
+    if (q && s.retired.has(q)) this.finish(s, null);
     s.browserUnsubscribe();
     s.servers = {};
     s.workspaceUnsubscribe();
     s.connectorsUnsubscribe();
     s.sessionUnsubscribe();
     this.sessions.delete(sessionId);
+  }
+
+  /** ADR-0203: a CLI that does not end by itself. What it had started may outlive it, so that ends as well. */
+  private async kill(s: Session): Promise<void> {
+    const { q, abort } = s;
+    const stuck = Promise.withResolvers<void>();
+    await Promise.race([s.run?.close({ force: true, stuck: stuck.resolve }), stuck.promise]);
+    abort.abort();
+    try {
+      q?.close();
+    } catch {
+      // already closed
+    }
   }
 
   async stopAll(): Promise<void> {
@@ -1490,6 +1679,8 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       try {
         await this.syncMode(s, prompt.permissionMode);
         if (s.checkout) await s.checkout.assertCurrent();
+        await s.run?.begin();
+        s.earlierTasks = s.tasks;
         return true;
       } catch (err) {
         this.emit(s, {
@@ -1500,20 +1691,23 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       }
     });
     // finish() / stop() completes the prompt (a session still dormant only failed to wake: completed below).
-    if (s.stopping || (s.input.isClosed && !s.dormant)) return;
-    if (!capped || (s.bypass && !this.bypassAuthorized(s))) {
+    if (s.stopping || s.running !== prompt || s.halt?.closing || (s.input.isClosed && !s.dormant)) return;
+    if (!capped || s.interruptRequested || (s.bypass && !this.bypassAuthorized(s))) {
       this.emit(s, {
         type: "prompt.completed",
         promptId: prompt.promptId,
         usage: { inputTokens: 0, outputTokens: 0 },
         isError: true,
+        ...(s.interruptRequested ? { interrupted: true } : {}),
       });
       await this.onTurnComplete(s);
       return;
     }
     s.mapper.currentPromptId = prompt.promptId;
     s.folder?.check();
-    s.input.push(toUserMessage(prompt, { again: s.withdrawn.delete(prompt.promptId) }));
+    const message = toUserMessage(prompt, { again: s.withdrawn.delete(prompt.promptId) });
+    s.untaken = message.uuid ?? null;
+    s.input.push(message);
   }
 
   /** Runs `fn` after every earlier control request of this session (never two at once). */
@@ -1683,6 +1877,16 @@ export class ClaudeCodeRuntime implements AgentRuntime {
         // Review CR-03: the first message after a result while a kept steer waits is that steer's own turn starting.
         // 07.13.1.1.6 (D-05): a replay of another send is not (the CLI replays every user message it takes).
         if (s.ownWait && !replaysOther(message, s.ownWait.item.prompt.promptId)) this.startOwnTurn(s);
+        if (this.skipped(s, message)) {
+          const { promptId } = s.running!;
+          s.mapper.currentPromptId = null;
+          this.emit(s, { type: "session.error", message: MESSAGE_SKIPPED_MESSAGE });
+          this.emit(s, steerCompleted(promptId, { isError: true, interrupted: s.interruptRequested }));
+          await this.onTurnComplete(s);
+          continue;
+        }
+        if (message.type === "system" && message.subtype === "background_tasks_changed")
+          s.tasks = new Set(message.tasks.map((task) => task.task_id));
         if (isInit(message)) {
           s.accountSwitching = false;
           if (hasOurServers(s) && !s.browserChecked.has(q)) {
@@ -1720,6 +1924,17 @@ export class ClaudeCodeRuntime implements AgentRuntime {
           if (ev.type === "session.error" && s.interruptRequested) continue;
           if (ev.type === "prompt.completed") {
             if (s.interruptRequested) ev.interrupted = true;
+            const { halt } = s;
+            if (halt && !s.stopping) {
+              halt.confirmed = true;
+              if (!(await halt.unlessForced(this.endTurnWork(s, q)))) {
+                halt.completed = ev;
+                halt.force();
+                // Leaving this loop ends the CLI.
+                await halt.whenHeld();
+                return;
+              }
+            }
             this.emit(s, ev);
             await this.settleSteers(s, ev, message);
             void this.onTurnComplete(s).catch((err: unknown) =>
@@ -1742,6 +1957,26 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       if (s.retired.has(q)) return;
       this.finish(s, s.stopping ? null : this.endMessage(s, errorMessage(err)));
     }
+  }
+
+  /**
+   * Whether the CLI dropped the running turn's message. A message that it takes is `queued` first. One that it drops is
+   * only replayed (same process) or `completed` at once (resumed process), and no result follows.
+   */
+  private skipped(s: Session, message: SDKMessage): boolean {
+    // Not in the SDK's types.
+    const { type, command_uuid, state } = message as {
+      type: string;
+      command_uuid?: unknown;
+      state?: unknown;
+    };
+    const told = type === "command_lifecycle";
+    // A CLI that does not tell of its queue also replays what it takes.
+    const dropped = told ? state === "completed" : s.tellsQueue;
+    s.tellsQueue ||= told;
+    if (!s.untaken || (told ? command_uuid : replayedUuid(message)) !== s.untaken) return false;
+    if (told || dropped) s.untaken = null;
+    return dropped && !!s.running;
   }
 
   /** 07.18 (D-07, D-09, PD-24): one limit per turn (with the last known reset) and every usage reading. */
@@ -1952,6 +2187,8 @@ export class ClaudeCodeRuntime implements AgentRuntime {
   private async onTurnComplete(s: Session): Promise<void> {
     s.running = null;
     s.interruptRequested = false;
+    s.halt?.end();
+    s.halt = null;
     // 07.13.1.1.4 (D-05): a steer the CLI kept runs now as its own turn; it is already in the CLI, so nothing is pushed.
     // Review CR-03, WR-04: it is announced and set up when its turn's first message arrives (`startOwnTurn`), and ends
     // failed if that never comes.
@@ -1993,13 +2230,12 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     const { item } = wait;
     this.emit(s, { type: "prompt.started", promptId: item.prompt.promptId });
     this.emit(s, { type: "session.state", status: "running" });
+    s.run?.beganByItself();
+    s.earlierTasks = s.tasks;
     if (item.stop) {
-      s.interruptRequested = true;
-      s.q
-        ?.interrupt()
-        .catch((err: unknown) =>
-          this.log.warn("interrupt failed", { sessionId: s.id, error: errorMessage(err) }),
-        );
+      // Pressed while it waited: that question came before the turn, so it is asked again at once.
+      if (s.halt) void this.askToStop(s);
+      else this.halt(s);
       return;
     }
     void this.prepareOwnTurn(s, item).catch((err: unknown) =>
@@ -2034,12 +2270,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     });
     if (!refused || s.running !== item.prompt) return;
     this.emit(s, { type: "session.error", message: OWN_STEER_REFUSED_MESSAGE });
-    s.interruptRequested = true;
-    try {
-      await s.q?.interrupt();
-    } catch (err) {
-      this.log.warn("interrupt failed", { sessionId: s.id, error: errorMessage(err) });
-    }
+    this.halt(s);
   }
 
   /** Review WR-04: the CLI never started the steer it kept: it ends (failed, or cancelled after Stop), never re-sent. */
@@ -2084,6 +2315,8 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       });
     }
     s.running = null;
+    s.halt?.end();
+    s.halt = null;
     // 07.13.1.1.4, review WR-01: a joined steer ends with the process (failed, like its turn). One the runtime never
     // took (pending, or kept for its own turn) ends with no event: the session's end puts it back in the API's queue,
     // like any prompt sent but never started.
@@ -2534,7 +2767,12 @@ export class ClaudeCodeRuntime implements AgentRuntime {
           : comment
             ? `Denied by the workspace user: ${comment}`
             : "Denied by the workspace user.";
-      return { behavior: "deny", message };
+      // A refusal alone makes the CLI ask the model what to do next.
+      return {
+        behavior: "deny",
+        message,
+        ...(s.interruptRequested || s.stopping ? { interrupt: true } : {}),
+      };
     };
   }
 }

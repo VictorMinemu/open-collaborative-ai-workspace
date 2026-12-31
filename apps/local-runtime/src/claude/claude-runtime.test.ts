@@ -45,6 +45,7 @@ import { ConnectorBridgeRelay } from "../connectors/relay.js";
 import { silentLogger } from "../logger.js";
 import { WorkspaceMcpRelay } from "../ocw-mcp/relay.js";
 import { type AccountSignal, RuntimeError, type StartSessionOptions } from "../runtime.js";
+import { CLI_MARK } from "../turn-processes.js";
 import { ClaudeCodeRuntime, childEnv, claudeImageInput, type QueryHandle } from "./claude-runtime.js";
 import { commandTouchesSecrets, isSecretPath, secretDenyReason, secretDenyRules } from "./tool-policy.js";
 
@@ -225,6 +226,8 @@ function setup(
 }
 
 const signal = () => new AbortController().signal;
+/** The mark that everything below a CLI inherits (ADR-0203). */
+const MARK = { [CLI_MARK]: expect.any(String) as string };
 const result = (cost = 0.01) => ({
   type: "result",
   subtype: "success",
@@ -365,15 +368,15 @@ describe("ClaudeCodeRuntime — a pool token account (07.18 D-02, PD-03)", () =>
       expect(env[k], k).toBeUndefined();
     }
     expect(env.DISABLE_AUTOUPDATER).toBe("1");
-    expect(Object.keys(env).filter((k) => k.startsWith("OCW_"))).toEqual([]);
+    expect(Object.keys(env).filter((k) => k.startsWith("OCW_"))).toEqual(Object.keys(MARK));
   });
 
   it("without an account the env is exactly today's childEnv", async () => {
     const { start } = setup({ useApiKey: true });
     const q = await start();
-    expect(q.params.options.env).toEqual(childEnv(process.env, true));
+    expect(q.params.options.env).toEqual({ ...childEnv(process.env, true), ...MARK });
     const plain = await setup().start("default", { account: null });
-    expect(plain.params.options.env).toEqual(childEnv(process.env, false));
+    expect(plain.params.options.env).toEqual({ ...childEnv(process.env, false), ...MARK });
   });
 
   it("reports token accounts as supported (07.18.1: and proxy accounts)", () => {
@@ -516,7 +519,7 @@ describe("ClaudeCodeRuntime — a proxied session (07.18.1 D-04, D-06)", () => {
     expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
     expect(env.ANTHROPIC_API_KEY).toBeUndefined();
     for (const k of R15_VARS) expect(env[k], k).toBeUndefined();
-    expect(Object.keys(env).filter((k) => k.startsWith("OCW_"))).toEqual([]);
+    expect(Object.keys(env).filter((k) => k.startsWith("OCW_"))).toEqual(Object.keys(MARK));
   });
 
   it("pins the proxy base URL and the daemon's network in the flag settings, never the credential", async () => {
@@ -807,7 +810,7 @@ describe("ClaudeCodeRuntime — switching account between turns (07.18 D-08, PD-
     await settle();
     const next = queries[1] as FakeQuery;
     expect(next.params.options.resume).toBe("rt-1");
-    expect(next.params.options.env).toEqual(childEnv(process.env, false));
+    expect(next.params.options.env).toEqual({ ...childEnv(process.env, false), ...MARK });
     expect((next.params.options.settings as { env?: unknown }).env).toBeUndefined();
   });
 
@@ -990,7 +993,7 @@ describe("ClaudeCodeRuntime — proxy credential renewal and fallback between tu
     expect(queries).toHaveLength(2);
     const own = queries[1] as FakeQuery;
     expect(own.params.options.resume).toBe("rt-1");
-    expect(own.params.options.env).toEqual(childEnv(process.env, false));
+    expect(own.params.options.env).toEqual({ ...childEnv(process.env, false), ...MARK });
     expect(own.params.options.env?.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
     expect(flagEnv(own)).toBeUndefined();
     own.emit(result());
@@ -4241,6 +4244,7 @@ describe("ClaudeCodeRuntime — workspace skills as a local plugin (07.27-14, D-
         "permissionMode",
         "settingSources",
         "settings",
+        "spawnClaudeCodeProcess",
         "stderr",
       ].sort(),
     );

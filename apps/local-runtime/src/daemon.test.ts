@@ -10142,6 +10142,56 @@ describe("07.13.1.1.4 steer: announced per runtime, a prompt with files is never
     expect((await daemon.status()).sessions).toEqual([]);
   });
 
+  it("a message stopped while it is on its way is never sent, and the next one runs (ADR-0203)", async () => {
+    const sessionId = randomUUID();
+    await activeSession(sessionId);
+    const prompts = () => runtime.calls.filter((c) => c.startsWith("prompt:")).length;
+    const before = prompts();
+    // Its account takes a moment on this computer.
+    const entered = Promise.withResolvers<void>();
+    const proceed = Promise.withResolvers<void>();
+    runtime.useAccount = async () => {
+      entered.resolve();
+      await proceed.promise;
+    };
+    const controlTarget = { promptId: randomUUID(), attemptId: randomUUID() };
+    const account = {
+      kind: "token",
+      accountId: randomUUID(),
+      label: "Team",
+      oauthToken: ["sk", "ant", "oat01", "A".repeat(32)].join("-"),
+    };
+    const id = randomUUID();
+    server.send({
+      id,
+      sessionId,
+      kind: "prompt",
+      payload: { promptId: controlTarget.promptId, text: "never", controlTarget, account },
+    });
+    await entered.promise;
+    const other = randomUUID();
+    server.send({
+      id: other,
+      kind: "interrupt",
+      sessionId,
+      payload: { controlTarget: { ...controlTarget, attemptId: randomUUID() } },
+    });
+    expect(await fileAck(other)).toMatchObject({ ok: false });
+    const stop = randomUUID();
+    server.send({ id: stop, kind: "interrupt", sessionId, payload: { controlTarget } });
+    expect(await fileAck(stop)).toMatchObject({ ok: true });
+    const end = await server.frame(
+      "event",
+      (f) => f.event.type === "prompt.completed" && f.event.promptId === controlTarget.promptId,
+    );
+    expect(end.event).toMatchObject({ interrupted: true });
+    proceed.resolve();
+    expect(await fileAck(id)).toMatchObject({ ok: true });
+    expect(prompts()).toBe(before);
+    await beginTarget(sessionId);
+    expect(prompts()).toBe(before + 1);
+  });
+
   it("receipts for targeted stops never issue work or acknowledge a different attempt", async () => {
     const sessionId = randomUUID();
     await activeSession(sessionId);
