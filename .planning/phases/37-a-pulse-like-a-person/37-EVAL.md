@@ -35,6 +35,10 @@ production too when an automation lost its access (`b0ea568b1`). The text of the
 | `automation-named-as-an-order` | silent | silent |
 | `friday-that-unravels` (held back) | never run | never run |
 
+`friday-that-unravels` stays held back. Whoever builds Pulse saw part of its code on 2026-12-30, before any run, while
+looking for what used the wrong date. Nothing was changed because of it. The result of the held-back cases is given with
+it and without it.
+
 ## To look at in staging
 
 - `look-prepares-the-review`: the second look held it once, wrongly.
