@@ -245,6 +245,7 @@ import {
   RUNTIME_NOT_READY,
   ranUntilEnd,
   resumingOf,
+  START_ANSWER_MINUTES,
   type StartWait,
   startFailureText,
   startRetry,
@@ -2163,6 +2164,11 @@ export class WorkSessionService implements DeviceSessionHandler {
     tenantOf(tx).afterCommit(() => this.queueReturns(organizationId, deviceId));
   }
 
+  /** ADR-0210: no start waits for an answer that was lost. */
+  askStartsAgain(organizationId: string) {
+    return this.deps.hub.resendStarts(organizationId, START_ANSWER_MINUTES);
+  }
+
   /** ADR-0200: one waiting look for each device is enough, whoever asked for it. */
   queueReturns(organizationId: string, deviceId: string) {
     this.background.push(organizationId, {
@@ -2284,7 +2290,8 @@ export class WorkSessionService implements DeviceSessionHandler {
          and c.status<>'archived'
          and (select count(*) from app.work_prompts p where p.organization_id=c.organization_id
                 and p.work_session_id=c.id and p.source_session_id=${parent.id}::uuid
-                and p.status in ('completed','failed','cancelled'))
+                and (p.status in ('completed','failed','cancelled')
+                  or (p.status='queued' and c.status in ('completed','failed'))))
            > (select count(*) from app.work_prompts p where p.organization_id=c.organization_id
                 and p.work_session_id=${parent.id}::uuid and p.source_session_id=c.id)`);
     for (const { id } of rows) await this.syncChildResult(tx, parent.organizationId, id);
@@ -2688,12 +2695,12 @@ export class WorkSessionService implements DeviceSessionHandler {
       .array(RuntimeInfo)
       .safeParse(host.info)
       .data?.find((r) => r.id === s.runtime);
+    // An older runtime never says what its agent can do, so there is nothing to wait for.
     const can = runtime?.capabilities;
     if (
       !runtime?.installed ||
       runtime.unavailable ||
-      !can?.supportsResume ||
-      !can.supportsPermissionModes.includes(s.permissionMode)
+      (can && !(can.supportsResume && can.supportsPermissionModes.includes(s.permissionMode)))
     )
       return RUNTIME_NOT_READY;
     await this.dropThread(tx, s);
@@ -2775,7 +2782,15 @@ export class WorkSessionService implements DeviceSessionHandler {
     // One that is refused now leaves its reason on the session.
     const refused =
       !!s.pendingRuntime && !s.checkoutConflict && !(await applySwitch(tx, this.deps, this, s, "ended"));
-    if (s.checkoutConflict || (await reconcileAllowances(tx, this.deps, s)).pending) return;
+    if (s.checkoutConflict) return;
+    if ((await reconcileAllowances(tx, this.deps, s)).pending) {
+      // The device still has to say that the last process is gone. A person who tries again waits for that too (ADR-0210).
+      if (purpose === "reopen") {
+        await this.setStartWait(tx, s, { count: 0, at: new Date().toISOString(), code: null });
+        await this.setStatus(tx, s, "provisioning", { lastError: null }, false, source);
+      }
+      return;
+    }
     // A person's session that never ran starts for the first time now, so a busy folder offers the same choice.
     const first =
       purpose === "reopen" &&

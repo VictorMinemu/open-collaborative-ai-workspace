@@ -53,7 +53,8 @@ const RESTART_TEXT =
   "Go on with the request above from where it stopped. The process that was working on it ended (the computer or the app " +
   "restarted); the person did not stop it. Your last step may have finished, stopped halfway or still be running: look at " +
   "the real state before you repeat anything that changes something, and if you cannot find out, say so instead of " +
-  "repeating it. Background commands and subagents of before are gone. A question or a permission request that was open " +
+  "repeating it. Background commands and subagents of before are gone; child sessions that you started go on by " +
+  "themselves, so list them before you start one again. A question or a permission request that was open " +
   "got no answer and has expired: ask again if you still need it.";
 
 /** ADR-0210: the process ended before it said whether it had the message. */
@@ -498,7 +499,10 @@ export async function stopWaiting(
   return rows.length > 0;
 }
 
-/** Offers the organization's waiting sessions to the arbiter, each under its own lock. */
+/**
+ * Offers the organization's waiting sessions to the arbiter, each under its own lock. ADR-0210: also a queue that waits
+ * for no known reason. What held it (a receipt, a file, the skills) may be over without anybody having looked again.
+ */
 async function scan(tx: Tx, after?: string) {
   return tx
     .selectDistinct({ id: workPrompts.workSessionId })
@@ -508,7 +512,6 @@ async function scan(tx: Tx, after?: string) {
       and(
         eq(workPrompts.organizationId, tenantOf(tx).organizationId),
         eq(workPrompts.status, "queued"),
-        isNotNull(workPrompts.pause),
         eq(workSessions.status, "idle"),
         after ? gt(workPrompts.workSessionId, after) : undefined,
       ),
@@ -592,6 +595,7 @@ export function registerPauseScan(core: Core, svc: WorkSessionService) {
       );
       for (const { organization_id: organizationId } of due.rows) {
         cursor = organizationId;
+        await svc.askStartsAgain(organizationId);
         const hosts = await core.db.withTenant({ organizationId, userId: null }, (tx) => devicesToStart(tx));
         for (const { id } of hosts) svc.queueReturns(organizationId, id);
       }

@@ -212,54 +212,27 @@ async function killedAtWork(name: string, git: boolean) {
 }
 
 describe("the daemon is killed with a turn at work", () => {
-  it("in a folder without Git the session goes on by itself, with one agent, and the old one asks nothing more", async () => {
-    const pc = await killedAtWork("plain", false);
-    expect(pc.notes).toHaveLength(1);
-    await eventually(async () => (await promptStatus(pc.prompt.id)) === "completed", 40_000);
-    expect(pc.clis).toHaveLength(2);
-    expect(pc.beside).toEqual([]);
-    expect(running(pc.clis[0]!)).toBe(false);
-    await pc.commandOver();
-    // Once more, by the new one, to go on.
-    expect(pc.asked()).toBe(2);
-    expect(pc.ended()).toBe(false);
-    expect(await told(pc.id)).toEqual([]);
-    const next = await pc.send("And now?");
-    await eventually(async () => (await promptStatus(next.id)) === "completed", 20_000);
-  }, 180_000);
-
-  // Its native supervisor holds the folder until the old one's command has ended; the old one then asks nothing more.
-  it("in a repository no other starts beside the old one, and the session goes on by itself once that is over", async () => {
-    const pc = await killedAtWork("repo", true);
-    expect(pc.notes).toEqual([]);
-    const wait = async () =>
-      (await rows("select status, start_wait from app.work_sessions where id = $1", pc.id))[0]!;
-    await eventually(async () => (await wait()).start_wait?.code === "checkout_busy", 40_000);
-    expect((await wait()).status).toBe("provisioning");
-    expect(await promptStatus(pc.prompt.id)).toBe("queued");
-    expect(pc.clis.map(running)).toEqual([true]);
-    await pc.commandOver();
-    await eventually(async () => !running(pc.clis[0]!), 20_000);
-    expect(pc.clis).toHaveLength(1);
-    expect(pc.asked()).toBe(1);
-
-    // The minute until the next try is over.
-    await rows(
-      "update app.work_sessions set start_wait = jsonb_set(start_wait, '{at}', to_jsonb(now()::text)) where id = $1",
-      pc.id,
-    );
-    const { db, jobs } = stack.built.core;
-    const [{ organization_id: organizationId }] = (await rows(
-      "select organization_id from app.work_sessions",
-    )) as [Json];
-    await db.withTenant({ organizationId, userId: null }, (tx) =>
-      jobs.sendInTx(tx, "work_session.pause_scan", {}),
-    );
-    await jobs.drain("work_session.pause_scan");
-    await eventually(async () => (await promptStatus(pc.prompt.id)) === "completed", 40_000);
-    expect(pc.clis).toHaveLength(2);
-    expect(pc.beside).toEqual([]);
-    expect(pc.asked()).toBe(2);
-    expect(await told(pc.id)).toEqual([]);
-  }, 180_000);
+  // In a repository the old one's native supervisor would hold the folder until its command ends (ADR-0210).
+  it.each([
+    ["a folder without Git", "plain", false],
+    ["a repository", "repo", true],
+  ])(
+    "in %s the session goes on by itself, with one agent, and the old one asks nothing more",
+    async (_where, name, git) => {
+      const pc = await killedAtWork(name, git);
+      expect(pc.notes).toHaveLength(1);
+      await eventually(async () => (await promptStatus(pc.prompt.id)) === "completed", 40_000);
+      expect(pc.clis).toHaveLength(2);
+      expect(pc.beside).toEqual([]);
+      expect(running(pc.clis[0]!)).toBe(false);
+      await pc.commandOver();
+      // Once more, by the new one, to go on.
+      expect(pc.asked()).toBe(2);
+      expect(pc.ended()).toBe(false);
+      expect(await told(pc.id)).toEqual([]);
+      const next = await pc.send("And now?");
+      await eventually(async () => (await promptStatus(next.id)) === "completed", 20_000);
+    },
+    180_000,
+  );
 });

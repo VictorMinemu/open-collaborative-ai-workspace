@@ -1009,6 +1009,25 @@ export class DeviceHub {
     return !pending;
   }
 
+  /**
+   * ADR-0210: starts that a connected device has had for a while without an answer are sent once more, with the same id.
+   * A runtime that still works on one only answers it on this delivery, and one that had answered says the same again.
+   */
+  async resendStarts(organizationId: string, minutes: number): Promise<number> {
+    const { rows } = await this.opts.db.withTenant({ organizationId, userId: null }, (tx) =>
+      tx.execute<{ device_id: string }>(sql`
+        update app.device_commands c set status='pending'
+          from app.work_sessions s, app.devices d
+         where c.organization_id=${organizationId}::uuid and c.kind='session.start' and c.status='sent'
+           and c.error is null and c.sent_at<now()-make_interval(mins=>${minutes})
+           and s.organization_id=c.organization_id and s.id=c.work_session_id and s.status='provisioning'
+           and d.organization_id=c.organization_id and d.id=c.device_id and d.status='online' and d.revoked_at is null
+        returning c.device_id`),
+    );
+    for (const id of new Set(rows.map((row) => row.device_id))) await this.requestFlush(id);
+    return rows.length;
+  }
+
   /** Ask the instance holding the device socket (maybe this one) to send pending commands. */
   async requestFlush(deviceId: string): Promise<void> {
     if (this.links.has(deviceId)) return this.flush(deviceId, false);

@@ -14071,8 +14071,10 @@ BEGIN
   CREATE OR REPLACE FUNCTION app.due_work_pause_orgs(p_after uuid)
   RETURNS TABLE (organization_id uuid)
   LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+    -- ADR-0210: whatever a queue waits for, somebody looks at it again. A session that is not idle has its own owner.
     SELECT DISTINCT p.organization_id FROM app.work_prompts p
-      WHERE p.status='queued' AND p.pause IS NOT NULL
+      JOIN app.work_sessions s ON s.organization_id=p.organization_id AND s.id=p.work_session_id AND s.status='idle'
+      WHERE p.status='queued'
         AND (p_after IS NULL OR p.organization_id>p_after)
         AND coalesce((p.pause->>'retryAt')::timestamptz,'-infinity')<=now()
       ORDER BY p.organization_id LIMIT 100
@@ -14092,10 +14094,14 @@ BEGIN
   RETURNS TABLE (organization_id uuid)
   LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
     SELECT DISTINCT s.organization_id FROM app.work_sessions s
-      WHERE s.start_wait IS NOT NULL AND s.status='provisioning'
+      WHERE s.status='provisioning'
         AND (p_after IS NULL OR s.organization_id>p_after)
-        AND s.start_wait->>'at' IS NOT NULL
-        AND (s.start_wait->>'code' IS NULL OR (s.start_wait->>'at')::timestamptz<=now())
+        AND ((s.start_wait->>'at' IS NOT NULL
+            AND (s.start_wait->>'code' IS NULL OR (s.start_wait->>'at')::timestamptz<=now()))
+          -- ADR-0210: a start that the device has not answered.
+          OR EXISTS (SELECT FROM app.device_commands c WHERE c.organization_id=s.organization_id
+            AND c.work_session_id=s.id AND c.kind='session.start' AND c.status='sent'
+            AND c.sent_at<now()-interval '5 minutes'))
       ORDER BY s.organization_id LIMIT 100
   $fn$;
   REVOKE ALL ON FUNCTION app.due_work_start_orgs(uuid) FROM PUBLIC;

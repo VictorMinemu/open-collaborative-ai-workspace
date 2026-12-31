@@ -40,7 +40,7 @@ const RETURN_LIMIT = { desktop: 3, service: 6 } as const;
 /** The server's own code: the agent's CLI is not ready on the computer (it is missing, or it is being updated). */
 export const RUNTIME_NOT_READY = "runtime_not_ready";
 /** A start without an answer for this long no longer holds a place: others must not wait for it. */
-const START_ANSWER_MINUTES = 5;
+export const START_ANSWER_MINUTES = 5;
 
 /** The cut that stops a turn, counted within `CUT_WINDOW_MS`: what it does may be what brings the computer down. */
 const MAX_CUTS = 3;

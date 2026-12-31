@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import {
   CHECKOUT_BUSY,
+  CHECKOUT_BUSY_MESSAGE,
   CHECKOUT_GONE,
   CHECKOUT_GONE_MESSAGE,
   WORK_SESSION_GRAINS as G,
@@ -12,6 +15,7 @@ import {
   WorkSessionDetail,
 } from "@ocw/contracts";
 import { workSessions } from "@ocw/db";
+import { MIGRATIONS_DIR } from "@ocw/db/migrate";
 import { eq, sql } from "drizzle-orm";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -980,8 +984,9 @@ describe("a start that fails for a moment", () => {
         await sweep();
       }
       expect(last).toBe(longest);
+      const start = await starting(c, id);
       expect((await session(id)).resuming).toMatchObject({ state: "continuing", promptId: null });
-      c.device.ack((await starting(c, id)).id, false, code);
+      c.device.ack(start.id, false, code);
       await deviceBarrier(c.device);
       expect((await session(id)).resuming).toMatchObject({
         state: "retrying",
@@ -1092,6 +1097,76 @@ describe("a start that fails for a moment", () => {
     await due(id);
     await sweep();
     await up(c, id);
+  });
+
+  it("brings back by itself a session that an earlier version had ended for a busy folder", async () => {
+    const c = await computer();
+    const back = await working(c);
+    const other = await working(c, "Another");
+    const old = await working(c, "Long ago");
+    const end = (id: string, error: string, days = 0) =>
+      su.query(
+        "update app.work_sessions set status='failed', last_error=$2, updated_at=now()-make_interval(days=>$3) where id=$1",
+        [id, error, days],
+      );
+    await su.query(
+      "update app.work_prompts set status='failed', completed_at=now() where id=any($1::uuid[])",
+      [[back.promptId, other.promptId, old.promptId]],
+    );
+    await end(back.id, CHECKOUT_BUSY_MESSAGE);
+    await end(other.id, CHECKOUT_GONE_MESSAGE);
+    await end(old.id, CHECKOUT_BUSY_MESSAGE, 30);
+    const mine = await su.query(
+      `insert into app.work_prompts (organization_id, work_session_id, author_user_id, body, position, status)
+       select organization_id, id, created_by, 'Are you there?', 99, 'queued' from app.work_sessions where id=$1 returning id`,
+      [back.id],
+    );
+    const migrator = new pg.Client({ connectionString: stack.db.migratorUrl });
+    await migrator.connect();
+    try {
+      await migrator.query(
+        readFileSync(join(MIGRATIONS_DIR, "20270216090000_busy_sessions_return", "migration.sql"), "utf8"),
+      );
+    } finally {
+      await migrator.end();
+    }
+    expect(await session(back.id)).toMatchObject({ status: "host_offline", lastError: null });
+    expect((await session(other.id)).status).toBe("failed");
+    expect((await session(old.id)).status).toBe("failed");
+    await restart(c);
+    expect((await up(c, back.id)).resumeRuntimeSessionId).toBe(`rt-${back.id}`);
+    expect(await take(c, back.id)).toEqual({ promptId: mine.rows[0].id, text: "Are you there?" });
+    await quiet(c, "session.start");
+  });
+
+  it("sends a start again, with its id, when a connected computer never answered it", async () => {
+    const c = await computer();
+    const { id, promptId } = await working(c);
+    await restart(c);
+    const start = await starting(c, id);
+    await quiet(c, "session.start");
+    await su.query("update app.device_commands set sent_at=now()-interval '6 minutes' where id=$1", [
+      start.id,
+    ]);
+    await sweep();
+    const again = await starting(c, id);
+    expect(again.id).toBe(start.id);
+    await quiet(c, "session.start");
+    c.device.ack(again.id);
+    expect((await take(c, id)).promptId).toBe(promptId);
+  });
+
+  it("looks again at a queue that waits without a reason", async () => {
+    const c = await computer();
+    const id = await open(c);
+    // What held it is over, and nobody looked again.
+    const spy = vi.spyOn(WorkSessionService.prototype, "tryDispatch").mockResolvedValue(null);
+    const mine = await ask(id, "Hello?");
+    spy.mockRestore();
+    expect(c.device.pending("prompt")).toEqual([]);
+    expect((await promptRow(mine)).pause).toBeNull();
+    await sweep();
+    expect(await take(c, id)).toEqual({ promptId: mine, text: "Hello?" });
   });
 
   it("does not wait for ever: after eight tries it fails with a sentence, and Try again takes the turn up", async () => {
