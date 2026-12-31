@@ -3,6 +3,8 @@ import {
   CHECKOUT_GONE_MESSAGE,
   PROJECT_FOLDER_UNAVAILABLE,
   PROJECT_FOLDER_UNAVAILABLE_MESSAGE,
+  SESSION_STILL_RUNNING,
+  SESSION_STILL_RUNNING_MESSAGE,
   type WorkSession,
 } from "@ocw/contracts";
 import { devices, type Tx, tenantOf, workPrompts } from "@ocw/db";
@@ -42,7 +44,7 @@ const CUT_WINDOW_MS = 60 * 60_000;
 const START_DELAY_MINUTES = [1, 2, 5, 10, 20, 30] as const;
 const MAX_STARTS = 8;
 /** What a device answers when the folder is only late, or when it cannot tell (every runtime before ADR-0199). */
-const TRANSIENT_START = new Set(["checkout_unavailable", PROJECT_FOLDER_UNAVAILABLE]);
+const TRANSIENT_START = new Set(["checkout_unavailable", PROJECT_FOLDER_UNAVAILABLE, SESSION_STILL_RUNNING]);
 
 const LATE_FOLDER =
   "The project folder isn’t available on the computer yet (it may be on a disk that isn’t mounted).";
@@ -51,6 +53,7 @@ const START_TEXT: Readonly<Record<string, string>> = {
   checkout_unavailable:
     "This session’s folder could not be opened on the computer. Check that it is still there, then try again.",
   [CHECKOUT_GONE]: CHECKOUT_GONE_MESSAGE,
+  [SESSION_STILL_RUNNING]: SESSION_STILL_RUNNING_MESSAGE,
 };
 
 /** Why a start failed, for people: a sentence, never a code. */

@@ -1154,6 +1154,14 @@ export const PROJECT_FOLDER_UNAVAILABLE_MESSAGE =
   "The project folder isn’t available on the device (it may be on a disk that isn’t mounted yet). Start the session again once the folder is back.";
 
 /**
+ * ADR-0205: the code a device gives while a process that is certainly of this session's earlier CLI does not end. Two
+ * CLIs never work for one session, so the start is tried again later.
+ */
+export const SESSION_STILL_RUNNING = "session_still_running";
+export const SESSION_STILL_RUNNING_MESSAGE =
+  "The agent’s earlier process for this session is still running on the computer and could not be closed. Restart the computer if this stays.";
+
+/**
  * ADR-0199: the path-free code a device gives when it is shown that a session's own copy no longer exists, or that
  * another folder is in the place of its folder or copy. Waiting does not bring it back, unlike `checkout_unavailable`,
  * which may pass and is also the answer in any doubt. A runtime from before this code answers that one for both.

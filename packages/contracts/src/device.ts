@@ -49,6 +49,9 @@ export const BACKGROUND_ENDED_MESSAGE =
 /** Nothing new is sent to this session until it is certain that nothing of the stopped turn runs. */
 export const STOP_UNPROVEN_MESSAGE =
   "Something this turn started may still be running, so the session is waiting for it to end. Close Tandem and open it again on that computer, or restart its service if it is a server.";
+/** ADR-0205: said once. Whatever it is keeps running, because it may be the person's own. */
+export const LEFTOVER_UNSURE_MESSAGE =
+  "The agent was cut off, and a program it may have started is still running in this folder. It was left alone because it could be yours.";
 export const WINDOWS_WRITER_UNAVAILABLE_MESSAGE =
   "To prevent conflicting edits, Windows devices can’t host sessions yet. Choose a Mac or Linux device.";
 
