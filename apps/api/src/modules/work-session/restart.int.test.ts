@@ -442,6 +442,39 @@ describe("a turn that a restart cut", () => {
     expect((await session(id)).lastError).toMatch(/before it confirmed the last message/);
   });
 
+  it("asks a person about a message with chosen files, and says the truth when nothing goes on", async () => {
+    const c = await computer();
+    const unread = async (body: string) => {
+      const id = await open(c);
+      const promptId = await ask(id, body);
+      c.device.ack((await c.device.command("prompt", id)).id);
+      await deviceBarrier(c.device);
+      return { id, promptId };
+    };
+    const files = await unread("Review these");
+    await su.query("update app.work_prompts set host_file_refs=$2::jsonb where id=$1", [
+      files.promptId,
+      JSON.stringify({
+        checkoutGeneration: randomUUID(),
+        files: [{ path: "src/a.ts", identity: "a".repeat(43), expiresAt: "2030-01-01T00:00:00.000Z" }],
+      }),
+    ]);
+    await restart(c);
+    await up(c, files.id);
+    await quiet(c, "prompt");
+    expect((await prompt(files.id, files.promptId)).status).toBe("failed");
+    expect((await session(files.id)).lastError).toMatch(/before it confirmed the last message/);
+    await setPolicy(false);
+    try {
+      const off = await unread("Publish it");
+      await restart(c, [files.id]);
+      await up(c, off.id);
+      expect((await session(off.id)).lastError).toMatch(/before it confirmed the last message/);
+    } finally {
+      await setPolicy(true);
+    }
+  });
+
   it("carries the request, and what had joined it, only when the conversation cannot be kept", async () => {
     const c = await computer({ steer: 1 });
     const { id, promptId: earlier } = await working(c, "Use tabs");
@@ -1112,6 +1145,62 @@ describe("a start that fails for a moment", () => {
     expect((await session(id)).status).toBe("failed");
   });
 
+  it("counts the tries of each reason apart", async () => {
+    const c = await computer();
+    const { id } = await working(c);
+    await restart(c);
+    const refuse = async (why: string) => {
+      c.device.ack((await starting(c, id)).id, false, why);
+      await deviceBarrier(c.device);
+      expect((await session(id)).status).toBe("provisioning");
+      await due(id);
+      await sweep();
+    };
+    for (let i = 0; i < 5; i += 1) await refuse(CHECKOUT_BUSY);
+    await refuse("Claude Code exited with code 1");
+    await refuse("checkout_unavailable");
+    await up(c, id);
+  });
+
+  it("keeps the conversation when the computer goes just as the session is started", async () => {
+    const c = await computer();
+    const { id } = await working(c);
+    await restart(c);
+    c.device.ack((await starting(c, id)).id, false, CHECKOUT_BUSY);
+    await deviceBarrier(c.device);
+    await su.query("update app.devices set status='offline' where id=$1", [c.deviceId]);
+    expect((await owner.request("POST", `${root}/${id}/continue`)).status).toBe(200);
+    expect((await sessionRow(id)).runtime_session_id).toBe(`rt-${id}`);
+    // The same for one that had failed.
+    await su.query("update app.work_sessions set status='failed', start_wait=null where id=$1", [id]);
+    expect((await owner.request("POST", `${root}/${id}/continue`)).status).toBe(200);
+    expect((await sessionRow(id)).runtime_session_id).toBe(`rt-${id}`);
+    await restart(c);
+    expect((await up(c, id)).resumeRuntimeSessionId).toBe(`rt-${id}`);
+  });
+
+  it("goes on with less when Full access was withdrawn while the computer was away", async () => {
+    const c = await computer();
+    const { id } = await working(c);
+    await su.query("update app.work_sessions set permission_mode='fullAccess' where id=$1", [id]);
+    await restart(c);
+    const start = await starting(c, id);
+    expect(start.payload.permissionMode).not.toBe("fullAccess");
+    expect(start.payload.resumeRuntimeSessionId).toBe(`rt-${id}`);
+    expect((await session(id)).permissionMode).not.toBe("fullAccess");
+  });
+
+  it("leaves the choice about a busy folder to the person who has just opened the session", async () => {
+    const c = await computer();
+    const created = await owner.request("POST", root, { projectId: c.projectId, worktree: false });
+    expect(created.status, JSON.stringify(created.body)).toBe(200);
+    const id = String(created.body!.id);
+    await starting(c, id);
+    await restart(c);
+    await starting(c, id);
+    expect((await sessionRow(id)).start_wait).toBeNull();
+  });
+
   it("waits too when the process had already said that it was ready", async () => {
     const c = await computer();
     const { id, promptId } = await working(c);
@@ -1164,6 +1253,13 @@ describe("a start that fails for a moment", () => {
     await end(back.id, CHECKOUT_BUSY_MESSAGE);
     await end(other.id, CHECKOUT_GONE_MESSAGE);
     await end(old.id, CHECKOUT_BUSY_MESSAGE, 30);
+    // Its message is from three days ago: nobody expects it to run now.
+    const stale = await working(c, "Stale");
+    await su.query(
+      "update app.work_prompts set status='queued', created_at=now()-interval '3 days' where id=$1",
+      [stale.promptId],
+    );
+    await end(stale.id, CHECKOUT_BUSY_MESSAGE);
     const mine = await su.query(
       `insert into app.work_prompts (organization_id, work_session_id, author_user_id, body, position, status)
        select organization_id, id, created_by, 'Are you there?', 99, 'queued' from app.work_sessions where id=$1 returning id`,
@@ -1181,6 +1277,7 @@ describe("a start that fails for a moment", () => {
     expect(await session(back.id)).toMatchObject({ status: "host_offline", lastError: null });
     expect((await session(other.id)).status).toBe("failed");
     expect((await session(old.id)).status).toBe("failed");
+    expect((await session(stale.id)).status).toBe("failed");
     await restart(c);
     expect((await up(c, back.id)).resumeRuntimeSessionId).toBe(`rt-${back.id}`);
     expect(await take(c, back.id)).toEqual({ promptId: mine.rows[0].id, text: "Are you there?" });

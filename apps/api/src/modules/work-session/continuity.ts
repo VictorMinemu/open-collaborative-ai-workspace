@@ -79,14 +79,16 @@ const JOINED = "\n\nAdded while it ran:\n\n";
  */
 export function dispatchText(
   s: Pick<SessionRow, "runtimeSessionId">,
-  p: Pick<Prompt, "body" | "pause">,
+  p: Pick<Prompt, "body" | "pause" | "hostFileRefs">,
   joined: readonly string[] = [],
 ) {
   if (!p.pause?.continues) return p.body;
   const text = p.pause.unsure ? UNSURE_TEXT : p.pause.lost ? RESTART_TEXT : CONTINUE_TEXT;
   if (keepsConversation(s, p)) return text;
   // Without the runtime's own conversation the continuation carries the request it speaks of.
-  return [`${text}\n\nThe request was:\n\n${p.body}`, ...joined].join(JOINED);
+  const files = p.hostFileRefs?.files.map((file) => JSON.stringify(file.path)).join(", ");
+  const chosen = files ? `\n\nFiles of the project that were chosen with it: ${files}` : "";
+  return [`${text}\n\nThe request was:\n\n${p.body}${chosen}`, ...joined].join(JOINED);
 }
 
 /** The messages that had joined turn `p`, when the runtime no longer has the conversation that held them. */
@@ -101,7 +103,7 @@ export async function joinedText(tx: Tx, s: SessionRow, p: Prompt) {
 }
 
 /** Whether a stored command still says what its prompt says. */
-export function sameDispatchText(p: Pick<Prompt, "body" | "pause">, text: unknown) {
+export function sameDispatchText(p: Pick<Prompt, "body" | "pause" | "hostFileRefs">, text: unknown) {
   return [{ runtimeSessionId: "kept" }, { runtimeSessionId: null }].some((s) => {
     const own = dispatchText(s, p);
     return own === text || (!keepsConversation(s, p) && String(text).startsWith(own + JOINED));

@@ -105,14 +105,16 @@ export function startRetry(s: SessionRow, error: string | null): StartWait | nul
   if (!error || s.folderPreparationId || error === CHECKOUT_GONE) return null;
   const known = TRANSIENT_START.has(error);
   if (!s.startWait && (!known || s.lastLocalSeq <= 0)) return null;
-  const count = (s.startWait?.count ?? 0) + 1;
+  const code = known ? error : START_FAILED;
+  // Each reason has its own tries: a long wait for a folder says nothing about what came after it.
+  const count = (s.startWait?.code === code ? s.startWait.count : 0) + 1;
   if (!LASTING.has(error) && count >= (known ? MAX_STARTS : MAX_UNKNOWN_STARTS)) return null;
   const nth = (delays: readonly number[]) => delays[Math.min(count, delays.length) - 1]!;
   const seconds = BUSY.has(error) ? nth(BUSY_DELAY_SECONDS) : nth(START_DELAY_MINUTES) * 60;
   return {
     count,
     at: new Date(Date.now() + seconds * 1000).toISOString(),
-    code: known ? error : START_FAILED,
+    code,
   };
 }
 
@@ -172,13 +174,15 @@ export async function cutTurn(
   if (stopped || s.folderPreparationId || p.steeredInto || !ACTIVE_STATES.includes(s.status)) return "";
   if (p.pause?.stopped) return CUT_TEXT.stopped;
   // The device never said that it began, so nobody knows whether it ran. ADR-0210: the agent gets it again with that
-  // said, and looks first. A command cannot carry such a text.
-  if (p.status === "dispatched" && !p.pause?.continues && p.body.startsWith("/")) return CUT_TEXT.unsure;
+  // said, and looks first. Neither a command nor a message with files chosen in the project can carry such a text.
+  const unsure = p.status === "dispatched" && !p.pause?.continues;
+  if (unsure && (p.body.startsWith("/") || p.hostFileRefs)) return CUT_TEXT.unsure;
+  const ends = (text: string) => (unsure ? CUT_TEXT.unsure : text);
   if (p.executionGrant?.ownerId !== s.createdBy || !matchesIssuedAttempt(s, p, p.executionGrant))
-    return CUT_TEXT.owner;
-  if (s.pendingRuntime) return CUT_TEXT.agent;
-  if (!(await launchTurnAllowed(tx, s, { ...p, status: "queued" }, false))) return CUT_TEXT.outside;
-  if ((await loadWorkZonePolicy(tx)).continueAfterRestart === false) return CUT_TEXT.off;
+    return ends(CUT_TEXT.owner);
+  if (s.pendingRuntime) return ends(CUT_TEXT.agent);
+  if (!(await launchTurnAllowed(tx, s, { ...p, status: "queued" }, false))) return ends(CUT_TEXT.outside);
+  if ((await loadWorkZonePolicy(tx)).continueAfterRestart === false) return ends(CUT_TEXT.off);
   const now = Date.now();
   const cuts = [
     ...(p.pause?.cuts ?? []).filter((at) => now - Date.parse(at) < CUT_WINDOW_MS),

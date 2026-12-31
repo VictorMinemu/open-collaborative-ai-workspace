@@ -312,6 +312,8 @@ export async function requestSwitch(
     clientKind: auth.clientKind,
     metadata: { from: s.runtime, to: target.runtime, model: target.model },
   });
+  // ADR-0210: one that waits for its agent may wait no more with another one.
+  await svc.askNow(tx, s);
   await svc.tryDispatch(tx, s);
   return (await svc.emitSession(tx, s.id))!;
 }

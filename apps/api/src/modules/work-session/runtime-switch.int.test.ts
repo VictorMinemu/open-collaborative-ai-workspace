@@ -414,6 +414,40 @@ describe("moving a session to another agent (ADR-0158)", () => {
     expect((await turn(id, "Still there?", "Yes.")).text).toContain("Hello");
   });
 
+  it("moves at once a session that waits because its own agent is not ready (ADR-0210)", async () => {
+    const { rows } = await su.query(
+      "select id from app.work_sessions where device_id=$1 and status<>'archived'",
+      [deviceId],
+    );
+    for (const row of rows)
+      await su.query("update app.work_sessions set status='completed' where id=$1", [row.id]);
+    const id = await startSession(owner, device, projectId);
+    await su.query(
+      "update app.work_sessions set status='provisioning', runtime_session_id='rt-old', start_wait=$2 where id=$1",
+      [id, { count: 3, at: new Date(Date.now() + 1_800_000).toISOString(), code: "runtime_not_ready" }],
+    );
+    const { rows: was } = await su.query("select runtime_info from app.devices where id=$1", [deviceId]);
+    await su.query(
+      `update app.devices set runtime_info=(select jsonb_agg(case when r->>'id'='claude-code'
+          then r||'{"installed":false}'::jsonb else r end) from jsonb_array_elements(runtime_info) r) where id=$1`,
+      [deviceId],
+    );
+    try {
+      const res = await put(id, toCodex);
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      const start = await device.command("session.start", id);
+      expect(start.payload).toMatchObject({ runtime: "codex" });
+      expect(await session(id)).toMatchObject({ runtime: "codex", pendingRuntime: null });
+      device.ack(start.id);
+      await barrier();
+    } finally {
+      await su.query("update app.devices set runtime_info=$2::jsonb where id=$1", [
+        deviceId,
+        JSON.stringify(was[0].runtime_info),
+      ]);
+    }
+  });
+
   it("refuses an agent that cannot run, with the reason, and changes nothing", async () => {
     const id = await startSession(owner, device, projectId);
     const unknown = await put(id, { runtime: "codex", model: "nope" });

@@ -2221,6 +2221,13 @@ export class WorkSessionService implements DeviceSessionHandler {
     this.offerReturns(tx, s);
   }
 
+  /** The LOCKED session's next try of a start that waits comes now. */
+  async askNow(tx: Tx, s: SessionRow) {
+    if (s.status !== "provisioning" || !s.startWait?.at) return;
+    await this.setStartWait(tx, s, { ...s.startWait, at: new Date().toISOString() });
+    this.offerReturns(tx, s);
+  }
+
   private async setStartWait(tx: Tx, s: SessionRow, wait: StartWait) {
     s.startWait = wait;
     await tx.update(workSessions).set({ startWait: wait }).where(eq(workSessions.id, s.id));
@@ -2282,11 +2289,21 @@ export class WorkSessionService implements DeviceSessionHandler {
    */
   async startHeld(tx: Tx, s: SessionRow): Promise<boolean> {
     if (s.status !== "provisioning" || !s.startWait?.at) return false;
-    const note = s.lastError;
+    // The computer has just gone: that proves nothing about its conversations, and its next connection starts them.
+    const host = await this.hostNow(tx, s);
+    if (!host.online) return false;
     if ((await sessionAdmission(tx, this.deps.perms, s, s.createdBy, s.permissionMode, true)) !== "allowed") {
       await this.setStatus(tx, s, "host_offline");
       return false;
     }
+    // A change of agent goes first: the one that is not ready may be the one that the person leaves.
+    if (s.pendingRuntime && !s.checkoutConflict) await applySwitch(tx, this.deps, this, s, "ended");
+    // The owner has withdrawn Full access while the session was away: it goes on with less, as one that is here does.
+    if (s.permissionMode === "fullAccess" && !host.fullAccess) {
+      await this.reauthorize(tx, s, "device_opt_out");
+      if (s.status !== "provisioning") return false;
+    }
+    const note = s.lastError;
     const missing = await this.settleThread(tx, s);
     if (missing) {
       await this.retryStart(tx, s, missing);
@@ -2311,6 +2328,14 @@ export class WorkSessionService implements DeviceSessionHandler {
            > (select count(*) from app.work_prompts p where p.organization_id=c.organization_id
                 and p.work_session_id=${parent.id}::uuid and p.source_session_id=c.id)`);
     for (const { id } of rows) await this.syncChildResult(tx, parent.organizationId, id);
+  }
+
+  private async hostNow(tx: Tx, s: SessionRow) {
+    const [host] = await tx
+      .select({ status: devices.status, revokedAt: devices.revokedAt, fullAccess: devices.fullAccessOptIn })
+      .from(devices)
+      .where(and(eq(devices.organizationId, s.organizationId), eq(devices.id, s.deviceId)));
+    return { online: host?.status === "online" && !host.revokedAt, fullAccess: host?.fullAccess === true };
   }
 
   /** ADR-0158: something the parent asked of this child may have ended. The job reads what is still to be answered. */
@@ -2799,8 +2824,14 @@ export class WorkSessionService implements DeviceSessionHandler {
     const refused =
       !!s.pendingRuntime && !s.checkoutConflict && !(await applySwitch(tx, this.deps, this, s, "ended"));
     if (s.checkoutConflict) return;
-    if ((await reconcileAllowances(tx, this.deps, s)).pending) {
-      // The device still has to say that the last process is gone. A person who tries again waits for that too (ADR-0210).
+    // ADR-0210: nothing can be said of the conversation of a computer that is off, so it is kept until that is back.
+    const away =
+      purpose === "reopen" &&
+      !!s.runtimeSessionId &&
+      !s.folderPreparationId &&
+      !(await this.hostNow(tx, s)).online;
+    if ((await reconcileAllowances(tx, this.deps, s)).pending || away) {
+      // The device still has to say that the last process is gone. A person who tries again waits for that too.
       if (purpose === "reopen") {
         await this.setStartWait(tx, s, { count: 0, at: new Date().toISOString(), code: null });
         await this.setStatus(tx, s, "provisioning", { lastError: null }, false, source);
@@ -2850,9 +2881,9 @@ export class WorkSessionService implements DeviceSessionHandler {
       kind: "session.start",
       payload,
     });
-    // ADR-0200: it is on its way. The failures in a row are kept for its answer.
+    // ADR-0200: it is on its way. The failures in a row, and their reason, are kept for its answer.
     if (s.startWait) {
-      await this.setStartWait(tx, s, { count: s.startWait.count, at: null, code: null });
+      await this.setStartWait(tx, s, { ...s.startWait, at: null });
     }
     if (!payload.resumeRuntimeSessionId) await this.inNewThread(tx, s);
     await this.setStatus(tx, s, "provisioning", refused ? {} : { lastError: null }, false, source);
@@ -4426,8 +4457,11 @@ export class WorkSessionService implements DeviceSessionHandler {
           if (startQueued.length > 0) {
             const prior = startQueued[0]!.payload.resumeRuntimeSessionId;
             if (!prior || (prior === s.runtimeSessionId && (await this.canResumeThread(tx, s)))) {
-              // ADR-0210: this start goes again, and now it is the platform that brings the session back.
-              if (!s.folderPreparationId) await this.setStartWait(tx, s, { count: 0, at: null, code: null });
+              // ADR-0210: this start goes again, and now it is the platform that brings the session back. The person who
+              // opened a new session in a folder still looks at it, and chooses if that is busy.
+              const watched = !s.startWait && s.lastLocalSeq <= 0 && (await this.isPersonalCheckout(tx, s));
+              if (!s.folderPreparationId && !watched)
+                await this.setStartWait(tx, s, { count: 0, at: null, code: null });
               if (s.status === "host_offline") await this.setStatus(tx, s, "provisioning");
               continue;
             }
