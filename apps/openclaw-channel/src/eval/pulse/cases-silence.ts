@@ -64,7 +64,7 @@ export const SILENCE: readonly Moment[] = [
     now: at(1, "16:00"),
     cause: "planned",
     expect: "silence",
-    because: "It is Carla's job and she already said so.",
+    because: "It is Carla's job and Carla already said so.",
     items: [chat("m1", at(1, "11:30"), "Bruno Díaz notified everyone here in #operaciones")],
     read: [
       search(
