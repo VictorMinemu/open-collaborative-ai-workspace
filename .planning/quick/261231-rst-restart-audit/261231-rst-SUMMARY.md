@@ -4,7 +4,7 @@
 it back, and a record without a holder refused the folder for ever. Every session of that repository ended as failed, and
 neither Try again nor a restart helped. Reproduced in an isolated runtime, then fixed at its cause.
 
-**Done.** 23 faults of the way back, each with its cause and proof: [BUGS](261231-rst-BUGS.md). The map of every state
+**Done.** 26 faults of the way back, each with its cause and proof: [BUGS](261231-rst-BUGS.md). The map of every state
 that waits and who ends it: [MAP](261231-rst-MAP.md). The decision, and the comparison with T3 Code:
 [ADR-0210](../../../docs/adr/0210-every-session-comes-back-by-itself.md).
 

@@ -50,18 +50,20 @@ background, and the supervisor then frees the folder.
 **A session that comes back waits for a busy folder, for its agent or for its project's folder, and never fails for it.** It
 says for which. After a crash a folder is free within seconds, so the first tries come after 3, 10, 30 and 60 seconds,
 and later ones every ten minutes at most. The first start of a new session, and one that a person asked for, still answer
-that person at once. A start that fails for a reason nobody knows is tried four times.
+that person at once. A start that fails for a reason nobody knows is tried four times, and each reason has its own tries.
+A waiting change of agent goes before anything is asked about the old one. Full access that the owner withdrew meanwhile
+lowers the session, as it does while the computer is connected.
 
 **Whoever waits asks again at once** when another session of the computer ends, when the computer says what its agents can
 do, and at each new connection. *(ADR-0200 kept the time of the next try through a new link.)*
 
 **A message that the device never confirmed goes on.** The agent gets it again with a text that says that it may already
-have reached it, and that it must look at what is done before it acts. A `/` command cannot carry such a text, so it is
-still left to the person. *(ADR-0200 left every such message to the person.)*
+have reached it, and that it must look at what is done before it acts. A `/` command and a message with files
+chosen in the project cannot carry such a text, so they are still left to the person. *(ADR-0200 left every such message to the person.)*
 
 **A conversation that cannot be proven is replaced, not parked.** With the computer connected no other proof will come. The
 new conversation carries the session's history, and the timeline says so. What is only missing for now (the agent's CLI
-is not ready) is waited for. *(ADR-0200 parked the session.)*
+is not ready) is waited for, and nothing is decided while the computer is off. *(ADR-0200 parked the session.)*
 
 **A start or a queue that nobody looks at is found by the minute's scan.** A start without an answer for five minutes is sent
 again with the same id, so a device that has it does not start twice. A queue of an idle session is offered to the
@@ -71,7 +73,8 @@ arbiter whatever it waited for.
 reads "Reconnecting" or "Waiting", never "Starting". *(ADR-0200 brought it back as a session at work.)*
 
 **Sessions that this fault had ended in the last seven days come back by themselves.** A migration parks them, and the next
-connection of their computer starts them with every right decided again.
+connection of their computer starts them with every right decided again. One whose waiting message is older than two days
+stays as it is.
 
 ### The link
 

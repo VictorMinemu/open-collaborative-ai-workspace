@@ -30,12 +30,20 @@
 | B21 C | A session whose agent was being updated failed or waited half an hour | Not ready was no reason to wait, and its end told nobody | 2 | It waits, and asks when the computer reports its agents | `restart.int.test.ts` |
 | B22 C | A turn that the runtime no longer knew left the session Offline on a connected computer | It waited for an inventory that would not come | 1 | The session comes back as after a restart | `recovery.int.test.ts` |
 | B23 C | A repository would wait for a server that the person's own Claude Code had left there | Any Claude Code environment counted as the old agent's | 2 | The record says that its agent carries a mark | `checkout-leftovers.test.ts` |
+| B24 C | A session whose agent was removed or not ready ignored a change to the other agent | The old agent was asked about first, and it never answered | 2 | The change goes first, at once | `runtime-switch.int.test.ts` |
+| B25 C | A conversation was replaced by a summary because the computer went off at that moment, or by Try again while it was off | Off was read as "cannot be proven" | 2 | Nothing is decided about a computer that is off | `restart.int.test.ts` |
+| B26 C | A session with Full access stayed away after its owner had withdrawn that while the runtime was closed | Only sessions of agents were decided again at the return | 2 | It goes on with less, as one that is connected does | `restart.int.test.ts` |
 
-Sessions that B1 or B10 had ended in the last seven days return by themselves: migration
+Sessions that B1 or B10 had ended in the last seven days return by themselves, except those whose waiting message is
+older than two days (Try again brings them back): migration
 `20270216090000_busy_sessions_return`, tested in `upgrade.int.test.ts` and `restart.int.test.ts`.
 
 The permanent test is `close-and-open.int.test.ts`: the real API, daemon and Claude Code with several sessions, closed,
 killed twice in a row, and killed with a network drop.
+
+An independent review of the server and the screen found B24 to B26 and five faults of this change itself (tries counted
+together, a message with chosen files sent without them, a wrong sentence for an unread message, a new session that lost
+the choice about a busy folder, old messages run by the migration). All are fixed, each with a test that failed before.
 
 ## Not fixed, and why
 
