@@ -254,7 +254,7 @@ it("never cuts an emoji in half: the database takes no half of one, and Pulse wo
   // A message of Pulse as long as it may be, and its long answer.
   const { ev } = await p.wake();
   await p.report(ev, {
-    message: upTo(L.messageMax),
+    message: "a".repeat(L.messageMax - 2) + "🙂",
     about: [{ key: "introduction" }],
   });
   await p.look();
