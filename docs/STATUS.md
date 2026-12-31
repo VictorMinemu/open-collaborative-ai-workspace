@@ -1246,3 +1246,6 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
 - **Stop (ADR-0203):** a stopped turn ends once nothing that it started runs, and what earlier turns left in the
   background stays. An agent that does not answer is closed and goes on with the next message. A message that waits for
   the agent to start can be taken back. Checked with the real CLIs on macOS and Linux, not on Windows.
+- **An agent that outlives the runtime (ADR-0205):** in a folder without Git, the next start of the runtime ends it before
+  it takes any session, so a session that goes on by itself never has two agents. Checked with the real CLIs on macOS and
+  Linux, not on Windows. What a dead agent leaves with the runtime alive, and repositories, come next.
