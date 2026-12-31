@@ -242,7 +242,7 @@ describe("what may still be alive", () => {
       kill: (pid) => void killed.push(pid),
     };
     const { cleared } = await clearLeftovers(
-      { list: async () => [record], discard: async (n) => n },
+      { list: async () => [record], discard: async () => undefined },
       source,
       boot,
       { term: 50, kill: 50, step: 1, settle: 10 },
@@ -302,7 +302,7 @@ describe("what may still be alive", () => {
   });
   it("keeps a lease when the system does not say what runs", async () => {
     const { cleared } = await clearLeftovers(
-      { list: async () => [{ nonce, madeAt: Date.now(), root: "1:2" }], discard: async (n) => n },
+      { list: async () => [{ nonce, madeAt: Date.now(), root: "1:2" }], discard: async () => undefined },
       { adoptedByInit: true, list: async () => null, look: async () => new Map(), kill: () => undefined },
       boot,
     );

@@ -852,12 +852,14 @@ int main(int argc,char **argv) {
   _setmode(_fileno(stdout),_O_BINARY);
 #else
   heed(SIG_IGN);
+  signal(SIGPIPE,SIG_IGN);
   if(setvbuf(stdin,NULL,_IONBF,0))return 2;
 #endif
   if(!read_request(stdin))return 2;
   int admitted=admit();
   if(admitted!=1){publish(admitted<0?'B':'X');return 2;}
-  if(fputs(OCW_CHECKOUT_BUILD "\n",stdout)==EOF || fflush(stdout))return 2;
+  /* A daemon that died while it was answered ends the lease as its EOF does. */
+  if(fputs(OCW_CHECKOUT_BUILD "\n",stdout)==EOF || fflush(stdout))return retire()?0:2;
   int armed=0;
   for(;;){
 #ifndef _WIN32
@@ -880,6 +882,6 @@ int main(int argc,char **argv) {
       if(armed)return 2;
       if(ok)armed=cmd=='D'?2:1;
     }
-    if(!publish(ok?'Y':'X'))return 2;
+    if(!publish(ok?'Y':'X'))return armed!=1 && retire()?0:2;
   }
 }

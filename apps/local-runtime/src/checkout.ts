@@ -170,8 +170,7 @@ function recordsOf(helper: Helper): LeaseRecords {
   };
   return {
     list: async () => parseLeftovers(await ask("--leftovers", "")),
-    discard: async (nonces) =>
-      (await ask("--discard", nonces.map((n) => `${n}\0`).join(""))).split("\n").filter(Boolean),
+    discard: async (nonces) => void (await ask("--discard", nonces.map((n) => `${n}\0`).join(""))),
   };
 }
 
@@ -313,9 +312,9 @@ const ANSWER_MS = 5_000;
 async function claim(cwd: string, tree: Tree) {
   try {
     return await offerClaim(cwd, tree);
-  } catch (error) {
+  } catch {
     // Busy, or a record that nobody can read: both may be what a helper left when it was killed.
-    if ((await clearDeadLeases(await selectedHelper())).cleared.length === 0) throw error;
+    await clearDeadLeases(await selectedHelper());
     return offerClaim(cwd, tree);
   }
 }

@@ -25,8 +25,8 @@ export interface Leftover {
 export interface LeaseRecords {
   /** Every record that nobody holds. */
   list(): Promise<Leftover[]>;
-  /** Removes those that nobody holds still. Answers which. */
-  discard(nonces: string[]): Promise<string[]>;
+  /** Removes those that nobody holds still. */
+  discard(nonces: string[]): Promise<void>;
 }
 
 /** One line of the helper: generation, seconds, `volume:file`. */
@@ -161,6 +161,8 @@ export async function clearLeftovers(
     if (passed > times.term + times.kill) break;
     if (open.length > 0) await new Promise((resolve) => setTimeout(resolve, times.step));
   }
-  const cleared = dead.length > 0 ? await records.discard(dead.map((r) => r.nonce)) : [];
+  // Another daemon of this user may be clearing the same ones: what is dead is dead for both.
+  const cleared = dead.map((r) => r.nonce);
+  if (cleared.length > 0) await records.discard(cleared);
   return { cleared, kept: found.map((r) => r.nonce).filter((n) => !cleared.includes(n)) };
 }
