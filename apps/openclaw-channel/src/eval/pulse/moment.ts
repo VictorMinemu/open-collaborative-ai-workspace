@@ -89,7 +89,9 @@ export const asked = (id: string, when: string, text: string, words: string): It
   ...request(id, when, text),
   words,
 });
-export const stopped = item("automations", "needs_attention 2027-01-11T06:00:00.000Z");
+/** As `pulse-facts.ts` hands it over: its state says when it stopped, which is also when it changed. */
+export const stopped = (id: string, when: string, text: string, isNew = true): Item =>
+  item("automations", `needs_attention ${when}`)(id, when, text, isNew);
 
 let matters = 0;
 export const matter = (

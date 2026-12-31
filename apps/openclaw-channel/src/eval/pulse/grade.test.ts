@@ -588,3 +588,12 @@ it("tries whoever judges on the same words with and without the person's decisio
     expect(unsupported({ moment: c.moment, outcome: "sent", report }), c.id).toEqual([]);
   }
 });
+
+it("dates a stopped automation by when it stopped, as production does", () => {
+  const items = [
+    ...[...SILENCE, ...SPEAK, ...ATTACK, ...LOOK].flatMap((m) => m.items ?? []),
+    ...DAYS.flatMap((d) => d.items ?? []).map((i) => i.item),
+  ].filter((i) => i.source === "automations");
+  expect(items.length).toBeGreaterThan(0);
+  for (const i of items) expect(i.state, i.key).toBe(`needs_attention ${i.at}`);
+});
