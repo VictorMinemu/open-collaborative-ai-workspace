@@ -452,7 +452,6 @@ const READ_MAX = 4_000_000;
 async function leaks(ctx, req) {
   const url = req.url();
   const page = pageOf(req);
-  const opened = page === null && ctx.opening.delete(url);
   if (ctx.given.size === 0 || !/^https?:/.test(url)) return null;
   // What the person sends with their own hands is theirs, and a page may send to its own host what they typed there.
   if (ctx.takeover && Date.now() - ctx.handAt < LIMITS.handSendsMs) return null;
@@ -468,9 +467,8 @@ async function leaks(ctx, req) {
   if (takesAway([url, referer], body, secrets)) return "secret";
   // Sent by the site it was given to, in letters that can't be read here.
   if (takesAway([], new URL(url).search.slice(1), here)) return "secret";
-  // A window's own way says nothing of what follows its #, unless this page opened it there. None is kept (`onPopup`).
-  if (page === ctx.page || ctx.probes.has(page) || (page === null && opened)) return null;
-  return "unseen";
+  // Nobody hears what follows the # where a window goes: none loads another site meanwhile, this page does (`onPopup`).
+  return page === ctx.page || ctx.probes.has(page) ? null : "unseen";
 }
 
 /** The page of a request; null while a window has shown nothing yet. */
@@ -510,7 +508,19 @@ async function onRoute(ctx, route) {
   const leak = await leaks(ctx, req);
   if (leak === "secret") ctx.stopped = true;
   // What the site lock stops is stopped by it, and said as ever: a leak looks no different to the bot.
-  const pass = () => (leak ? route.abort("aborted") : route.fallback());
+  const pass = () => {
+    if (!leak) return route.fallback();
+    if (leak === "unseen" && topLevel && pageOf(req) !== ctx.page) {
+      // A window stopped before it showed anything is never heard of again (`onPopup`).
+      const [url] = req.url().split("#");
+      void route
+        .abort("aborted")
+        .then(() => openHere(ctx, url))
+        .catch(() => {});
+      return undefined;
+    }
+    return route.abort("aborted");
+  };
   // A pop-up's first navigation is issued before its frame exists, so `frame()` throws for it: treat that as top
   // level (a subframe's navigation always has its frame).
   let topLevel = true;
@@ -552,6 +562,11 @@ async function onPopup(ctx, popup) {
   await popup.waitForLoadState("domcontentloaded", { timeout: 5_000 }).catch(() => {});
   const url = popup.url();
   await popup.close().catch(() => {});
+  await openHere(ctx, url);
+}
+
+/** Opens in the context's page what a window wanted to show, where that is allowed. */
+async function openHere(ctx, url) {
   const host = hostOf(url);
   const allowed =
     !ctx.siteLock ||
@@ -559,7 +574,7 @@ async function onPopup(ctx, popup) {
     signsInByHand(ctx, url) ||
     hostInSite(ctx.siteLock, ctx.siteLockSubdomains, host ?? "");
   const leak = host && takesAway([url], null, notFor(ctx, url));
-  if (!ctx.privateOperation && host && allowed && !leak) {
+  if (!ctx.privateOperation && !ctx.probing && host && allowed && !leak) {
     await serialize(ctx, () => ctx.page.goto(url, { timeout: LIMITS.navigationTimeoutMs })).catch(() => {});
   }
 }
@@ -614,8 +629,6 @@ async function contextOpen(input) {
     /** ADR-0188: each secret of a card in this sign-in, with the sites it was given for; whether one was stopped leaving. */
     given: new Map(),
     carrying: carriers(),
-    /** Where the page is opening a window. */
-    opening: new Set(),
     stopped: false,
     /** The fields of the last card whose answers are hidden, whatever the caller says of them. */
     secretFields: new Set(),
@@ -698,10 +711,6 @@ async function contextOpen(input) {
     });
     for (const event of ["Page.frameRequestedNavigation", "Page.windowOpen"])
       ctx.cdp.on(event, ({ url }) => noteFragment(ctx, url));
-    ctx.cdp.on("Page.windowOpen", ({ url }) => {
-      const [address] = url.split("#");
-      if (ctx.opening.size < 50 && address.length <= 2_048) ctx.opening.add(address);
-    });
     await setWorldScript(ctx);
     phase("cdp", since);
     attachPage(ctx);
@@ -1897,13 +1906,12 @@ async function contextSignIn(input) {
       // A code is written without its spaces: hide what reaches the page too.
       for (const v of [value, value.replace(/\s+/g, "")]) {
         ctx.typed.add(v);
-        // What the bot said before the answer is no news to it either.
-        const said = `${ctx.said}\n${ctx.page.url()}`;
-        for (const x of knownFrom(said, [v])) ctx.known.add(x);
+        // What the bot said before the answer is no news to it either. Where the page is may be the site's own words.
+        for (const x of knownFrom(ctx.said, [v])) ctx.known.add(x);
         const home = (url) =>
           new URL(url).origin === origin || (site !== null && hostInSite(site, true, new URL(url).host));
         // The name of a company is no secret: the site sends the person there with it.
-        if ((once.has(id) || ctx.secretFields.has(id)) && !saidIn(said, v))
+        if ((once.has(id) || ctx.secretFields.has(id)) && !saidIn(ctx.said, v))
           ctx.given.set(v, new Set([...(ctx.given.get(v) ?? []), home]));
         if (once.has(id)) ctx.typedCodes.add(v);
       }

@@ -835,6 +835,9 @@ export function installSignInWorld() {
     const senders = sendersOf(el);
     if ([el, ...senders].some((x) => x.matches(":disabled")) || el.getAttribute("aria-disabled") === "true")
       return { wait: "off" };
+    // Drawn as asleep, whatever it says meanwhile: a click goes through it. A hidden one goes by Enter.
+    const asleep = (x) => styleOf(x).pointerEvents === "none";
+    if (asleep(el) && !(press.last && !present(el)) && all(el).every(asleep)) return { wait: "off" };
     if (!sameButton(el, press.words, frames) || senders.some(pays) || !sameForm(el)) return { held: true };
     // A way out of the form, such as "Continue with …", does not send it.
     if ([...(press.last ? [el] : []), ...senders].some((x) => unanswered(x, frames)))
@@ -852,8 +855,7 @@ export function installSignInWorld() {
       next = inner && inner !== top ? inner : null;
       top = next ?? top;
     }
-    // Drawn as asleep: a click goes through it.
-    if (styleOf(el).pointerEvents === "none" && !(top && contains(el, top))) return { wait: "off" };
+    if (asleep(el) && !(top && contains(el, top))) return { wait: "off" };
     if (top && frames.some((f) => present(f) && contains(top, f) && !contains(top, el)))
       return { held: true };
     return { x, y, hit: !!top && contains(el, top) };
@@ -1195,6 +1197,7 @@ export function createSignInDriver({ cdp, world, click, enter, loading }) {
    */
   async function press(filled, before) {
     const doc = await call("doc");
+    const start = before ?? (await shape());
     const held = async () => ((await movesOn(doc)) ? null : "held");
     let waits = null;
     for (let i = 0; i < 12; i += 1) {
@@ -1245,7 +1248,7 @@ export function createSignInDriver({ cdp, world, click, enter, loading }) {
       for (let i = 0; i < 25; i += 1) {
         if (await movesOn(doc, 1)) return null;
         const now = await shape();
-        if (now !== null && before !== null && now !== before) return null;
+        if (now !== null && start !== null && now !== start) return null;
       }
       return "held";
     }

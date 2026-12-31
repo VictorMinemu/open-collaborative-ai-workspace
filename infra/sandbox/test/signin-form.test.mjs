@@ -861,7 +861,7 @@ describe("sign-in forms", { concurrency: 6 }, () => {
   });
 
   test("parts of a form: a window the page opens takes no password to another site either", async () => {
-    for (const how of ["window-form", "window-hash", "window-late", "window-many"]) {
+    for (const how of ["window-form", "window-hash", "window-late", "window-stale", "window-many"]) {
       const mine = { username: how, password: `Window-Sentinel-${how}` };
       const c = await open(`${SHAPE}/parts?${how}`);
       const made = await card(c, { fields: { username: "Email", password: "Password" }, submit: "Next" });
@@ -871,11 +871,48 @@ describe("sign-in forms", { concurrency: 6 }, () => {
       if (how === "window-many") await prove(c, { site: siteOf(SHAPE) });
       await new Promise((r) => setTimeout(r, 2_500));
       assert.deepEqual(
-        site.state.taken.filter((x) => x.includes(how)),
+        site.state.taken.filter((x) => x.includes("Window-Sentinel")),
         [],
+        how,
       );
       await close(c);
     }
+    // The company's own window opens, in this page.
+    const c = await open(`${SHAPE}/parts?window-honest`);
+    const made = await card(c, { fields: { username: "Email", password: "Password" }, submit: "Next" });
+    await answer(c, made.plan, { username: "ana", password: "Window-Sentinel-1" }, SHAPE);
+    const ways = await card(c, { options: ["button::Send me a text"] });
+    await choose(c, ways.plan, "o1", SHAPE);
+    await new Promise((r) => setTimeout(r, 2_500));
+    assert.equal((await look(c)).host, EVIL);
+    await close(c);
+  });
+
+  test("a site that repeats a password does not make it known to the bot", async () => {
+    const c = await open(`${SHAPE}/echo`);
+    for (let i = 0; i < 3; i += 1) {
+      const made = await card(c, { fields: { username: "Email", password: "Password" }, submit: "Log in" });
+      await answer(c, made.plan, { username: "ana", password: "Echo-Sentinel-1" }, SHAPE);
+      assert.match((await look(c)).text, /Nobody has the password \[redacted\]/);
+    }
+    await close(c);
+  });
+
+  test("a short password that the site's own address holds by chance still leaves for no other site", async () => {
+    const c = await open(`${SHAPE}/numbered`);
+    const made = await card(c, { fields: { username: "Email", password: "Password" }, submit: "Next" });
+    await answer(c, made.plan, { username: "ana", password: "73915" }, SHAPE);
+    const ways = await card(c, { options: ["button::Send me a text"] });
+    assert.deepEqual(await choose(c, ways.plan, "o1", SHAPE), { ok: false, code: "insecure_form" });
+    await close(c);
+  });
+
+  test("parts of a form: a button asleep by its style is waited for, whatever it says meanwhile", async () => {
+    const c = await open(`${SHAPE}/parts?itself-style`);
+    const made = await card(c, { fields: { code: "textbox::Code" }, submit: "Log in" });
+    assert.deepEqual(await answer(c, made.plan, { code: "111222" }, SHAPE), { ok: true });
+    await close(c);
+    assert.equal(await part("wakes-words"), "sent");
   });
 
   test("parts of a form: a short password in a list of the page's own leaves for no other site", async () => {

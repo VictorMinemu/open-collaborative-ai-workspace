@@ -49,7 +49,7 @@ real Chromium.
 | L5 | A saved sign-in in use is off by itself until the sign-in is proved. |
 | L6 | A user name that is a card's number is not kept nor shown. |
 
-Nine independent readings of the corrections followed. What they found and could be reproduced has a test that failed
+Ten independent readings of the corrections followed. What they found and could be reproduced has a test that failed
 before its fix.
 
 | Reading | Found | Now |
@@ -63,13 +63,14 @@ before its fix.
 | Seventh | 3 high, 3 medium. Ways round that stop; and two honest cases it broke: a code page that sends itself was said not to be sent, and a short code found by chance stopped the way back from a provider. | Fixed. The ADR states what stays: the site's own script can always send what was typed there. |
 | Eighth | No high, 5 medium, 6 low; the reading of forms was sound. The stop itself told the bot when it had guessed a short password; a window the page opened got round it; a company's name was taken for a secret; a button drawn as asleep passed for pressed. | Fixed, but for two the ADR states: a frame of the other site that is already open, and a short code that is by chance a whole value on the way back. |
 | Ninth | 1 high, 3 medium, 3 low, all in the fixes of the eighth. A hidden button that only an Enter presses was no longer sent; a window could still leave while its first page loaded or while the sign-in was proved; a guess made before the answer, or escaped several times, still told the bot. | Fixed. |
+| Tenth | 2 high, 3 medium, 2 low, all in the fixes of the ninth. A site that repeats a password in its address showed it to the bot; a number of the site's own switched the stop off for a short password; windows announced earlier vouched for later ones; honest windows with a long address were stopped. | Fixed, but for two: the ADR states that what the bot wrote itself is not stopped, and an Enter that takes more than five seconds to show anything is said not to be sent. |
 
 ## Verification
 
 - Integration, one file at a time: `signin-steps` 42, `signin-real` 5, `signin` 13, `takeover` 22, `leak-sweep` 3,
   `signin-profile` 1, `agent-channel/browser` 30. On the commit before the corrections, which have no migration: `upgrade` 56,
   `migration-order` 3.
-- Real Chromium against local sites (`infra/sandbox/test`): 100, with hostile pages, decoy fields and unknown shapes.
+- Real Chromium against local sites (`infra/sandbox/test`): 103, with hostile pages, decoy fields and unknown shapes.
   Fake broker: 55.
 - Unit (contracts, plugin, the card, the API's browser module). Types and guard clean.
 - Real model, 13 pages in several languages, again after the instructions changed: 13 of 13 with Claude and with Codex.
