@@ -293,6 +293,24 @@ describe("what may still be alive", () => {
     const { cleared, killed } = await run([proc(8)], { 8: { env, cwd: "/" } });
     expect({ cleared, killed }).toEqual({ cleared: false, killed: [] });
   });
+  it("does not wait for programs that end while they are looked at, however many a busy computer starts", async () => {
+    let pid = 100;
+    const source: ProcessSource = {
+      adoptedByInit: true,
+      startedAt: (p) => Date.parse(`${p.started} UTC`),
+      list: async () => [proc(process.pid, { ppid: 8 }), proc(pid++)],
+      look: async () => new Map([[process.pid, { env: "A=b", cwd: "/" }]]),
+      kill: () => undefined,
+    };
+    const record = { nonce, madeAt: Date.now() - 120_000, root: "1:2" };
+    const { cleared } = await clearLeftovers(
+      { list: async () => [record], discard: async () => undefined },
+      source,
+      boot,
+      { term: 50, kill: 50, step: 1, settle: 10 },
+    );
+    expect(cleared).toEqual([nonce]);
+  });
   it("tells an agent of an older runtime from the person's own server", async () => {
     const at = (env: string) => run([proc(10)], { 10: { env, cwd: folder } });
     expect((await at("CLAUDECODE=1 PATH=/bin")).cleared).toBe(false);

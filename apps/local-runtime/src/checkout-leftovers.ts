@@ -116,7 +116,15 @@ async function remains(records: Leftover[], old: (r: Leftover) => boolean, sourc
   const of = (p: Proc): Look => seen.get(p.pid) ?? { env: null, cwd: null };
   const apps = new Set(strangers.filter((p) => openedApp(p, of(p))).map((p) => p.pid));
   for (const p of below(all, apps)) apps.add(p.pid);
-  const others = strangers.filter((p) => !apps.has(p.pid));
+  // What ended while it was looked at shows nothing either. On a busy computer there is always one of those.
+  const blank = strangers.some((p) => of(p).env === null && of(p).cwd === null);
+  const now = blank ? await source.list() : all;
+  if (!now) return null;
+  const there = new Set(now.map((p) => `${p.pid}@${p.started}`));
+  const others = strangers.filter(
+    (p) =>
+      !apps.has(p.pid) && (of(p).env !== null || of(p).cwd !== null || there.has(`${p.pid}@${p.started}`)),
+  );
   const agent = (env: string) => words(env).some((w) => AGENT.test(w));
   /** Who runs it is there: somebody's own agent, in their terminal or in another app. Only macOS says it for sure. */
   const held = (p: Proc) => {

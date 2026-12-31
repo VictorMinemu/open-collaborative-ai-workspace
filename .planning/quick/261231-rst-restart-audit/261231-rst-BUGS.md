@@ -53,6 +53,9 @@ jumped could release a folder with its agent alive; a Claude Code left by a runt
 B16 missed a quit already begun. All are fixed. All but the last have a test that failed before, and the Linux ones also
 ran in a container with a real `ssh-agent`.
 
+The full run found two more of this change: B26 had lowered such a session for good, so Try again no longer gave Full
+access back; and on a busy computer a program that ended while it was looked at made a dead lease wait. Both are fixed.
+
 ## Not fixed, and why
 
 | What | Why it stays |
