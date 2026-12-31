@@ -41,6 +41,8 @@ import {
   type AnyConnectRequestRow,
   auditTargetOf,
   ConnectStoredCandidate,
+  confirmFirst,
+  isOwnApiRequest,
   isSessionRequest,
   loadAnyConnectRequest,
   serverWideningOf,
@@ -120,7 +122,7 @@ async function failRequest(
 /**
  * The audience a `sign_in` or `secret` card's tap consents to, decided again now as the asker (07.41-18, R-03, R-05),
  * in the caller's transaction: the asker alone stands as it is; anyone else must be allowed now
- * (`decideAccountAudience`; a request from a tainted turn never shares), and the server's own audience must cover it,
+ * (`decideAccountAudience`; a request from a tainted turn never shares, but for the company's own connection), and the server's own audience must cover it,
  * or the widening decided now (`serverAudienceFit`, read only) must be exactly the one the card stated and its hash
  * bound (`serverWideningOf`). Null = refused. Nothing is written: the widening is the sealing step's
  * (`widenServerAudience`).
@@ -135,7 +137,8 @@ export async function decideTapAudience(
   const stored = ConnectorAccountAudience.safeParse(row.audience ?? { kind: "owner" });
   const audience: ConnectorAccountAudience = stored.success ? stored.data : { kind: "owner" };
   if (audience.kind === "owner") return { audience, consented: null };
-  if (row.tainted) return null;
+  // ADR-0194: the company's own connection may be for others: the person confirms its address and audience on the card.
+  if (row.tainted && !isOwnApiRequest(row)) return null;
   const askerId = row.askerUserId;
   const decision = await decideAccountAudience(tx, perms, { kind: "user", userId: askerId }, audience);
   if (!decision.allowed) return null;
@@ -181,6 +184,7 @@ export async function signInFromCard(
   requestId: string,
   actionHash: string,
   loopback?: ConnectorLoopback,
+  confirmed = false,
 ): Promise<ConnectSignInAnswer> {
   // 1. The decision, as the caller.
   const decided = await core.db.withTenant(tenant(req), async (tx) => {
@@ -212,6 +216,7 @@ export async function signInFromCard(
     }
     if (!row.actionHash || row.actionHash !== actionHash || (!row.serverId && !row.candidate?.apiDraftId))
       throw notDecidable();
+    if (isOwnApiRequest(row) && !confirmed) throw confirmFirst();
     // 07.41 review ME-04: the sign-in goes only to the host the card showed (the server's address as it is now).
     if (
       (row.candidate?.draftSha256 && statedHashOf(row) !== actionHash) ||
@@ -409,8 +414,8 @@ export function registerConnectUserRoutes(app: App, core: Core, deps: { perms: P
         },
         async (req, reply): Promise<ConnectSignInAnswer> => {
           reply.header("cache-control", "no-store");
-          const { actionHash, loopback } = req.body;
-          return signInFromCard(core, req, perms, req.params.requestId, actionHash, loopback);
+          const { actionHash, loopback, confirmed } = req.body;
+          return signInFromCard(core, req, perms, req.params.requestId, actionHash, loopback, confirmed);
         },
       );
     },

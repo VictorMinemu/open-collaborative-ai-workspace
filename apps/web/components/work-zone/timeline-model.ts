@@ -167,7 +167,7 @@ export interface LiveWork {
 }
 
 /** Where a steer stands, each with one fixed sentence (D-02). */
-export type SteerMark = "waiting" | "received" | "own_turn" | "failed" | "cancelled";
+export type SteerMark = "waiting" | "received" | "own_turn" | "failed" | "cancelled" | "unsent";
 
 export interface TurnView {
   turn: Turn;
@@ -179,8 +179,8 @@ export interface TurnView {
   /** Steers sent into this turn that have not joined yet, by dispatch time: shown at its end, "waiting to be read". */
   waiting: WorkPrompt[];
   live: LiveWork | null;
-  /** The turn's own prompt was a steer: run as the next turn, or ended without running. */
-  mark: "own_turn" | "failed" | "cancelled" | null;
+  /** The turn's own prompt was a steer (run as the next turn, or ended without running) or was never sent. */
+  mark: "own_turn" | "failed" | "cancelled" | "unsent" | null;
 }
 
 /** An approval nobody decided yet (an unknown one reads as pending, as its line does). */
@@ -358,11 +358,12 @@ export function buildTurnView(
   running: boolean = !turn.done,
 ): TurnView {
   const own = turn.prompt?.kind === "prompt" ? turn.prompt : null;
-  const mark = own?.steerEnded ?? (own?.fromSteer ? "own_turn" : null);
+  const mark = own?.unsent ? "unsent" : (own?.steerEnded ?? (own?.fromSteer ? "own_turn" : null));
   let waiting = turn.promptId
     ? prompts.filter((p) => isSteering(p) && p.steeredInto === turn.promptId).sort(byDispatch)
     : [];
-  if (own?.steerEnded) return { turn, segments: [], steers: [], before: [], waiting, live: null, mark };
+  if (own?.steerEnded || own?.unsent)
+    return { turn, segments: [], steers: [], before: [], waiting, live: null, mark };
 
   const steers: PromptItem[] = [];
   const before: PromptItem[] = [];
@@ -484,6 +485,7 @@ export const STEER_MARK_TEXT: Readonly<Record<SteerMark, string>> = {
   own_turn: "Ran as the next turn",
   failed: "Steer failed · it was not run",
   cancelled: "Steer cancelled · the turn was stopped",
+  unsent: "Not sent · stopped before the agent got it",
 };
 
 /** D-02: why a steer may wait (Claude reads steers between tool steps; a long command delays it). */

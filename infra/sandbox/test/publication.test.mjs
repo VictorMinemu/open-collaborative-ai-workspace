@@ -94,9 +94,20 @@ describe("on a page", () => {
     await agent.ok("contextOpen", { contextId, viewport: { width: 1280, height: 800 } });
     await agent.ok("contextNavigate", { contextId, url: `https://${ID}/login` });
     const origin = `https://${ID}`;
-    const fill = (values) =>
-      agent.ok("contextSignIn", { contextId, action: "fill", origin, values, remember: true });
-    await agent.ok("contextSignIn", { contextId, action: "read" });
+    const fill = async (values) => {
+      const { nodes } = await agent.ok("contextSnapshot", { contextId, signIn: true });
+      const boxes = nodes.filter((n) => n.role === "textbox");
+      const fields = Object.keys(values).map((kind) => ({
+        id: kind,
+        kind,
+        ref: boxes.find((n) => (n.secret === true) === (kind !== "username")).ref,
+      }));
+      const submit = nodes.find((n) => n.role === "button" && /^(Sign in|Verify)$/.test(n.name)).ref;
+      const on = { contextId, plan: "p" };
+      await agent.ok("contextSignIn", { ...on, action: "describe", fields, submit });
+      const done = await agent.ok("contextSignIn", { ...on, action: "fill", origin, values, remember: true });
+      assert.equal(done.ok, true);
+    };
     await fill({ username: "code@social.test", password: PASSWORD });
     await fill({ code: CODE });
     // As the platform leaves the page after a sign-in: the bot's, inside this site.

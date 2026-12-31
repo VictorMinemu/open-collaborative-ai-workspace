@@ -2,8 +2,8 @@ import { z } from "zod";
 import {
   BROWSER_SIGNIN_LIMITS,
   BrowserSignInFieldId,
+  BrowserSignInFieldKind,
   BrowserSignInOptionId,
-  BrowserSignInStep,
   LiveInputFrame,
 } from "./browser";
 import { Id, IsoDateTime } from "./common";
@@ -502,6 +502,10 @@ export type SandboxdError = z.infer<typeof SandboxdError>;
  */
 
 const ContextRef = z.strictObject({ target: SandboxdTarget, contextId: Id });
+/** ADR-0188: the bot looks at a page a sign-in runs on. The API says so only for the member's own live sign-in. */
+const DuringSignIn = { signIn: z.literal(true).optional() };
+export const SandboxdContextSnapshot = ContextRef.extend(DuringSignIn);
+export type SandboxdContextSnapshot = z.infer<typeof SandboxdContextSnapshot>;
 
 /** Authenticated API-to-broker control only. No fields, selectors, credential
  * material, site-selected operation or free-form acknowledgement. */
@@ -741,6 +745,7 @@ export const SandboxdContextWait = z.strictObject({
   for: z.enum(["load", "text", "time"]),
   text: z.string().max(200).optional(),
   ms: z.number().int().min(0).max(30_000).optional(),
+  ...DuringSignIn,
 });
 export type SandboxdContextWait = z.infer<typeof SandboxdContextWait>;
 
@@ -760,44 +765,118 @@ export const SandboxdContextExportState = ContextRef.extend({
 export type SandboxdContextExportState = z.infer<typeof SandboxdContextExportState>;
 
 /**
- * ADR-0152: read which step of a sign-in the page shows, and write the person's answer. Sent by the API for a person,
- * never for a bot call. `values` holds passwords and codes: never logged, kept or echoed by sandboxd or the agent.
+ * A sign-in on the page (ADR-0152, ADR-0188): check what the bot pointed at (`describe`), write the person's answer or
+ * press the way they chose, and say facts about the page (`look`, `watch`, `prove`). `values` holds passwords and codes:
+ * never logged, kept or echoed by sandboxd or the agent. The page's origin is checked in the same step that writes.
  */
 const HttpsOrigin = z
   .string()
   .max(320)
   .regex(/^https:\/\/[^/@?#\s]+$/, "an https origin");
+const FieldIds = z.array(BrowserSignInFieldId).max(BROWSER_SIGNIN_LIMITS.fields);
 export const SandboxdContextSignIn = z.discriminatedUnion("action", [
-  ContextRef.extend({ action: z.literal("read") }),
-  /** One quick look, for a page that waits for an approval on the phone. */
-  ContextRef.extend({ action: z.literal("check") }),
+  ContextRef.extend({
+    action: z.literal("describe"),
+    /** Names the description: an answer is written only into the one the person saw. */
+    plan: Id,
+    fields: z
+      .array(z.strictObject({ id: BrowserSignInFieldId, kind: BrowserSignInFieldKind, ref: SnapshotRef }))
+      .max(BROWSER_SIGNIN_LIMITS.fields),
+    options: z
+      .array(z.strictObject({ id: BrowserSignInOptionId, ref: SnapshotRef }))
+      .max(BROWSER_SIGNIN_LIMITS.options),
+    submit: SnapshotRef.optional(),
+    remember: SnapshotRef.optional(),
+  }),
+  /** `step`: the page is one more step of the sign-in, so being sent there proves nothing. */
+  ContextRef.extend({ action: z.literal("look"), step: z.literal(true).optional() }),
+  ContextRef.extend({ action: z.literal("watch") }),
+  ContextRef.extend({
+    action: z.literal("prove"),
+    site: SiteHost.optional(),
+  }),
   ContextRef.extend({
     action: z.literal("fill"),
+    plan: Id,
     origin: HttpsOrigin,
     values: z.partialRecord(BrowserSignInFieldId, z.string().min(1).max(BROWSER_SIGNIN_LIMITS.valueMaxChars)),
     remember: z.boolean(),
     /** The registrable domain of `origin`, when it has one: the page's form may post to it, and to nothing else. */
     site: SiteHost.optional(),
+    /** Answers the bot may read back on the page (a user name), and codes, worth nothing once used. */
+    open: FieldIds,
+    once: FieldIds,
   }),
   ContextRef.extend({
     action: z.literal("choose"),
+    plan: Id,
     origin: HttpsOrigin,
+    /** As in `fill`: which pages belong to this sign-in while it runs. */
+    site: SiteHost.optional(),
     optionId: BrowserSignInOptionId,
-    label: z.string().max(90),
   }),
 ]);
 export type SandboxdContextSignIn = z.infer<typeof SandboxdContextSignIn>;
+
+const PageWords = z.string().max(90);
+export const SandboxdSignInDescribed = z.strictObject({
+  ok: z.literal(true),
+  origin: z.string().max(320),
+  secure: z.boolean(),
+  fields: z
+    .array(
+      z.strictObject({
+        id: BrowserSignInFieldId,
+        kind: BrowserSignInFieldKind,
+        secret: z.boolean(),
+        label: z.string().max(80),
+      }),
+    )
+    .max(BROWSER_SIGNIN_LIMITS.fields),
+  options: z
+    .array(z.strictObject({ id: BrowserSignInOptionId, label: PageWords }))
+    .max(BROWSER_SIGNIN_LIMITS.options),
+  submit: PageWords.nullable(),
+  remember: PageWords.nullable(),
+  /** All of it is one form with one button that sends it: the one described, or the one an Enter presses. */
+  oneForm: z.boolean(),
+});
+export type SandboxdSignInDescribed = z.infer<typeof SandboxdSignInDescribed>;
 /**
- * `ok: false`: nothing was written (another origin, a form that changed, or one that posts in the clear or to another
- * site). `visited`: the hosts a person went through while they signed in by hand on this page.
+ * `visited`: the hosts a person went through while they signed in by hand on this page; `byHand`: they typed there.
+ * `asks`: the page still shows a sign-in field. `unconfirmed`: nothing tells this page from a stranger's.
  */
-export const SandboxdSignInResult = z.discriminatedUnion("ok", [
+export const SandboxdSignInProof = z.strictObject({
+  ok: z.literal(true),
+  origin: z.string().max(320),
+  secure: z.boolean(),
+  visited: z.array(SiteHost).max(3),
+  byHand: z.boolean(),
+  state: z.enum(["proved", "unconfirmed", "asks", "unreadable"]),
+});
+export type SandboxdSignInProof = z.infer<typeof SandboxdSignInProof>;
+/**
+ * `ok: false`: nothing was written, but for `not_sent`: the answer is on the page and the button was not pressed, because a
+ * robot check waits there or because it is not the button that was described any more. `not_field`, `not_signin`: the bot
+ * pointed at something that is no field or button, or the form asks for something else than a sign-in. `origin`, `changed`:
+ * the page is not the one the person saw. `insecure_form`: it posts in the clear or to another site; or it tried to, with the
+ * answer on the page, and the browser stopped it.
+ */
+export const SandboxdSignInResult = z.union([
+  SandboxdSignInDescribed,
+  SandboxdSignInProof,
   z.strictObject({
     ok: z.literal(true),
-    step: BrowserSignInStep,
-    visited: z.array(SiteHost).max(3).optional(),
+    host: z.string().max(260).nullable(),
+    secure: z.boolean(),
+    asks: z.boolean(),
   }),
-  z.strictObject({ ok: z.literal(false), code: z.enum(["origin", "changed", "insecure_form"]) }),
+  z.strictObject({ ok: z.literal(true), shape: z.string().max(64) }),
+  z.strictObject({ ok: z.literal(true) }),
+  z.strictObject({
+    ok: z.literal(false),
+    code: z.enum(["origin", "changed", "insecure_form", "not_sent", "not_field", "not_signin"]),
+  }),
 ]);
 export type SandboxdSignInResult = z.infer<typeof SandboxdSignInResult>;
 
@@ -811,6 +890,8 @@ export const SandboxdContextHold = z.strictObject({
   contextId: Id,
   hold: z.boolean(),
   reason: z.enum(["approval", "signin"]).nullable(),
+  /** ADR-0188: the registrable domain of the page a sign-in card waits on; without it, that host alone. */
+  site: SiteHost.optional(),
 });
 export type SandboxdContextHold = z.infer<typeof SandboxdContextHold>;
 
@@ -1217,7 +1298,7 @@ export const SANDBOXD_ROUTES = {
   contextSnapshot: {
     method: "POST",
     path: "/v1/browsers/contexts/snapshot",
-    input: ContextRef,
+    input: SandboxdContextSnapshot,
     output: SnapshotResult,
   },
   contextAct: {

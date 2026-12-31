@@ -227,6 +227,7 @@ export class FakeDevice {
   readonly frames: Frame[] = [];
   /** 07.13 (PD-12): binary frames from the API, kept as they came (never parsed as JSON). */
   readonly binaries: Buffer[] = [];
+  private readonly delivered = new Map<string, string>();
   private cursor = 0;
   closed = false;
   /** The API this link was opened against and the device JWT it used (null for a raw device token). */
@@ -235,7 +236,13 @@ export class FakeDevice {
   private constructor(readonly ws: WebSocket) {
     ws.on("message", (d, isBinary) => {
       if (isBinary) this.binaries.push(asBuffer(d));
-      else this.frames.push(JSON.parse(d.toString()) as Frame);
+      else {
+        const frame = JSON.parse(d.toString()) as Frame;
+        const { promptId } = (frame.payload ?? {}) as { promptId?: unknown };
+        if (frame.type === "command" && frame.kind === "prompt" && typeof promptId === "string")
+          this.delivered.set(promptId.toLowerCase(), promptId);
+        this.frames.push(frame);
+      }
     });
     ws.on("close", () => {
       this.closed = true;
@@ -375,6 +382,10 @@ export class FakeDevice {
       controlTargets?: 1 | false;
       /** Offers a bound checkout observation and native thread resume, only on request. */
       recovery?: boolean;
+      /** The modes a `recovery` peer says its runtimes run (default: `default` only). */
+      permissionModes?: string[];
+      /** ADR-0012: the owner's local Full access opt-in (`hello.fullAccessOptIn`); sent only when given. */
+      fullAccessOptIn?: boolean;
     } = {},
   ): Promise<FakeDevice> {
     const d = await FakeDevice.openPaired(baseUrl, deviceToken);
@@ -382,7 +393,15 @@ export class FakeDevice {
       const supportsSteer = opts.steer === 1 || opts.steer?.runtimes.includes(id) === true;
       return {
         ...(supportsSteer ? { steer: 1 } : {}),
-        ...(opts.recovery ? { capabilities: { ...resumeCapabilities, supportsSteer } } : {}),
+        ...(opts.recovery
+          ? {
+              capabilities: {
+                ...resumeCapabilities,
+                supportsSteer,
+                ...(opts.permissionModes ? { supportsPermissionModes: opts.permissionModes } : {}),
+              },
+            }
+          : {}),
       };
     };
     d.send({
@@ -415,6 +434,7 @@ export class FakeDevice {
       ...(sessions ? { sessions } : {}),
       ...(opts.recovery ? { checkout: 1 } : {}),
       ...(opts.folders ? { folders: opts.folders } : {}),
+      ...(opts.fullAccessOptIn !== undefined ? { fullAccessOptIn: opts.fullAccessOptIn } : {}),
       ...(opts.isolatedServer !== undefined ? { isolatedServer: opts.isolatedServer } : {}),
       ...(opts.accountPool !== undefined ? { accountPool: opts.accountPool } : {}),
       ...(opts.workspaceMcp ? { workspaceMcp: opts.workspaceMcp } : {}),
@@ -659,7 +679,21 @@ export class FakeDevice {
 
   seq = Date.now() * 1000;
   event(sessionId: string, event: Record<string, unknown>, localSeq = ++this.seq) {
-    this.send({ type: "event", sessionId, localSeq, event });
+    this.send({ type: "event", sessionId, localSeq, event: this.asDelivered(event) });
+  }
+
+  /** The same with the ids as given: a late event of an earlier delivery. */
+  lateEvent(sessionId: string, event: Record<string, unknown>) {
+    this.send({ type: "event", sessionId, localSeq: ++this.seq, event });
+  }
+
+  /** A runtime names a prompt as its last delivery wrote it. */
+  private asDelivered(event: Record<string, unknown>) {
+    const written = { ...event };
+    for (const key of ["promptId", "intoPromptId"])
+      if (typeof event[key] === "string")
+        written[key] = this.delivered.get(event[key].toLowerCase()) ?? event[key];
+    return written;
   }
 
   /**
@@ -753,6 +787,16 @@ function asBuffer(data: WebSocket.RawData): Buffer {
 }
 
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Matches the id of prompt `id` as a device gets it when the prompt is sent again: the same UUID in another writing
+ * (`device/delivery-id.ts`), because a runtime drops a message whose id it has already had.
+ */
+export const sentAgain = (id: string) => ({
+  asymmetricMatch: (seen: unknown) =>
+    typeof seen === "string" && seen !== id && seen.toLowerCase() === id.toLowerCase(),
+  toString: () => `sentAgain(${id})`,
+});
 
 export async function eventually<T>(fn: () => Promise<T | undefined | false>, timeoutMs = 8000): Promise<T> {
   const until = Date.now() + timeoutMs;

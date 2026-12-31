@@ -110,6 +110,19 @@ describe("buildItems › runtime.switched", () => {
   });
 });
 
+/** ADR-0200: the agent's own conversation is gone, and the session says that it goes on with a summary. */
+describe("buildItems › runtime.thread_renewed", () => {
+  it("says it in one line", () => {
+    expect(buildItems(live([{ type: "runtime.thread_renewed", runtime: "codex" }]))).toMatchObject([
+      {
+        kind: "system",
+        text: "The earlier Codex conversation could not be reopened. The session goes on in a new one, with a summary of the work so far.",
+        testId: "thread-renewed-line",
+      },
+    ]);
+  });
+});
+
 /**
  * The account switch line (07.18-12, D-08, PD-14): the API appends `account.switched` to the stored stream when a
  * session moves to another pool account, so every viewer sees when and why, also after a reload. The time is the

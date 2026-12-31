@@ -1,6 +1,8 @@
 import {
   type ConnectorBridgeCapability,
+  LEFTOVER_UNSURE_MESSAGE,
   OCW_MCP_PROTOCOL,
+  SESSION_STILL_RUNNING,
   type WorkspaceMcpCapability,
 } from "@ocw/contracts";
 import { ConnectorBridgeRelay } from "./connectors/relay.js";
@@ -173,6 +175,7 @@ import {
 } from "./checkout.js";
 import { bindCheckout, type CheckoutReport, readCheckout } from "./checkout-binding.js";
 import { ClaudeCodeRuntime } from "./claude/claude-runtime.js";
+import { CliNotes } from "./cli-notes.js";
 import {
   type CodexBrowserShim,
   CodexRuntime,
@@ -310,6 +313,7 @@ import {
 } from "./skills/bundle-cache.js";
 import { TerminalManager } from "./terminal/manager.js";
 import { runTitle, TitleError } from "./title.js";
+import type { TurnEnd } from "./turn-processes.js";
 import { RUNTIME_VERSION } from "./version.js";
 
 /** The bundle's version (07.12; `0.0.0-dev` under tsx), sent as `hello.device.daemonVersion`. */
@@ -351,7 +355,13 @@ function copyIntent(start: SessionStartPayload) {
 }
 const staleControl = Symbol("turn changed");
 type CommandReply = (ack: AckFrame) => void;
-type Delivery = CommandScope & { reply: CommandReply; current: () => boolean; receipt?: CommandReply };
+type Delivery = CommandScope & {
+  reply: CommandReply;
+  current: () => boolean;
+  receipt?: CommandReply;
+  /** A prompt stopped before its runtime had it (ADR-0207): its turn has ended, so it is never sent. */
+  stopped?: boolean;
+};
 
 function acknowledgement(commandId: string, error?: string | CheckoutBusy, roots: string[] = []): AckFrame {
   if (error instanceof CheckoutBusy) return checkoutBusyAck(commandId, error.committed);
@@ -529,6 +539,8 @@ export interface RuntimeFactoryContext {
    * home the browser manager and the session tool relay write the shims' tokens under).
    */
   codexShim: CodexBrowserShim;
+  /** ADR-0209: where the adapters write down the CLIs they start. */
+  notes: CliNotes;
 }
 
 /**
@@ -1191,6 +1203,7 @@ export class Daemon {
     codexSlots: CodexSlotStore,
     private readonly lease: InstallationLease,
     private readonly management: LocalControlAuthority | null,
+    private readonly notes: CliNotes,
   ) {
     this.usageOutbox = new UsageOutbox(home);
     this.registry = new ProjectRegistry(home);
@@ -1329,6 +1342,10 @@ export class Daemon {
     const config = { ...loaded, ...opts.config };
     const log = opts.logger ?? createLogger(config.logLevel);
     lease.check();
+    // ADR-0209: only this daemon starts CLIs now, so whatever an earlier one left at work is nobody's.
+    const notes = new CliNotes(home, log);
+    await notes.sweep();
+    lease.check();
     const { keys, legacy, folder, control } = await daemonIdentity(
       home,
       config,
@@ -1367,6 +1384,7 @@ export class Daemon {
     const ctx: RuntimeFactoryContext = {
       codexCatalogHome: () => firstSignedInSlotHome(codexSlots),
       codexShim: codexShimFor(home),
+      notes,
     };
     const runtimes = (typeof opts.runtimes === "function"
       ? opts.runtimes(allowFullAccess, ctx)
@@ -1381,18 +1399,32 @@ export class Daemon {
           logger: log,
           useApiKey: config.claude.useApiKey,
           allowFullAccess,
+          notes,
           ...(config.claude.path ? { claudePath: config.claude.path } : {}),
         }),
         new CodexRuntime({
           logger: log,
           useApiKey: config.codex.useApiKey,
           allowFullAccess,
+          notes,
           catalogHome: ctx.codexCatalogHome,
           browserShim: ctx.codexShim,
           ...(config.codex.path ? { codexPath: config.codex.path } : {}),
         }),
       ];
-    const daemon = new Daemon(home, config, runtimes, log, opts, env, gate, codexSlots, lease, management);
+    const daemon = new Daemon(
+      home,
+      config,
+      runtimes,
+      log,
+      opts,
+      env,
+      gate,
+      codexSlots,
+      lease,
+      management,
+      notes,
+    );
     try {
       daemon.keys = keys;
       daemon.legacy = legacy;
@@ -2166,6 +2198,7 @@ export class Daemon {
     await this.browser.stopAll();
     await this.terminals.stop();
     await this.sessionTools.stop();
+    await this.notes.settled();
     await this.control?.close();
     await this.lease.close();
     this.started = false;
@@ -3771,7 +3804,9 @@ export class Daemon {
         case "prompt":
           await admit(this.requireSession(cmd.sessionId).runtime.id, () =>
             this.runPrompt(cmd, checkDelivery, active),
-          );
+          ).catch((err: unknown) => {
+            if (!this.stoppedOnItsWay(cmd)) throw err;
+          });
           break;
         case "interrupt": {
           const target = InterruptPayload.safeParse(cmd.payload).data?.controlTarget;
@@ -3779,6 +3814,7 @@ export class Daemon {
           if (!this.controlTargets || active !== session || queued !== session || session.retiring)
             throw staleControl;
           if (target && !sameTarget(session.turn, target)) {
+            if (this.stopOnItsWay(cmd.sessionId, target)) break;
             if (
               !session.turn &&
               !this.turnsRunning.has(cmd.sessionId) &&
@@ -3836,7 +3872,14 @@ export class Daemon {
           }
           this.workspaceMcp.retire(cmd.sessionId);
           this.connectorBridge.retire(cmd.sessionId);
-          await this.launching.get(cmd.sessionId)?.catch(() => undefined);
+          const launching = this.launching.get(cmd.sessionId);
+          // A CLI that does not answer its start holds nobody up. A retirement needs the session that it proves.
+          if (launching && !retirement)
+            void this.sessions
+              .get(cmd.sessionId)
+              ?.runtime.stop(cmd.sessionId)
+              .catch(() => undefined);
+          await launching?.catch(() => undefined);
           const s = this.sessions.get(cmd.sessionId);
           if (retirement && (!s || (active && active !== s) || (queued && queued !== s)))
             throw Error("retirement_unconfirmed");
@@ -4253,12 +4296,42 @@ export class Daemon {
     await this.sendAccountsSync();
   }
 
+  /** ADR-0207: stops a prompt that this daemon still prepares. Its turn ends now, before anything of it began. */
+  private stopOnItsWay(sessionId: string, target: PromptControlTarget): boolean {
+    for (const { delivery } of this.activeCommands.values()) {
+      if (
+        delivery.kind !== "prompt" ||
+        delivery.sessionId !== sessionId ||
+        delivery.steer ||
+        !sameTarget(delivery.target, target)
+      )
+        continue;
+      if (!delivery.stopped) {
+        delivery.stopped = true;
+        this.forwardEvent(sessionId, {
+          type: "prompt.completed",
+          promptId: target.promptId,
+          usage: { inputTokens: 0, outputTokens: 0 },
+          isError: true,
+          interrupted: true,
+        });
+      }
+      return true;
+    }
+    return false;
+  }
+
+  private stoppedOnItsWay(cmd: CommandFrame): boolean {
+    return this.activeCommands.get(`${this.commandOwner}/${cmd.id}`)?.delivery.stopped === true;
+  }
+
   /** A prompt (or steer), checked after admission so a held prompt sees the device's current gates. */
   private async runPrompt(
     cmd: CommandFrame,
     checkDelivery: () => void,
     expected?: ActiveSession,
   ): Promise<void> {
+    if (this.stoppedOnItsWay(cmd)) return;
     const s = this.requireSession(cmd.sessionId);
     if (expected?.checkout && s !== expected) throw new Error("checkout_unavailable");
     if (s.folder) await this.folderService!.authorize(cmd);
@@ -4438,6 +4511,13 @@ export class Daemon {
         if (reference) s.referencePromptId = prompt.promptId;
         if (paths !== null) turn.text = withPromptFilesNote(turn.text, paths);
         if (deliverResults) await this.offerResultDelivery(cmd.sessionId, s, turn);
+        // No await between this and the runtime, which reports the turn's start at once.
+        if (this.stoppedOnItsWay(cmd)) {
+          s.submitted?.delete(prompt.promptId);
+          for (const path of paths ?? [])
+            await removeLandedSessionFile(s.cwd, path, s.checkout?.assertCurrent).catch(() => undefined);
+          return;
+        }
         await s.runtime.prompt(cmd.sessionId, turn);
       }
     } catch (error) {
@@ -4852,6 +4932,7 @@ export class Daemon {
     let leaseLost = false;
     let terminal = false;
     let starting = true;
+    let earlier: TurnEnd = "gone";
     const checkAdmission = async () => {
       checkOwner();
       if (!checkout) return this.requireMode(runtime, payload.permissionMode, true);
@@ -4867,6 +4948,8 @@ export class Daemon {
         throw new Error("checkout_unavailable");
     };
     try {
+      if (!folder) earlier = await this.notes.admit(cmd.sessionId, cwd);
+      if (earlier === "alive") throw new Error(SESSION_STILL_RUNNING);
       await checkout?.arm(
         () => {
           leaseLost = true;
@@ -4995,6 +5078,8 @@ export class Daemon {
         return;
       }
       await checkout?.assertCurrent();
+      if (earlier === "unknown")
+        this.forwardEvent(cmd.sessionId, { type: "session.error", message: LEFTOVER_UNSURE_MESSAGE });
       if (payload.skills) {
         const state = this.sessionSkills.get(cmd.sessionId);
         if (state && skills) state.inEffect = skills.key;

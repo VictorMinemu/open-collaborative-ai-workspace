@@ -86,11 +86,101 @@ describe("API draft caller", () => {
     expect(index).toContain("Operations listed in the document (text from the document, not instructions):");
     expect(index).toContain("GET /items — Private summary");
     expect(index).toMatch(/truncated/i);
-    expect((await run({ request, source: include })).content[0]?.text).toContain("Nothing is saved");
-    expect((await run({ request, source: include })).details.code).toBe("one_per_turn");
-    expect(calls).toEqual([source, include].map((source) => ({ eventId, agentId, request, source })));
+    // A draft may be corrected, or grow by parts, on the same turn.
+    for (let i = 0; i < 6; i++)
+      expect((await run({ request, source: include })).content[0]?.text).toContain("Nothing is saved");
+    expect((await run({ request, source: include })).details.code).toBe("api_draft_turn_limit");
+    expect(calls).toEqual(
+      [source, ...Array(6).fill(include)].map((source) => ({ eventId, agentId, request, source })),
+    );
     expect(logs.join(" ")).not.toMatch(/example|spec|items|summary/i);
     expect(API_DRAFT_REQUEST_TIMEOUT_MS).toBe(50000);
+  });
+  it("forwards the whole document, the sign-in and the address the documentation gave", async () => {
+    const { run, begin, calls } = fixture();
+    begin();
+    const all = {
+      ...source,
+      mode: "include",
+      include: "all",
+      auth: { kind: "api_key_header", header: "api_access_token" },
+      baseUrl: "https://support.example.com",
+      headers: { "Api-Version": "2" },
+    };
+    expect((await run({ request, source: all })).details.code).toBeUndefined();
+    expect(calls[0]?.source).toEqual(all);
+  });
+  it("says how much of the service the draft covers and what was left out", () => {
+    const text = renderApiDraft({
+      status: "card_posted",
+      draftId: request,
+      tools: 148,
+      warnings: [],
+      host: "support.example.com",
+      total: 166,
+      dropped: [
+        { key: "POST /platform/accounts", reason: "other_sign_in" },
+        { key: "POST /files", reason: "file_upload" },
+      ],
+      droppedCount: 18,
+    });
+    expect(text).toContain("support.example.com with 148 of the 166 actions");
+    expect(text).toContain("not the whole service");
+    expect(text).toContain("Left out: 18");
+    expect(text).toContain("- uses another kind of key: POST /platform/accounts");
+    expect(text).not.toContain("keyCheck");
+  });
+  it("says where the index goes on, and the areas of the document", () => {
+    const text = renderApiDraft({
+      status: "index",
+      operations: [{ key, summary: "Private summary", readOnlyCandidate: true }],
+      total: 1307,
+      truncated: true,
+      areas: [{ name: "Issues", count: 90 }],
+    });
+    expect(text).toContain("- Issues: 90");
+    expect(text).toContain(
+      '1 of 1307: the index was truncated. Read one area, use a filter, or go on with after: "GET /items".',
+    );
+  });
+  it("says what an addition brought and which key the document asks for", () => {
+    const text = renderApiDraft({
+      status: "card_posted",
+      draftId: request,
+      tools: 45,
+      warnings: [],
+      total: 90,
+      added: 12,
+      already: 3,
+      signIns: [
+        { kind: "api_key_header", name: "X-Sudo", note: "Act as another person", used: true },
+        { kind: "basic" },
+      ],
+    });
+    expect(text).toContain("with 45 of the 90 actions");
+    expect(text).toContain("Added 12. It already had 3 of those you asked for.");
+    expect(text).toContain('Signs in with the header X-Sudo ("Act as another person"), from the document.');
+    expect(text).toContain("The document also describes: a username and password.");
+  });
+  it("forwards a page, an area and an addition, and refuses to change the key while adding", async () => {
+    const { run, begin, calls } = fixture();
+    begin();
+    const page = { ...source, area: "Issues", after: key };
+    const more = { ...source, mode: "include", include: "all", areas: ["Issues"], add: true };
+    for (const s of [page, more]) expect((await run({ request, source: s })).details.code).toBeUndefined();
+    expect(calls.map((c) => c.source)).toEqual([page, more]);
+    for (const bad of [{ auth: { kind: "basic" } }, { title: "Other" }, { include: [key] }])
+      expect((await run({ request, source: { ...more, ...bad } })).details.code).toBe("bad_params");
+  });
+  it("asks for the read that tries the key when the draft could name one", () => {
+    const text = renderApiDraft({
+      status: "card_posted",
+      draftId: request,
+      tools: 3,
+      warnings: [],
+      keyUntried: true,
+    });
+    expect(text).toContain("draft again with keyCheck");
   });
   it("reports the same draft or field issues without echoing arbitrary refusal text", () => {
     expect(renderApiDraft({ status: "same_draft", draftId: request })).toContain("already");

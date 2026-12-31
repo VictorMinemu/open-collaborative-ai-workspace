@@ -69,9 +69,13 @@ export function createCardSignIn({ loopback, post, complete, open, protocol }: D
   });
   return {
     /** `installed`: the browser is open and this page waits. `browser`: the page went to the provider. */
-    start(requestId: string, actionHash: string): Promise<"installed" | "browser"> {
+    start(requestId: string, actionHash: string, confirmed?: true): Promise<"installed" | "browser"> {
       const tap = (prepared?: ConnectorLoopback) => {
-        const body: ConnectSignInBody = { actionHash, ...(prepared ? { loopback: prepared } : {}) };
+        const body: ConnectSignInBody = {
+          actionHash,
+          ...(prepared ? { loopback: prepared } : {}),
+          ...(confirmed ? { confirmed } : {}),
+        };
         return post(`/api/v1/connect/${encodeURIComponent(requestId)}/sign-in`, {
           body,
           schema: ConnectSignInAnswer,

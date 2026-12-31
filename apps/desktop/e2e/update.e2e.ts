@@ -88,14 +88,14 @@ async function platformPayload(work: string): Promise<{
 }
 
 /** The app, unpackaged, against a fresh fake release (`corrupt`: the served bytes miss the manifest's sha512). */
-async function launch(opts: { corrupt: boolean }): Promise<Journey> {
+async function launch(opts: { corrupt: boolean; required?: boolean }): Promise<Journey> {
   const work = tempDir("ocw-update-e2e-");
   const userData = join(work, "user-data");
   mkdirSync(userData);
   // Short path on macOS and Linux: Unix socket paths are limited to ~104 bytes. Windows uses a fixed pipe name.
   const ocwHome = platform === "win32" ? tempDir("ocwe-") : tempDir("ocwe-", "/tmp");
   const { payload, macTestApp, appImage } = await platformPayload(work);
-  const release = await startFakeRelease({ version: VERSION, platform, payload, corrupt: opts.corrupt });
+  const release = await startFakeRelease({ version: VERSION, platform, payload, ...opts });
 
   const cacheDirName = `ocw-e2e-${randomBytes(6).toString("hex")}`;
   const home = join(work, "home");
@@ -291,4 +291,22 @@ test("a corrupted download is refused", async () => {
 
   await closeJourney(journey);
   expectNothingInstalled(journey);
+});
+
+test("a required release says when it restarts in the menu, with no window open, and can wait", async () => {
+  test.setTimeout(300_000);
+  const { app } = await launch({ corrupt: false, required: true });
+  await (await app.firstWindow()).close();
+  await expect.poll(() => app.windows().length).toBe(0);
+
+  const line = async () => (await runtimeLabels(app)).find((label) => label.startsWith("Required update:"));
+  await expect.poll(line, { timeout: 150_000, intervals: [500] }).toMatch(/Tandem restarts at .*\d/);
+  const first = await line();
+  expect(await runtimeLabels(app)).toEqual(expect.arrayContaining([RESTART, "Later"]));
+
+  expect(await clickRuntimeItem(app, "Later")).toBe(true);
+  await expect.poll(line).not.toBe(first);
+  expect(await line()).toMatch(/Tandem restarts at .*\d/);
+  expect(await runtimeLabels(app)).not.toContain("Later");
+  expect(app.windows()).toHaveLength(0);
 });

@@ -123,6 +123,13 @@ export const ConnectWhoFor = z.discriminatedUnion("kind", [
 ]);
 export type ConnectWhoFor = z.infer<typeof ConnectWhoFor>;
 
+/**
+ * ADR-0194: where the person wants the connection from, when they said so: the company's own connection built from the
+ * service's API documentation, or the unreviewed servers of the public list. Absent = the usual order.
+ */
+export const ConnectWay = z.enum(["own_api", "public_list"]);
+export type ConnectWay = z.infer<typeof ConnectWay>;
+
 /** `POST /agent-channel/v1/connect` (`ocw_connect`): bound to the delivered turn, decided as its asker. */
 export const AgentChannelConnect = z.strictObject({
   eventId: Id,
@@ -132,6 +139,7 @@ export const AgentChannelConnect = z.strictObject({
   for: ConnectWhoFor.optional(),
   language: ConnectLanguage.optional(),
   workspace: ConnectWorkspace.optional(),
+  way: ConnectWay.optional(),
 });
 export type AgentChannelConnect = z.infer<typeof AgentChannelConnect>;
 
@@ -436,11 +444,18 @@ export type ConnectUnreviewed = z.infer<typeof ConnectUnreviewed>;
 export const ConnectSource = z.enum(["official", "composio", "company", "public_list"]);
 export type ConnectSource = z.infer<typeof ConnectSource>;
 
+/**
+ * ADR-0194: the company's own connection, whose address a model proposed: the person says that the address and who it is
+ * for are right before the key or the sign-in goes there. The route refuses without it (`confirm_first`).
+ */
+const ownApiConfirm = z.literal(true).optional();
+
 /** W2: the sign-in button; the tap is the consent to exactly this audience (R-03). */
 export const ConnectSignInView = z.strictObject({
   ...askerBase,
   widget: z.literal("sign_in"),
   api: ConnectApiPreview.optional(),
+  confirm: ownApiConfirm,
   advancedOn: z.literal(true).optional(),
   label: labelOrNull,
   /** How the account hint reads: "Use the {label} mailbox." or "Use the {label} account." */
@@ -476,6 +491,7 @@ export const ConnectSecretView = z.strictObject({
   ...askerBase,
   widget: z.literal("secret"),
   api: ConnectApiPreview.optional(),
+  confirm: ownApiConfirm,
   label: labelOrNull,
   /** The field's label key ("{Service} key"); 07.43 adds its own. */
   fieldLabel: z.enum(["service_key"]),
@@ -591,6 +607,8 @@ export type ConnectCardView = z.infer<typeof ConnectCardView>;
 export const ConnectSignInBody = z.strictObject({
   actionHash: ActionHash,
   loopback: ConnectorLoopback.optional(),
+  /** The person ticked the address and who it is for (`confirm` on the view). */
+  confirmed: z.literal(true).optional(),
 });
 export type ConnectSignInBody = z.infer<typeof ConnectSignInBody>;
 export const ConnectSignInAnswer = z.strictObject({
@@ -634,6 +652,8 @@ export type ConnectOptionsAnswer = z.infer<typeof ConnectOptionsAnswer>;
 export const ConnectSecretBody = z.strictObject({
   actionHash: ActionHash,
   value: z.string().min(1).max(4096),
+  /** The person ticked the address and who it is for (`confirm` on the view). */
+  confirmed: z.literal(true).optional(),
 });
 export type ConnectSecretBody = z.infer<typeof ConnectSecretBody>;
 

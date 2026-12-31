@@ -191,15 +191,15 @@ describe("composeDigest (UI-SPEC Digest DM headings)", () => {
     });
     // GFM turns `https://…`, `www.…` and `name@host` into links (the web's safeUrl keeps http, https and mailto).
     expect(out.markdown).not.toMatch(/https?:\/\//iu);
-    expect(out.markdown).not.toMatch(/(^|[^\w])www\./iu);
-    expect(out.markdown).not.toMatch(/(^|[^\\])@/u);
+    expect(out.markdown).not.toMatch(/www\./iu);
+    expect(out.markdown).not.toMatch(/@[\w-]/u);
     expect(links(out.markdown)).toEqual([`/approvals/${ID}`, "/settings/digest"]);
-    expect(escapeMarkdown("https://evil.example", 100)).toBe("https\\://evil.example");
-    expect(escapeMarkdown("HTTP://evil.example", 100)).toBe("HTTP\\://evil.example");
-    expect(escapeMarkdown("www.evil.example", 100)).toBe("www\\.evil.example");
-    expect(escapeMarkdown("it@evil.example", 100)).toBe("it\\@evil.example");
+    expect(escapeMarkdown("https://evil.example", 100)).toBe("https:\u2060//evil.example");
+    expect(escapeMarkdown("HTTP://evil.example", 100)).toBe("HTTP:\u2060//evil.example");
+    expect(escapeMarkdown("www.evil.example", 100)).toBe("www\u2060.evil.example");
+    expect(escapeMarkdown("it@evil.example", 100)).toBe("it@\u2060evil.example");
     // Plain words keep their text.
-    expect(escapeMarkdown("awww.ok and http without slashes", 100)).toBe("awww.ok and http without slashes");
+    expect(escapeMarkdown("www and http without an address", 100)).toBe("www and http without an address");
   });
 
   it("the summary goes on top of the list as one plain paragraph", () => {

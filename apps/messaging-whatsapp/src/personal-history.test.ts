@@ -42,7 +42,9 @@ function sealed(plain: Uint8Array, mediaKey: Buffer, kind: "History" | "App Stat
 }
 
 const CONTACTS_PATH = "/v/t62.36161-24/98765_43210_n.enc?ccb=11-4&oh=01_Q5&oe=6789ABCD&_nc_sid=5e03e0";
-type Served = "ok" | "gone" | "corrupt" | "cut" | "closed";
+type Served = "ok" | "gone" | "corrupt" | "cut" | "closed" | "bomb";
+// Past the 64 MiB a history may grow to once inflated, from a few kilobytes: what an oversized history looks like.
+const BOMB = deflateSync(Buffer.alloc(72 * 1024 * 1024), { level: 9 });
 type Setup = {
   history?: Served;
   contacts?: number;
@@ -164,6 +166,7 @@ async function linked(chats: number, setup: Setup = {}) {
     if (req.url === CONTACTS_PATH) return void res.end(contacts);
     if (served === "gone") return void res.writeHead(404).end();
     if (served === "corrupt") return void res.end(Buffer.alloc(archive.length, 1));
+    if (served === "bomb") return void res.end(sealed(BOMB, mediaKey, "History"));
     if (served !== "cut") return void res.end(archive);
     res.writeHead(200, { "content-length": archive.length });
     res.write(archive.subarray(0, 16));
@@ -389,6 +392,41 @@ it("says the history is unavailable when its download fails, so nobody waits for
     await expect
       .poll(() => s.frames.find((f) => f.kind === "history_done"), { timeout: 8000 })
       .toEqual({ kind: "history_done", chats: 0, messages: 0, unavailable: true });
+    expect(s.closed).toEqual([]);
+  } finally {
+    await s.end();
+  }
+});
+
+it("refuses a downloaded history past 64 MiB once inflated, before it is decoded, and keeps the link", async () => {
+  const s = await linked(3, { history: "bomb" });
+  try {
+    void s.notify("/v/t62.7114-24/bomb_n.enc?ccb=11-4", { fileLength: BOMB.length + 10 });
+    await expect
+      .poll(() => s.frames.find((f) => f.kind === "history_done"), { timeout: 15_000 })
+      .toEqual(unavailable);
+    await expect.poll(() => words(s.frames).refused_size, { timeout: 8000 }).toBe(1);
+    expect(words(s.frames).failed_content).toBeUndefined();
+    expect(s.closed).toEqual([]);
+  } finally {
+    await s.end();
+  }
+});
+
+it("refuses a history sent inside the notice past 64 MiB once inflated, and keeps the link", async () => {
+  const s = await linked(3);
+  try {
+    void s.notify(undefined, {
+      syncType: 0,
+      initialHistBootstrapInlinePayload: BOMB,
+      mediaKey: undefined,
+      fileLength: undefined,
+    });
+    await expect
+      .poll(() => s.frames.find((f) => f.kind === "history_done"), { timeout: 15_000 })
+      .toEqual(unavailable);
+    await expect.poll(() => words(s.frames).refused_size, { timeout: 8000 }).toBe(1);
+    expect(words(s.frames).failed_content).toBeUndefined();
     expect(s.closed).toEqual([]);
   } finally {
     await s.end();

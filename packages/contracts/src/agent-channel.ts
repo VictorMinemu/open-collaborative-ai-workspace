@@ -20,6 +20,7 @@ import {
   AgentCardKind,
   AgentCardPatch,
   BrowserHost,
+  CardActionSignInStatus,
 } from "./agent-cards";
 import { A2A_MAX_DEPTH, AgentAggregateUsage, ConsultMode } from "./agent-chains";
 import { AgentReactionSignal } from "./approval-consent";
@@ -411,7 +412,8 @@ const whatsAppTurn = { eventId: Id, agentId: Id };
 /**
  * `POST /whatsapp/read`. Strict per action: `chats` (scope `allowed`, or `names` for every chat name when proposing
  * work chats, paged by `cursor`), `read` (one chat, newest first, paged by `before`), `search` (1–200 characters,
- * optionally in one chat) and `new` (messages since the follow-up run's cursors).
+ * optionally in one chat) and `new` (in the owner's own chat: the newest incoming messages of every allowed chat,
+ * optionally after `since`; in a follow-up run: messages since the run's cursors).
  */
 export const WhatsAppReadRequest = z.discriminatedUnion("action", [
   z.strictObject({
@@ -438,6 +440,8 @@ export const WhatsAppReadRequest = z.discriminatedUnion("action", [
     ...whatsAppTurn,
     action: z.literal("new"),
     limit: z.int().min(1).max(WHATSAPP_LIMITS.newPerRun).optional(),
+    /** Owner turns only: the newest incoming messages after this time (a follow-up run reads from its cursors). */
+    since: IsoDateTime.optional(),
   }),
 ]);
 export type WhatsAppReadRequest = z.infer<typeof WhatsAppReadRequest>;
@@ -470,9 +474,13 @@ export const WHATSAPP_MESSAGE_KINDS = [
 export const WHATSAPP_MESSAGE_KINDS_V1 = ["text", "photo", "video", "file"] as const;
 /**
  * ADR-0190: sent by a plugin that reads the newer answer (every kind and `status`). An API from before ADR-0190
- * ignores the header; a plugin from before it never sends it and gets the older answer.
+ * ignores the header; a plugin from before it never sends it and gets the older answer. View `3` (on reads and drafts)
+ * also takes the `action_unavailable` refusal and the status's `currentAt`, `syncing` and `link`; an older view gets
+ * the same sentence under `not_owner_turn` and the status without them.
  */
 export const WHATSAPP_VIEW_HEADER = "x-ocw-whatsapp-view";
+/** The view this contract reads (see `WHATSAPP_VIEW_HEADER`). */
+export const WHATSAPP_VIEW = 3;
 /**
  * ADR-0190: where the link stands, written by the API from its own rows (never message content), so the agent says
  * what exists, what is missing and since when it can read, and never promises that linking again brings anything.
@@ -484,6 +492,29 @@ export const WhatsAppReadStatus = z.strictObject({
   history: z.enum(["idle", "pending", "done", "unavailable"]),
   oldestAt: IsoDateTime.nullable(),
   contactNames: z.boolean(),
+  /**
+   * View 3: what is stored is complete up to this time (a drained sync window), or null before the first one. Never
+   * "no messages" when this is old or null: the messages since may not have arrived yet.
+   */
+  currentAt: IsoDateTime.nullable().optional(),
+  /** View 3: a sync with the phone is still catching up, so messages after `currentAt` may still arrive. */
+  syncing: z.boolean().optional(),
+  /**
+   * View 3: where the link stands. `reconnecting` resumes by itself; `relink` = the phone logged this link out or it
+   * needs pairing again (the only state in which linking again is the advice); `attention` = the owner must look at
+   * WhatsApp in Settings.
+   */
+  link: z.enum(["connected", "paused", "reconnecting", "attention", "relink"]).optional(),
+  /**
+   * View 3 (ADR-0201): the owner's IANA time zone, when they set one, so `currentAt` is said in their local time. Absent:
+   * the agent is given the full date-time with its zone to convert.
+   */
+  timeZone: z.string().min(1).max(64).optional(),
+  /**
+   * View 3 (ADR-0201): incoming messages that arrived but this link could not decrypt, since the owner was last told.
+   * Which chat they came from is not known: never placed in a chat, and never "no messages" while this is above 0.
+   */
+  undecrypted: z.int().min(1).max(1_000_000).optional(),
 });
 export type WhatsAppReadStatus = z.infer<typeof WhatsAppReadStatus>;
 export const WhatsAppMessageView = z.strictObject({
@@ -512,6 +543,11 @@ export const WHATSAPP_REFUSALS = [
   "already_linked",
   // 34-16: a send whose text hides characters the owner could not read on the card.
   "hidden_characters",
+  // View 3: an action this turn does not offer; the sentence lists the actions that work here.
+  "action_unavailable",
+  // ADR-0189: `to` named no allowed chat, or more than one.
+  "no_chat_named",
+  "several_chats",
 ] as const;
 export const WhatsAppRefusal = z.enum(WHATSAPP_REFUSALS);
 export type WhatsAppRefusal = z.infer<typeof WhatsAppRefusal>;
@@ -533,6 +569,11 @@ export const WHATSAPP_SENTENCES: Readonly<Record<WhatsAppRefusal, string>> = {
   already_linked: "Your owner's WhatsApp is already linked, so there is nothing to offer.",
   hidden_characters:
     "That draft contains invisible or direction-changing characters, so it cannot be sent. Write it again in plain text.",
+  action_unavailable: "That WhatsApp action does not work in this turn.",
+  no_chat_named:
+    "None of the chats your owner allowed has that name. Ask them for the chat's name as WhatsApp shows it; reading the chat list instead means a card for every send in this turn.",
+  several_chats:
+    "Several of the chats your owner allowed have that name. Ask them which one, with the whole name as WhatsApp shows it. Never guess.",
 };
 
 const whatsAppRefused = z.strictObject({
@@ -564,20 +605,33 @@ export type WhatsAppReadResponse = z.infer<typeof WhatsAppReadResponse>;
 
 /**
  * `POST /whatsapp/draft`. Strict per action: `reply` (one chat, 1–4,096 characters, optionally quoting a message),
- * `propose_chats` (1–500 distinct chat refs the owner then confirms) and `offer_link` (the link card).
+ * `propose_chats` (1–500 distinct chat refs the owner then confirms) and `offer_link` (the link card). ADR-0189: a reply
+ * names its chat by `chatRef` or by `to`, the chat's name as the owner wrote it, which the API finds among the allowed
+ * chats without the model reading any of them.
  */
 export const WhatsAppDraftRequest = z.discriminatedUnion("action", [
-  z.strictObject({
-    ...whatsAppTurn,
-    action: z.literal("reply"),
-    chatRef: WhatsAppChatRef,
-    text: z
-      .string()
-      .min(1)
-      .max(WHATSAPP_LIMITS.draftMax)
-      .refine((v) => v.trim().length > 0, { message: "A reply needs text" }),
-    replyTo: WhatsAppMessageRef.optional(),
-  }),
+  z
+    .strictObject({
+      ...whatsAppTurn,
+      action: z.literal("reply"),
+      chatRef: WhatsAppChatRef.optional(),
+      to: z
+        .string()
+        .trim()
+        .min(1)
+        .max(100)
+        .refine((s) => s.isWellFormed() && !s.includes("\0"))
+        .optional(),
+      text: z
+        .string()
+        .min(1)
+        .max(WHATSAPP_LIMITS.draftMax)
+        .refine((v) => v.trim().length > 0, { message: "A reply needs text" }),
+      replyTo: WhatsAppMessageRef.optional(),
+    })
+    .refine((p) => (p.chatRef === undefined) !== (p.to === undefined), {
+      message: "Name the chat by chatRef or by to, not both",
+    }),
   z.strictObject({
     ...whatsAppTurn,
     action: z.literal("propose_chats"),
@@ -705,12 +759,14 @@ export const AgentCardActionEvent = AgentMentionEvent.omit({ type: true }).exten
     resultCode: z.string().max(64).optional(),
     /**
      * Phase 07.8 (07.8-21, D-07, UI-SPEC model-facing sentences): the outcome of a platform-owned sign-in card. The turn
-     * is the requester's: `signed_in` (they signed in to `host` by hand and handed back; the page is ready) or `skipped`
-     * (they chose "Not now"). The host only, never a cookie, a username or anything typed.
+     * is the requester's: `signed_in` (they are in and the page is ready) or `skipped` (they chose "Not now"). ADR-0188:
+     * the bot looks at the page again after `answered` (their answer is in it), `changed` (the page moved, nothing was
+     * written), `handed_back` (they did it on the page) and `look` (the page moved by itself, or they ask it to look).
+     * The host only, never a cookie, a username or anything typed.
      */
     signIn: z
       .object({
-        status: z.enum(["signed_in", "skipped"]),
+        status: CardActionSignInStatus,
         host: BrowserHost,
       })
       .optional(),

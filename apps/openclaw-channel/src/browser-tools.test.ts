@@ -1,11 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  AgentChannelBrowserSignInResponse,
   BROWSER_ACT_ACTIONS,
   BROWSER_LIMITS,
   BROWSER_REFUSALS,
+  BROWSER_SIGNIN_ASK_LIMITS,
+  BROWSER_SIGNIN_FIELD_KINDS,
+  BROWSER_SIGNIN_NEXTS,
   BROWSER_TOOL_NAMES,
   type BrowserToolBodies,
   type BrowserToolName,
+  CARD_SIGNIN_STATUSES,
   type TurnContext,
 } from "./agent-channel-protocol.js";
 import {
@@ -187,8 +192,15 @@ describe("browser tools (07.8 D-05, P-07): static, credential-free callers of /b
     expect(text(await run("ocw_browser_wait", { for: "text", text: "Orders" }))).toBe(
       "The page is ready (panel.example.test).",
     );
-    expect(text(await run("ocw_browser_signin", { reason: "  The panel needs your account.  " }))).toBe(
-      "I posted a card that asks Ana Pérez for exactly what panel.example.test asks, and the workspace fills it in. Tell them in one short sentence to answer the card. Don't tell them to sign in themselves, and never ask for a password or a code in the chat. You continue by yourself once they are in.",
+    const asked = {
+      next: "ask",
+      fields: [{ ref: "r4", kind: "username", label: "Your e-mail" }],
+      submit: "r5",
+    };
+    expect(
+      text(await run("ocw_browser_signin", { reason: "  The panel needs your account.  ", ...asked })),
+    ).toBe(
+      "The card asks Ana Pérez for that on panel.example.test, and the workspace puts their answer in the page. Tell them in one short sentence to answer the card. Don't tell them to sign in themselves, and never ask for a password or a code in the chat. You get a turn when they answer. Don't wait for it now.",
     );
     expect(text(await run("ocw_browser_close", {}))).toBe("Closed the browser.");
 
@@ -199,7 +211,7 @@ describe("browser tools (07.8 D-05, P-07): static, credential-free callers of /b
       { tool: "ocw_browser_act", body: { ...ids, action: "click", ref: "r3" } },
       { tool: "ocw_browser_screenshot", body: ids },
       { tool: "ocw_browser_wait", body: { ...ids, for: "text", text: "Orders" } },
-      { tool: "ocw_browser_signin", body: { ...ids, reason: "The panel needs your account." } },
+      { tool: "ocw_browser_signin", body: { ...ids, reason: "The panel needs your account.", ...asked } },
       { tool: "ocw_browser_close", body: ids },
     ]);
   });
@@ -285,10 +297,22 @@ describe("browser tools (07.8 D-05, P-07): static, credential-free callers of /b
       const r = await tool("ocw_browser_wait").execute("tc-1", params);
       expect(r.details, JSON.stringify(params)).toEqual({ ok: false, code: "bad_params" });
     }
-    expect((await tool("ocw_browser_signin").execute("tc-1", { reason: "   " })).details).toEqual({
-      ok: false,
-      code: "bad_params",
-    });
+    const field = { ref: "r4", kind: "password", label: "Your password" };
+    for (const params of [
+      { reason: "   ", next: "page" },
+      { reason: "why" },
+      { reason: "why", next: "guess" },
+      { reason: "why", next: "ask" },
+      { reason: "why", next: "ask", fields: [{ ...field, ref: "input[type=password]" }] },
+      { reason: "why", next: "ask", fields: [{ ...field, kind: "card" }] },
+      { reason: "why", next: "ask", fields: [{ ...field, label: " " }] },
+      { reason: "why", next: "ask", fields: [field, field] },
+      { reason: "why", next: "ask", options: [{ ref: "r4" }] },
+      { reason: "why", next: "ask", fields: [field], submit: "#go" },
+    ]) {
+      const r = await tool("ocw_browser_signin").execute("tc-1", params);
+      expect(r.details, JSON.stringify(params)).toEqual({ ok: false, code: "bad_params" });
+    }
     expect(calls).toEqual([]);
   });
 
@@ -326,7 +350,7 @@ describe("browser tools (07.8 D-05, P-07): static, credential-free callers of /b
       ["ocw_browser_screenshot", {}, true],
       ["ocw_browser_wait", { for: "load" }, true],
       ["ocw_browser_act", { action: "press", key: "Enter" }, true],
-      ["ocw_browser_signin", { reason: "needs your account" }, false],
+      ["ocw_browser_signin", { reason: "needs your account", next: "page" }, false],
       ["ocw_browser_close", {}, false],
     ] as const) {
       const answers: Record<string, unknown> = {
@@ -370,7 +394,10 @@ describe("browser tools (07.8 D-05, P-07): static, credential-free callers of /b
         throw new AgentChannelHttpError(403, "/browser/x", CANARY, code);
       });
       begin();
-      const r = await tool("ocw_browser_signin").execute("tc-1", { reason: "needs your account" });
+      const r = await tool("ocw_browser_signin").execute("tc-1", {
+        reason: "needs your account",
+        next: "page",
+      });
       expect(text(r), code).toBe(expected);
       expect(JSON.stringify(r)).not.toContain(CANARY);
     }
@@ -393,33 +420,75 @@ describe("browser tools (07.8 D-05, P-07): static, credential-free callers of /b
     expect(SIGNIN_SENTENCES.skipped).toBe(
       "{requester} chose not to sign in to {host}. Don't ask again in this turn; tell them what you can do without it.",
     );
-    expect(SIGNIN_SENTENCES.expired).toBe(
-      "No one signed in to {host} in time. Tell {requester} they can ask again.",
-    );
   });
 });
 
-describe("ocw_browser_signin says what happened (ADR-0152)", () => {
-  it("a saved sign-in worked, or the page asks for none; `manual` is passed on only when it is true", async () => {
-    for (const [status, starts] of [
-      ["signed_in", "You are in: Ana Pérez's saved sign-in worked on a.test."],
-      ["no_form", "The page on a.test is not asking for a sign-in, so nothing was posted."],
+describe("ocw_browser_signin says what happened (ADR-0188)", () => {
+  it("each answer tells the bot what to do next, and only a proof says they are in", async () => {
+    for (const [status, says] of [
+      ["filled", /saved sign-in went into those fields on a\.test.*ocw_browser_snapshot/],
+      ["look", /You can read the page on a\.test now/],
+      ["signed_in", /^Ana Pérez is in on a\.test\./],
+      ["unconfirmed", /nothing there proves that Ana Pérez is in/],
+      ["blocked", /does not let this browser in.*Don't open it or try again/],
     ] as const) {
-      const { tool, begin, calls } = setup(async () => ({ posted: false, status, host: "a.test" }));
+      const { tool, begin } = setup(async () => ({ posted: false, status, host: "a.test" }));
       begin();
-      const run = (params: Record<string, unknown>) => tool("ocw_browser_signin").execute("tc-1", params);
-      expect(text(await run({ reason: "needs your account", manual: true })).startsWith(starts)).toBe(true);
-      await run({ reason: "needs your account", manual: "yes" });
-      expect(calls.map((c) => (c.body as { manual?: boolean }).manual)).toEqual([true, undefined]);
+      const r = await tool("ocw_browser_signin").execute("tc-1", { reason: "why", next: "in" });
+      expect(text(r), status).toMatch(says);
     }
   });
 
-  it("an API from before the status only says a card was posted", async () => {
-    const { tool, begin } = setup(async () => ({ posted: true, host: "a.test" }));
+  it("passes on only what its `next` uses, so a model that fills every parameter still says one thing", async () => {
+    const { tool, begin, calls } = setup(async () => ({ posted: true, status: "posted", host: "a.test" }));
     begin();
-    const r = await tool("ocw_browser_signin").execute("tc-1", { reason: "needs your account" });
-    expect(text(r)).toContain("card");
-    expect(text(r)).not.toContain("You are in");
+    const everything = {
+      reason: "why",
+      fields: [{ ref: "r1", kind: "code", label: "The code", extra: 1 }],
+      options: [{ ref: "r2", label: "Send it again" }],
+      submit: "r3",
+      remember: "",
+      message: " ",
+      refused: false,
+      number: "42",
+      manual: true,
+    };
+    const sent = async (next: string) => {
+      await tool("ocw_browser_signin").execute("tc-1", { ...everything, next });
+      const {
+        eventId: _e,
+        agentId: _a,
+        reason: _r,
+        ...rest
+      } = (calls.at(-1)?.body ?? {}) as Record<string, unknown>;
+      return rest;
+    };
+    expect(await sent("ask")).toEqual({
+      next: "ask",
+      fields: [{ ref: "r1", kind: "code", label: "The code" }],
+      options: [{ ref: "r2", label: "Send it again" }],
+      submit: "r3",
+    });
+    expect(await sent("approve")).toEqual({
+      next: "approve",
+      options: [{ ref: "r2", label: "Send it again" }],
+      number: "42",
+    });
+    expect(await sent("in")).toEqual({ next: "in" });
+    for (const next of ["page", "blocked", "look"]) expect(await sent(next)).toEqual({ next });
+  });
+
+  it("what it sends is what the API takes; the enums and bounds are the contracts'", async () => {
+    const contracts = (await import(
+      new URL("../../../packages/contracts/src/browser.ts", import.meta.url).href
+    )) as Record<string, { options: string[] } & { shape: { status: { options: string[] } } }>;
+    expect([...BROWSER_SIGNIN_NEXTS]).toEqual(contracts.BrowserSignInNext?.options);
+    expect([...BROWSER_SIGNIN_FIELD_KINDS]).toEqual(contracts.BrowserSignInFieldKind?.options);
+    expect(BROWSER_SIGNIN_ASK_LIMITS).toEqual(contracts.BROWSER_SIGNIN_ASK_LIMITS);
+    expect([...CARD_SIGNIN_STATUSES]).toEqual(contracts.CardActionSignInStatus?.options);
+    expect(AgentChannelBrowserSignInResponse.shape.status.options).toEqual(
+      contracts.AgentChannelBrowserSignInResponse?.shape.status.options,
+    );
   });
 });
 
@@ -442,7 +511,7 @@ describe("browser refusal sentences: an exhaustive record over the contract enum
     expect(contracts.BROWSER_LIMITS).toMatchObject(BROWSER_LIMITS);
     for (const sentence of Object.values(BROWSER_REFUSAL_SENTENCE)) {
       expect(sentence.length).toBeGreaterThan(10);
-      expect(sentence.length).toBeLessThan(220);
+      expect(sentence.length).toBeLessThan(300);
     }
   });
 });

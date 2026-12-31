@@ -961,11 +961,10 @@ describe("fake sandboxd: browser ops", () => {
     assert.match((await ctxOp("snapshot", A, fresh)).body.title, /signed in/i);
   });
 
-  it("ADR-0152: a scripted sign-in asks step by step, keeps the bot out until the lock, and can be forgotten", async () => {
+  it("ADR-0188: a scripted sign-in asks step by step, lets the bot look but not touch until the lock, and can be forgotten", async () => {
     const ctx = await browser(A);
     await ctxOp("navigate", A, ctx, { url: "https://id.steps.test/login" });
     const step = async (body) => shaped("contextSignIn", (await ctxOp("signin", A, ctx, body)).body);
-    assert.equal((await step({ action: "read" })).step.kind, "unknown", "no script: the live view's");
     await control("flow", {
       host: "id.steps.test",
       landing: "app.steps.test",
@@ -974,18 +973,32 @@ describe("fake sandboxd: browser ops", () => {
         { kind: "code", accept: { code: "123456" }, hint: "Sent to ••42" },
       ],
     });
-    const first = (await step({ action: "read" })).step;
-    assert.deepEqual([first.kind, first.fields.map((f) => f.id)], ["credentials", ["username", "password"]]);
-    const fill = (values, origin = "https://id.steps.test") =>
-      step({ action: "fill", origin, values, remember: true });
-    assert.deepEqual(await fill({ password: "right-one" }, "https://evil.test"), {
+    const look = async () => (await ctxOp("snapshot", A, ctx, { signIn: true })).body;
+    /** The bot reads the page and says which fields it has; the person's answer goes into that description. */
+    const answer = async (values, origin = "https://id.steps.test") => {
+      const plan = randomUUID();
+      const refs = (await look()).nodes.map((n) => n.ref);
+      const fields = Object.keys(values).map((id) => ({ id, kind: id, ref: `f-${id}` }));
+      assert.ok(
+        fields.every((f) => refs.includes(f.ref)),
+        refs.join(),
+      );
+      const described = await step({ action: "describe", plan, fields, options: [], submit: "go" });
+      assert.equal(described.origin, "https://id.steps.test");
+      return step({ action: "fill", plan, origin, values, remember: true, open: [], once: [] });
+    };
+    assert.deepEqual(await answer({ password: "right-one" }, "https://evil.test"), {
       ok: false,
       code: "origin",
     });
-    assert.equal((await fill({ username: "a", password: "no" })).step.error, "Wrong password");
-    assert.equal((await fill({ username: "a", password: "right-one" })).step.kind, "code");
+    assert.deepEqual(await answer({ username: "a", password: "no" }), { ok: true });
+    assert.match((await look()).text, /Wrong password/);
+    assert.equal((await step({ action: "prove" })).state, "asks");
+    await answer({ username: "a", password: "right-one" });
+    assert.match((await look()).text, /Sent to ••42/);
     assert.equal((await ctxOp("snapshot", A, ctx)).body.error.code, "paused");
-    assert.equal((await fill({ code: "123456" })).step.kind, "none");
+    await answer({ code: "123456" });
+    assert.equal((await step({ action: "prove" })).state, "proved");
     const lock = { siteLock: "steps.test", siteLockSubdomains: true, linkedHosts: [] };
     assert.equal((await ctxOp("lock", A, ctx, { memberId: randomUUID(), ...lock })).status, 200);
     assert.match((await ctxOp("snapshot", A, ctx)).body.title, /signed in at app\.steps\.test/);

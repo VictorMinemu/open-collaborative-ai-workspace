@@ -27,7 +27,7 @@ import { browserContextResource, orgResource, type PermissionService } from "../
 import { authenticateUpgrade, SESSION_RECHECK_MS } from "../realtime";
 import { type SandboxdClient, SandboxdRefusedError } from "../sandbox";
 import { auditClosed, type BrowserContextRecord, closeContext, contextById } from "./contexts";
-import { backToWaiting, captureSignInBaseline, markSigningIn, onHandBack } from "./signin";
+import { backToWaiting, markSigningIn, onHandBack } from "./signin";
 import {
   announce,
   auditEnded,
@@ -1205,14 +1205,6 @@ export function registerLiveView(app: App, deps: LiveViewDeps): LiveViewHub {
       .catch((err: unknown) =>
         log.warn({ contextId: w.contextId, error: name(err) }, "sign-in state failed"),
       );
-    // 07.8-28 (#284): the site's state before the member types, so a hand back that changed nothing seals nothing.
-    // Captured before the lease frame, which is what lets the member's page start sending input.
-    await captureSignInBaseline(
-      { core, client: deps.client },
-      { organizationId: auth.organizationId, contextId: w.contextId, userId: auth.userId },
-    ).catch((err: unknown) =>
-      log.warn({ contextId: w.contextId, error: name(err) }, "sign-in baseline failed"),
-    );
     if (w.lease?.viewer !== v || w.lease.ending || v.closed) return;
     sendJson(v, takenFrame(w.lease));
     await announce(core.bus, w.orgId, w.contextId);
@@ -1223,8 +1215,7 @@ export function registerLiveView(app: App, deps: LiveViewDeps): LiveViewHub {
    * Ends this instance's lease of the page (the holder's socket is here) and tells sandboxd and every instance.
    *
    * Proof pipeline 55 (F-5, U-2): the lease ends in the database in the SAME transaction as what the end decides: on a
-   * hand back, the seal of the member's sign-in (or the card waiting again, or nothing); otherwise, the card waiting
-   * again. The row therefore never reads "nobody controls it and no member session is loaded" while the page still
+   * hand back, the member's sign-in goes on (or its card waits again, or nothing); otherwise, the card waits again. The row therefore never reads "nobody controls it and no member session is loaded" while the page still
    * holds what the member typed, so no refresh (this instance's poll, a `navigated`, another instance) can open it to
    * anyone else in between. Until that commit the lease stays this socket's, marked `ending`: input is dropped. sandboxd
    * stops taking input first, as before (the row's lease keeps the bot waiting and the page private meanwhile).
@@ -1271,7 +1262,7 @@ export function registerLiveView(app: App, deps: LiveViewDeps): LiveViewHub {
     await takeoverOff(w);
     try {
       if (reason === "released") {
-        // 07.8-21: a hand back on a page with the member's waiting sign-in seals it (export, lock, seal, "Signed in").
+        // 07.8-21, ADR-0188: on a page with the member's waiting sign-in, the bot looks at what they did.
         await onHandBack({ core, client: deps.client }, p, end);
       } else {
         // Control that ended any other way leaves the card waiting again, unless the page closed with it.

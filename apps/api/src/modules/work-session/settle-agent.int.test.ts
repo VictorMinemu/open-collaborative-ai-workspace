@@ -7,7 +7,7 @@ import {
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
-import { eventually, FakeDevice, sleep } from "../../testing-device";
+import { eventually, FakeDevice, sentAgain, sleep } from "../../testing-device";
 import { CLAUDE_CATALOG, CODEX_CATALOG, invite, pairDevice } from "../../testing-workzone";
 import { connectOtherOrganizationDevice } from "../../testing-workzone-peer";
 import type { VerifiedDeviceSocket } from "../device";
@@ -241,7 +241,7 @@ describe("a re-dispatched turn keeps its own settle (D-03, review WR-01)", () =>
     });
     pias.event(id, { type: "session.state", status: "idle" });
     const again = await pias.command("prompt", id);
-    expect(again.payload.promptId).toBe(promptId);
+    expect(again.payload.promptId).toEqual(sentAgain(promptId));
     pias.ack(again.id);
     await eventually(async () => (await promptStatus(promptId)) === "dispatched");
     expect((await sessionRow(id)).settled_at).toBe(settledAt);

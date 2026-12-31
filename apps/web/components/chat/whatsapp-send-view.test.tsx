@@ -1,4 +1,4 @@
-import { PersonalSendDetail, type WhatsAppSendCardView } from "@ocw/contracts";
+import { PersonalSendDetail, WHATSAPP_RISK_SENTENCE, type WhatsAppSendCardView } from "@ocw/contracts";
 import { renderToStaticMarkup as render } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { PERSONAL_WA_COPY } from "@/components/messaging/personal-copy";
@@ -180,6 +180,25 @@ describe("pending (UI-SPEC § 6)", () => {
     );
   });
 
+  it("with sending off, says the press turns it on, shows the risk first and names the button for it (ADR-0189)", () => {
+    const html = body("pending", { view: view({ turnsOnSending: true }) });
+    expect(html).toContain(es["send.turnsOn"]);
+    expect(html).toContain(es["risk.unofficial"]);
+    const note = /id="([^"]+)"[^>]*data-testid="whatsapp-send-turns-on"/.exec(html)?.[1];
+    expect(note).toBeTruthy();
+    expect(labels(html)).toEqual([es["send.discard"], es["send.edit"], es["send.turnOnAndSend"]]);
+    const send = /<button\b([^>]*)>(?:(?!<\/button>)[\s\S])*Activar el envío y enviar/.exec(html)?.[1] ?? "";
+    expect(send).toContain(note);
+    // Sent or not, a settled card no longer offers to turn anything on; nor does a card with sending already on.
+    expect(body("sent", { view: view({ state: "sent", turnsOnSending: true }) })).not.toContain(
+      es["send.turnsOn"],
+    );
+    expect(labels(body("pending"))).toContain(es["send.send"]);
+    // The page's risk words are the server's, so the agent tells the same sentence the card shows.
+    expect(PERSONAL_WA_COPY.en["risk.unofficial"]).toBe(WHATSAPP_RISK_SENTENCE.en);
+    expect(es["risk.unofficial"]).toBe(WHATSAPP_RISK_SENTENCE.es);
+  });
+
   it("warns that a group's name is set by its members and that it changed", () => {
     const html = body("pending", { view: view({ recipientWarnings: ["group_named", "name_changed"] }) });
     expect(html).toContain(es["send.recipientGroupNamed"]);
@@ -196,6 +215,16 @@ describe("pending (UI-SPEC § 6)", () => {
     expect(es["send.recipientRenamed"]).toBe(
       "El nombre de este grupo ha cambiado desde la última vez que le enviaste. Comprueba que sigue siendo el grupo que quieres.",
     );
+  });
+
+  it("says Group in words next to a group's name, never next to a person's (ADR-0189)", () => {
+    const html = body("pending", { view: view({ recipientWarnings: ["group_named"] }) });
+    expect(html).toMatch(/data-testid="whatsapp-send-group"[^>]*>· Grupo</u);
+    expect(html.indexOf("Equipo producto")).toBeLessThan(html.indexOf("whatsapp-send-group"));
+    expect(body("pending", { view: view({ group: false, chatName: "Laura" }) })).not.toContain(
+      "whatsapp-send-group",
+    );
+    expect(PERSONAL_WA_COPY.en["picker.group"]).toBe("Group");
   });
 
   it("offers no action to a reader who may not decide", () => {

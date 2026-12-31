@@ -8,6 +8,11 @@ const fixtures = new Set([
   "external-ref.json",
   "ref-cycle.json",
   "swagger2.json",
+  "orders.json",
+  "oauth-items.json",
+  "oauth-orders.json",
+  "split.json",
+  "split-items.json",
   "cookie-auth.json",
   "docs.html",
 ]);
@@ -29,14 +34,23 @@ export function createFakeRestApi(options = {}) {
   let config, requests, items, next;
   const stats = () => ({ requests: structuredClone(requests) });
   const reset = () => {
-    config = { key: null, auth: { kind: "api_key_header" }, mode: "ok", status: 200, delayMs: 0 };
+    config = {
+      key: null,
+      auth: { kind: "api_key_header" },
+      mode: "ok",
+      status: 200,
+      delayMs: 0,
+      answers: {},
+    };
     requests = [];
     items = [{ id: "1", name: "First item" }];
     next = 2;
   };
   const configure = (patch) => {
     if (patch.reset) reset();
-    const { auth, key, mode, status, delayMs } = patch;
+    const { auth, key, mode, status, delayMs, answers } = patch;
+    // One fixed status, without a body, for a path ("/rest/v1/items").
+    if (answers !== undefined) config.answers = structuredClone(answers);
     if (auth !== undefined) {
       if (!["api_key_header", "api_key_query", "bearer", "basic"].includes(auth?.kind)) throw Error();
       config.auth = structuredClone(auth);
@@ -115,6 +129,10 @@ export function createFakeRestApi(options = {}) {
     });
     if (requests.length > 50) requests.shift();
     if (spec === undefined && !allowed) return send(res, 401, { error: "unauthorized" });
+    if (spec === undefined && Object.hasOwn(config.answers, path)) {
+      res.writeHead(config.answers[path]);
+      return res.end();
+    }
     if (delayMs)
       await new Promise((resolve) => {
         const t = setTimeout(resolve, delayMs);
@@ -131,7 +149,7 @@ export function createFakeRestApi(options = {}) {
     if (mode === "bigBody") {
       res.writeHead(200, { "content-type": "application/json" });
       res.write('{"data":"');
-      for (let i = 0; i < (spec === undefined ? 64 : 320); i++) res.write("x".repeat(16384));
+      for (let i = 0; i < (spec === undefined ? 64 : 1100); i++) res.write("x".repeat(16384));
       return res.end('"}');
     }
     if (mode === "binary") return send(res, 200, Buffer.from([0, 17, 255]), "application/octet-stream");

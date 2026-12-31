@@ -1,7 +1,7 @@
 import { ConnectorAccountAudience } from "@ocw/contracts";
 import { type Tx, tenantOf } from "@ocw/db";
 import type { Core } from "../../core";
-import { HttpError } from "../../lib/errors";
+import { conflict, HttpError } from "../../lib/errors";
 import { apiEditAccounts, apiEditHash, closeApiDraft, loadApiDraft } from "../connectors";
 import { liveTurn } from "./claim";
 import {
@@ -19,7 +19,7 @@ function missing(): never {
 export async function postApiDraftCard(
   tx: Tx,
   core: Core,
-  { requestId, draftId }: { requestId: string; draftId: string },
+  { requestId, draftId, addedTo }: { requestId: string; draftId: string; addedTo?: string | undefined },
 ) {
   const { userId, organizationId } = tenantOf(tx);
   const draft = await loadApiDraft(tx, draftId);
@@ -51,6 +51,8 @@ export async function postApiDraftCard(
   const old = row.candidate?.apiDraftId;
   if (row.outcome !== "has_api" && typeof old !== "string") missing();
   if (old === draft.id && row.cardMessageId) return row;
+  // Made from a draft that is no longer the one on the card: saving it would lose what came between.
+  if (addedTo && old !== addedTo) throw conflict("The draft changed.", "edit_conflict");
   if (typeof old === "string") await closeApiDraft(tx, old, "superseded");
   const audience = ConnectorAccountAudience.parse(row.audience);
   const { auth } = draft.payload;

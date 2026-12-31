@@ -100,10 +100,12 @@ type Transition =
         | "account_replaced"
         | "account_unavailable"
         | "restart"
+        | "skipped"
         | "unjoined"
         | "paused_usage"
         | "paused_account"
-        | "paused_access";
+        | "paused_access"
+        | "paused_restart";
     }
   | { action: "failed"; reason: "command_failed" | "turn_lost" }
   | { action: "started" | "joined" | "completed" | "failed" | "cancelled"; device: true };

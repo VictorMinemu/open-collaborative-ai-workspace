@@ -2951,7 +2951,7 @@ function OrdinaryAgentCard({
           {connect?.viewerIsAsker &&
           connect.widget === "choice" &&
           connect.state === "done" ? null : signIn ? (
-            <SignInPillNow key={signIn.status} link={signIn} />
+            <SignInPillNow key={`${signIn.status}:${signIn.step?.kind === "none"}`} link={signIn} />
           ) : link && linkedKind ? (
             <LinkedApprovalPillNow
               key={link.status}
@@ -3465,5 +3465,5 @@ function SignInPillNow({ link }: { link: NonNullable<AgentCard["browserSignIn"]>
     const t = window.setTimeout(() => setNow(Date.now()), left + 250);
     return () => window.clearTimeout(t);
   }, [waiting, link.expiresAt]);
-  return <SignInPill status={signInStatusOf(link, now)} />;
+  return <SignInPill status={signInStatusOf(link, now)} link={link} />;
 }

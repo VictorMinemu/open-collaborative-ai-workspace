@@ -41,8 +41,10 @@ import {
   type PromptHostFileRefs,
   PromptReferencePayload,
   RUNTIME_COMPATIBILITY_MANIFEST,
+  RuntimeCatalog,
   type RuntimeCompatibilityManifest,
   type RuntimeId,
+  RuntimeInfo,
   type RuntimeMaintenanceFrame,
   type RuntimeUpdateRunFrame,
   type RuntimeUpdatesLevel,
@@ -92,6 +94,7 @@ import {
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
 import type { FastifyBaseLogger } from "fastify";
 import type { WebSocket } from "ws";
+import { z } from "zod";
 import type { Core } from "../../core";
 import type { RedisBus } from "../../lib/redis";
 import type { AuditService } from "../audit";
@@ -104,6 +107,7 @@ import {
   lockLiveDevice,
   type VerifiedDeviceSocket,
 } from "./auth";
+import { canonicalPromptIds, deliveryFields, isEarlierDelivery, withDeliveryIds } from "./delivery-id";
 import {
   type MaintenanceDeps,
   onRuntimeMaintenance,
@@ -200,6 +204,8 @@ export interface DeviceSessionHandler {
     grant?: CheckoutStart,
     requestReplay?: (request: AssistantResend) => void,
     replaying?: boolean,
+    /** The prompt of the event as the device wrote it (`eventDeliveryId`). */
+    deliveryId?: string,
   ): Promise<number | undefined>;
   /** Settle a typed refusal and its session atomically, in session-first lock order. */
   onCheckoutConflict?(
@@ -466,6 +472,9 @@ interface DeferredReplay {
   through: number | undefined;
   finish: () => Promise<void>;
 }
+/** Prompts of one connection whose writing is remembered: far more than a computer runs at once. */
+const MAX_DELIVERY_IDS = 1000;
+
 interface LocalLink {
   /** ADR-0203: announced at hello; the frames wait here so keystrokes keep their order through the row check. */
   terminals?: { queue: TerminalFrame[]; sending: boolean };
@@ -481,6 +490,8 @@ interface LocalLink {
   pendingHello?: HelloFrame;
   eventReceipts: boolean;
   controlTargets: boolean;
+  /** How this device wrote the prompts it asked about (`delivery-id.ts`): an answer has to repeat it. */
+  deliveryIds: Map<string, string>;
   terminalOutput: boolean;
   /** Per authenticated socket. Never let a later event hide a missing prefix on resume. */
   assistantGaps?: Map<string, AssistantResend>;
@@ -905,6 +916,7 @@ export class DeviceHub {
   /** Persist a command in the caller's transaction; it is delivered after COMMIT. Returns its id. */
   async enqueue(tx: Tx, cmd: EnqueueCommand): Promise<string> {
     const ctx = tenantOf(tx);
+    const delivery = await deliveryFields(tx, cmd);
     const [row] = await tx
       .insert(deviceCommands)
       .values({
@@ -918,7 +930,7 @@ export class DeviceHub {
           cmd.kind === "session.configure" &&
           (cmd.payload.reason === "user" || cmd.payload.reason === "slash_command")
             ? { ...cmd.payload, configurationAuthorId: ctx.userId }
-            : cmd.payload,
+            : { ...cmd.payload, ...delivery },
       })
       .returning({ id: deviceCommands.id });
     ctx.afterCommit(() => this.requestFlush(cmd.deviceId));
@@ -1432,6 +1444,18 @@ export class DeviceHub {
     return phase !== "parking" && phase !== "parked" && this.ownsSocket(deviceId, socket);
   }
 
+  /** Every frame of a device passes here first: from now on its prompts have the platform's ids (`delivery-id.ts`). */
+  readPromptIds(device: DeviceRef, socket: WebSocket, frame: unknown): void {
+    const named = canonicalPromptIds(frame);
+    const link = this.links.get(device.deviceId);
+    if (!named || link?.socket !== socket) return;
+    link.deliveryIds.delete(named.promptId);
+    if (named.promptId === named.asDelivered) return;
+    if (link.deliveryIds.size >= MAX_DELIVERY_IDS)
+      link.deliveryIds.delete(link.deliveryIds.keys().next().value!);
+    link.deliveryIds.set(named.promptId, named.asDelivered);
+  }
+
   /** Proof remains valid for the park transaction after dispatch has been fenced. */
   ownsSocket(deviceId: string, socket: WebSocket) {
     const link = this.links.get(deviceId);
@@ -1668,6 +1692,7 @@ export class DeviceHub {
       ...(device.binding && hello.park === DEVICE_PARK_VERSION ? { parkRequestId: randomUUID() } : {}),
       eventReceipts: !!hello.resume && hello.eventReceipts === DEVICE_EVENT_RECEIPTS_VERSION,
       controlTargets: !!device.binding && hello.controlTargets === 1,
+      deliveryIds: new Map(),
       terminalOutput: !!(
         device.binding &&
         hello.controlTargets &&
@@ -1719,6 +1744,12 @@ export class DeviceHub {
       await previous.stopListening().catch(() => {});
       if (!this.isCurrentSocket(device.deviceId, socket)) return;
     }
+    // An answer names the prompt as the device wrote it in the question.
+    const asDelivered = <F extends ServerToDeviceFrame>(frame: F): F => {
+      const id =
+        "promptId" in frame && typeof frame.promptId === "string" && link.deliveryIds.get(frame.promptId);
+      return id ? { ...frame, promptId: id } : frame;
+    };
     if (this.workspaceFactory) {
       const current = () => this.isReadySocket(device.deviceId, socket);
       link.workspace = this.workspaceFactory(device, hello, current, (frame) => {
@@ -1729,7 +1760,7 @@ export class DeviceHub {
             : WorkspaceMcpRevokeFrame.safeParse(frame);
         // The workspace relay has already locked and checked the device and
         // prompt. Queue the frame synchronously before that transaction exits.
-        if (parsed.success && current()) this.send(socket, parsed.data);
+        if (parsed.success && current()) this.send(socket, asDelivered(parsed.data));
       });
     }
     if (this.connectorsFactory) {
@@ -1741,7 +1772,7 @@ export class DeviceHub {
           frame.type === "connector.result"
             ? ConnectorResultFrame.safeParse(frame)
             : ConnectorRevokeFrame.safeParse(frame);
-        if (parsed.success && current()) this.send(socket, parsed.data);
+        if (parsed.success && current()) this.send(socket, asDelivered(parsed.data));
       });
     }
     link.stopListening = await this.opts.bus.subscribe(deviceChannel(device.deviceId), (msg) => {
@@ -2097,7 +2128,7 @@ export class DeviceHub {
         .select({
           sessionId: deviceCommands.workSessionId,
           commandId: deviceCommands.id,
-          promptId: sql<string>`${deviceCommands.payload}->>'promptId'`,
+          promptId: sql<string>`coalesce(${deviceCommands.payload}->>'deliveryId',${deviceCommands.payload}->>'promptId')`,
         })
         .from(deviceCommands)
         .where(
@@ -2185,6 +2216,7 @@ export class DeviceHub {
             optIn: devices.fullAccessOptIn,
             hostKind: devices.hostKind,
             isolated: devices.isolatedServer,
+            catalogs: devices.runtimeCatalog,
           })
           .from(devices)
           .where(liveDevice(device))
@@ -2206,7 +2238,17 @@ export class DeviceHub {
             ...(frame.projectCreate ? projectCreateColumns(frame.projectCreate) : {}),
           })
           .where(eq(devices.id, device.deviceId))
-          .returning({ status: devices.status });
+          .returning({ status: devices.status, runtimeInfo: devices.runtimeInfo });
+        const kept = await this.catalogsLeftOut(tx, device.deviceId, {
+          reported: frame.catalogs,
+          stored: before.catalogs,
+          runtimeInfo: rows[0]!.runtimeInfo,
+        });
+        if (kept.length > 0)
+          await tx
+            .update(devices)
+            .set({ runtimeCatalog: [...frame.catalogs, ...kept] })
+            .where(eq(devices.id, device.deviceId));
         await this.opts.realtime.appendEvent(tx, `org:${device.organizationId}`, EventTypes.deviceUpdated, {
           deviceId: device.deviceId,
           status: rows[0]!.status,
@@ -2224,6 +2266,36 @@ export class DeviceHub {
       await this.handler?.onFolderServiceUnavailable?.(device);
     if (device.binding && frame.terminals) await this.terminalHandler?.onChanged(device);
     if (optedOut) await this.handler?.onAccessChanged(device, "device_opt_out");
+  }
+
+  /**
+   * The stored catalogs of the runtimes a report leaves out although they can still run there. Leaving one out does
+   * not say that it offers nothing: a device that works with the company's accounts cannot read a catalog until it has
+   * the API's `account.sources`, so its first report after a restart names none, and what is decided meanwhile (a
+   * session's mode, its model) would be decided on nothing. What the device allows is never kept: the opt-in and each
+   * runtime's supported modes come from this report, and the device enforces both itself.
+   */
+  private async catalogsLeftOut(
+    tx: Tx,
+    deviceId: string,
+    row: { reported: readonly RuntimeCatalog[]; stored: unknown; runtimeInfo: unknown },
+  ): Promise<RuntimeCatalog[]> {
+    const missing = z
+      .array(RuntimeCatalog)
+      .catch([])
+      .parse(row.stored)
+      .filter((c) => !row.reported.some((r) => r.runtime === c.runtime));
+    if (missing.length === 0) return [];
+    const infos = z.array(RuntimeInfo).catch([]).parse(row.runtimeInfo);
+    const sources = (await this.accountSourcesFor(tx, [deviceId]))?.get(deviceId);
+    return missing.filter((catalog) => {
+      const info = infos.find((i) => i.id === catalog.runtime);
+      if (!info?.installed || info.unavailable) return false;
+      const source = sources?.[catalog.runtime];
+      // An account of the company that only waits for its limit to end still serves the runtime.
+      const served = source?.source === "pool" || (source?.source === "none" && source.resetsAt !== null);
+      return info.loggedIn || served;
+    });
   }
 
   /**
@@ -2282,8 +2354,25 @@ export class DeviceHub {
     });
   }
 
+  /** The end of an earlier delivery says nothing about the turn that runs now, nor about its tools. */
+  async isEarlierDelivery(
+    device: VerifiedDeviceSocket,
+    workSessionId: string,
+    promptId: string,
+    asDelivered = promptId,
+  ): Promise<boolean> {
+    return this.opts.db.withTenant({ organizationId: device.organizationId, userId: null }, (tx) =>
+      isEarlierDelivery(tx, { deviceId: device.deviceId, workSessionId }, promptId, asDelivered),
+    );
+  }
+
   /** This method runs on the ordered link chain. A send failure must leave the event replayable. */
-  async onEvent(device: VerifiedDeviceSocket, frame: EventFrame, socket: WebSocket): Promise<void> {
+  async onEvent(
+    device: VerifiedDeviceSocket,
+    frame: EventFrame,
+    socket: WebSocket,
+    deliveryId?: string,
+  ): Promise<void> {
     const current = () => this.isReadySocket(device.deviceId, socket);
     if (!current()) return;
     const link = this.links.get(device.deviceId);
@@ -2335,6 +2424,7 @@ export class DeviceHub {
             }
           : undefined,
         !!held,
+        deliveryId,
       );
       const resend = replay;
       if (resend && gaps && current()) {
@@ -3103,6 +3193,7 @@ export class DeviceHub {
             payload = { ...payload };
             delete payload.promptAuthority;
           }
+          if (row.kind === "prompt" || row.kind === "interrupt") payload = withDeliveryIds(payload);
           // The original server-side service decision stays private on initial send and replay.
           if (row.kind === "scratch.create") payload = { scratchId: row.payload.scratchId };
           if (row.kind === "session.configure" && "configurationAuthorId" in payload) {

@@ -943,6 +943,9 @@ describe("re-authorization is agent-aware for bot sessions (E4, PD-08)", () => {
     const sams = await prompt(sam, sid, "mine after");
     await revokeScout();
     const interrupt = (await mac.command("interrupt", sid)) as Cmd;
+    // ADR-0200: should the computer restart now, this turn stays ended.
+    const { rows: noted } = await su.query("select pause from app.work_prompts where id=$1", [pid]);
+    expect(noted[0].pause).toMatchObject({ stopped: true });
     mac.ack(interrupt.id);
     await settled(stack, orgId);
     // Sam may still use Full access himself: the session keeps his highest mode, people keep their control of it.

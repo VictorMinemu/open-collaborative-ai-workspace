@@ -448,7 +448,7 @@ describe("over-reach: Just for me, or Ask an admin only when a proposal can be a
 
 describe("which service and which template value", () => {
   it("Ana taps the public-list row, then its region: the same card becomes the key field for the filled address", async () => {
-    const row = await cardOf(await anaTurn(), { service: "Regionly" }, "choice");
+    const row = await cardOf(await anaTurn(), { service: "Regionly", way: "public_list" }, "choice");
     expect(row.change).toMatchObject({ question: "which_service" });
     await ok(choose(f.ana, row, [optionOf(row, { kind: "service" })]));
     const asked = await requestRow(row.id);

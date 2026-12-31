@@ -16,7 +16,7 @@ import { browserSessionAad } from "./sessions";
  * 07.8-21 Task 1 (BRW-03, BRW-04; D-07, D-08, D-11 F-10, D-12 U-3 U-6, P-09, R1, R9): Sam signs in for his bot without
  * the bot ever seeing it. In Sam's DM with Scout, the bot asks (`/browser/signin`), the API posts one platform-owned
  * `browser` card and holds the page; Sam takes control in the live view, the (fake) site signs him in, Sam hands back;
- * the API exports the page's state, site-locks the page, seals the state for Sam × Scout × the site, turns the card
+ * the bot looks and says they are in, the API proves it on the page (ADR-0188), exports the page's state, site-locks the page, seals the state for Sam × Scout × the site, turns the card
  * "Signed in" and gives the bot a card-action turn for Sam. The sealed state appears nowhere but in its secret.
  * Real PostgreSQL and Redis, the in-memory sandboxd.
  */
@@ -72,6 +72,14 @@ async function until(fn: () => Promise<boolean>, timeoutMs = 5000): Promise<void
 }
 const card = async (messageId: string, who = l.s.sam) =>
   keep((await who.request("GET", `/api/v1/cards/${messageId}`)) as Res);
+
+/** The bot's turn after Sam handed the page back: it looks and says he is in, or what it says instead. */
+async function goesOn(messageId: string, body: Json = { next: "in" }): Promise<Res> {
+  const wake = (await cardActionsOf(messageId)).at(-1) as Json;
+  expect(wake?.cardAction.signIn.status).toBe("handed_back");
+  keep(await l.browser("snapshot", wake));
+  return keep(await l.browser("signin", wake, { reason: "Read the open invoices", ...body }));
+}
 
 /** Every text-like column of every table that holds `needle`, as `schema.table.column`. */
 async function columnsHolding(needle: string): Promise<string[]> {
@@ -176,7 +184,11 @@ describe("Sam signs in for Scout by typing in the page himself (tracer)", () => 
       // The person typed in the page; the fake site now holds a session cookie (the sentinel is its value).
       await control("/browser/signed-in", { contextId, cookieValue: SENTINEL, expires: 2_000_000_000 });
       sam.send({ type: "release" });
-      await until(async () => (await requestsOf(contextId))[0]?.status === "signed_in");
+      // Nothing is sealed by a hand back alone: the bot looks first.
+      await until(async () => (await cardActionsOf(messageId)).length === 1);
+      expect((await requestsOf(contextId))[0]).toMatchObject({ status: "waiting", step: { kind: "none" } });
+      expect(await sessionsOf(SITE)).toEqual([]);
+      expect(await ok(goesOn(messageId))).toEqual({ posted: false, status: "signed_in", host: HOST });
       const req = (await requestsOf(contextId))[0] as Json;
       expect(req).toMatchObject({ status: "signed_in" });
       expect(req.session_id).toBeTruthy();
@@ -250,20 +262,14 @@ describe("Sam signs in for Scout by typing in the page himself (tracer)", () => 
       expect(updates.at(-1)?.message.card.browserSignIn.status).toBe("signed_in");
 
       // The bot hears it as Sam's card-action turn: the outcome and the host, nothing else.
-      const actions = (
-        await l.s.su.query(
-          "select payload from app.stream_events where stream_id = $1 and type = 'agent.card_action.v1' and payload->'cardAction'->>'messageId' = $2",
-          [`cell:${l.s.orgA}`, messageId],
-        )
-      ).rows.map((r) => r.payload as Json);
+      const actions = await cardActionsOf(messageId);
       expect(actions).toHaveLength(1);
       expect((actions[0] as Json).cardAction).toMatchObject({
         kind: "browser",
-        outcome: "approved",
-        signIn: { status: "signed_in", host: HOST },
+        signIn: { status: "handed_back", host: HOST },
       });
       expect((actions[0] as Json).message.author.id).toBe(l.s.samId);
-      expect((actions[0] as Json).message.text).toBe(`Sam Lee signed in to ${HOST}.`);
+      expect((actions[0] as Json).message.text).not.toContain(SENTINEL);
 
       // Audits carry ids and the host only.
       const audits = await auditsOf(
@@ -357,7 +363,8 @@ const cardActionsOf = async (messageId: string) =>
     )
   ).rows.map((r) => r.payload as Json);
 const sessionsOf = async (site: string) =>
-  (await l.s.su.query("select id from app.browser_sessions where site_key = $1", [site])).rows as Json[];
+  (await l.s.su.query("select id from app.browser_sessions where site_key = $1 and not pending", [site]))
+    .rows as Json[];
 const decide = (messageId: string, outcome: "approved" | "denied", who = l.s.sam) =>
   who.request("POST", `/api/v1/cards/${messageId}/decision`, { outcome }) as Promise<Res>;
 
@@ -440,10 +447,11 @@ describe("every way a sign-in ends: skipped, expired, refused takes, stopped (Ta
         reason: "someone_else",
       });
       expect(((await ok(card(messageId))) as Json).browserSignIn.status).toBe("signing_in");
-      // Handing back without signing in seals nothing: the card waits again.
+      // Handing back without signing in seals nothing: the card waits again, and the bot looks at what came of it.
       first.send({ type: "release" });
-      await waitState(first, "paused");
-      expect((await requestsOf(contextId))[0]).toMatchObject({ status: "waiting", session_id: null });
+      await until(async () => (await cardActionsOf(messageId)).length === 1);
+      expect((await requestsOf(contextId))[0]).toMatchObject({ status: "waiting" });
+      expect(codeOf(await goesOn(messageId))).toBe("signin_not_in");
       expect(await sessionsOf(CRM)).toEqual([]);
     } finally {
       owner.close();
@@ -480,7 +488,7 @@ describe("every way a sign-in ends: skipped, expired, refused takes, stopped (Ta
 });
 
 describe("a sign-in signal, not just a cookie (07.8-28, WINDOWS #284)", () => {
-  it("a site that set a cookie before Sam took control: a hand back that changed nothing seals nothing and the card waits; signing in for real then seals", async () => {
+  it("a cookie that is no sign-in, set before or under Sam's hands, seals nothing, whatever the bot says; signing in for real then seals", async () => {
     const site = "consent-fake.test";
     const { contextId, messageId } = await asked(site);
     await control("/browser/pre-cookie", { contextId, name: "consent", value: "accepted" });
@@ -490,25 +498,32 @@ describe("a sign-in signal, not just a cookie (07.8-28, WINDOWS #284)", () => {
       sam.send({ type: "take" });
       await waitState(sam, "controlling");
       await until(async () => (await requestsOf(contextId))[0]?.status === "signing_in");
-      // Sam only looked: the site's state is what it was when he took control.
+      // Production, 2026-12-30: the site changed its cookies by itself while he looked, and that was taken for a sign-in.
+      await control("/browser/pre-cookie", { contextId, name: "visitor", value: "renewed" });
       sam.send({ type: "release" });
-      await until(async () => (await requestsOf(contextId))[0]?.status === "waiting");
+      await until(async () => (await cardActionsOf(messageId)).length === 1);
+      expect(codeOf(await goesOn(messageId))).toBe("signin_not_in");
       expect(await sessionsOf(site)).toEqual([]);
       expect(((await ok(card(messageId))) as Json).browserSignIn.status).toBe("waiting");
-      expect(await cardActionsOf(messageId)).toEqual([]);
+      expect(await ok(goesOn(messageId, { next: "page" }))).toMatchObject({ status: "posted" });
 
-      // He takes control again and signs in: the session cookie is new, so the hand back seals.
+      // He takes control again and signs in.
       sam.send({ type: "take" });
       await waitState(sam, "controlling");
       await control("/browser/signed-in", { contextId, cookieValue: "consent-site-session" });
       sam.send({ type: "release" });
-      await until(async () => (await requestsOf(contextId))[0]?.status === "signed_in");
+      await until(async () => (await cardActionsOf(messageId)).length === 2);
+      expect(await ok(goesOn(messageId))).toMatchObject({ status: "signed_in" });
       expect(await sessionsOf(site)).toHaveLength(1);
     } finally {
       sam.close();
     }
     // Closing that page reads nothing of it: the closing turn gets no member data and the DM does not become sticky
-    // (#292), so the bot can still open another site there without an approval.
+    // (#292), so the bot can still open another site there without an approval. (Its looks at Sam's page did: undone.)
+    await l.s.su.query("delete from app.agent_member_data where agent_id = $1 and conversation_id = $2", [
+      l.s.scoutId,
+      l.s.samDm,
+    ]);
     const next = await l.s.turnOf(l.s.sam, l.s.samDm);
     await ok(l.browser("close", next));
     const marked = await l.s.su.query(
@@ -522,7 +537,7 @@ describe("a sign-in signal, not just a cookie (07.8-28, WINDOWS #284)", () => {
 
   it("on a page signed in to one site, Sam signs in to the asked one by hand: kept for that site, never for a third", async () => {
     const [FIRST, ASKED, THIRD] = ["first-fake.test", "asked-fake.test", "third-fake.test"];
-    const { contextId } = await asked(FIRST);
+    const { contextId, messageId } = await asked(FIRST);
     const sam = await liveSocket(l.s.stack.baseUrl, await l.s.sam.token(), contextId);
     const latest = async () => (await requestsOf(contextId)).find((r) => r.host === ASKED) as Json;
     const keys = () => fakeContext(contextId)?.inputs.key ?? 0;
@@ -543,7 +558,9 @@ describe("a sign-in signal, not just a cookie (07.8-28, WINDOWS #284)", () => {
       await waitState(sam, "controlling");
       await control("/browser/signed-in", { contextId, cookieValue: "first-session" });
       sam.send({ type: "release" });
-      await until(async () => (await sessionsOf(FIRST)).length === 1);
+      await until(async () => (await cardActionsOf(messageId)).length === 1);
+      expect(await ok(goesOn(messageId))).toMatchObject({ status: "signed_in" });
+      expect(await sessionsOf(FIRST)).toHaveLength(1);
       expect(fakeContext(contextId)?.siteLock).toBe(FIRST);
 
       // The bot goes on to another site with Sam's approval, and asks for a sign-in there.
@@ -566,20 +583,26 @@ describe("a sign-in signal, not just a cookie (07.8-28, WINDOWS #284)", () => {
 
       // The site led him to a third one: nothing there becomes his, and the card waits.
       // Nor when he goes back there: his first hand back left the page his, half way.
-      for (const value of ["once", "twice"]) {
+      const second = (await latest()).card_message_id as string;
+      const handsBack = async (times: number) => {
+        sam.send({ type: "release" });
+        await until(async () => (await cardActionsOf(second)).length === times);
+      };
+      for (const [i, value] of ["once", "twice"].entries()) {
         await takesAndTypes(THIRD);
         await control("/browser/pre-cookie", { contextId, name: "visited", value, host: ASKED });
         await control("/browser/signed-in", { contextId, cookieValue: `third-${value}` });
-        sam.send({ type: "release" });
-        await until(async () => (await latest())?.status === "waiting");
+        await handsBack(i + 1);
+        await goesOn(second);
+        expect((await latest()).status).toBe("waiting");
         expect(await sessionsOf(THIRD)).toEqual([]);
         expect(fakeContext(contextId)?.siteLock).toBe(FIRST);
       }
 
       await takesAndTypes(ASKED);
       await control("/browser/signed-in", { contextId, cookieValue: "asked-session" });
-      sam.send({ type: "release" });
-      await until(async () => (await latest()).status === "signed_in");
+      await handsBack(3);
+      expect(await ok(goesOn(second))).toMatchObject({ status: "signed_in" });
       expect(await sessionsOf(ASKED)).toHaveLength(1);
       expect(await sessionsOf(FIRST)).toHaveLength(1);
       expect(fakeContext(contextId)?.siteLock).toBe(ASKED);
@@ -591,16 +614,17 @@ describe("a sign-in signal, not just a cookie (07.8-28, WINDOWS #284)", () => {
   it("a page that cannot be locked after the seal ends at once, never silently: closed in sandboxd, audited with lockFailed; the next open loads the session locked", async () => {
     const site = "locks-fake.test";
     const since = new Date(Date.now() - 1000);
-    const { contextId } = await asked(site);
+    const { contextId, messageId } = await asked(site);
     const sam = await liveSocket(l.s.stack.baseUrl, await l.s.sam.token(), contextId);
     try {
       await waitFor(() => lastState(sam));
       sam.send({ type: "take" });
       await waitState(sam, "controlling");
       await control("/browser/signed-in", { contextId, cookieValue: "locks-site-session" });
-      await control("/browser/fail-lock");
       sam.send({ type: "release" });
-      await until(async () => (await requestsOf(contextId))[0]?.status === "signed_in");
+      await until(async () => (await cardActionsOf(messageId)).length === 1);
+      await control("/browser/fail-lock");
+      expect(await ok(goesOn(messageId))).toMatchObject({ status: "signed_in" });
     } finally {
       sam.close();
     }
@@ -631,10 +655,11 @@ describe("a sign-in signal, not just a cookie (07.8-28, WINDOWS #284)", () => {
 /**
  * The real-stack proof (pipeline 55, step 9) caught the bot's owner and the member's other device receiving one frame
  * while Sam's sign-in was on the page. Here Víctor (Scout's owner: he watches Sam's DM page while it is public) and
- * Sam's second device watch a whole sign-in. From the take until the session is sealed, frames go to Sam's controlling
- * socket only (F-5); once it is sealed, to Sam only (U-2). Neither may receive a frame, nor a state that lets frames
- * through, in between: not while the hand back waits for sandboxd (the fake holds `contextLock` 2.5 s, two of the live
- * view's 1 s polls), and not when the live view learns that the session is loaded.
+ * Sam's second device watch a whole sign-in. From the take until he hands back, frames go to Sam's controlling
+ * socket only (F-5); once he hands back the page is his alone, to Sam only (U-2). Víctor may never receive a frame, nor a
+ * state that lets frames through, in between: not while the bot looks at what came of it, not while the end of the
+ * sign-in waits for sandboxd (the fake holds `contextLock` 2.5 s, two of the live view's 1 s polls), and not when the
+ * live view learns that the session is loaded.
  */
 describe("the hand back never opens the page to anyone else (F-5, U-2; proof pipeline 55)", () => {
   const states = (s: LiveSocket, from: number) =>
@@ -642,7 +667,7 @@ describe("the hand back never opens the page to anyone else (F-5, U-2; proof pip
 
   /** A page on `host` with Sam's waiting sign-in, Víctor and Sam's other device watching, Sam in control. */
   async function takenWithWatchers(host: string) {
-    const { contextId } = await asked(host);
+    const { contextId, messageId } = await asked(host);
     const victor = await liveSocket(l.s.stack.baseUrl, await l.s.victor.token(), contextId);
     const other = await liveSocket(l.s.stack.baseUrl, await l.s.sam.token(), contextId);
     const sam = await liveSocket(l.s.stack.baseUrl, await l.s.sam.token(), contextId);
@@ -653,35 +678,34 @@ describe("the hand back never opens the page to anyone else (F-5, U-2; proof pip
     await waitState(victor, "private");
     await waitState(other, "private");
     await until(async () => (await requestsOf(contextId))[0]?.status === "signing_in");
-    return { contextId, victor, other, sam };
+    return { contextId, messageId, victor, other, sam };
   }
 
-  it("a slow hand back: while sandboxd locks the page, nobody but Sam's controlling socket gets a frame or a frame state", async () => {
-    const { contextId, victor, other, sam } = await takenWithWatchers("slow-fake.test");
+  it("a slow end: from the take until the page is locked as Sam's, the bot's owner gets no frame and no frame state", async () => {
+    const { contextId, messageId, victor, other, sam } = await takenWithWatchers("slow-fake.test");
     try {
       await control("/browser/signed-in", { contextId, cookieValue: "slow-hand-back-session" });
       await control("/browser/delay", { op: "contextLock", ms: 2500 });
       const v = { json: victor.json.length, bin: victor.binary.length };
-      const o = { json: other.json.length, bin: other.binary.length };
+      const o = other.binary.length;
       sam.send({ type: "release" });
+      await until(async () => (await cardActionsOf(messageId)).length === 1);
+      const ends = goesOn(messageId);
       await sleep(2000);
-      // Still handing back (the lock has not answered): the seal has not happened yet.
-      expect((await requestsOf(contextId))[0]?.status).toBe("signing_in");
+      // The bot said he is in and the lock has not answered: the sign-in is not over yet.
+      expect((await requestsOf(contextId))[0]?.status).toBe("waiting");
       // (The 10 s heartbeat may repeat the current state: only `private` is acceptable.)
-      expect(other.binary.length, "Sam's other device while the hand back waits").toBe(o.bin);
-      expect(states(other, o.json).every((f) => f.state === "private")).toBe(true);
-      expect(lastState(other)).toMatchObject({ state: "private", privateReason: "takeover" });
       expect(victor.binary.length, "Víctor while the hand back waits").toBe(v.bin);
       expect(states(victor, v.json).every((f) => f.state === "private")).toBe(true);
 
-      await until(async () => (await requestsOf(contextId))[0]?.status === "signed_in");
+      expect(await ok(ends)).toMatchObject({ status: "signed_in" });
       // The seal's refresh and every viewer's new decision.
       await sleep(1500);
       expect(victor.binary.length, "Víctor from the take to after the seal").toBe(v.bin);
       expect(states(victor, v.json).every((f) => f.state === "private")).toBe(true);
       expect(lastState(victor)).toMatchObject({ state: "private", privateReason: "member_session" });
       // U-2 lets the member watch his own signed-in page: his devices get frames again (nothing over-blocked).
-      await waitFor(() => other.binary.length > o.bin && lastState(other)?.state === "live");
+      await waitFor(() => other.binary.length > o && lastState(other)?.state === "live");
       await waitFor(() => lastState(sam)?.state === "live");
     } finally {
       victor.close();
@@ -691,12 +715,13 @@ describe("the hand back never opens the page to anyone else (F-5, U-2; proof pip
   });
 
   it("a plain hand back: from the take on, the owner only ever receives `private` and never a frame", async () => {
-    const { contextId, victor, other, sam } = await takenWithWatchers("fast-fake.test");
+    const { contextId, messageId, victor, other, sam } = await takenWithWatchers("fast-fake.test");
     try {
       const v = { json: victor.json.length, bin: victor.binary.length };
       await control("/browser/signed-in", { contextId, cookieValue: "fast-hand-back-session" });
       sam.send({ type: "release" });
-      await until(async () => (await requestsOf(contextId))[0]?.status === "signed_in");
+      await until(async () => (await cardActionsOf(messageId)).length === 1);
+      expect(await ok(goesOn(messageId))).toMatchObject({ status: "signed_in" });
       await sleep(1500);
       expect(states(victor, v.json).map((f) => f.state)).toEqual(states(victor, v.json).map(() => "private"));
       expect(victor.binary.length, "Víctor from the take to after the seal").toBe(v.bin);

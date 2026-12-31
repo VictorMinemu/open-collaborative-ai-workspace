@@ -1237,3 +1237,19 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
 - **New models by themselves (ADR-0187):** every day each connected provider is asked for its models, by key or by ChatGPT
   plan, and the new ones appear in the pickers, reading images from the first moment. Settings › Models shows the last
   check, what is new and what is leaving. No bot changes its model. Not yet checked with a real account.
+- **The runtime after a crash or a power cut (ADR-0199):** it starts by itself when the restart gave the disk another
+  number or its process number to another program, and the sessions on the computer keep their folders. If it cannot
+  start it keeps trying, and the menu and the log say why. Not yet checked with a real restart or on real Windows.
+- **Work Zone after a restart (ADR-0200):** sessions that were working when the computer, the app or a server restarted go
+  on by themselves in the same conversation, a few at a time and people's first, with their queue behind. What had been
+  allowed "for this session" is asked again. Not yet checked with a real restart.
+- **Stop (ADR-0207):** a stopped turn ends once nothing that it started runs, and what earlier turns left in the
+  background stays. An agent that does not answer is closed and goes on with the next message. A message that waits for
+  the agent to start can be taken back. Checked with the real CLIs on macOS and Linux, not on Windows.
+- **A restarted runtime keeps its sessions' mode:** what a device offers is kept while its first report after a restart leaves
+  it out and the runtime can still run there, so no start is lowered or refused for it. `ocw-runtime service restart` refuses
+  only while something is at work.
+- **What a dead agent leaves behind (ADR-0209):** when an agent or the runtime dies in the middle of a turn, what that turn
+  had started is ended, and only what is proven to be ours. In doubt it is left alone and the session says so. In a
+  repository the session goes on by itself once the agent of before lets go of the folder. Checked
+  with the real CLIs on macOS and Linux, not on Windows.

@@ -144,8 +144,8 @@ describe("inboundCard", () => {
       "[Reset your password](https://evil.example) ![x](https://evil.example/p.png) **now** `rm` <b>",
     );
     expect(card.summary).toBe(
-      "Outside content received from Mail · Shop orders: \\[Reset your password\\]\\(https://evil.example\\) " +
-        "!\\[x\\]\\(https://evil.example/p.png\\) \\*\\*now\\*\\* \\`rm\\` \\<b\\>.",
+      "Outside content received from Mail · Shop orders: \\[Reset your password\\]\\(https:\u2060//evil.example\\) " +
+        "!\\[x\\]\\(https:\u2060//evil.example/p.png\\) \\*\\*now\\*\\* \\`rm\\` \\<b\\>.",
     );
     // An owner's automation name is escaped the same way.
     expect(inboundCard(mail(), { ...shop(), name: "Shop_orders [x](y)" }).summary).toContain(

@@ -1,12 +1,12 @@
 import type {
   AppReviewSettings,
   AutomationWatch,
-  BrowserSignInStep,
   CheckoutAdmission,
   RuntimeUsageCapability,
   SessionArtifactFailure,
   SessionArtifactManifest,
   SessionFileSelection,
+  StoredSignInStep,
   WorkFinding,
 } from "@ocw/contracts";
 import {
@@ -1567,7 +1567,7 @@ export const apiConnectorVersions = appSchema.table(
   },
   (t) => [
     check("api_connector_versions_hash_ck", sql`${t.definitionSha256} ~ '^[0-9a-f]{64}$'`),
-    check("api_connector_versions_definition_ck", sql`octet_length(${t.definition}::text)<=65536`),
+    check("api_connector_versions_definition_ck", sql`octet_length(${t.definition}::text)<=262144`),
     check("api_connector_versions_origin_ck", sql`${t.origin} in ('agent','import','editor')`),
     check("api_connector_versions_seq_ck", sql`${t.seq}>0`),
     unique("api_connector_versions_org_id_uq").on(t.organizationId, t.id),
@@ -2069,6 +2069,8 @@ export const workZonePolicies = appSchema.table(
   {
     organizationId: orgId().primaryKey(),
     scratchRetentionDays: smallint("scratch_retention_days").notNull().default(14),
+    /** ADR-0200: a turn cut by a restart goes on by itself. Off: it waits for a person's message. */
+    continueAfterRestart: boolean("continue_after_restart").notNull().default(true),
     /** Null leaves completed sessions open indefinitely. Only a recorded completion starts the clock. */
     completedArchiveDays: smallint("completed_archive_days"),
     /** ADR-0095. Existing tenants must explicitly opt into protected persistence. */
@@ -2799,8 +2801,19 @@ export const workSessions = appSchema.table(
      * the next turn; a uuid = the `session.stop` that retires it now; null = nothing to replace. Never a credential.
      */
     relaunch: text("relaunch"),
+    /**
+     * ADR-0200, only while `provisioning`: this session's start is not on its way yet. `at` = when it may be sent, `code`
+     * = why the last one failed (null = it only waits for its turn), `count` = failed starts in a row. With `at` null the
+     * start was sent and the count is kept for its answer.
+     */
+    startWait: jsonb("start_wait").$type<{ count: number; at: string | null; code: string | null }>(),
   },
   (t) => [
+    check(
+      "work_sessions_start_wait_ck",
+      sql`start_wait is null or (jsonb_typeof(start_wait)='object' and jsonb_typeof(start_wait->'count')='number') is true`,
+    ),
+    index("work_sessions_start_wait_idx").on(t.organizationId, t.deviceId).where(sql`start_wait is not null`),
     check(
       "work_sessions_read_only_ck",
       sql`not ${t.readOnly} or (${t.runtime} = 'claude-code' and ${t.permissionMode} = 'plan' and not ${t.worktree})`,
@@ -3498,13 +3511,24 @@ export const workPrompts = appSchema.table(
      * ADR-0178: why this prompt could not finish and how it goes on. In flight: what the model proxy (or the device's
      * limit report) just refused it for, read when the device says the turn failed. Queued: the prompt waits, and is sent
      * again from `retryAt` on. `continues` = its text already reached the runtime, so only the continuation is sent.
+     *
+     * ADR-0200, `restart`: the process that ran it is gone. `lost` = that is what cut it last, `cuts` = when, `fresh` =
+     * the new process does not know the conversation, `free` = a person said to go on now, whatever else runs there,
+     * `ran` = the device reported its end as an error, so the end of its process may be what cut it, `stopped` = the
+     * platform asked the device to stop it.
      */
     pause: jsonb("pause").$type<{
-      reason: "usage" | "account" | "access" | null;
+      reason: "usage" | "account" | "access" | "restart" | null;
       until: string | null;
       retryAt: string | null;
       count: number;
       continues: boolean;
+      lost?: boolean;
+      cuts?: string[];
+      fresh?: boolean;
+      free?: boolean;
+      ran?: boolean;
+      stopped?: boolean;
     }>(),
   },
   (t) => [
@@ -3564,7 +3588,7 @@ export const workPrompts = appSchema.table(
       .where(sql`status='queued' and pause is not null`),
     check(
       "work_prompts_pause_ck",
-      sql`pause is null or (jsonb_typeof(pause)='object' and jsonb_typeof(pause->'count')='number' and jsonb_typeof(pause->'continues')='boolean' and coalesce(pause->>'reason','usage') in ('usage','account','access')) is true`,
+      sql`pause is null or (jsonb_typeof(pause)='object' and jsonb_typeof(pause->'count')='number' and jsonb_typeof(pause->'continues')='boolean' and coalesce(pause->>'reason','usage') in ('usage','account','access','restart')) is true`,
     ),
     index("work_prompts_session_idx").on(t.organizationId, t.workSessionId, t.position),
     check("work_prompts_account_switches_ck", sql`${t.accountSwitches} between 0 and 3`),
@@ -7268,11 +7292,14 @@ export const browserSigninRequests = appSchema.table(
     expiresAt: ts("expires_at").notNull(),
     decidedAt: ts("decided_at"),
     createdAt: createdAt(),
+    /** ADR-0188: how it ended when that needs saying: without a proof that they are in, or refused by the site. */
+    endNote: text("end_note", { enum: ["unconfirmed", "blocked"] }),
     /**
-     * ADR-0152: the step the page asks (`BrowserSignInStep`): the site's own words, for the requester's card only. Never
-     * a value anyone typed. Cleared with the request's end (`end_signin_request`).
+     * What the card asks now (`BrowserSignInStep`, ADR-0188) and what the platform remembers of this sign-in: the words
+     * of the bot and of the site, for the requester's card only. Never a value anyone typed. Cleared with the request's
+     * end (`end_signin_request`).
      */
-    step: jsonb("step").$type<BrowserSignInStep>(),
+    step: jsonb("step").$type<StoredSignInStep>(),
     stepNo: integer("step_no").notNull().default(0),
     /** The https origin the card shows; values are written only while the page is there. */
     origin: text("origin"),
@@ -7334,6 +7361,10 @@ export const browserSigninRequests = appSchema.table(
     check(
       "browser_signin_requests_status_check",
       sql`${t.status} in ('waiting','signing_in','signed_in','skipped','expired','stopped')`,
+    ),
+    check(
+      "browser_signin_requests_end_note_check",
+      sql`${t.endNote} is null or ${t.endNote} in ('unconfirmed','blocked')`,
     ),
     check(
       "browser_signin_requests_stop_reason_check",
@@ -14008,6 +14039,12 @@ export const messagingPersonal = appSchema.table(
      */
     syncAttemptAt: ts("sync_attempt_at"),
     syncFailures: smallint("sync_failures").notNull().default(0),
+    /**
+     * ADR-0201: incoming messages (direct or group, never the member's own phone) its workers could not decrypt and
+     * the owner was not told yet, less those that decrypted later. A count, never which chat. Written once per sync
+     * window (at its drain and its close) and lowered by the owner's answer that told it.
+     */
+    undecryptedUntold: integer("undecrypted_untold").notNull().default(0),
     historyState: text("history_state", { enum: ["idle", "pending", "done", "unavailable"] })
       .notNull()
       .default("idle"),
@@ -14034,6 +14071,7 @@ export const messagingPersonal = appSchema.table(
       sql`${t.suggested} is null or cardinality(${t.suggested}) <= 500`,
     ),
     check("messaging_personal_sync_failures_check", sql`${t.syncFailures} between 0 and 100`),
+    check("messaging_personal_undecrypted_check", sql`${t.undecryptedUntold} between 0 and 1000000`),
   ],
 );
 
@@ -14214,6 +14252,11 @@ export const messagingPersonalDrafts = appSchema.table(
     /** sha256 of the canonical text the approval is bound to. */
     digest: text("digest").notNull(),
     tainted: boolean("tainted").notNull().default(false),
+    /**
+     * ADR-0189: drafted while sending was off, so approving it also turns sending on (the page's switch). Bound into
+     * the approval hash; the card says so with the risk sentence, and the message that asked for it never approves it.
+     */
+    enableSend: boolean("enable_send").notNull().default(false),
     providerId: text("provider_id"),
     attemptId: uuid("attempt_id").unique(),
     attemptedAt: ts("attempted_at"),
@@ -18556,7 +18599,19 @@ export const apiConnectorDrafts = appSchema.table(
     payload: jsonb("payload").notNull(),
     draftSha256: text("draft_sha256").notNull(),
     scan: jsonb("scan").notNull().default([]),
-    source: jsonb("source").$type<{ kind: "openapi" | "docs" | "manual"; host: string | null }>().notNull(),
+    source: jsonb("source")
+      .$type<{
+        kind: "openapi" | "docs" | "manual";
+        host: string | null;
+        /** How many actions the documents it was made from have, together. */
+        total?: number;
+        /** Those documents, as digests of their addresses: one read again is not counted again. */
+        read?: string[];
+        /** The documents' words for the permissions of the sign-in, and those the card did not ask for before. */
+        scopeNotes?: Record<string, string>;
+        newScopes?: string[];
+      }>()
+      .notNull(),
     outsideContent: boolean("outside_content").notNull(),
     state: text("state", { enum: ["staged", "saved", "superseded", "expired"] })
       .notNull()
@@ -18566,7 +18621,7 @@ export const apiConnectorDrafts = appSchema.table(
     expiresAt: ts("expires_at").notNull(),
   },
   (t) => [
-    check("api_connector_drafts_size_ck", sql`octet_length(${t.payload}::text)<=65536`),
+    check("api_connector_drafts_size_ck", sql`octet_length(${t.payload}::text)<=262144`),
     check("api_connector_drafts_hash_ck", sql`${t.draftSha256} ~ '^[0-9a-f]{64}$'`),
     check("api_connector_drafts_state_ck", sql`${t.state} in ('staged','saved','superseded','expired')`),
     check("api_connector_drafts_target_ck", sql`(${t.serverId} is null) = (${t.baseVersionId} is null)`),

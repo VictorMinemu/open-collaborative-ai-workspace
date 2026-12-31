@@ -5,6 +5,7 @@ import {
   type MessagingLease,
   PERSONAL_KINDS_V1,
   PERSONAL_TRACE_V1,
+  PERSONAL_TRACE_V2,
   PersonalAnchor,
   PersonalChat,
   PersonalJid,
@@ -129,25 +130,54 @@ export class PersonalFilter {
   /** Chats whose anchor moved since the API last heard of it (ADR-0190). */
   #moved = new Set<string>();
   #fresh = new Map<string, PersonalChat>();
-  /** History of chats outside the scope, in memory only, until the member allows them or the session ends. */
-  #held: { m: Item; keys: string[] }[] = [];
+  /**
+   * History of chats outside the scope, in memory only, until the member allows them or the session ends (ADR-0190).
+   * ADR-0201: on a link whose chats were never chosen (`holdLive`), also the live messages of every chat, only until
+   * that first choice: then the chosen chats' messages leave and every other live message is deleted.
+   */
+  #held: { m: Item; keys: string[]; live: boolean }[] = [];
   #heldChars = 0;
   /** Deletes and edits already seen, by message key; `#lateOrder` is oldest first, `#lateChars` its edit text. */
   #late = new Map<string, Late>();
   #lateOrder = new Set<Late>();
   #lateChars = 0;
   #limits: FilterLimits;
-  constructor(scope: PersonalScope, limits: Partial<FilterLimits> = {}) {
+  /** ADR-0201: this link's chats were never chosen, so live messages are held until the first choice. */
+  #holdLive: boolean;
+  /** Live messages deleted at the first choice (their chats were not chosen), until `takeDiscarded`. */
+  #discarded = 0;
+  constructor(scope: PersonalScope, limits: Partial<FilterLimits> = {}, opts: { holdLive?: boolean } = {}) {
     this.#scope = PersonalScope.parse(scope);
     this.#chats = new Set(this.#scope.chats);
     this.#limits = { heldChars: HELD_CHARS, late: LATE, lateChars: LATE_CHARS, ...limits };
+    this.#holdLive = !!opts.holdLive;
   }
   get scope() {
     return this.#scope;
   }
+  /** A scope from the API. The first one a never-chosen link gets is its first choice: live holding ends (ADR-0201). */
   setScope(scope: PersonalScope) {
     this.#scope = PersonalScope.parse(scope);
     this.#chats = new Set(this.#scope.chats);
+    this.#holdLive = false;
+  }
+  /** How many messages are held in memory now: a count, never which. */
+  get held() {
+    return this.#held.length;
+  }
+  /** How many held live messages the first choice deleted since the last call (a count, never which). */
+  takeDiscarded() {
+    const n = this.#discarded;
+    this.#discarded = 0;
+    return n;
+  }
+  /** Forgets every held message and every remembered edit or delete: the session is ending (ADR-0201). */
+  wipe() {
+    this.#held = [];
+    this.#heldChars = 0;
+    this.#late.clear();
+    this.#lateOrder.clear();
+    this.#lateChars = 0;
   }
   /** The id under which the scope allows this chat (the chat itself or its other id), else undefined. */
   allowed(chat: string, alias?: string) {
@@ -181,14 +211,16 @@ export class PersonalFilter {
   }
   /**
    * A new scope: the held history of the chats it now allows, inside the window (ADR-0190). The rest stays held, and
-   * a chat the scope no longer allows is not held again.
+   * a chat the scope no longer allows is not held again. ADR-0201: once live holding has ended (the first choice), a
+   * held live message of a chat that was not chosen is deleted, never kept for a later choice.
    */
   release(): Item[] {
     const out: Item[] = [];
-    const kept: { m: Item; keys: string[] }[] = [];
+    const kept: { m: Item; keys: string[]; live: boolean }[] = [];
     let chars = 0;
     for (const h of this.#held) {
       if (this.accept(h.m)) out.push(h.m);
+      else if (h.live && !this.#holdLive) this.#discarded++;
       else if (h.m.at >= this.#scope.since) {
         kept.push(h);
         chars += h.m.text.length;
@@ -230,9 +262,9 @@ export class PersonalFilter {
     }
     return item;
   }
-  #hold(m: Item, keys: string[]): "held" | "full" {
+  #hold(m: Item, keys: string[], live = false): "held" | "full" {
     if (this.#held.length >= HELD || this.#heldChars + m.text.length > this.#limits.heldChars) return "full";
-    this.#held.push({ m, keys });
+    this.#held.push({ m, keys, live });
     this.#heldChars += m.text.length;
     return "held";
   }
@@ -247,7 +279,7 @@ export class PersonalFilter {
    */
   #change(e: Item, keys: string[]) {
     const match = new Set(keys);
-    const next: { m: Item; keys: string[] }[] = [];
+    const next: { m: Item; keys: string[]; live: boolean }[] = [];
     for (const h of this.#held) {
       if (!h.keys.some((k) => match.has(k))) next.push(h);
       else if (
@@ -255,7 +287,7 @@ export class PersonalFilter {
         this.#heldChars - h.m.text.length + e.text.length <= this.#limits.heldChars
       ) {
         this.#heldChars += e.text.length - h.m.text.length;
-        next.push({ m: { ...h.m, kind: e.kind, text: e.text }, keys: h.keys });
+        next.push({ ...h, m: { ...h.m, kind: e.kind, text: e.text } });
       } else this.#heldChars -= h.m.text.length; // deleted, or the edit does not fit: never the old text
     }
     this.#held = next;
@@ -380,13 +412,33 @@ export class PersonalFilter {
       if (item.fromMe) note("own");
       const why = this.#why(item);
       if (item.op !== "add") this.#change(item, this.#keys(item, row, aliases));
-      if (why) note(why);
+      if (why === "out_of_scope") this.#unpaired(row, aliases, note);
+      // ADR-0201: until a never-chosen link's first choice, live messages are held for it like history, as their
+      // sender left them: a delete or edit seen before the message itself applies first (the gate `history` uses).
+      if (why === "out_of_scope" && this.#holdLive && item.op === "add" && item.at >= this.#scope.since) {
+        const keys = this.#keys(item, row, aliases);
+        const settled = this.#settle(item, keys);
+        if (!settled) note("discarded_live");
+        else note(this.#hold(settled, keys, true) === "held" ? "held_live" : why);
+      } else if (why) note(why);
       else {
         note("kept");
         out.push(item);
       }
     }
     return out;
+  }
+  /**
+   * Counts (never names) a direct-chat message out of a chosen scope whose other id (phone number or lid) is unknown:
+   * the scope may hold that chat under the id this message did not carry, so it reads as out of scope.
+   */
+  #unpaired(row: unknown, aliases: ReadonlyMap<string, string>, note: Note) {
+    // Only a scope that names chats can name this one under its other id.
+    if (this.#scope.mode !== "chosen" || !this.#scope.chats.length) return;
+    const key = fields(fields(row).key);
+    const remote = personalJid(key.remoteJid);
+    if (remote && !remote.endsWith("@g.us") && !contactJid(key.remoteJidAlt ?? aliases.get(remote)))
+      note("unpaired");
   }
   #why(item: Item): PersonalTrace | undefined {
     if (this.allowed(item.chat) !== item.chat) return "out_of_scope";
@@ -457,6 +509,7 @@ export class PersonalFilter {
       const item = this.#settle(raw, keys);
       if (!item) continue;
       const why = this.#why(item);
+      if (why === "out_of_scope") this.#unpaired(row, aliases, note);
       if (!why) items.push(item);
       // ADR-0190: a chat the member has not chosen yet keeps its history here, in memory, for when they choose it.
       else if (why === "out_of_scope" && item.at >= this.#scope.since)
@@ -479,8 +532,16 @@ export class PersonalFilter {
  * in its start, possible while a deploy swaps images) gets no anchors, no message kinds it does not know and only the
  * ADR-0180 trace words: everything else would make it close the link.
  */
-export function forApi(frame: MessagingFrame, frames: 2 | undefined): MessagingFrame | undefined {
-  if (frames === 2) return frame;
+export function forApi(frame: MessagingFrame, frames: 2 | 3 | undefined): MessagingFrame | undefined {
+  if (frames === 3) return frame;
+  if (frames === 2) {
+    if (frame.kind !== "trace") return frame;
+    const kept = Object.entries(frame.counts).filter(([w]) =>
+      (PERSONAL_TRACE_V2 as readonly string[]).includes(w),
+    );
+    if (kept.length === Object.keys(frame.counts).length) return frame;
+    return kept.length ? { kind: "trace", counts: Object.fromEntries(kept) } : undefined;
+  }
   if (frame.kind === "anchors") return;
   if (frame.kind === "personal") {
     const items = frame.items.filter((i) => PERSONAL_KINDS_V1.includes(i.kind));

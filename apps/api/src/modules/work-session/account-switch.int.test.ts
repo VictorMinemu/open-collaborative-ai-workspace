@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { WORK_SESSION_GRAINS as G } from "@ocw/contracts";
 import pg from "pg";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
-import { eventually, FakeDevice } from "../../testing-device";
+import { eventually, FakeDevice, sentAgain } from "../../testing-device";
 import { afterPromptDenial, prepareSessionActions } from "../../testing-work-session-core";
-import { invite, pairDevice } from "../../testing-workzone";
+import { invite, pairDevice, workPromptIntent } from "../../testing-workzone";
 
 /**
  * Phase 07.18-10, the phase's API end to end (D-06, D-07, D-08, D-13; PD-05, PD-08, PD-14, PD-15, PD-16, PD-20; E4,
@@ -180,6 +180,7 @@ async function limitTurn(
 }
 
 beforeAll(async () => {
+  vi.stubEnv("OCW_DEVICE_OFFLINE_GRACE_MS", "300");
   stack = await startTestStack();
   su = new pg.Client({ connectionString: stack.db.superuserUrl });
   await su.connect();
@@ -203,6 +204,7 @@ afterAll(async () => {
   for (const d of [pool, other, noLogin]) await d?.device.close().catch(() => {});
   await su?.end();
   await stack?.stop();
+  vi.unstubAllEnvs();
 });
 
 /** Every test starts from an empty pool with the default policy. */
@@ -230,7 +232,7 @@ describe("a limit mid-turn cools the account and the same turn re-runs on the ne
     await limitTurn(pool, id, first, { accountId: a, resetsAt });
 
     const again = await pool.device.command("prompt", id);
-    expect(again.payload.promptId).toBe(p);
+    expect(again.payload.promptId).toEqual(sentAgain(p));
     expect(again.payload.account).toEqual({ kind: "token", accountId: b, label: "B", oauthToken: TB });
     const row = await accountRow(a);
     expect(new Date(row.cooldown_until).toISOString()).toBe(resetsAt.toISOString());
@@ -316,6 +318,194 @@ const hours = (n: number) => new Date(Date.now() + n * 3_600_000);
 const setEnabled = (id: string, enabled: boolean) =>
   ok(victor.request("PATCH", `/api/v1/account-pool/accounts/${id}`, { enabled }));
 
+describe("a turn sent again is a new message for the runtime and the same prompt for everybody else", () => {
+  const TARGET = { attemptId: expect.any(String) };
+
+  it("the end of its first delivery, told late, does not end the second one", async () => {
+    const a = await addToken("A", TA);
+    await addToken("B", TB);
+    const paired = await pairDevice(stack, sam, "Flaky Mac");
+    const opts = { accountPool: 1 } as const;
+    const flaky: Dev = {
+      ...paired,
+      device: await FakeDevice.connect(stack.baseUrl, paired.token, undefined, opts),
+      projectId: "",
+    };
+    flaky.device.send({
+      type: "projects.sync",
+      projects: [{ localId: "lp_flaky", name: "flaky-repo", gitRemote: null, defaultBranch: "main" }],
+    });
+    await flaky.device.next((f) => f.type === "projects.ack");
+    const projects = (await ok(sam.request("GET", "/api/v1/projects"))).projects as Json[];
+    flaky.projectId = projects.find((p) => p.name === "flaky-repo")!.id;
+    const { id } = await startIdle(flaky);
+    const p = await prompt(id);
+    const first = await flaky.device.command("prompt", id);
+    flaky.device.ack(first.id);
+    flaky.device.event(id, { type: "prompt.started", promptId: p });
+    limited(flaky, id, { promptId: p, accountId: a, resetsAt: hours(1) });
+    await eventually(async () => (await promptRow(p)).status === "queued");
+    // The link is lost for long before the turn's end is told. The process lives on.
+    await flaky.device.close();
+    await eventually(async () => (await sessionRow(id)).status === "host_offline");
+    flaky.device = await FakeDevice.connect(stack.baseUrl, paired.token, [id], opts);
+    const again = await flaky.device.command("prompt", id);
+    expect(again.payload.promptId).toEqual(sentAgain(p));
+    // The tools of the turn that runs now stay with it.
+    const retired: unknown[] = [];
+    const retire = (...of: unknown[]) => retired.push(of.at(-1));
+    const relay = vi
+      .spyOn(stack.built.deviceHub, "connectorsOn")
+      .mockReturnValue({ retire } as unknown as ReturnType<typeof stack.built.deviceHub.connectorsOn>);
+    flaky.device.lateEvent(id, {
+      type: "prompt.completed",
+      promptId: p,
+      usage: { inputTokens: 1, outputTokens: 0 },
+      isError: true,
+    });
+    flaky.device.ack(again.id);
+    flaky.device.event(id, { type: "prompt.started", promptId: p });
+    await eventually(async () => (await promptRow(p)).status === "running");
+    expect(retired).toEqual([]);
+    await finishTurn(flaky, id, again);
+    await eventually(async () => retired.length > 0);
+    expect(retired).toEqual([p]);
+    relay.mockRestore();
+    await flaky.device.close();
+  });
+
+  it("the runtime's own frames, a steer and Stop all name it as that delivery wrote it", async () => {
+    const a = await addToken("A", TA);
+    await addToken("B", TB);
+    const { id } = await startIdle(pool);
+    const p = await prompt(id);
+    const first = await pool.device.command("prompt", id);
+    expect(first.payload).toMatchObject({ promptId: p, controlTarget: { ...TARGET, promptId: p } });
+    await limitTurn(pool, id, first, { accountId: a, resetsAt: hours(1) });
+
+    const again = await pool.device.command("prompt", id);
+    const p2 = again.payload.promptId as string;
+    expect(p2).toEqual(sentAgain(p));
+    expect(again.payload.controlTarget).toEqual({ ...TARGET, promptId: p2 });
+    expect(Object.keys(again.payload).filter((k) => /delivery/iu.test(k))).toEqual([]);
+    pool.device.ack(again.id);
+    pool.device.event(id, { type: "prompt.started", promptId: p2 });
+    await eventually(async () => (await promptRow(p)).status === "running");
+
+    const added = await prompt(id, "And the tests");
+    await ok((await workPromptIntent(sam, id, { steer: added })).send());
+    const steer = await pool.device.command("prompt", id);
+    expect(steer.payload).toMatchObject({
+      delivery: "steer",
+      promptId: added,
+      controlTarget: { ...TARGET, promptId: p2 },
+    });
+    pool.device.ack(steer.id);
+    pool.device.event(id, { type: "prompt.steered", promptId: added, intoPromptId: p2 });
+    await eventually(async () => (await promptRow(added)).status === "running");
+
+    await ok(sam.request("POST", `/api/v1/work-sessions/${id}/interrupt`));
+    const stop = await pool.device.command("interrupt", id);
+    expect(stop.payload.controlTarget).toEqual({ ...TARGET, promptId: p2 });
+    pool.device.ack(stop.id);
+    for (const promptId of [added, p2])
+      pool.device.event(id, {
+        type: "prompt.completed",
+        promptId,
+        usage: { inputTokens: 1, outputTokens: 1 },
+        interrupted: true,
+      });
+    await eventually(async () => (await sessionOf(id)).status === "idle");
+    expect((await promptRow(p)).status).toBe("cancelled");
+
+    // Nobody but the device ever sees the other writing.
+    const seen = await su.query(
+      `select (select count(*)::int from app.stream_events where strpos(payload::text, $1) > 0)
+            + (select count(*)::int from app.audit_events where strpos(metadata::text, $1) > 0) other,
+              (select count(*)::int from app.stream_events where stream_id = $3
+                and payload->'event'->>'type' = 'prompt.completed' and payload->'event'->>'promptId' = $2) ended,
+              (select count(*)::int from app.work_prompts where work_session_id = $4) prompts`,
+      [p2, p, `ws:${id}`, id],
+    );
+    expect(seen.rows[0]).toEqual({ other: 0, ended: expect.any(Number), prompts: 2 });
+    expect(seen.rows[0].ended).toBeGreaterThan(0);
+  });
+
+  it("every delivery has its own writing, and a replay after a reconnect keeps the one it had", async () => {
+    const [a, b] = [await addToken("A", TA), await addToken("B", TB)];
+    await addToken("C", TC);
+    const paired = await pairDevice(stack, sam, "Replay Mac");
+    const device = await FakeDevice.connect(stack.baseUrl, paired.token, undefined, { accountPool: 1 });
+    device.send({
+      type: "projects.sync",
+      projects: [{ localId: "lp_replay", name: "replay-repo", gitRemote: null, defaultBranch: "main" }],
+    });
+    await device.next((f) => f.type === "projects.ack");
+    const projects = (await ok(sam.request("GET", "/api/v1/projects"))).projects as Json[];
+    const dev = {
+      device,
+      deviceId: paired.deviceId,
+      projectId: projects.find((x) => x.name === "replay-repo")!.id,
+    };
+    const { id } = await startIdle(dev);
+    const p = await prompt(id);
+    await limitTurn(dev, id, await dev.device.command("prompt", id), { accountId: a, resetsAt: hours(1) });
+    const second = await dev.device.command("prompt", id);
+    await limitTurn(dev, id, second, { accountId: b, resetsAt: hours(1) });
+    const third = await dev.device.command("prompt", id);
+    expect([second.payload.promptId, third.payload.promptId]).toEqual([sentAgain(p), sentAgain(p)]);
+    expect(third.payload.promptId).not.toBe(second.payload.promptId);
+
+    // The link is lost before the device confirms the command.
+    await dev.device.close();
+    dev.device = await FakeDevice.openPaired(stack.baseUrl, paired.token);
+    dev.device.send({
+      type: "hello",
+      protocolVersion: 1,
+      resume: 1,
+      accountPool: 1,
+      device: { name: "Replay Mac", platform: "darwin" },
+      runtimes: [{ id: "claude-code", installed: true, version: "2.1.287", loggedIn: true }],
+    });
+    await dev.device.next((f) => f.type === "welcome");
+    dev.device.send({ type: "resume", sessions: [id] });
+    const replay = await dev.device.command("prompt", id);
+    expect([replay.id, replay.payload.promptId]).toEqual([third.id, third.payload.promptId]);
+    await finishTurn(dev, id, replay);
+    await dev.device.close();
+  });
+
+  it("a turn that has used every writing fails with a reason, and the next message runs", async () => {
+    const a = await addToken("A", TA);
+    await addToken("B", TB);
+    const { id } = await startIdle(pool);
+    const p = await prompt(id);
+    const first = await pool.device.command("prompt", id);
+    const letters = p.replace(/[^a-f]/gu, "").length;
+    // Earlier deliveries, all confirmed: the one that runs stays the last.
+    await su.query(
+      `insert into app.device_commands (organization_id, device_id, work_session_id, kind, status, created_at, acked_at, payload)
+       select organization_id, device_id, work_session_id, kind, 'acked', created_at - interval '1 day', now(),
+              jsonb_build_object('promptId', $2::text)
+         from app.device_commands, generate_series(2, $3::int) where id = $1`,
+      [first.id, p, 2 ** letters],
+    );
+    await limitTurn(pool, id, first, { accountId: a, resetsAt: hours(1) });
+    await eventually(async () => (await promptRow(p)).status === "failed");
+    expect(await sessionOf(id)).toMatchObject({
+      status: "idle",
+      lastError: expect.stringContaining("too many times"),
+    });
+    expect(await auditOf("work_prompt.refused", id)).toMatchObject([
+      { metadata: { promptId: p, reason: "sent_too_often" } },
+    ]);
+    const next = await prompt(id, "Go on");
+    const sent = await pool.device.command("prompt", id);
+    expect(sent.payload.promptId).toBe(next);
+    await finishTurn(pool, id, sent);
+  });
+});
+
 describe("every limit case ends in a defined outcome (D-06, D-08, PD-15, PD-16, E3, E4, E17)", () => {
   it("three switches at most: A → B → C → D, the fourth limit cools D and the turn waits for the first reset (E4, ADR-0178)", async () => {
     await setPolicy({ fallbackToDeviceLogin: false });
@@ -330,7 +520,7 @@ describe("every limit case ends in a defined outcome (D-06, D-08, PD-15, PD-16, 
     const p = await prompt(id);
     for (let i = 0; i < 4; i++) {
       const frame = await pool.device.command("prompt", id);
-      expect(frame.payload.promptId).toBe(p);
+      expect(frame.payload.promptId).toEqual(i === 0 ? p : sentAgain(p));
       expect((frame.payload.account as Json).accountId).toBe(ids[i]);
       await limitTurn(pool, id, frame, { accountId: ids[i]!, resetsAt: resets[i]! });
     }
@@ -366,7 +556,7 @@ describe("every limit case ends in a defined outcome (D-06, D-08, PD-15, PD-16, 
     for (const accountId of ids)
       await limitTurn(pool, id, await pool.device.command("prompt", id), { accountId, resetsAt: hours(1) });
     const own = await pool.device.command("prompt", id);
-    expect(own.payload).toMatchObject({ promptId: p, account: null });
+    expect(own.payload).toMatchObject({ promptId: sentAgain(p), account: null });
     await finishTurn(pool, id, own);
     expect(await promptRow(p)).toMatchObject({ status: "completed" });
   });
@@ -381,7 +571,7 @@ describe("every limit case ends in a defined outcome (D-06, D-08, PD-15, PD-16, 
     const untilB = hours(2);
     await limitTurn(pool, id, onB, { accountId: b, resetsAt: untilB });
     const onLogin = await pool.device.command("prompt", id);
-    expect(onLogin.payload.promptId).toBe(p);
+    expect(onLogin.payload.promptId).toEqual(sentAgain(p));
     expect(onLogin.payload.account).toBeNull();
     expect((await switchedEvents(id))[1]).toEqual({
       type: "account.switched",
@@ -425,7 +615,10 @@ describe("every limit case ends in a defined outcome (D-06, D-08, PD-15, PD-16, 
       resetsAt: null,
     });
     const again = await pool.device.command("prompt", id);
-    expect(again.payload).toMatchObject({ promptId: p, account: { accountId: b, oauthToken: TB } });
+    expect(again.payload).toMatchObject({
+      promptId: sentAgain(p),
+      account: { accountId: b, oauthToken: TB },
+    });
     const row = await accountRow(a);
     expect(row.credential_state).toBe("needs_sign_in");
     expect(row.cooldown_until).toBeNull();
@@ -451,7 +644,10 @@ describe("every limit case ends in a defined outcome (D-06, D-08, PD-15, PD-16, 
     const resetsAt = hours(1);
     await limitTurn(pool, id, first, { accountId: null, resetsAt });
     const again = await pool.device.command("prompt", id);
-    expect(again.payload).toMatchObject({ promptId: p, account: { accountId: b, oauthToken: TB } });
+    expect(again.payload).toMatchObject({
+      promptId: sentAgain(p),
+      account: { accountId: b, oauthToken: TB },
+    });
     expect(await switchedEvents(id)).toEqual([
       {
         type: "account.switched",
@@ -519,12 +715,12 @@ describe("07.13.1.1.4 review: steers and the session's account (WR-03, WR-06)", 
     failTurn(pool, id, joined);
     failTurn(pool, id, unjoined);
     const again = await pool.device.command("prompt", id);
-    expect(again.payload).toMatchObject({ promptId: p, account: { accountId: b } });
+    expect(again.payload).toMatchObject({ promptId: sentAgain(p), account: { accountId: b } });
     expect((await promptRow(joined)).status).toBe("completed");
     expect((await promptRow(unjoined)).status).toBe("queued");
     await finishTurn(pool, id, again);
     const next = await pool.device.command("prompt", id);
-    expect(next.payload.promptId).toBe(unjoined);
+    expect(next.payload.promptId).toEqual(sentAgain(unjoined));
     expect(next.payload).not.toHaveProperty("delivery");
     expect((next.payload.account as Json).accountId).toBe(b);
     await finishTurn(pool, id, next);

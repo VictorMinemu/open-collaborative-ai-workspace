@@ -10,6 +10,8 @@ export interface FakeRestControl {
   mode?: "ok" | "redirect" | "bigBody" | "binary" | "htmlError";
   status?: number;
   delayMs?: number;
+  /** A fixed status, without a body, for a path. */
+  answers?: Record<string, number>;
 }
 export type FakeRestStats = {
   requests: { method: string; path: string; authKind: string; queryKeys: string[]; accept?: string | null }[];

@@ -5,13 +5,15 @@ import { RELEASE_LINES, releaseLog } from "./release-log";
 const OWN = "34600000099@s.whatsapp.net";
 function watched() {
   const words: PersonalTrace[] = [];
+  const keys: unknown[] = [];
   const log = releaseLog({
     trace: (w) => void words.push(w),
     historyLost: () => {},
     fromPhone: () => false,
     own: (jid) => typeof jid === "string" && jid.replace(/:\d+@/, "@") === OWN,
+    undecrypted: (key) => void keys.push(key),
   });
-  return { words, log };
+  return { words, keys, log };
 }
 
 it("says whose message could not be decrypted, by kind only (ADR-0190)", () => {
@@ -35,4 +37,16 @@ it("says whose message could not be decrypted, by kind only (ADR-0190)", () => {
   // Any other line is ignored.
   log.error({ author: OWN }, "something else");
   expect(words).toHaveLength(7);
+});
+
+it("hands the session the key of someone else's undecrypted message, never one from the member's own phone (ADR-0201)", () => {
+  const { keys, log } = watched();
+  const err = new Error("Bad MAC");
+  const theirs = { remoteJid: "90031@lid", id: "3EB0AAAABBBBCCCC0001", fromMe: false };
+  log.error(
+    { key: { remoteJid: "90031@lid", id: "3EB0PHONE000000001" }, author: OWN, messageType: "pkmsg", err },
+    RELEASE_LINES.decrypting,
+  );
+  log.error({ key: theirs, author: "90031@lid", messageType: "msg", err }, RELEASE_LINES.decrypting);
+  expect(keys).toEqual([theirs]);
 });

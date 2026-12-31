@@ -54,9 +54,10 @@ export const SECRET_RULES: readonly SecretRule[] = Object.freeze([
   ),
   // Credentials embedded in URLs: https://user:secret@host. The scheme always runs to the end of its `[a-z0-9+.-]` run,
   // so only the run's first word-start letter may start a match (the lookbehind skips the later ones).
+  // No double quote inside: in JSON it ends the value, and the `@` after it belongs to another field.
   rule(
     "url-credentials",
-    /\b(?=[a-z])(?<!(?:^|\W)[a-z][a-z0-9+.-]*?)([a-z][a-z0-9+.-]*:\/\/)([^\s/:@]+):([^\s/@]+)@/gi,
+    /\b(?=[a-z])(?<!(?:^|\W)[a-z][a-z0-9+.-]*?)([a-z][a-z0-9+.-]*:\/\/)([^\s/:@"]+):([^\s/@"]+)@/gi,
     (_m, scheme, user) => `${scheme}${user}:[REDACTED]@`,
   ),
   // Env-style assignments of secret-looking variables: FOO_API_KEY=..., export DB_PASSWORD="..."

@@ -1,16 +1,20 @@
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import {
   chmodSync,
   linkSync,
+  lstatSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Duplex } from "node:stream";
@@ -404,6 +408,108 @@ describe("authenticated desktop ownership", () => {
       lease.check();
     } finally {
       await lease.close();
+    }
+  });
+  it.skipIf(process.platform === "win32")(
+    "starts after a crash even when the restart gave the disk another number (ADR-0199)",
+    async () => {
+      const dead = spawnSync(process.execPath, ["--version"]).pid;
+      writeFileSync(file, JSON.stringify({ ...receipt, pid: dead }));
+      const socket = controlSocketPath(home);
+      const crashed = createServer();
+      await new Promise<void>((resolve) => crashed.listen(join(home, "old.sock"), resolve));
+      chmodSync(join(home, "old.sock"), 0o600);
+      renameSync(join(home, "old.sock"), socket);
+      const { dev, ino } = lstatSync(socket, { bigint: true });
+      linkSync(socket, join(home, `.ocw-control-v1-${(dev + 1n).toString(16)}-${ino.toString(16)}`));
+      await new Promise<void>((resolve) => crashed.close(() => resolve()));
+      const current = ownership();
+      await expect(current.probe()).resolves.toEqual({ state: "absent" });
+      const launch = vi.fn(() => ({ pid }));
+      await expect(current.claim(launch, () => true)).resolves.toBe(true);
+      expect(launch).toHaveBeenCalledTimes(1);
+      expect(current.refusal).toBeNull();
+      expect(readdirSync(home).filter((name) => /ocw-control|runtime/.test(name))).toEqual([]);
+    },
+  );
+  describe("the recorded process number after a restart (ADR-0199)", () => {
+    const hour = 3_600_000;
+    const at = (ms: number) => new Date(ms).toISOString();
+    /** `pid` is this test's own process: alive, and not the runtime. */
+    const start = async (saved: Record<string, unknown>, boot: { session: string | null; at: number }) => {
+      writeFileSync(file, JSON.stringify({ ...receipt, ...saved }));
+      const current = new DesktopOwnership({
+        home,
+        control: () => control,
+        scope: () => scope,
+        boot: () => boot,
+      });
+      const { state } = await current.probe();
+      const launch = vi.fn(() => ({ pid }));
+      const won = await current.claim(launch, () => true);
+      expect(launch).toHaveBeenCalledTimes(won ? 1 : 0);
+      return { state, won };
+    };
+    const now = Date.now();
+    it("starts when another program has the number since", async () => {
+      const boot = { session: "second", at: now - hour };
+      expect(await start({ boot: "first" }, boot)).toEqual({ state: "absent", won: true });
+      expect(readPidfile(file)).toMatchObject({ boot: "second", phase: "daemon" });
+      // A record from before the field: only when it is clearly older than this start.
+      expect(await start({ startedAt: at(now - 2 * hour) }, boot)).toEqual({ state: "absent", won: true });
+    });
+    it("does not start while the process of this same start of the system is alive", async () => {
+      for (const [saved, boot] of [
+        [{ boot: "first" }, { session: "first", at: now }],
+        [
+          { boot: "first", startedAt: at(now - 9 * hour) },
+          { session: "first", at: now },
+        ],
+        [
+          { boot: "first", startedAt: at(now - 9 * hour) },
+          { session: null, at: now },
+        ],
+        [{ startedAt: at(now - 60_000) }, { session: "first", at: now }],
+        [{ startedAt: at(now) }, { session: "first", at: now - hour }],
+      ] as const)
+        expect(await start(saved, boot)).toEqual({ state: "starting", won: false });
+    });
+    it("opens no gap when the clock is set back", async () => {
+      // The clock went back after the launch: the record is now in the future, or this start looks older than it is.
+      const boot = { session: "first", at: now - 5 * hour };
+      expect(await start({ startedAt: at(now + 4 * hour) }, boot)).toEqual({ state: "starting", won: false });
+      expect(await start({ startedAt: at(now - hour) }, boot)).toEqual({ state: "starting", won: false });
+    });
+    it("still needs the installation's lock, whatever the record says", async () => {
+      const lease = await reserveInstallation(home);
+      try {
+        const boot = { session: "second", at: now - hour };
+        expect((await start({ boot: "first" }, boot)).won).toBe(false);
+        expect(readPidfile(file)).toMatchObject({ boot: "first" });
+      } finally {
+        await lease.close();
+      }
+    });
+  });
+  it("gives a fixed code for each refused start", async () => {
+    const current = ownership();
+    await current.claim(vi.fn(), () => true);
+    expect(current.refusal).toBe("process_not_answering");
+    writeFileSync(file, "{}");
+    await current.probe();
+    expect(current.refusal).toBe("launch_record_unreadable");
+    rmSync(file);
+    const lease = await reserveInstallation(home);
+    try {
+      await current.claim(vi.fn(), () => true);
+      expect(current.refusal).toBe("installation_lock_refused");
+    } finally {
+      await lease.close();
+    }
+    if (process.platform !== "win32") {
+      writeFileSync(controlSocketPath(home), "foreign", { mode: 0o600 });
+      await current.probe();
+      expect(current.refusal).toBe("endpoint_unverified");
     }
   });
   it("serializes startup across independent shells until the first listener can answer", async () => {

@@ -70,10 +70,12 @@ export function groupTurns(items: Item[], prompts: WorkPrompt[]): Turn[] {
         endedAt: null,
         items: [],
         finalMessage: null,
-        done: false,
+        done: !!item.unsent,
         outcome: null,
       };
       turns.push(open);
+      // A message that was never sent has no work of its own (ADR-0207).
+      if (item.unsent) open = null;
       continue;
     }
     if (item.kind === "prompt") {

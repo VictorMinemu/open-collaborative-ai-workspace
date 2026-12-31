@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { Project } from "./device";
 import { DeviceToServerFrame, DiffResultFrame } from "./device-link";
-import { SERVER_ONLY_SESSION_EVENTS, SessionEvent } from "./session-events";
+import { SERVER_ONLY_SESSION_EVENTS, SessionEvent, WorkPauseReason } from "./session-events";
 import { SessionVisibilityKind, WORK_PROJECT_LIMITS } from "./work-projects";
 import {
   ASSIGN_REFUSAL_TEXT,
@@ -419,6 +419,27 @@ describe("work session per-viewer fields (07.10-02, PD-03, PD-04)", () => {
     expect(WorkSession.parse({ ...oldSession, attention }).attention).toEqual(attention);
     expect(WorkSession.parse(oldSession).attention).toBeUndefined();
     expect(WorkSession.safeParse({ ...oldSession, attention: { approval: "yes" } }).success).toBe(false);
+  });
+});
+
+describe("a session that comes back after a restart (ADR-0200)", () => {
+  const resuming = {
+    state: "retrying",
+    until: now,
+    detail: "The folder isn’t available on the computer yet.",
+    promptId: a,
+  };
+
+  it("has its own optional field, and leaves the closed list of waits as installed apps know it", () => {
+    expect(WorkSession.parse({ ...oldSession, resuming }).resuming).toEqual(resuming);
+    expect(WorkSession.parse({ ...oldSession, resuming: null }).resuming).toBeNull();
+    expect(WorkSession.parse(oldSession).resuming).toBeUndefined();
+    expect(WorkPauseReason.options).toEqual(["usage", "account", "access"]);
+  });
+
+  it("is read by a page of before, which only does not know the field", () => {
+    const before = WorkSession.omit({ resuming: true });
+    expect(before.parse({ ...oldSession, resuming })).toEqual(before.parse(oldSession));
   });
 });
 

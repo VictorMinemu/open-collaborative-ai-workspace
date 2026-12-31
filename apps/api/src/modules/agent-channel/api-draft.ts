@@ -9,12 +9,19 @@ import {
   BUILTIN_TOOLS,
   isApiConnector,
 } from "@ocw/contracts";
-import { agentToolCalls, agentTurns, mcpServers, type Tx } from "@ocw/db";
+import { agentToolCalls, agentTurns, mcpServers, type Tx, tenantOf } from "@ocw/db";
 import { and, eq, sql } from "drizzle-orm";
 import type { App, Core } from "../../core";
+import { sha256Hex } from "../../lib/crypto";
 import { HttpError, notFound } from "../../lib/errors";
-import { latestApiVersion, loadApiDraft, mayEditApiConnector, stageApiDraft } from "../connectors";
-import { fetchOpenApiDocument } from "./api-draft/openapi-fetch";
+import {
+  latestApiVersion,
+  loadApiDraft,
+  mayEditApiConnector,
+  pendingApiEdit,
+  stageApiDraft,
+} from "../connectors";
+import { fetchOpenApiDocument, referredFiles, withDocumentRoom } from "./api-draft/openapi-fetch";
 import { draftRefusal, openApiCandidate, openApiIndex } from "./api-draft/openapi-parse";
 import { postApiDraftCard } from "./api-draft-card";
 import { type CellPrincipal, cellOf } from "./auth";
@@ -85,7 +92,7 @@ async function claimDraft(
         ),
       );
     if (
-      calls.length >= API_DRAFT_LIMITS.indexCallsPerTurn + API_DRAFT_LIMITS.stagedPerTurn ||
+      calls.length >= API_DRAFT_LIMITS.callsPerTurn ||
       (mode === "index" &&
         calls.filter((r) => r.mode === "index").length >= API_DRAFT_LIMITS.indexCallsPerTurn)
     )
@@ -109,6 +116,70 @@ async function claimDraft(
   return { turn, edit, callId: claim.callId };
 }
 
+type Base = {
+  definition: ApiConnectorDefinition;
+  source: {
+    host?: string | null;
+    total?: number;
+    read?: string[];
+    scopeNotes?: Record<string, string>;
+  } | null;
+  /** The draft on the card it is added to; a saved version otherwise. */
+  draftId?: string;
+  requestId?: string | null;
+};
+/** What an addition starts from: the draft this person has on the card, else the connection's current version. */
+async function baseOf(
+  tx: Tx,
+  {
+    request,
+    edit,
+    conversationId,
+  }: { request: string | undefined; edit: Edit | null; conversationId: string },
+): Promise<Base | null> {
+  if (edit) {
+    const { serverId, version } = edit;
+    const pending = await pendingApiEdit(tx, { serverId, baseVersionId: version.id, conversationId });
+    if (pending) return ofDraft(pending);
+    return {
+      definition: ApiConnectorDefinition.parse(version.definition),
+      source: version.source as Base["source"],
+    };
+  }
+  const draftId = request && (await loadConnectRequest(tx, request))?.candidate?.apiDraftId;
+  const draft = typeof draftId === "string" ? await loadApiDraft(tx, draftId) : null;
+  // Nothing drafted yet: the first part is a connection like any other.
+  return draft?.state === "staged" && draft.ownerUserId === tenantOf(tx).userId ? ofDraft(draft) : null;
+}
+const ofDraft = (draft: NonNullable<Awaited<ReturnType<typeof loadApiDraft>>>): Base => ({
+  definition: draft.payload,
+  source: draft.source,
+  draftId: draft.id,
+  requestId: draft.connectRequestId,
+});
+
+type Candidate = Extract<Awaited<ReturnType<typeof openApiCandidate>>, { status: "candidate" }>;
+type Read = Pick<Candidate, "dropped" | "signIns" | "scopeNotes" | "added" | "already"> & {
+  total: number;
+  documents: string[];
+};
+/** How much there is in every document the connection was made from: a part is never told as the whole. */
+function readOf(url: string, { total, ...parsed }: Candidate, base: Base | null): Read {
+  const { dropped, signIns, scopeNotes, added, already } = parsed;
+  const document = sha256Hex(url).slice(0, 16);
+  const before = base?.source?.read ?? [];
+  const known = base ? (base.source?.total ?? base.definition.tools.length) : 0;
+  return {
+    dropped,
+    signIns,
+    scopeNotes: { ...scopeNotes, ...base?.source?.scopeNotes },
+    added,
+    already,
+    total: before.includes(document) ? Math.max(known, total) : known + total - already,
+    documents: [...new Set([...before, document])].slice(-100),
+  };
+}
+
 async function produce(
   core: Core,
   { turn, edit }: Claim,
@@ -126,25 +197,46 @@ async function produce(
     };
   }
   let definition: unknown;
+  let host: string | null = null;
+  let read: Read | null = null;
+  const base =
+    source.kind === "openapi" && source.mode === "include" && source.add
+      ? await core.db.withTenant(ctx, (tx) => baseOf(tx, { request: body.request, edit, conversationId }))
+      : null;
   if (source.kind === "openapi") {
-    const fetched = await fetchOpenApiDocument(core, source.url);
-    if (fetched.status === "refused") return fetched;
-    if (source.mode === "index")
-      return openApiIndex(fetched.bytes, { specUrl: source.url, filter: source.filter });
-    const parsed = await openApiCandidate(fetched.bytes, { ...source, specUrl: source.url });
-    if (parsed.status === "refused") return parsed;
+    const parsed = await withDocumentRoom(userId, async () => {
+      const fetched = await fetchOpenApiDocument(core, source.url);
+      if (fetched.status === "refused") return fetched;
+      const { bytes } = fetched;
+      const specUrl = source.url;
+      if (source.mode === "index") return openApiIndex(bytes, { ...source, specUrl });
+      const more = referredFiles(core, specUrl, bytes.byteLength);
+      const { add: _, ...selection } = source;
+      const to = base ? { base: base.definition, widen: !edit } : {};
+      return openApiCandidate(bytes, { ...selection, ...to, specUrl }, more);
+    });
+    if (parsed.status !== "candidate") return parsed;
     definition = parsed.definition;
+    read = readOf(source.url, parsed, base);
+    // The card names where the documentation is only when all of it is there.
+    const { hostname } = new URL(source.url);
+    host = !base || base.source?.host === hostname ? hostname : null;
   } else definition = source.definition;
+  const requestId = body.request ?? base?.requestId ?? null;
   const staged = await stageApiDraft(core, ctx, {
     eventId,
     conversationId,
     agentId,
-    connectRequestId: body.request ?? null,
+    connectRequestId: requestId,
     definition,
     outsideContent: turn.tainted || source.kind === "openapi",
     source:
       source.kind === "openapi"
-        ? { kind: "openapi", host: new URL(source.url).hostname }
+        ? {
+            kind: "openapi",
+            host,
+            ...(read ? { total: read.total, read: read.documents, scopeNotes: read.scopeNotes } : {}),
+          }
         : { kind: "docs", host: null },
     ...(edit
       ? {
@@ -176,13 +268,29 @@ async function produce(
   });
   const { draftId, preview } = staged;
   await core.db.withTenant(ctx, async (tx) => {
-    const requestId = body.request ?? (await loadApiDraft(tx, draftId))?.connectRequestId;
-    if (!requestId) throw notFound("Missing request", "request_not_found");
-    await postApiDraftCard(tx, core, { draftId, requestId });
+    const request = requestId ?? (await loadApiDraft(tx, draftId))?.connectRequestId;
+    if (!request) throw notFound("Missing request", "request_not_found");
+    await postApiDraftCard(tx, core, { draftId, requestId: request, addedTo: base?.draftId });
   });
   return staged.status === "same_draft"
     ? { status: "same_draft", draftId }
-    : { status: "card_posted", draftId, tools: preview.actions.length, warnings: preview.warnings };
+    : {
+        status: "card_posted",
+        draftId,
+        tools: preview.actions.length,
+        warnings: preview.warnings,
+        host: preview.host,
+        ...(staged.keyUntried ? { keyUntried: true as const } : {}),
+        ...(read
+          ? {
+              total: read.total,
+              dropped: read.dropped.slice(0, API_DRAFT_LIMITS.droppedListed),
+              droppedCount: read.dropped.length,
+              ...(read.signIns.length > 0 ? { signIns: read.signIns } : {}),
+              ...(base ? { added: read.added, already: read.already } : {}),
+            }
+          : {}),
+      };
 }
 
 function refusalOf(err: unknown) {

@@ -5,6 +5,8 @@ import type { DesktopStatus } from "./ipc";
 
 /** A first start may take a while on a slow disk; after this it is worth saying so. */
 export const START_PATIENCE_MS = 20_000;
+/** A refused start has its reason at once; this only keeps a start that succeeds at the second try quiet. */
+export const REFUSAL_PATIENCE_MS = 5_000;
 /** The tool check runs each CLI once; this is well past its own limits. */
 export const TOOLS_PATIENCE_MS = 60_000;
 
@@ -14,6 +16,10 @@ export interface RuntimeProblemInputs {
   failures: number;
   /** How the last start ended: the exit code, or `blocked` when the system did not run it at all. */
   lastExit: number | "blocked" | null;
+  /** The fixed code of a start that was refused before any process existed (ADR-0199). */
+  refusal?: string | null;
+  /** How long starts have been refused. Each new attempt changes the state for a moment, not this. */
+  refusedMs?: number;
   /** How long the runtime has been in this state. */
   waitedMs: number;
   /** The runtime has listed the coding tools of this computer. */
@@ -21,6 +27,12 @@ export interface RuntimeProblemInputs {
 }
 
 export function runtimeProblem(p: RuntimeProblemInputs): string | null {
+  if (
+    p.refusal &&
+    (p.daemon === "unavailable" || p.daemon === "starting") &&
+    (p.refusedMs ?? 0) >= REFUSAL_PATIENCE_MS
+  )
+    return `The runtime could not start (${p.refusal}). Tandem keeps trying by itself. You can also retry now.`;
   switch (p.daemon) {
     case "external":
       return "Another Tandem runtime is already running on this computer. Stop it, then retry.";

@@ -51,7 +51,7 @@ import {
 } from "@/lib/workzone-queries";
 import { SessionFolderStatus } from "../local-folders/folder-session-status";
 import { FolderStatusProvider, useFolderStatus } from "../local-folders/folder-status-provider";
-import { AgentBar, StopTurnButton, stoppableTurn } from "./agent-bar";
+import { AgentBar, StopTurnButton, stoppable } from "./agent-bar";
 import { ApprovalBanner } from "./approval-banner";
 import { ChangesCard } from "./changes-card";
 import { CheckoutActions } from "./checkout-choice";
@@ -79,7 +79,7 @@ import { renameAllowed } from "./session-owner/rename-dialog";
 import { SessionPanels, useSessionPanel } from "./session-panels";
 import { useSessionPeople } from "./session-people";
 import { projectInitials } from "./session-sidebar";
-import { SessionWaiting } from "./session-waiting";
+import { SessionWaiting, TryAgain } from "./session-waiting";
 import { firstSteerable } from "./steer";
 import { type ReadingSpot, readingAnchor, type StreamMode } from "./stream-modes";
 import { connectorCalls, oldestWaiting } from "./timeline-model";
@@ -541,7 +541,7 @@ function LoadedSession({
   const canSteer = online && canPrompt && viewerCan.includes("work_session.steer");
   const canQueue = viewerCan.includes("work_session.queue");
   const canInterrupt = online && viewerCan.includes("work_session.interrupt");
-  const stoppable = stoppableTurn(session.status, canInterrupt, target);
+  const stops = stoppable(session, canInterrupt, target);
   const agentBar = (
     <AgentBar
       session={session}
@@ -977,9 +977,7 @@ function LoadedSession({
                     if (row) steerQueued(steer, row);
                   }}
                   compact={phone}
-                  stop={
-                    phone && stoppable ? <StopTurnButton sessionId={session.id} turn={stoppable} /> : null
-                  }
+                  stop={phone && stops ? <StopTurnButton sessionId={session.id} turn={stops} /> : null}
                   above={phone ? null : agentBar}
                   below={<SessionFooter session={session} workspace={workspace} plain={phone} />}
                 />
@@ -1369,6 +1367,7 @@ function SessionHeader({
             {sessionErrorText(session.lastError, queued)}
           </p>
         ) : null}
+        <TryAgain session={session} viewerCan={viewerCan} />
       </div>
       {actions.dialogs}
     </>

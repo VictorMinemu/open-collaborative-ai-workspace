@@ -42,7 +42,7 @@ interface SessionOptions {
    * Phase 34: a member's own number. The org inbox omits it. `phone` asks for a pairing code instead of a QR; the
    * session takes it out of these options at once and drops it right after the one request.
    */
-  personal?: { scope: PersonalScope; phone?: string; names?: true; frames?: 2 };
+  personal?: { scope: PersonalScope; phone?: string; names?: true; frames?: 2 | 3; holdLive?: true };
   /** Tests only: how long a pairing waits for the phone's history before it asks for the names. */
   namesAfterMs?: number;
 }
@@ -50,17 +50,24 @@ interface SessionOptions {
 const NAMES_AFTER_MS = 45_000;
 const TRACE_EVERY_MS = 1_000;
 const ANCHORS_EVERY_MS = 2_000;
+/** ADR-0201: how many undecrypted message ids a session remembers (the oldest go first). */
+export const UNREADABLE_IDS = 2_000;
+/** The release's stub for a message it could not decrypt (`WebMessageInfo.StubType.CIPHERTEXT`). */
+const CIPHERTEXT_STUB = 2;
 type Ticket = { outboxId: string; until: number };
 export type WorkerSession = Awaited<ReturnType<typeof startSession>>;
 export async function startSession(opts: SessionOptions) {
   const auth = await createAuthState(opts.provider, opts.store, opts.revision, opts.pairing, !!opts.personal);
   // Personal mode keeps the member's own messages and groups, filtered to the member's scope before any frame.
-  const filter = opts.personal ? new PersonalFilter(opts.personal.scope) : undefined;
+  const filter = opts.personal
+    ? new PersonalFilter(opts.personal.scope, {}, { holdLive: opts.personal.holdLive })
+    : undefined;
   const peer = makePeer(opts.provider, auth.state, opts.network, !!filter, {
     trace,
     historyLost,
     fromPhone,
     own: (id) => typeof id === "string" && self(peer).includes(id.replace(/:\d+@/, "@")),
+    undecrypted,
   });
   const earlyPersonal: MessagingFrame[] = [];
   let phone = opts.pairing ? opts.personal?.phone : undefined;
@@ -92,6 +99,9 @@ export async function startSession(opts: SessionOptions) {
   // ADR-0190: the contacts' collector outlives the first read until contacts came (the phone's key may come late).
   let contacts: ContactWatch | undefined;
   const traced = new Map<PersonalTrace, number>();
+  // ADR-0201: ids of incoming messages this session could not decrypt, in memory only and bounded, so one its sender
+  // sent again and that then decrypted is counted as recovered. No id leaves the worker.
+  const unreadable = new Set<string>();
   let shutdown: Promise<boolean> | undefined;
   function revoke() {
     version++;
@@ -117,8 +127,11 @@ export async function startSession(opts: SessionOptions) {
     clearTimeout(traceTimer);
     clearTimeout(anchorTimer);
     contacts?.close();
+    // ADR-0201: held messages live only as long as this session: a close, a disconnect or a new owner ends it.
+    filter?.wipe();
     peer.ws.off("frame", seePhone);
     phoneIds.clear();
+    unreadable.clear();
     for (const [name, fn] of listeners) peer.ev.off(name, fn);
     listeners.clear();
     aliases.clear();
@@ -163,11 +176,30 @@ export async function startSession(opts: SessionOptions) {
     for (const id of phoneIds) if (line.includes(` id='${id}'`)) return phoneIds.delete(id);
     return false;
   }
+  function undecrypted(key: unknown) {
+    const { id } = fields(key);
+    if (!filter || stopped || typeof id !== "string" || !/^[A-Za-z0-9_.:-]{8,128}$/.test(id)) return;
+    const [oldest] = unreadable;
+    if (unreadable.size >= UNREADABLE_IDS && oldest !== undefined) unreadable.delete(oldest);
+    unreadable.add(id);
+  }
+  /** ADR-0201: rows of a batch that carry a message this session could not decrypt before. */
+  function recovered(messages: unknown[]) {
+    if (!unreadable.size) return;
+    for (const row of messages) {
+      const m = fields(row);
+      const { id } = fields(m.key);
+      if (typeof id !== "string" || !unreadable.has(id)) continue;
+      if (m.message == null || m.messageStubType === CIPHERTEXT_STUB) continue;
+      unreadable.delete(id);
+      trace("undecrypted_recovered");
+    }
+  }
   /** Counts of fixed words, sent together so that a busy phone does not become a stream of frames. */
   function trace(event: PersonalTrace, n = 1) {
     if (!filter || stopped || n < 1) return;
     traced.set(event, Math.min(1_000_000, (traced.get(event) ?? 0) + n));
-    traceTimer ??= setTimeout(sendTrace, TRACE_EVERY_MS).unref();
+    traceTimer ??= setTimeout(() => void sendTrace(), TRACE_EVERY_MS).unref();
   }
   /** ADR-0190: the newest message of each chat, without text, a moment after it moved. */
   function moved() {
@@ -185,14 +217,15 @@ export async function startSession(opts: SessionOptions) {
       frames.push({ kind: "anchors", items: items.slice(i, i + 100) });
     queue(() => emitPersonal(frames));
   }
-  function sendTrace() {
+  /** Sends the counts so far; resolves once the API took them (a failed send is only a lost count). */
+  async function sendTrace() {
     clearTimeout(traceTimer);
     traceTimer = undefined;
     if (!verified || !active() || !traced.size) return;
     const counts = Object.fromEntries(traced);
     traced.clear();
     const frame = forApi({ kind: "trace", counts }, opts.personal?.frames);
-    if (frame) void opts.emit(frame).catch(() => {});
+    if (frame) await opts.emit(frame).catch(() => {});
   }
   /** A history with chats was refused, or could not be downloaded or read. WhatsApp does not send it again. */
   function historyLost() {
@@ -310,6 +343,9 @@ export async function startSession(opts: SessionOptions) {
         await auth.flush();
         if (!active() || before !== version || processing.waiting()) return;
         if (peer.ev.isBuffering?.()) continue;
+        // ADR-0201: the counts (messages that could not be decrypted among them) reach the API before `drained`, so
+        // an answer that waited for the drain knows them.
+        if (filter) await sendTrace();
         await opts.emit({ kind: "drained" });
         if (verified && barrier && active()) {
           drained = true;
@@ -443,6 +479,7 @@ export async function startSession(opts: SessionOptions) {
       (batch.type === "append" || batch.type === "notify") && processing.decoded(batch.messages);
     if (filter) {
       trace("messages", batch.messages.length);
+      recovered(batch.messages);
       const found = filter.observe(batch, drained && !offline, aliases, trace);
       moved();
       const frames = [...chatFrames(filter.takeFresh()), ...personalFrames(found)];
@@ -572,7 +609,7 @@ export async function startSession(opts: SessionOptions) {
           const sent = forApi(frame, opts.personal?.frames);
           if (sent) await opts.emit(sent);
         }
-        sendTrace();
+        void sendTrace();
         if (namesDue) fillNames();
       }
       if (event.receivedPendingNotifications === true) barrier = true;
@@ -599,12 +636,17 @@ export async function startSession(opts: SessionOptions) {
     flush,
     stop,
     personal: !!filter,
+    /** How many messages the filter holds in memory now (ADR-0190, ADR-0201): a count, never which. */
+    held: () => filter?.held ?? 0,
     /** A new scope from the API replaces the live filter at once. */
     setScope(next: PersonalScope) {
       if (!filter) return false;
       filter.setScope(next);
       // ADR-0190: the held history of the chats the member just allowed leaves now, the rest stays in memory.
       const released = filter.release();
+      // ADR-0201: at a never-chosen link's first choice, the live messages of chats left out are deleted (a count).
+      const discarded = filter.takeDiscarded();
+      if (discarded) trace("discarded_live", discarded);
       if (released.length) {
         trace("released", released.length);
         queue(() => emitPersonal(personalFrames(released)));

@@ -90,6 +90,7 @@ import {
   connectKeyOf,
   createConnectRequest,
   createSessionConnectRequest,
+  isOwnApiRequest,
   isSessionRequest,
   optionView,
   serverWideningOf,
@@ -923,6 +924,7 @@ function askerViewOfRow(
       return {
         ...base,
         ...(api ? { api } : {}),
+        ...(isOwnApiRequest(row) ? { confirm: true } : {}),
         widget: "sign_in",
         ...(workOnly ? { workAccountsOnly: workOnly } : {}),
         ...(source ? { source } : {}),
@@ -946,6 +948,7 @@ function askerViewOfRow(
       return {
         ...base,
         ...(api ? { api } : {}),
+        ...(isOwnApiRequest(row) ? { confirm: true } : {}),
         ...(source ? { source } : {}),
         widget: "secret",
         label: row.label,
@@ -1282,20 +1285,12 @@ async function ownerView(
     const ids = ConnectStoredCandidate.safeParse(row.candidate);
     if (!ids.success) return null;
     const { apiDraftId, apiVersionId, draftSha256 } = ids.data;
-    let api: ConnectApiPreview;
-    if (apiDraftId) {
-      const draft = await loadApiDraft(tx, apiDraftId);
-      if (!draft || draft.connectRequestId !== row.id || draft.draftSha256 !== draftSha256) return null;
-      try {
-        api = draft.serverId
-          ? await apiEditPreviewOf(tx, draft, { editorUserId: viewerId }, core)
-          : draft.preview;
-      } catch (err) {
-        if (err instanceof HttpError && (err.code === "not_editor" || err.code === "edit_conflict"))
-          return null;
-        throw err;
+    const previewed = async (): Promise<ConnectApiPreview | null> => {
+      if (apiDraftId) {
+        const draft = await loadApiDraft(tx, apiDraftId);
+        if (!draft || draft.connectRequestId !== row.id || draft.draftSha256 !== draftSha256) return null;
+        return draft.serverId ? apiEditPreviewOf(tx, draft, { editorUserId: viewerId }, core) : draft.preview;
       }
-    } else {
       const version = row.serverId ? await latestApiVersion(tx, row.serverId) : null;
       if (!version || version.id !== apiVersionId || version.definitionSha256 !== draftSha256) return null;
       const definition = ApiConnectorDefinition.parse(version.definition);
@@ -1303,14 +1298,26 @@ async function ownerView(
         .parse(version.scan)
         .filter((f) => f.severity === "warn")
         .map((f) => ApiScanWarningCode.parse(f.code));
-      const source = version.source as { host?: string } | null;
-      api = apiPreviewOf(definition, {
+      const source = version.source as {
+        host?: string;
+        total?: number;
+        scopeNotes?: Record<string, string>;
+      } | null;
+      return apiPreviewOf(definition, {
         service: definition.name,
         warnings,
         outsideContent: version.outsideContent,
         sourceHost: source?.host,
+        total: source?.total,
+        scopeNotes: source?.scopeNotes,
       });
-    }
+    };
+    const api = await previewed().catch((err: unknown) => {
+      const gone = ["not_editor", "edit_conflict", "api_definition_refused"];
+      if (err instanceof HttpError && gone.includes(err.code)) return null;
+      throw err;
+    });
+    if (!api) return null;
     const checked = ConnectCardView.safeParse(askerViewOfRow(row, names, now, api));
     return checked.success ? checked.data : null;
   }

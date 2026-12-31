@@ -109,6 +109,8 @@ export interface PersonalWatch {
   historyLost(): void;
   /** Whether an address is the member's own account (any of its devices). */
   own(jid: unknown): boolean;
+  /** ADR-0201: the key of an incoming message from someone else that could not be decrypted (kept in memory only). */
+  undecrypted(key: unknown): void;
 }
 function allowPersonalHistory(message: unknown, network: Transport, watch: PersonalWatch) {
   const m = message && typeof message === "object" ? (message as Record<string, unknown>) : {};
@@ -127,6 +129,7 @@ const unwatched: PersonalWatch = {
   historyLost: ignore,
   fromPhone: () => false,
   own: () => false,
+  undecrypted: ignore,
 };
 function configuration(
   auth: AuthState,

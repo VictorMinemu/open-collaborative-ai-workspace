@@ -1,7 +1,7 @@
 // Runs the real browser agent (agent.mjs + the browser-engine files the image copies next to it) as a local process, so
 // tests drive a real Chromium without building the image. The Chromium is Playwright's own headless shell; a wrapper
 // adds test-only switches (the local login site's names and its throwaway certificate). Nothing in the agent changes.
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import {
   chmodSync,
   copyFileSync,
@@ -35,12 +35,18 @@ export function headlessShell() {
 }
 
 export class NativeAgent {
-  constructor({ sitePort, executable = headlessShell() }) {
+  /** `clearPort`: a local site without encryption. */
+  constructor({ sitePort, clearPort, executable = headlessShell() }) {
     this.dir = mkdtempSync(join(tmpdir(), "ocw-agent-"));
     const from = [
-      ...["package.json", "agent.mjs", "private-signin.mjs", "signin-form.mjs", "publication.mjs"].map((f) =>
-        join(ROOT, "infra/sandbox/browser", f),
-      ),
+      ...[
+        "package.json",
+        "agent.mjs",
+        "private-signin.mjs",
+        "signin-form.mjs",
+        "signin-proof.mjs",
+        "publication.mjs",
+      ].map((f) => join(ROOT, "infra/sandbox/browser", f)),
       ...["redact.mjs", "capture.mjs", "world.mjs", "site.mjs"].map((f) => join(engine, "src", f)),
     ];
     for (const f of from) copyFileSync(f, join(this.dir, f.split("/").at(-1)));
@@ -48,7 +54,7 @@ export class NativeAgent {
     const wrapper = join(this.dir, "chrome.sh");
     writeFileSync(
       wrapper,
-      `#!/bin/sh\nexec "${executable}" "$@" --ignore-certificate-errors --host-resolver-rules="MAP *.test:443 127.0.0.1:${sitePort}"\n`,
+      `#!/bin/sh\nexec "${executable}" "$@" --ignore-certificate-errors --host-resolver-rules="MAP *.test:443 127.0.0.1:${sitePort}${clearPort ? `, MAP *.test:80 127.0.0.1:${clearPort}` : ""}"\n`,
     );
     chmodSync(wrapper, 0o755);
     this.env = {
@@ -117,6 +123,26 @@ export class NativeAgent {
     const res = await this.call(op, input);
     if (!res.ok) throw Object.assign(new Error(`${op}: ${res.error.code}`), { code: res.error.code });
     return res.result;
+  }
+
+  /** Kills the pages' own processes, as a page that runs out of memory does; the browser stays. */
+  crashPages() {
+    const all = execFileSync("ps", ["-axo", "pid=,ppid=,command="], { encoding: "utf8", maxBuffer: 1 << 26 })
+      .split("\n")
+      .map((l) => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(l))
+      .filter(Boolean)
+      .map(([, pid, ppid, command]) => ({ pid: Number(pid), ppid: Number(ppid), command }));
+    const mine = new Set([this.proc.pid]);
+    for (let grew = true; grew; ) {
+      grew = false;
+      for (const p of all)
+        if (mine.has(p.ppid) && !mine.has(p.pid)) {
+          mine.add(p.pid);
+          grew = true;
+        }
+    }
+    for (const p of all)
+      if (mine.has(p.pid) && p.command.includes("--type=renderer")) process.kill(p.pid, "SIGKILL");
   }
 
   /** What a container restart does to the browser: killed, nothing kept. */

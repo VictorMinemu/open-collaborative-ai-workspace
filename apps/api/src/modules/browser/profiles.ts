@@ -199,7 +199,13 @@ export async function saveTypedSignIn(
  * when they did not say it may be kept). Another bot asks them first, once: it may be run by somebody else. One that was saved for the organization's full term starts a new one, so what is in use does not run
  * out; a shorter term its owner chose stays as it is.
  */
-export async function signInWorked(tx: Tx, id: string, agentId: string | null) {
+export async function signInWorked(
+  tx: Tx,
+  id: string,
+  agentId: string | null,
+  /** The bots that had it before this sign-in, and got it taken while it ran. */
+  auto: readonly string[] = [],
+) {
   const { userId } = tenantOf(tx);
   if (!userId) throw notFound();
   const mine = and(eq(profiles.id, id), eq(profiles.userId, userId), eq(profiles.kind, "personal"));
@@ -213,12 +219,23 @@ export async function signInWorked(tx: Tx, id: string, agentId: string | null) {
     .update(profiles)
     .set({
       lastUsedAt: iso(new Date(now)),
-      ...(agentId && !p.autoAgentIds.includes(agentId)
-        ? { autoAgentIds: [...p.autoAgentIds, agentId].slice(-AUTO_AGENTS_MAX) }
-        : {}),
+      autoAgentIds: [...new Set([...p.autoAgentIds, ...auto, ...(agentId ? [agentId] : [])])].slice(
+        -AUTO_AGENTS_MAX,
+      ),
       ...(renews ? { issuedAt: iso(new Date(now)), expiresAt: fullTerm(now, days) } : {}),
     })
     .where(mine);
+}
+
+/** `agentIds` use the person's own sign-in `id` by themselves again: what took it from them came to nothing. */
+export async function autoAgain(tx: Tx, id: string, agentIds: readonly string[]) {
+  const { userId } = tenantOf(tx);
+  if (!userId) throw notFound();
+  const mine = and(eq(profiles.id, id), eq(profiles.userId, userId), eq(profiles.kind, "personal"));
+  const [p] = await tx.select().from(profiles).where(mine).for("update");
+  if (!p) return;
+  const autoAgentIds = [...new Set([...p.autoAgentIds, ...agentIds])].slice(-AUTO_AGENTS_MAX);
+  await tx.update(profiles).set({ autoAgentIds }).where(mine);
 }
 
 /** ADR-0152: the site refused a saved sign-in: the platform never tries it again by itself (a site locks accounts). */

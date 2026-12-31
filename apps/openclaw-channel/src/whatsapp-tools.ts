@@ -2,7 +2,8 @@
  * Phase 34 (D-03): `ocw_whatsapp_read` and `ocw_whatsapp_draft`, thin relays to `POST /whatsapp/read` and
  * `POST /whatsapp/draft`. The API decides every call (personal agent, the owner's turns and the follow-up runs they
  * created, the owner's allowed chats, the limits). The plugin only validates the shape, sends the trusted turn's ids,
- * wraps every read as untrusted content and marks the turn tainted after a successful read. Drafting never sends.
+ * wraps every read as untrusted content and marks the turn tainted after a successful read. A reply goes out only
+ * from its card, by the owner's tap or a yes they type under it (ADR-0189).
  */
 import type { OpenClawAgentTool, OpenClawPluginApi } from "openclaw/plugin-sdk/channel-core";
 import {
@@ -27,9 +28,9 @@ import { WHATSAPP_DRAFT_TOOL_NAME, WHATSAPP_READ_TOOL_NAME } from "./turn-scoped
 export type WhatsAppToolContext = ConfinedToolContext;
 
 const READ_USAGE =
-  "Use action chats (scope allowed or names), read (a chatRef), search (a query, optionally a chatRef) or new, with refs from an earlier answer.";
+  "Use action chats (scope allowed or names), read (a chatRef), search (a query, optionally a chatRef) or new (optionally since, an ISO time), with refs from an earlier answer.";
 const DRAFT_USAGE =
-  "Use action reply (a chatRef and text up to 4096 characters), propose_chats (chatRefs from an earlier answer) or offer_link.";
+  "Use action reply (to, the chat's name as your owner wrote it, or a chatRef, and text up to 4096 characters), propose_chats (chatRefs from an earlier answer) or offer_link.";
 const READ_UNAVAILABLE = "WhatsApp is not available right now. Try again later.";
 const DRAFT_UNAVAILABLE = "The draft could not be prepared right now. Try again later.";
 
@@ -58,6 +59,11 @@ const READ_PARAMETERS = {
       description: "For search.",
     },
     limit: { type: "integer", minimum: 1, maximum: WHATSAPP_LIMITS.newPerRun },
+    since: {
+      type: "string",
+      format: "date-time",
+      description: "For new in your owner's own chat: only messages after this ISO time.",
+    },
   },
   required: ["action"],
 } as const;
@@ -67,9 +73,19 @@ const DRAFT_PARAMETERS = {
   additionalProperties: false,
   properties: {
     action: { type: "string", enum: [...WHATSAPP_DRAFT_ACTIONS] },
-    chatRef: { ...REF, description: "For reply: the chat to reply in." },
+    to: {
+      type: "string",
+      minLength: 1,
+      maxLength: 100,
+      description: "For reply: the chat's name as your owner wrote it. Use it or chatRef, not both.",
+    },
+    chatRef: { ...REF, description: "For reply: a chatRef from an earlier read, instead of to." },
     text: { type: "string", minLength: 1, maxLength: WHATSAPP_LIMITS.draftMax, description: "For reply." },
-    replyTo: { ...REF, description: "For reply: a messageRef to quote." },
+    replyTo: {
+      ...REF,
+      description:
+        "For reply: the messageRef you answer. It must still be readable; the reply goes as a new message.",
+    },
     chatRefs: {
       type: "array",
       items: REF,
@@ -89,12 +105,78 @@ function withTurn(params: unknown, t: { eventId: string; agentId: string }): Rec
 }
 
 /**
+ * ADR-0201: a time as the owner reads it. With their zone: the local time, and the date when it is not today there. Without
+ * it (or with a zone this runtime does not know): the full date-time with its zone, for the agent to convert.
+ */
+export function whenSaid(iso: string, timeZone: string | undefined, now = new Date()): string {
+  const at = new Date(iso);
+  if (Number.isNaN(at.getTime())) return iso;
+  if (timeZone) {
+    try {
+      const part = (d: Date, o: Intl.DateTimeFormatOptions) =>
+        new Intl.DateTimeFormat("en-CA", { timeZone, ...o }).format(d);
+      const day = (d: Date) => part(d, { year: "numeric", month: "2-digit", day: "2-digit" });
+      const time = part(at, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+      const date = day(at) === day(now) ? "" : ` on ${day(at)}`;
+      return `${time}${date} your owner's time (${timeZone})`;
+    } catch {
+      /* An unknown zone: the full date-time below. */
+    }
+  }
+  return `${at.toISOString()} (UTC: say it in your owner's own time zone)`;
+}
+
+/**
+ * View 3: up to when the answer is complete and where the link stands, first, so an empty answer is never read as "no
+ * messages" while WhatsApp is still catching up. Linking again is advised only in the `relink` state (ADR-0196).
+ */
+function freshness(status: WhatsAppReadStatus, now = new Date()): string[] {
+  const out: string[] = [];
+  const at = status.currentAt ? whenSaid(status.currentAt, status.timeZone, now) : null;
+  // ADR-0201: messages that arrived but could not be read come first, as a number only: never in a chat.
+  const n = status.undecrypted ?? 0;
+  if (n > 0) {
+    const one = n === 1;
+    out.push(
+      `${one ? "1 message" : `${n} messages`} arrived that this link could not read; it is not known which chat ${one ? "it is" : "they are"} from. Tell your owner to check ${one ? "it" : "them"} on the phone; never say there are no messages, and never place ${one ? "it" : "them"} in a chat.`,
+    );
+  }
+  if (status.link === "paused")
+    out.push(
+      at
+        ? `Reading WhatsApp is paused for your owner (a company setting or their access): nothing newer than ${at} arrives until it is turned back on.`
+        : "Reading WhatsApp is paused for your owner (a company setting or their access): nothing new arrives until it is turned back on.",
+    );
+  else if (status.syncing)
+    out.push(
+      at
+        ? `WhatsApp is still syncing with your owner's phone: what is here is complete only up to ${at}, and newer messages may still arrive. Tell your owner so; never say there are no messages.`
+        : "WhatsApp is still syncing with your owner's phone for the first time: messages may still arrive. Tell your owner so; never say there are no messages.",
+    );
+  else if (at) out.push(`What is here is complete up to ${at}: tell your owner that time.`);
+  else if (status.currentAt === null)
+    out.push(
+      "WhatsApp has not finished a sync with your owner's phone yet: never say there are no messages.",
+    );
+  if (status.link === "reconnecting")
+    out.push("WhatsApp is reconnecting by itself: newer messages may not be here yet.");
+  else if (status.link === "attention")
+    out.push("WhatsApp needs your owner's attention in Settings: newer messages may not be here yet.");
+  else if (status.link === "relink")
+    out.push(
+      "Your owner's phone logged this link out: new messages arrive only after your owner links WhatsApp again in Settings.",
+    );
+  return out;
+}
+
+/**
  * ADR-0190: where the link stands, in fixed sentences built from the API's own fields (never message content), so it
  * sits outside the envelope. It says what exists, what is missing and since when, and never promises a new link.
  */
 export function statusLine(status: WhatsAppReadStatus | undefined): string {
   if (!status) return "";
   const out = [
+    ...freshness(status),
     status.oldestAt
       ? `You can read messages from ${status.oldestAt.slice(0, 10)} on in the chats you may read.`
       : "No messages are stored yet in the chats you may read; new ones arrive as they are sent.",
@@ -110,7 +192,10 @@ export function statusLine(status: WhatsAppReadStatus | undefined): string {
     );
   if (!status.contactNames)
     out.push("Contact names have not come from the phone yet, so some chats have no name.");
-  out.push("Linking WhatsApp again does not bring older messages back: do not suggest it for that.");
+  // ADR-0196: the screen says linking again may bring older messages; WhatsApp decides, so the agent never promises it.
+  out.push(
+    "Linking WhatsApp again may or may not bring older messages back: never promise it and never suggest it as a fix.",
+  );
   return `${out.join(" ")}\n`;
 }
 

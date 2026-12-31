@@ -43,9 +43,10 @@ function sha512Base64(data: Buffer): string {
   return createHash("sha512").update(data).digest("base64");
 }
 
-function manifest(version: string, name: string, sha512: string, size: number): string {
+function manifest(version: string, name: string, sha512: string, size: number, required: boolean): string {
   return [
     `version: ${version}`,
+    ...(required ? [`ocwRequiredBelow: '${version}'`] : []),
     "files:",
     `  - url: ${name}`,
     `    sha512: '${sha512}'`,
@@ -62,12 +63,14 @@ export function startFakeRelease(opts: {
   platform: NodeJS.Platform;
   payload: Buffer;
   corrupt?: boolean;
+  /** Every older version must update (ADR-0162). */
+  required?: boolean;
 }): Promise<FakeRelease> {
   if (opts.payload.length === 0) throw new Error("the payload must not be empty");
   const channelFile = channelFileFor(opts.platform);
   const payloadName = payloadNameFor(opts.version, opts.platform);
   const yml = Buffer.from(
-    manifest(opts.version, payloadName, sha512Base64(opts.payload), opts.payload.length),
+    manifest(opts.version, payloadName, sha512Base64(opts.payload), opts.payload.length, !!opts.required),
     "utf8",
   );
   // Same size, one byte flipped: only the checksum can tell.

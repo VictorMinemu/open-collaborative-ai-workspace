@@ -74,7 +74,8 @@ RUN set -eu \
 COPY --from=agent /opt/chromium /opt/chromium
 COPY --from=agent /app/node_modules /app/node_modules
 COPY infra/sandbox/browser/package.json infra/sandbox/browser/agent.mjs infra/sandbox/browser/private-signin.mjs \
-     infra/sandbox/browser/signin-form.mjs infra/sandbox/browser/publication.mjs /app/
+     infra/sandbox/browser/signin-form.mjs infra/sandbox/browser/signin-proof.mjs \
+     infra/sandbox/browser/publication.mjs /app/
 COPY packages/browser-engine/src/redact.mjs packages/browser-engine/src/capture.mjs packages/browser-engine/src/world.mjs \
      packages/browser-engine/src/site.mjs /app/
 ENV NODE_ENV=production \

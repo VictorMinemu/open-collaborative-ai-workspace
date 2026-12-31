@@ -53,7 +53,7 @@ export {
 export { decideRunAuthority } from "./budget";
 export { type AutomationFanOut, externalKeyHash, type FanOutOpenInput, itemEventId } from "./fan-out";
 export { type FeedSource, followUpEvent, followUpFeed, followUpFeeds } from "./follow-up-source";
-export { defuseMentions, inertMarkdown } from "./inbound-card";
+export { defuseMentions } from "./inbound-card";
 export { checkAutomationModel } from "./model";
 export { automationRecovery } from "./recovery";
 export {

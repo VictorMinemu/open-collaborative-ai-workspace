@@ -708,6 +708,28 @@ describe("buildTurnView › steers waiting and the turn's own mark", () => {
   });
 });
 
+describe("a message stopped before the agent got it (ADR-0207)", () => {
+  it("stays in the timeline, says that it was not sent, and is never the running turn", () => {
+    const events = [started(), completed(), completed(P2, { usage: zero, interrupted: true, unsent: true })];
+    const prompts = [prompt(P1, { status: "completed" }), prompt(P2, { status: "cancelled" })];
+    const items = buildItems(live(events, prompts));
+    // No "Interrupted" line of its own: nothing began.
+    expect(items.filter((i) => i.kind === "turn")).toHaveLength(1);
+    const turns = groupTurns(items, prompts);
+    const turn = turns.find((t) => t.promptId === P2);
+    if (!turn) throw new Error("no P2 turn");
+    expect(buildTurnView(turn, prompts)).toMatchObject({ mark: "unsent", segments: [], live: null });
+    expect(liveTurnId(turns, { status: "running" })).toBeNull();
+  });
+
+  it("one that began is an interrupted turn, whatever its end says", () => {
+    const prompts = [prompt(P1, { status: "cancelled" })];
+    const items = buildItems(live([started(), completed(P1, { interrupted: true, unsent: true })], prompts));
+    expect(items.filter((i) => i.kind === "turn")).toHaveLength(1);
+    expect(buildTurnView(groupTurns(items, prompts)[0]!, prompts).mark).toBeNull();
+  });
+});
+
 describe("looseEntries: work outside a loaded turn", () => {
   /** The start scrolled out of the window, or a background helper that went on after its turn ended. */
   const loose = (events: SessionEvent[], approvals: WorkApproval[] = []) => {
@@ -836,6 +858,7 @@ describe("steer texts", () => {
       own_turn: "Ran as the next turn",
       failed: "Steer failed · it was not run",
       cancelled: "Steer cancelled · the turn was stopped",
+      unsent: "Not sent · stopped before the agent got it",
     });
     expect(STEER_WAITING_TOOLTIP).toBe("The agent reads it after the current step finishes");
   });

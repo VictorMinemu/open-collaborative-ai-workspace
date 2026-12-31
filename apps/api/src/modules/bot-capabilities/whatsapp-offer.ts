@@ -78,8 +78,10 @@ export function whatsappOffer(p: WhatsAppOfferInput): WhatsAppOffer {
   if (!p.unattended) {
     if (!p.ownerMessage) return NONE;
     if (!readable) return offer([], ["offer_link"]);
-    if (working) return offer(["chats", "read", "search"], ["reply", "propose_chats", "offer_link"], true);
-    return offer(["chats", "read", "search"], ["reply", "offer_link"]);
+    // `new` in the owner's own turn: the newest incoming messages of every allowed chat, cursors untouched.
+    if (working)
+      return offer(["chats", "new", "read", "search"], ["reply", "propose_chats", "offer_link"], true);
+    return offer(["chats", "new", "read", "search"], ["reply", "offer_link"]);
   }
   if (!readable) return NONE;
   if (p.automationSource === "personal_whatsapp") return offer(["new", "read", "search"], []);

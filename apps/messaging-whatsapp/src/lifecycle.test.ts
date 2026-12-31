@@ -313,6 +313,7 @@ async function personalSession(
   mode: "all" | "chosen" | "none" = "chosen",
   phone?: string,
   namesAfterMs?: number,
+  extra: { holdLive?: true; live?: () => boolean; frames?: 2 | 3 } = {},
 ) {
   const lib = fakePackage();
   const frames: MessagingFrame[] = [];
@@ -328,11 +329,12 @@ async function personalSession(
     pairing: true,
     personal: {
       scope: { mode, chats, since: Date.now() - 14 * DAY },
-      frames: 2,
+      frames: extra.frames ?? 2,
       ...(phone ? { phone } : {}),
+      ...(extra.holdLive ? { holdLive: extra.holdLive } : {}),
     },
     ...(namesAfterMs === undefined ? {} : { namesAfterMs }),
-    live: () => true,
+    live: extra.live ?? (() => true),
     emit: async (e) => {
       frames.push(e);
     },
@@ -502,6 +504,181 @@ it("personal live traffic goes through the filter: own and group messages in sco
   await worker.flush();
   const later = frames.flatMap((f) => (f.kind === "personal" ? f.items : [])).slice(2);
   expect(later.map((m) => m.text)).toEqual(["Ahora sí"]);
+  await worker.stop(false);
+});
+
+it("sends the counts of messages it could not decrypt before it says it drained (ADR-0201)", async () => {
+  const { lib, frames, worker } = await personalSession(["90051@lid"]);
+  const { RELEASE_LINES } = await import("./release-log");
+  lib.ev.emit("connection.update", { connection: "open" });
+  await worker.flush();
+  const logger = lib.config()?.logger as { error(o: unknown, m: string): void } | undefined;
+  if (!logger) throw Error("No logger");
+  // Seven arrive while offline: four cannot be decrypted (three direct, one group), none is stored.
+  for (const [author, messageType] of [
+    ["90052@lid", "pkmsg"],
+    ["90053@lid", "msg"],
+    ["90054@lid", "pkmsg"],
+    ["90055@lid", "skmsg"],
+  ])
+    logger.error({ author, messageType }, RELEASE_LINES.decrypting);
+  lib.ev.emit("connection.update", { receivedPendingNotifications: true });
+  await worker.flush();
+  const drainedAt = frames.findIndex((f) => f.kind === "drained");
+  expect(drainedAt).toBeGreaterThan(-1);
+  const before = frames.slice(0, drainedAt).filter((f) => f.kind === "trace");
+  const sum = (w: string) =>
+    before.reduce((n, f) => n + (f.kind === "trace" ? ((f.counts as Record<string, number>)[w] ?? 0) : 0), 0);
+  expect(sum("undecrypted_direct") + sum("undecrypted_group")).toBe(4);
+  await worker.stop(false);
+});
+
+// ADR-0201: a message that could not be decrypted, sent again by its sender, and then decrypted. Neutral ids only.
+const RESENT_CHAT = "90061@lid";
+async function resentSession(frames: 2 | 3) {
+  const session = await personalSession([RESENT_CHAT], "chosen", undefined, undefined, { frames });
+  const { RELEASE_LINES } = await import("./release-log");
+  const { personalRow } = await import("./testing");
+  session.open();
+  await session.worker.flush();
+  const logger = session.lib.config()?.logger as { error(o: unknown, m: string): void } | undefined;
+  if (!logger) throw Error("No logger");
+  const id = "3EB0RESENT00000000001";
+  const key = { remoteJid: RESENT_CHAT, fromMe: false, id };
+  logger.error({ key, author: RESENT_CHAT, messageType: "msg" }, RELEASE_LINES.decrypting);
+  // The release keeps a placeholder for it first: no message, the ciphertext stub. That is not a recovery.
+  session.lib.ev.emit("messages.upsert", {
+    type: "notify",
+    messages: [{ key, messageTimestamp: Math.floor(Date.now() / 1000), messageStubType: 2 }],
+  });
+  // Its sender sends it again and it decrypts: the same id, now with its text.
+  session.lib.ev.emit("messages.upsert", {
+    type: "notify",
+    messages: [personalRow(RESENT_CHAT, { id, text: "Reenviado" })],
+  });
+  // The same id again (a duplicate delivery) is not counted twice.
+  session.lib.ev.emit("messages.upsert", {
+    type: "notify",
+    messages: [personalRow(RESENT_CHAT, { id, text: "Reenviado" })],
+  });
+  await new Promise((r) => setTimeout(r, 1_100));
+  await session.worker.flush();
+  const sum = (w: string) =>
+    session.frames.reduce(
+      (n, f) => n + (f.kind === "trace" ? ((f.counts as Record<string, number>)[w] ?? 0) : 0),
+      0,
+    );
+  return { ...session, sum };
+}
+it("counts a message it could not decrypt and later decrypted as recovered, never saying which (ADR-0201)", async () => {
+  const { frames, worker, sum } = await resentSession(3);
+  expect(sum("undecrypted_direct")).toBe(1);
+  expect(sum("undecrypted_recovered")).toBe(1);
+  // No id of it leaves the worker in any trace.
+  const traces = JSON.stringify(frames.filter((f) => f.kind === "trace"));
+  expect(traces).not.toContain("3EB0RESENT");
+  expect(traces).not.toContain(RESENT_CHAT);
+  await worker.stop(false);
+});
+it("an API that announced frames 2 never gets the recovered word", async () => {
+  const { frames, worker, sum } = await resentSession(2);
+  expect(sum("undecrypted_direct")).toBe(1);
+  expect(JSON.stringify(frames)).not.toContain("undecrypted_recovered");
+  await worker.stop(false);
+});
+it("remembers a bounded number of undecrypted ids, oldest first out (ADR-0201)", async () => {
+  const { UNREADABLE_IDS } = await import("./lifecycle");
+  const { lib, frames, worker, open } = await personalSession([RESENT_CHAT], "chosen", undefined, undefined, {
+    frames: 3,
+  });
+  const { RELEASE_LINES } = await import("./release-log");
+  const { personalRow } = await import("./testing");
+  open();
+  await worker.flush();
+  const logger = lib.config()?.logger as { error(o: unknown, m: string): void } | undefined;
+  if (!logger) throw Error("No logger");
+  const id = (i: number) => `3EB0BOUND${String(i).padStart(12, "0")}`;
+  for (let i = 0; i <= UNREADABLE_IDS; i++)
+    logger.error(
+      { key: { remoteJid: RESENT_CHAT, id: id(i) }, author: RESENT_CHAT, messageType: "msg" },
+      RELEASE_LINES.decrypting,
+    );
+  // The first one fell out of memory; the last one is still known.
+  lib.ev.emit("messages.upsert", {
+    type: "notify",
+    messages: [personalRow(RESENT_CHAT, { id: id(0) }), personalRow(RESENT_CHAT, { id: id(UNREADABLE_IDS) })],
+  });
+  await new Promise((r) => setTimeout(r, 1_100));
+  await worker.flush();
+  const recovered = frames.reduce(
+    (n, f) =>
+      n + (f.kind === "trace" ? ((f.counts as Record<string, number>).undecrypted_recovered ?? 0) : 0),
+    0,
+  );
+  expect(recovered).toBe(1);
+  await worker.stop(false);
+});
+
+// ADR-0201: live messages of a never-chosen link wait in memory only, and only as long as the session. Neutral ids.
+const HELD_CHAT = "90041@lid";
+it.each([
+  ["the sync window closes", "window"],
+  ["the phone disconnects the link", "disconnect"],
+  ["the link passes to another owner", "owner"],
+] as const)("forgets the live messages it held for the first choice when %s", async (_, end) => {
+  const lease = { live: true };
+  const { lib, frames, worker, open } = await personalSession([], "chosen", undefined, undefined, {
+    holdLive: true,
+    live: () => lease.live,
+  });
+  const { personalRow } = await import("./testing");
+  open();
+  await worker.flush();
+  lib.ev.emit("messages.upsert", {
+    type: "notify",
+    messages: [personalRow(HELD_CHAT, { text: "Antes de elegir" })],
+  });
+  await worker.flush();
+  expect(worker.held()).toBe(1);
+  expect(JSON.stringify(frames)).not.toContain("Antes de elegir");
+  if (end === "window") await worker.stop(false);
+  if (end === "disconnect")
+    lib.ev.emit("connection.update", {
+      connection: "close",
+      lastDisconnect: { error: { output: { statusCode: 401 } } },
+    });
+  if (end === "owner") {
+    // The lease is fenced for the new owner: the next event ends this session.
+    lease.live = false;
+    lib.ev.emit("connection.update", { receivedPendingNotifications: true });
+  }
+  await worker.flush().catch(() => {});
+  expect(worker.held()).toBe(0);
+  worker.setScope({ mode: "chosen", chats: [HELD_CHAT], since: Date.now() - DAY });
+  await worker.flush().catch(() => {});
+  expect(JSON.stringify(frames)).not.toContain("Antes de elegir");
+  await worker.stop(false);
+});
+
+it("releases the held live messages of the chats chosen first and deletes the others' (ADR-0201)", async () => {
+  const { lib, frames, worker, open } = await personalSession([], "chosen", undefined, undefined, {
+    holdLive: true,
+  });
+  const { personalRow } = await import("./testing");
+  open();
+  await worker.flush();
+  lib.ev.emit("messages.upsert", {
+    type: "notify",
+    messages: [personalRow(HELD_CHAT, { text: "Elegido" }), personalRow("90042@lid", { text: "No elegido" })],
+  });
+  await worker.flush();
+  expect(worker.held()).toBe(2);
+  worker.setScope({ mode: "chosen", chats: [HELD_CHAT], since: Date.now() - DAY });
+  await worker.flush();
+  const personal = frames.flatMap((f) => (f.kind === "personal" ? f.items : []));
+  expect(personal.map((m) => [m.chat, m.text, m.source])).toEqual([[HELD_CHAT, "Elegido", "live"]]);
+  expect(JSON.stringify(frames)).not.toContain("No elegido");
+  expect(worker.held()).toBe(0);
   await worker.stop(false);
 });
 

@@ -1,6 +1,7 @@
 import { BrowserSignInAnswer, BrowserSignInView, Id } from "@ocw/contracts";
 import { z } from "zod";
 import { type App, tenant } from "../../core";
+import { HttpError } from "../../lib/errors";
 import { privatePerson } from "../identity";
 import { userResource } from "../organization";
 import type { BrowserRouteDeps } from "./routes";
@@ -50,7 +51,12 @@ export function registerSignInStepRoutes(app: App, deps: BrowserRouteDeps) {
         { core, client },
         { organizationId, userId },
         { messageId: req.params.messageId, answer: req.body },
-      );
+      ).catch((err) => {
+        // Why a tap did nothing: the refusal's own code and the card, never a word of the answer or of the page.
+        if (err instanceof HttpError)
+          req.log.info({ messageId: req.params.messageId, code: err.code }, "sign-in step refused");
+        throw err;
+      });
     },
   );
 }

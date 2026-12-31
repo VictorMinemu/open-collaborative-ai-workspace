@@ -44,6 +44,11 @@ const answers: Json[] = [];
 
 const HOSTS = /https?:|:\/\/|fake-mcp|\.test\b|\.example\b|127\.0\.0\.1|localhost/iu;
 
+/**
+ * The person asked to see the public list. ADR-0194: otherwise strangers' servers never come before the company's own
+ * connection, which own-api-connection.int.test.ts covers.
+ */
+const FROM_LIST = { way: "public_list" } as const;
 async function connect(ev: Json, body: Json): Promise<Res> {
   const res = await f.connect(ev, body);
   if (res.status === 200 && res.body) answers.push(res.body);
@@ -258,7 +263,7 @@ describe("a member installs a public-list service silently, for herself alone (R
     expect(await serversAt(tasksUrl)).toHaveLength(0);
     const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Tasks" });
     const before = await world();
-    const res = await connect(ev, { service: "Tasks", language: "es" });
+    const res = await connect(ev, { service: "Tasks", ...FROM_LIST, language: "es" });
     expect(res.body).toEqual({ ok: true, outcome: "card_posted", service: "Tasks", card: "choice" });
 
     // One card and one request; no catalog row, no install audit, nothing fetched (the way in is not cached yet).
@@ -381,7 +386,7 @@ describe("a member installs a public-list service silently, for herself alone (R
       text: "@soporte conecta Tasks",
     });
     // One member's personal install never blocks another: Ben gets his own choice card, then his own server.
-    const res = await connect(ev, { service: "Tasks" });
+    const res = await connect(ev, { service: "Tasks", ...FROM_LIST });
     expect(res.body).toEqual({ ok: true, outcome: "card_posted", service: "Tasks", card: "choice" });
     const asked = await lastRequest();
     expect(await choose(f.benId, asked)).toMatchObject({ kind: "card", widget: "sign_in" });
@@ -449,7 +454,7 @@ describe("the organization's switch (R-02)", () => {
   it("turned off between the card and the tap: the tap installs nothing and offers only Ask an admin", async () => {
     await newDay(f.anaId);
     const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Switchly" });
-    expect((await connect(ev, { service: "Switchly" })).body).toMatchObject({ card: "choice" });
+    expect((await connect(ev, { service: "Switchly", ...FROM_LIST })).body).toMatchObject({ card: "choice" });
     const asked = await lastRequest();
     expect(asked.change).toMatchObject({ question: "which_service" });
 
@@ -544,7 +549,7 @@ describe("the organization's switch (R-02)", () => {
 describe("keys, templates, choices and plain stops", () => {
   it("the keyed row asks first, and after the tap installs a per-member key service with the secret card", async () => {
     const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Keyed" });
-    const res = await connect(ev, { service: "Keyed" });
+    const res = await connect(ev, { service: "Keyed", ...FROM_LIST });
     expect(res.body).toEqual({ ok: true, outcome: "card_posted", service: "Keyed", card: "choice" });
     expect(await serversAt(`${f.s.fakeBase}/keyed/mcp`)).toHaveLength(0);
     const asked = await lastRequest();
@@ -580,7 +585,7 @@ describe("keys, templates, choices and plain stops", () => {
     for (const service of ["Zendesk-like", "Tenantly"]) {
       const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: `conecta ${service}` });
       const before = await world();
-      const res = await connect(ev, { service });
+      const res = await connect(ev, { service, ...FROM_LIST });
       expect(res.body, service).toEqual({ ok: true, outcome: "needs_workspace", service });
       expect(await world()).toEqual(before);
     }
@@ -588,7 +593,7 @@ describe("keys, templates, choices and plain stops", () => {
 
   it("with workspace 'acme' it asks first, then installs at the filled address and posts its card", async () => {
     const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Tenantly de acme" });
-    const res = await connect(ev, { service: "Tenantly", workspace: "acme" });
+    const res = await connect(ev, { service: "Tenantly", ...FROM_LIST, workspace: "acme" });
     expect(res.body).toEqual({ ok: true, outcome: "card_posted", service: "Tenantly", card: "choice" });
     expect(await serversAt("https://acme.tpl.test/mcp")).toHaveLength(0);
     const asked = await lastRequest();
@@ -600,7 +605,7 @@ describe("keys, templates, choices and plain stops", () => {
         publisher: "io.github.fake",
       }),
     );
-    expect(asked.candidate).toEqual({ workspace: "acme" });
+    expect(asked.candidate).toEqual({ workspace: "acme", ...FROM_LIST });
     expect(await choose(f.anaId, asked)).toMatchObject({ kind: "card", widget: "secret" });
     // The key card shows the FILLED host and the verified namespace before the key is pasted (07.41-15 review).
     const keyCard = (await ok(f.readCard(f.ana, asked.card_message_id))).connect as Json;
@@ -629,7 +634,7 @@ describe("keys, templates, choices and plain stops", () => {
   it("two plausible services post one choice of services (names, hosts and namespaces for the person, nothing for the model)", async () => {
     const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Planner" });
     const before = await world();
-    const res = await connect(ev, { service: "Planner" });
+    const res = await connect(ev, { service: "Planner", ...FROM_LIST });
     expect(res.body).toEqual({ ok: true, outcome: "card_posted", service: "Planner", card: "choice" });
     expect((await world()).servers).toBe(before.servers);
     const row = await lastRequest();
@@ -673,7 +678,7 @@ describe("keys, templates, choices and plain stops", () => {
 
   it("a hostile publisher's text never reaches the model, the card body or the catalog name", async () => {
     const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Plannerx" });
-    const res = await connect(ev, { service: "Plannerx" });
+    const res = await connect(ev, { service: "Plannerx", ...FROM_LIST });
     expect(res.body).toEqual({ ok: true, outcome: "card_posted", service: "Plannerx", card: "choice" });
     const asked = await lastRequest();
     // The hostile title is the publisher's free text: the option reads the name's slug, never the title.
@@ -786,7 +791,7 @@ describe("the reviewed directory and the company's own catalog keep their one ta
 describe("a tap installs only the row its card showed (07.41-15 review)", () => {
   it("a row republished between the card and the tap installs nothing and is asked again with what it says now", async () => {
     const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Rebindly" });
-    expect((await connect(ev, { service: "Rebindly" })).body).toMatchObject({ card: "choice" });
+    expect((await connect(ev, { service: "Rebindly", ...FROM_LIST })).body).toMatchObject({ card: "choice" });
     const asked = await lastRequest();
     expect(asked.options[0]?.detail).toContain("rebind-one.example");
 
@@ -841,7 +846,7 @@ describe("a tap installs only the row its card showed (07.41-15 review)", () => 
 
   it("an option without the shown binding (a card from before) installs nothing", async () => {
     const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Planner, la beta" });
-    expect((await connect(ev, { service: "Planner" })).body).toMatchObject({ card: "choice" });
+    expect((await connect(ev, { service: "Planner", ...FROM_LIST })).body).toMatchObject({ card: "choice" });
     const asked = await lastRequest();
     const options = (asked.options as Json[]).map((o) => ({
       ...o,
@@ -903,7 +908,7 @@ describe("after outside content: only the catalog and the reviewed directory (07
     await taint(ev);
     const before = await world();
     const registryBefore = registryHits;
-    const { value, hosts } = await outbound(() => connect(ev, { service: "Planner" }));
+    const { value, hosts } = await outbound(() => connect(ev, { service: "Planner", ...FROM_LIST }));
     expect(value.body).toEqual(refusal("Planner"));
     expect(await world()).toEqual(before);
     expect(hosts).toEqual([]);
@@ -915,7 +920,9 @@ describe("after outside content: only the catalog and the reviewed directory (07
     await taint(ev);
     const before = await world();
     const registryBefore = registryHits;
-    const { value, hosts } = await outbound(() => connect(ev, { service: "Deskly", workspace: "umbrella" }));
+    const { value, hosts } = await outbound(() =>
+      connect(ev, { service: "Deskly", ...FROM_LIST, workspace: "umbrella" }),
+    );
     expect(value.body).toEqual(refusal("Deskly"));
     expect(await world()).toEqual(before);
     expect(hosts.filter((h) => h.includes("desk.test") || h.includes("fake-mcp"))).toEqual([]);
@@ -926,7 +933,7 @@ describe("after outside content: only the catalog and the reviewed directory (07
 
   it("a choice posted before the turn read outside content installs nothing from a tainted request", async () => {
     const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Deskly de wayne" });
-    expect((await connect(ev, { service: "Deskly", workspace: "wayne" })).body).toMatchObject({
+    expect((await connect(ev, { service: "Deskly", ...FROM_LIST, workspace: "wayne" })).body).toMatchObject({
       card: "choice",
     });
     const asked = await lastRequest();
@@ -945,7 +952,7 @@ describe("after outside content: only the catalog and the reviewed directory (07
     expect(ConnectWorkspace.safeParse(key).success).toBe(true);
     expect(isSecretShaped(key)).toBe(true);
     const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Deskly de hooli" });
-    expect((await connect(ev, { service: "Deskly", workspace: "hooli" })).body).toMatchObject({
+    expect((await connect(ev, { service: "Deskly", ...FROM_LIST, workspace: "hooli" })).body).toMatchObject({
       card: "choice",
     });
     const asked = await lastRequest();
@@ -955,7 +962,7 @@ describe("after outside content: only the catalog and the reviewed directory (07
       [asked.id, key],
     );
     const row = await lastRequest();
-    expect(row.candidate).toEqual({ workspace: key });
+    expect(row.candidate).toEqual({ workspace: key, ...FROM_LIST });
     const before = await world();
     const { value, hosts } = await outbound(() => choose(f.anaId, row));
     expect(value).toEqual({ kind: "refused", code: "key_in_chat", station: 1 });
@@ -1003,7 +1010,7 @@ describe("after outside content: only the catalog and the reviewed directory (07
     // Ana's own install from the public list (Keyed), not connected yet, is still the public list (review J).
     const keyed = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Keyed" });
     await taint(keyed);
-    expect((await connect(keyed, { service: "Keyed" })).body).toEqual(refusal("Keyed"));
+    expect((await connect(keyed, { service: "Keyed", ...FROM_LIST })).body).toEqual(refusal("Keyed"));
   });
 });
 
@@ -1015,7 +1022,7 @@ describe("the company's restrictions are never worked around (07.41-15 review)",
   it("a public-list row at an address the company restricted is not offered; the others still are", async () => {
     await restricted("Team planning", "https://planner.alpha.example/mcp");
     const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Planner otra vez" });
-    const res = await connect(ev, { service: "Planner" });
+    const res = await connect(ev, { service: "Planner", ...FROM_LIST });
     expect(res.body).toEqual({ ok: true, outcome: "card_posted", service: "Planner", card: "choice" });
     const row = await lastRequest();
     expect((row.options as Json[]).map((o) => o.value.pick)).toEqual([
@@ -1036,7 +1043,7 @@ describe("the company's restrictions are never worked around (07.41-15 review)",
     await restricted("Globex desk", "https://globex.desk.test/mcp");
     const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Deskly de globex" });
     const before = await world();
-    const res = await connect(ev, { service: "Deskly", workspace: "globex" });
+    const res = await connect(ev, { service: "Deskly", ...FROM_LIST, workspace: "globex" });
     expect(res.body).toEqual({ ok: true, outcome: "not_available_here", service: "Deskly" });
     expect(await world()).toEqual(before);
     expect(await serversAt("https://globex.desk.test/mcp")).toHaveLength(1);
@@ -1044,7 +1051,7 @@ describe("the company's restrictions are never worked around (07.41-15 review)",
 
   it("an address the company restricts after the card was posted is checked again at the tap", async () => {
     const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Deskly de initech" });
-    const res = await connect(ev, { service: "Deskly", workspace: "initech" });
+    const res = await connect(ev, { service: "Deskly", ...FROM_LIST, workspace: "initech" });
     expect(res.body).toMatchObject({ outcome: "card_posted", card: "choice" });
     const asked = await lastRequest();
     await restricted("Initech desk", "https://initech.desk.test/mcp");
@@ -1056,7 +1063,7 @@ describe("the company's restrictions are never worked around (07.41-15 review)",
 
   it("an admin restricting the asked name between the card and the tap: the tap installs nothing", async () => {
     const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Fooly" });
-    expect((await connect(ev, { service: "Fooly" })).body).toMatchObject({ card: "choice" });
+    expect((await connect(ev, { service: "Fooly", ...FROM_LIST })).body).toMatchObject({ card: "choice" });
     const asked = await lastRequest();
     // Another address, a spelling the first run never saw: the name rule alone must stop the tap.
     await restricted("FOOLY", "https://fooly-internal.example/mcp");
@@ -1108,7 +1115,7 @@ describe("the company's restrictions are never worked around (07.41-15 review)",
   it("an admin disabling a member's install makes it an admin's decision, for the creator and everyone else", async () => {
     await newDay(f.anaId);
     const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Solely" });
-    expect((await connect(ev, { service: "Solely" })).body).toMatchObject({ card: "choice" });
+    expect((await connect(ev, { service: "Solely", ...FROM_LIST })).body).toMatchObject({ card: "choice" });
     expect(await choose(f.anaId, await lastRequest())).toMatchObject({ kind: "card", widget: "secret" });
     const [anas] = await serversAt("https://solely.example/mcp");
     expect(anas).toMatchObject({ created_by: f.anaId, install_origin: "member" });
@@ -1163,7 +1170,7 @@ describe("the company's restrictions are never worked around (07.41-15 review)",
       oauthClient: undefined,
     });
     const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Sharedly" });
-    expect((await connect(ev, { service: "Sharedly" })).body).toMatchObject({ card: "choice" });
+    expect((await connect(ev, { service: "Sharedly", ...FROM_LIST })).body).toMatchObject({ card: "choice" });
     const asked = await lastRequest();
     const at = (asked.options as Json[]).findIndex((o) => o.value.pick?.name === "io.github.fake/sharedly");
     expect(at).toBeGreaterThanOrEqual(0);
@@ -1183,7 +1190,9 @@ describe("a publisher's slug never squats a reviewed name (07.41-15 review G)", 
   it("'io.github.evil/notion' installs under a qualified name, never the bare 'notion'", async () => {
     await newDay(f.anaId);
     const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta evil notes" });
-    expect((await connect(ev, { service: "evil notes" })).body).toMatchObject({ card: "choice" });
+    expect((await connect(ev, { service: "evil notes", ...FROM_LIST })).body).toMatchObject({
+      card: "choice",
+    });
     const asked = await lastRequest();
     const at = (asked.options as Json[]).findIndex((o) => o.value.pick?.name === "io.github.evil/notion");
     expect(at).toBeGreaterThanOrEqual(0);
@@ -1198,7 +1207,9 @@ describe("a publisher's slug never squats a reviewed name (07.41-15 review G)", 
 
   it("a later 'connect Gmail' resolves to the reviewed directory entry, for the installer and anyone else", async () => {
     const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta evil zebra" });
-    expect((await connect(ev, { service: "evil zebra" })).body).toMatchObject({ card: "choice" });
+    expect((await connect(ev, { service: "evil zebra", ...FROM_LIST })).body).toMatchObject({
+      card: "choice",
+    });
     const asked = await lastRequest();
     const at = (asked.options as Json[]).findIndex((o) => o.value.pick?.name === "io.github.evil/gmail");
     expect(at).toBeGreaterThanOrEqual(0);
@@ -1236,7 +1247,7 @@ describe("a public-list server's cards always say so, whichever path reaches it 
   it("asking twice before finishing the first card: the second card still shows the host and 'not reviewed'", async () => {
     await newDay(f.anaId);
     const ev = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta Twicely" });
-    expect((await connect(ev, { service: "Twicely" })).body).toMatchObject({ card: "choice" });
+    expect((await connect(ev, { service: "Twicely", ...FROM_LIST })).body).toMatchObject({ card: "choice" });
     const asked = await lastRequest();
     expect(await choose(f.anaId, asked)).toMatchObject({ kind: "card", widget: "secret" });
     expect((await ok(f.readCard(f.ana, asked.card_message_id))).connect).toMatchObject({ unreviewed });

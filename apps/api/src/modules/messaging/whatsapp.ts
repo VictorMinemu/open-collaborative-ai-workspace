@@ -17,11 +17,12 @@ import {
   ingestChats,
   ingestPersonal,
   loadPersonalScope,
+  personalHoldsLive,
   personalNamesMissing,
 } from "./personal-ingest";
 import type { PersonalTransport } from "./personal-send";
 import { personalLinkAllowed } from "./personal-state";
-import { PersonalWindows, type WindowOptions } from "./personal-window";
+import { PersonalWindows, verified, type WindowOptions } from "./personal-window";
 import type { PairingFrames } from "./qr";
 import type { ConnectWorker, WorkerLink } from "./worker-link";
 
@@ -37,7 +38,16 @@ type Current = Session & {
   partial?: PartialBatch;
   /** Phase 34: `already_linked` (the number is another account's) and `no_device_slot` are personal only. */
   reason?: MessagingCloseReason | "different_account" | "already_linked";
+  /** ADR-0201: when this API sent a personal start with `frames: 3` (and maybe `holdLive`), and no frame came since. */
+  newStartAt?: number;
 };
+/**
+ * ADR-0201: a worker image older than this API refuses a start with `frames: 3` or `holdLive` (its strict parse closes
+ * the wire at once, with no frame). Such a close within this time of the start is read as that refusal, not as a lost
+ * link; for `LEGACY_START_MS` afterwards this API starts personal workers with the older frame.
+ */
+export const REFUSED_START_MS = 5_000;
+export const LEGACY_START_MS = 10 * 60_000;
 function same(a: Lease, b: Lease) {
   return (
     a.organizationId === b.organizationId &&
@@ -127,6 +137,8 @@ export function createWhatsAppController(
   const { core } = d;
   const sessions = new Map<string, Current>();
   let closing = false;
+  // ADR-0201: until when personal workers get the older start frame (a worker image older than this API refused one).
+  let legacyUntil = 0;
   const windows = new PersonalWindows(
     d,
     {
@@ -233,6 +245,9 @@ export function createWhatsAppController(
     }
   }
   async function receive(s: Current, f: MessagingFrame): Promise<MessagingFrame | null> {
+    // Any frame after the first `ready` (a second `ready` included) means the worker read its start: from here a
+    // close is the link's own (ADR-0201).
+    if (s.ready) s.newStartAt = undefined;
     const reply = await accept(s, f);
     // A personal worker's accepted frames drive its window (counts, drain, history pages, idle stop).
     if (s.personal && f.kind !== "ready" && sessions.get(s.lease.linkId) === s)
@@ -261,12 +276,16 @@ export function createWhatsAppController(
           if (!s.personal) return start;
           // The pairing number crosses here, once: the pending pairing gives it up and keeps no copy.
           const phone = s.pairing ? frames.takePhone(l.id) : undefined;
+          // ADR-0201: while an older worker image is about (it refused a newer start), the ADR-0190 frame.
+          const legacy = Date.now() < legacyUntil;
+          if (!legacy) s.newStartAt = Date.now();
           return {
             ...start,
             mode: "personal" as const,
-            frames: 2 as const,
+            frames: legacy ? (2 as const) : (3 as const),
             scope: await loadPersonalScope(core, l),
             ...((await personalNamesMissing(core, l)) ? { names: true as const } : {}),
+            ...(!legacy && (await personalHoldsLive(core, l)) ? { holdLive: true as const } : {}),
             ...(phone ? { phone } : {}),
           };
         }
@@ -359,7 +378,8 @@ export function createWhatsAppController(
         break;
       case "personal":
         if (!s.verified || !s.personal) throw refused();
-        await ingestPersonal(core, lease, f.items);
+        // Why the API kept or dropped each item, as counts for the window's audit (never a chat or text).
+        windows.ingested(lease.linkId, await ingestPersonal(core, lease, f.items));
         break;
       case "anchors":
         if (!s.verified || !s.personal) throw refused();
@@ -393,6 +413,30 @@ export function createWhatsAppController(
     const result = await s.port.wire.request({ kind: "stop", revoke }, 4000).catch(() => null);
     s.port.wire.close();
     return result?.kind === "stopped" && result.revoked;
+  }
+  /**
+   * ADR-0201: the lease ends as at a window's end (a refused start is no fault of the link): fenced, and a verified
+   * link connected again, so the next read or sync opens a window with the older frame.
+   */
+  async function released(lease: Lease) {
+    await core.db
+      .withTenant(lease, async (tx) => {
+        const l = await lockLink(tx, lease.linkId);
+        if (l.epoch !== lease.epoch || l.writer !== lease.writer) return;
+        frames.cancel(l.id);
+        await changeLink(tx, l, {
+          ...fence(l),
+          ...(verified(l) && l.status !== "pairing" ? { status: "connected" as const } : {}),
+        });
+        await core.audit.record(tx, {
+          action: "messaging.whatsapp_closed",
+          resourceType: "messaging_link",
+          resourceId: l.id,
+          result: "denied",
+          metadata: { reason: "older_worker" },
+        });
+      })
+      .catch(() => {});
   }
   async function start(lease: Lease, revision: number) {
     try {
@@ -430,6 +474,17 @@ export function createWhatsAppController(
         if (sessions.get(link.id) !== s) return;
         sessions.delete(link.id);
         windows.detach(link.id, lease);
+        // ADR-0201: a worker image older than this API closed on the newer start before any frame. The link is not
+        // lost: its lease is released as at a window's end, the next start uses the older frame, and a read waiting
+        // on this window answers "syncing" with the last finished sync.
+        if (s.newStartAt !== undefined && !s.reason && Date.now() - s.newStartAt < REFUSED_START_MS) {
+          legacyUntil = Date.now() + LEGACY_START_MS;
+          // A pairing the member is watching ends as before (attention, so they can try again at once).
+          if (!s.pairing) {
+            await released(lease);
+            return;
+          }
+        }
         await ended(lease, s.reason);
       });
     } catch {

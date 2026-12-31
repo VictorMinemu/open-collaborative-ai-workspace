@@ -714,20 +714,28 @@ describe("createBrowsers", () => {
     await s.browsers.lock({ target, contextId: CTX, memberId, ...scope });
     expect(link.calls.at(-1)?.input).toEqual({ contextId: CTX, memberId, ...scope });
 
-    const step = { ok: true, step: { kind: "none" } };
-    link.replies.contextSignIn = () => step;
+    const done = { ok: true };
+    link.replies.contextSignIn = () => done;
     link.replies.contextExportState = () => ({ storageState: "{}" });
     const fill = {
       action: "fill" as const,
+      plan: "44444444-4444-4444-8444-444444444444",
       origin: "https://id.example.test",
       values: { password: "fixture-value" },
       remember: true,
+      open: [],
+      once: [],
     };
-    await expect(s.browsers.signIn({ target, contextId: CTX, ...fill })).resolves.toEqual(step);
+    await expect(s.browsers.signIn({ target, contextId: CTX, ...fill })).resolves.toEqual(done);
     expect(link.calls.at(-1)).toEqual({ op: "contextSignIn", input: { contextId: CTX, ...fill } });
+    // ADR-0188: the page of a sign-in is shown to the bot only when the API says one is under way.
+    await s.browsers.snapshot({ target, contextId: CTX }).catch(() => {});
+    expect(link.calls.at(-1)).toEqual({ op: "contextSnapshot", input: { contextId: CTX } });
+    await s.browsers.snapshot({ target, contextId: CTX, signIn: true }).catch(() => {});
+    expect(link.calls.at(-1)).toEqual({ op: "contextSnapshot", input: { contextId: CTX, signIn: true } });
     s.advance(BROWSER_IDLE_MS - 1000);
     await s.browsers.exportState({ target, contextId: CTX, passive: true });
-    await s.browsers.signIn({ target, contextId: CTX, action: "check" });
+    await s.browsers.signIn({ target, contextId: CTX, action: "watch" });
     s.advance(2000);
     await s.browsers.sweep(s.now());
     expect(link.calls.at(-1)?.op).toBe("contextClose");

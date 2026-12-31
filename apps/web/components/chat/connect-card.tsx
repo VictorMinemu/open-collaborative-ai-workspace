@@ -24,7 +24,7 @@ import {
 } from "@/lib/connect-queries";
 import { cn } from "@/lib/utils";
 import { AdvancedConnectionsCard } from "./advanced-connections-card";
-import { ApiConnectorPreview } from "./api-connector-preview";
+import { ApiConnectorConfirm, ApiConnectorPreview } from "./api-connector-preview";
 import { ConnectChoice } from "./connect-choice";
 import { ConnectConfirm } from "./connect-confirm";
 import {
@@ -228,6 +228,10 @@ function SignInBody({
   const language = view.language;
   const id = useId();
   const signIn = useConnectSignIn(host);
+  // Bound to what the card says now: a new draft on the same card is confirmed again.
+  const [confirmedHash, setConfirmedHash] = useState("");
+  const confirmed = confirmedHash === view.actionHash;
+  const mustConfirm = view.confirm === true && view.api !== undefined;
   const accountId = `${id}-account`;
   const sameId = `${id}-same`;
   const audienceId = `${id}-audience`;
@@ -264,6 +268,14 @@ function SignInBody({
   // server says so; every other line says the service as the person said it.
   const buttonService = view.signInService ?? view.service;
   const opening = connectText(language, "opening", { service: buttonService });
+  const audience = (
+    <p id={audienceId} data-testid="connect-audience" className={HINT}>
+      {audienceLine(language, view.audience)}
+      {"messageId" in host && view.audience.kind === "me" && !view.unreviewed
+        ? ". " + connectText(language, "private_reads")
+        : null}
+    </p>
+  );
 
   return (
     <div className="grid min-w-0 gap-1.5" aria-busy={busy || undefined}>
@@ -290,15 +302,33 @@ function SignInBody({
           )}
         </p>
       ) : null}
+      {mustConfirm && view.api ? (
+        <>
+          {audience}
+          <ApiConnectorConfirm
+            api={view.api}
+            language={language}
+            checked={confirmed}
+            disabled={busy || !canRetry}
+            onChange={(on) => setConfirmedHash(on ? view.actionHash : "")}
+          />
+        </>
+      ) : null}
       {canRetry ? (
         <Button
           type="button"
           variant="outline"
           size="lg"
           data-testid="connect-sign-in"
-          disabled={busy}
+          disabled={busy || (mustConfirm && !confirmed)}
           aria-describedby={describedBy}
-          onClick={() => signIn.mutate({ requestId: view.requestId, actionHash: view.actionHash })}
+          onClick={() =>
+            signIn.mutate({
+              requestId: view.requestId,
+              actionHash: view.actionHash,
+              ...(mustConfirm && confirmed ? { confirmed: true } : {}),
+            })
+          }
           className="h-auto min-h-10 w-full min-w-0 py-2 max-lg:min-h-11"
         >
           {busy ? <Spinner className="motion-reduce:animate-none" /> : <Monogram service={view.service} />}
@@ -336,12 +366,7 @@ function SignInBody({
             )}
           </p>
         ) : null}
-        <p id={audienceId} data-testid="connect-audience" className={HINT}>
-          {audienceLine(language, view.audience)}
-          {"messageId" in host && view.audience.kind === "me" && !view.unreviewed
-            ? ". " + connectText(language, "private_reads")
-            : null}
-        </p>
+        {mustConfirm ? null : audience}
       </div>
       {view.label && view.previousLabel ? (
         <p id={sameId} className={HINT}>

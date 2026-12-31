@@ -141,6 +141,25 @@ export async function loadPersonalScope(core: Core, link: Link): Promise<Persona
 }
 
 /**
+ * ADR-0201: whether this link's chats were never chosen, so the worker holds live messages in memory until the first
+ * choice. Read from the settings row alone: the first revision (no choice, settings change or relink yet), scope
+ * `chosen`, and no allowed chat. Anything else ends it for good, so a later session never holds again.
+ */
+export async function personalHoldsLive(core: Core, link: Link) {
+  const l = owned(link);
+  return core.db.withTenant(asOwner(l), async (tx) => {
+    const p = await settingsOf(tx, l);
+    if (p?.revision !== 1 || p.scope !== "chosen") return false;
+    const [allowed] = await tx
+      .select({ id: messagingPersonalChats.id })
+      .from(messagingPersonalChats)
+      .where(and(eq(messagingPersonalChats.linkId, l.id), eq(messagingPersonalChats.allowed, true)))
+      .limit(1);
+    return !allowed;
+  });
+}
+
+/**
  * Whether the worker must ask WhatsApp for the names (ADR-0180): this link never got the name of one of the member's
  * contacts. Chats first seen in live traffic do not count (they carry at most the name the other person chose), and
  * neither do groups: their subjects come from WhatsApp's server, the contacts only with the key the member's phone
@@ -311,33 +330,70 @@ async function resolveSender(
 }
 
 /**
+ * Why the API did not store a personal item, as fixed words (counts only, in the window's audit): the scope is `none`;
+ * under `chosen` the chat has no row (never announced, or known only under its other id: phone number or lid) or is not
+ * allowed; a group message without its author; history older than the window; past retention; deleted before.
+ */
+export type IngestDrop =
+  | "scope_none"
+  | "no_chat"
+  | "not_allowed"
+  | "no_author"
+  | "before_window"
+  | "expired"
+  | "revoked";
+export type IngestCounts = {
+  stored: number;
+  changed: number;
+  dropped: number;
+  drops: Partial<Record<IngestDrop, number>>;
+};
+
+/**
  * Personal messages. Kept only when the stored scope is `all`, or `chosen` and the chat is allowed; dropped under
  * `none`. `add` stores once per provider id, `edit` replaces the text, `revoke` deletes it and leaves a tombstone so
  * a later copy (history, a replay) cannot bring it back (34-RESEARCH Pitfall 8). Edits and deletes count only from the
  * message's own author: the same `fromMe` and, in a group, the same sender handle. Timestamps never exceed now.
  */
-export async function ingestPersonal(core: Core, lease: Lease, items: PersonalText[]) {
-  const counts = await ownerTx(core, lease, async (tx, l) => {
+export async function ingestPersonal(core: Core, lease: Lease, items: PersonalText[]): Promise<IngestCounts> {
+  const counts = await ownerTx(core, lease, async (tx, l): Promise<IngestCounts> => {
     const p = await settingsOf(tx, l);
-    if (!p || p.scope === "none") return { stored: 0, changed: 0, dropped: items.length };
+    if (!p || p.scope === "none")
+      return {
+        stored: 0,
+        changed: 0,
+        dropped: items.length,
+        drops: items.length ? { scope_none: items.length } : {},
+      };
     const handles = items.map((m) => personalChatHandle(core, l.id, m.chat));
     const chats = await chatsByHandle(tx, l, handles);
     const now = Date.now();
     let stored = 0,
       changed = 0,
       dropped = 0;
+    const drops: Partial<Record<IngestDrop, number>> = {};
+    const drop = (why: IngestDrop) => {
+      drops[why] = (drops[why] ?? 0) + 1;
+    };
     for (const [i, m] of items.entries()) {
       const handle = handles[i] as string;
       let chat = chats.get(handle);
       const group = m.chat.endsWith("@g.us");
       // IN-01: like the allowlist, the history window is re-checked here (a worker bug cannot widen what is kept).
       const beforeWindow = m.source === "history" && m.at < now - p.historyDays * DAY;
-      if (
-        (p.scope === "chosen" && !chat?.allowed) ||
-        (group && !m.fromMe && !m.participant) ||
-        beforeWindow
-      ) {
+      const why: IngestDrop | null =
+        p.scope === "chosen" && !chat
+          ? "no_chat"
+          : p.scope === "chosen" && !chat?.allowed
+            ? "not_allowed"
+            : group && !m.fromMe && !m.participant
+              ? "no_author"
+              : beforeWindow
+                ? "before_window"
+                : null;
+      if (why) {
         dropped++;
+        drop(why);
         continue;
       }
       if (!chat) {
@@ -364,7 +420,10 @@ export async function ingestPersonal(core: Core, lease: Lease, items: PersonalTe
           : isNull(messagingPersonalMessages.senderHandle),
       );
       // Already deleted for everyone by this author: no copy, edit or second delete changes anything.
-      if (revoked) continue;
+      if (revoked) {
+        drop("revoked");
+        continue;
+      }
       const at = Math.min(now, m.at);
       const expiresAt = at + p.retentionDays * DAY;
       const row = {
@@ -394,6 +453,7 @@ export async function ingestPersonal(core: Core, lease: Lease, items: PersonalTe
       }
       if (expiresAt <= now) {
         dropped++;
+        drop("expired");
         continue;
       }
       const body = m.text.length ? m.text : null;
@@ -419,7 +479,7 @@ export async function ingestPersonal(core: Core, lease: Lease, items: PersonalTe
         chats.set(handle, chat);
       }
     }
-    return { stored, changed, dropped };
+    return { stored, changed, dropped, drops };
   });
   core.log.debug({ ...counts }, "messaging.personal_messages");
   return counts;

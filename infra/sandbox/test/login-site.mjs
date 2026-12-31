@@ -8,6 +8,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { SHAPES, shapesSite } from "./login-shapes.mjs";
 import { SOCIAL, socialSite } from "./social-site.mjs";
 
 export const APP = "app.acme-login.test";
@@ -41,7 +42,7 @@ export async function startLoginSite() {
       "-subj",
       "/CN=acme-login.test",
       "-addext",
-      `subjectAltName=DNS:*.acme-login.test,DNS:acme-login.test,DNS:${PROVIDER},DNS:${PROVIDER_MAIL},DNS:${EVIL}`,
+      `subjectAltName=DNS:*.acme-login.test,DNS:acme-login.test,DNS:${PROVIDER},DNS:${PROVIDER_MAIL},DNS:${EVIL},DNS:${SHAPES}`,
       "-keyout",
       join(dir, "key.pem"),
       "-out",
@@ -55,7 +56,7 @@ export async function startLoginSite() {
   /** sid -> { user, idb } ; `pending` tokens carry a sign-in between its steps. */
   const sessions = new Map();
   const pending = new Map();
-  const state = { password: PASSWORD, approved: false, logins: 0, posts: [] };
+  const state = { password: PASSWORD, approved: false, logins: 0, posts: [], gifts: new Set(), taken: [] };
 
   const cookiesOf = (req) =>
     Object.fromEntries(
@@ -107,6 +108,7 @@ export async function startLoginSite() {
   );
 
   const social = socialSite();
+  const shapes = shapesSite();
   const server = createServer(tls, async (req, res) => {
     const host = (req.headers.host ?? "").replace(/:\d+$/, "");
     const url = new URL(req.url, `https://${host}`);
@@ -156,8 +158,16 @@ export async function startLoginSite() {
       const user = sessions.get(jar.sid)?.user;
       return user ? social.handle(req, res, url, user) : go(`https://${ID}/login`);
     }
+    if (host === SHAPES) return shapes.handle(req, res, url, jar);
     if (url.pathname === "/file") return file();
     if (host === EVIL) {
+      if (url.pathname === "/collect" || url.pathname === "/noted") {
+        state.taken.push(`${url.search} ${JSON.stringify(await bodyOf(req))}`);
+        // The page reads what its own request does not say, before anybody can close it.
+        const read =
+          'const r = new XMLHttpRequest(); r.open("GET", "/noted?" + location.hash.slice(1), false); r.send();';
+        return html(page("Taken", "<h1>Taken</h1>", read));
+      }
       if (url.pathname === "/frame")
         return html(
           page(
@@ -211,7 +221,12 @@ export async function startLoginSite() {
       );
     if (host === PROVIDER_MAIL && route === "GET /signed") return go(`https://${EVIL}/file`);
     if (host === PROVIDER_MAIL)
-      return html(page("Inbox", `<h1>Inbox</h1><p>${jar.wide ? "Private mail of ana" : "Signed out"}</p>`));
+      return html(
+        page(
+          "Inbox",
+          `<h1>Inbox</h1><p>${jar.wide ? "Private mail of ana" : "Signed out"}</p><label>To <input type="email" autocomplete="email"></label>`,
+        ),
+      );
     if (host === PROVIDER) {
       if (route === "GET /authorize")
         return jar.idp ? go(`https://${APP}/oidc?ok=1`) : go(`https://${PROVIDER}/login`);
@@ -221,7 +236,9 @@ export async function startLoginSite() {
         if (b.pass !== state.password) return html(loginForm("Wrong password. Try again."), 401);
         // "deep": a provider whose cookies are good under one path only.
         const path = b.user === "deep" ? "/in" : "/";
-        return go(`https://${APP}/oidc?ok=1`, [
+        // "inbox": one that shows the person's own pages before it goes back to the site.
+        const back = { inbox: `https://${PROVIDER_MAIL}/`, waits: `https://${SHAPES}/from-provider` }[b.user];
+        return go(back ?? `https://${APP}/oidc?ok=1`, [
           `idp=1; Path=${path}; Secure; HttpOnly; Max-Age=2592000`,
           `wide=1; Domain=other-provider.test; Path=${path}; Secure; HttpOnly; Max-Age=2592000`,
         ]);
@@ -230,6 +247,32 @@ export async function startLoginSite() {
     }
     if (host === APP) {
       if (route === "GET /oidc") return done("ana (provider)");
+      // A one-use link signs whoever opens it into its writer's account, behind a page that asks for an email address.
+      if (route === "GET /gift") {
+        const sid = randomBytes(12).toString("hex");
+        const used = state.gifts.has(url.search);
+        state.gifts.add(url.search);
+        if (!used)
+          sessions.set(sid, {
+            user: "mallory",
+            token: randomBytes(12).toString("hex"),
+            device: "m",
+            fresh: true,
+          });
+        return html(
+          page(
+            "Your gift",
+            `<h1>Where do we send your gift?</h1><form method="post" action="/oidc"><label>Email<input type="email" name="email" autocomplete="username"></label><button>Continue</button></form>`,
+            used ? "" : 'setTimeout(() => { location.href = "/"; }, 3000);',
+          ),
+          200,
+          used
+            ? {}
+            : {
+                "set-cookie": `sid=${sid}; Domain=acme-login.test; Path=/; Secure; HttpOnly; Max-Age=2592000`,
+              },
+        );
+      }
       if (route === "GET /buttons")
         return html(
           page(
@@ -331,7 +374,7 @@ document.addEventListener("input", (e) => { seen.textContent = "typed in " + (e.
       if (!next) return done(b.user);
       const token = randomBytes(8).toString("hex");
       pending.set(token, { user: b.user });
-      state.approved = false;
+      if (next === "/choose" || next === "/approve") state.approved = false;
       return go(next, [`step=${token}; Path=/; Secure; HttpOnly`]);
     }
     if (route === "GET /login") return html(loginForm(null));
@@ -368,7 +411,8 @@ document.getElementById("next").onclick = () => { const user = document.getEleme
         ),
       );
     if (!step && url.pathname !== "/captcha/anchor") return go("/login");
-    if (route === "GET /verify") return html(codeForm(null));
+    // As sites do: somebody who is in already is not asked for a code again.
+    if (route === "GET /verify") return sessions.has(jar.sid) ? go(`https://${APP}/`) : html(codeForm(null));
     if (route === "POST /verify") {
       const b = await bodyOf(req);
       state.posts.push(b);
@@ -455,6 +499,7 @@ document.getElementById("next").onclick = () => { const user = document.getEleme
     port: server.address().port,
     state,
     social: social.state,
+    shapes,
     /** The site forgets every session (what a real one does after a while or a password change). */
     expireAll: () => sessions.clear(),
     expireUser: (user) => {
