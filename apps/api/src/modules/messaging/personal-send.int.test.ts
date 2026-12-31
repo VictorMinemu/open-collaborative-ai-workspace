@@ -218,6 +218,8 @@ describe("the whatsapp.send approval", () => {
       reason: null,
       // A group's name is set by its members: never the owner's own.
       recipientWarnings: ["group_named"],
+      // ADR-0202: sending is on and "Send when I ask in my chat" is off by default, so the card says Send only sends.
+      sendByWordsOff: true,
     });
     // Nobody else learns it exists: another member, an admin and the agent's cell.
     for (const who of [s.alex, s.victor]) {
