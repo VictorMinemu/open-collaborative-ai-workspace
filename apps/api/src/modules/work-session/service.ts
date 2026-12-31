@@ -236,9 +236,9 @@ import {
 import type { ProposalStarts } from "./proposal-starts";
 import { type PromptAuthor, publishQueue, queuedPromptOf, queueOrder, waitingFor } from "./queue-order";
 import {
+  askAgain,
   awaitsReturn,
   cutTurn,
-  folderFreed,
   keptNote,
   nextReturn,
   noteStopped,
@@ -2238,20 +2238,26 @@ export class WorkSessionService implements DeviceSessionHandler {
     return true;
   }
 
-  /** ADR-0210: after the commit, whoever waits for a folder of this device asks for it again. */
+  /** ADR-0210: whoever waits for a folder, or for its agent, on this device asks for it again. */
+  private askAgain(organizationId: string, deviceId: string, waitedFor: "folder" | "runtime") {
+    this.background.push(organizationId, {
+      kind: "returns",
+      key: `${waitedFor}:${deviceId}`,
+      ids: () => [deviceId],
+      run: async () => {
+        const system = { organizationId, userId: null };
+        await this.deps.db.withTenant(system, (tx) => askAgain(tx, deviceId, waitedFor));
+        await this.runReturns(organizationId, deviceId);
+      },
+    });
+  }
+
   private freeFolder(tx: Tx, s: Pick<SessionRow, "organizationId" | "deviceId">) {
-    const { organizationId, deviceId } = s;
-    tenantOf(tx).afterCommit(() =>
-      this.background.push(organizationId, {
-        kind: "returns",
-        key: `freed:${deviceId}`,
-        ids: () => [deviceId],
-        run: async () => {
-          await this.deps.db.withTenant({ organizationId, userId: null }, (tx) => folderFreed(tx, deviceId));
-          await this.runReturns(organizationId, deviceId);
-        },
-      }),
-    );
+    tenantOf(tx).afterCommit(() => this.askAgain(s.organizationId, s.deviceId, "folder"));
+  }
+
+  onRuntimesReported(device: DeviceRef) {
+    this.askAgain(device.organizationId, device.deviceId, "runtime");
   }
 
   /** Starting an ended session again asks what its start asks (`restart`), or what waits in it would wait for ever. */

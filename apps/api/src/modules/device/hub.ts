@@ -196,6 +196,8 @@ export interface DeviceSessionHandler {
   onOffline(device: DeviceRef, parkTx?: Tx): Promise<void>;
   /** An unacknowledged Stage may have a worker even without a Work Zone session. */
   onFolderServiceUnavailable?(device: VerifiedDeviceSocket): Promise<void>;
+  /** The device said again which agents it has and what they can do. */
+  onRuntimesReported?(device: DeviceRef): void;
   /** Returns the committed high-water mark only for an admitted sequenced event. */
   onEvent(
     device: VerifiedDeviceSocket,
@@ -2285,6 +2287,7 @@ export class DeviceHub {
       await this.handler?.onFolderServiceUnavailable?.(device);
     if (device.binding && frame.terminals) await this.terminalHandler?.onChanged(device);
     if (optedOut) await this.handler?.onAccessChanged(device, "device_opt_out");
+    if (frame.runtimeInfo) this.handler?.onRuntimesReported?.(device);
   }
 
   /**

@@ -113,15 +113,23 @@ export function startRetry(s: SessionRow, error: string | null): StartWait | nul
   };
 }
 
-/** ADR-0210: a session of the device ended, so whoever waits for a folder there asks again now. */
-export async function folderFreed(tx: Tx, deviceId: string) {
+/** What a waiting start of a device may wait for that another one's news can bring. */
+const WAITED: Readonly<Record<"folder" | "runtime", readonly string[]>> = {
+  folder: [...BUSY],
+  runtime: [RUNTIME_NOT_READY],
+};
+/**
+ * ADR-0210: a session of the device ended, or the device said what its agents can do now. Whoever waits there for a
+ * folder, or for its agent, asks again at once.
+ */
+export async function askAgain(tx: Tx, deviceId: string, waitedFor: keyof typeof WAITED) {
   await tx.execute(sql`
     update app.work_sessions s set start_wait=s.start_wait||jsonb_build_object('at',${new Date().toISOString()}::text)
      where s.id in (select w.id from app.work_sessions w
        where w.organization_id=${tenantOf(tx).organizationId}::uuid and w.device_id=${deviceId}::uuid
          and w.status='provisioning' and w.start_wait->>'at' is not null
          and w.start_wait->>'code' in (${sql.join(
-           [...BUSY].map((code) => sql`${code}`),
+           WAITED[waitedFor].map((code) => sql`${code}`),
            sql`,`,
          )})
        for update skip locked)`);

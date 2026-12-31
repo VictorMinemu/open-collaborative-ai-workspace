@@ -35,7 +35,7 @@ import {
   shareDevice,
   startSession,
 } from "../../testing-workzone";
-import { noteStopped } from "./restart";
+import { noteStopped, RUNTIME_NOT_READY } from "./restart";
 import { WorkSessionService } from "./service";
 
 /**
@@ -1047,6 +1047,25 @@ describe("a start that fails for a moment", () => {
     await up(c, id);
     await deviceBarrier(c.device);
     expect((await session(id)).status).toBe("idle");
+  });
+
+  it("asks again as soon as the computer says that its agent is ready", async () => {
+    const c = await computer();
+    const id = await open(c);
+    await finish(c, id, (await asked(c, id, "One")).promptId);
+    await restart(c);
+    c.device.ack((await starting(c, id)).id, false, RUNTIME_NOT_READY);
+    await deviceBarrier(c.device);
+    expect((await session(id)).resuming).toMatchObject({ state: "retrying" });
+    await quiet(c, "session.start");
+    c.device.send({
+      type: "capabilities",
+      catalogs: [],
+      fullAccessOptIn: false,
+      runtimeInfo: [{ id: "claude-code", installed: true, version: "2.1.287", loggedIn: true }],
+    });
+    await up(c, id);
+    await eventually(async () => (await session(id)).status === "idle");
   });
 
   it("asks again when a session that is archived has let its folder go", async () => {
