@@ -157,7 +157,9 @@ describe("pickOf (ADR-0202)", () => {
     for (let place = 1; place <= 5; place++)
       expect(places.filter((p) => p === place).length).toBeGreaterThan(20);
     // Nor by how the words reach each chat: the only one the person named is not put first.
-    const shown = inputOf("Dile a Ana que llego tarde", ["Luis Gil, Eva Gil, Pablo Gil y Marta Gil preguntaron"]);
+    const shown = inputOf("Dile a Ana que llego tarde", [
+      "Luis Gil, Eva Gil, Pablo Gil y Marta Gil preguntaron",
+    ]);
     const only = send({ name: "Ana" }, people("Luis Gil", "Eva Gil", "Pablo Gil", "Marta Gil"));
     const at = Array.from({ length: 300 }, (_, i) => pickOf(shown, only, seed(i))?.chosen);
     for (let place = 1; place <= 5; place++) expect(at.filter((p) => p === place).length).toBeGreaterThan(20);

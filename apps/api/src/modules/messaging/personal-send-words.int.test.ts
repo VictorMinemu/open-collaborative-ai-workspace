@@ -289,8 +289,10 @@ describe("on the person's words (ADR-0202)", () => {
       await draft(later, { to: "Dani Sanz", text: "canary-f2b Ya voy." }, `${first.event.message.id};once`),
     );
     // The person writes "wait" before the agent calls: the message is no longer their latest.
-    await s.post(first.id, "Espera, todavía no");
+    const wait = await s.post(first.id, "Espera, todavía no");
     isCard(await draft(later, { to: "Dani Sanz", text: "canary-f2c Ya voy." }));
+    // Nor does a claim on that newest message, which this turn never received.
+    isCard(await draft(later, { to: "Dani Sanz", text: "canary-f2d Ya voy." }, `${wait.id};once`));
     await s.done(later);
   });
 
@@ -586,6 +588,13 @@ describe("a yes typed under a waiting card: ADR-0189 as shipped, never the judge
         expect((await sent(event.eventId)).jobs).toHaveLength(0);
         await s.done(yes);
       }
+      // A colleague's data read in this turn is outside content too, and the route's own claim lets that turn through:
+      // the approval service alone keeps it to the tap.
+      const { yes, event } = await waiting(`canary-yes-member-${mode} Nos vemos el viernes.`);
+      await s.su.query("update app.agent_turns set member_data = true where event_id = $1", [yes.eventId]);
+      expect(await ok(answerCard(yes))).toMatchObject({ ok: false, code: "tainted" });
+      expect((await sent(event.eventId)).jobs).toHaveLength(0);
+      await s.done(yes);
     });
 
     it(`outside content in an earlier turn, sending on words ${mode}: a yes to the only card, shown whole, sends`, async () => {
@@ -935,76 +944,90 @@ describe("review fixes (ADR-0202)", () => {
     await s.done(event);
   });
 
-  it("C: a message steered into the turn while the send waits for the chat's lock stops it", async () => {
-    const { id, event } = await s.open("Dile a Dani Sanz que salgo ahora");
-    await s.su.query("begin");
-    let pending: ReturnType<typeof draft> | undefined;
-    try {
-      await s.su.query("select 1 from app.streams where id = $1 for update", [`conv:${id}`]);
-      pending = draft(event, { to: "Dani Sanz", text: "canary-steer Salgo ahora." });
-      await eventually(
-        async () =>
-          (
-            await s.su.query(
-              "select exists(select 1 from pg_locks where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))) as waiting",
-            )
-          ).rows[0].waiting,
-      );
-      // The person's "wait", from the same app session, joined the running turn: it is now its current message.
-      const { rows } = await s.su.query(
-        `insert into app.messages (organization_id, conversation_id, seq, author_kind, author_id, body, client_kind, session_id)
+  // The chat's lock is taken before the request is proved; the person's own stream only once it was, before the
+  // decision: a message committed then is caught only by proving the request again.
+  it.each(["conv", "user"] as const)(
+    "C: a message steered into the turn while the send waits for the chat's or the person's lock stops it (%s)",
+    async (held) => {
+      const { id, event } = await s.open("Dile a Dani Sanz que salgo ahora");
+      await s.su.query("begin");
+      let pending: ReturnType<typeof draft> | undefined;
+      try {
+        await s.su.query("select 1 from app.streams where id = $1 for update", [
+          held === "conv" ? `conv:${id}` : `user:${s.samId}`,
+        ]);
+        pending = draft(event, { to: "Dani Sanz", text: "canary-steer Salgo ahora." });
+        await eventually(
+          async () =>
+            (
+              await s.su.query(
+                "select exists(select 1 from pg_locks where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))) as waiting",
+              )
+            ).rows[0].waiting,
+        );
+        // The person's "wait", from the same app session, joined the running turn: it is now its current message.
+        const { rows } = await s.su.query(
+          `insert into app.messages (organization_id, conversation_id, seq, author_kind, author_id, body, client_kind, session_id)
          select m.organization_id, m.conversation_id, (select max(seq) + 1000 from app.messages where conversation_id = $1),
                 'user', m.author_id, 'Espera, todavía no', m.client_kind, m.session_id
            from app.messages m where m.id = $2 returning id, organization_id`,
-        [id, event.message.id],
-      );
-      await s.su.query(
-        `insert into app.bot_chat_queue (organization_id, conversation_id, agent_id, message_id, author_user_id, position,
+          [id, event.message.id],
+        );
+        await s.su.query(
+          `insert into app.bot_chat_queue (organization_id, conversation_id, agent_id, message_id, author_user_id, position,
                                          state, steer_event_id, into_event_id, steer_requested_at)
          values ($1, $2, $3, $4, $5, 1, 'steered', gen_random_uuid(), $6, now())`,
-        [rows[0].organization_id, id, event.agent.id, rows[0].id, s.samId, event.eventId],
-      );
-      await s.su.query("commit");
-    } catch (err) {
-      await s.su.query("rollback");
-      throw err;
-    }
-    isCard(await (pending as ReturnType<typeof draft>));
-    expect((await sent(event.eventId)).jobs).toHaveLength(0);
-    await s.done(event);
-  });
+          [rows[0].organization_id, id, event.agent.id, rows[0].id, s.samId, event.eventId],
+        );
+        await s.su.query("commit");
+      } catch (err) {
+        await s.su.query("rollback");
+        throw err;
+      }
+      isCard(await (pending as ReturnType<typeof draft>));
+      expect((await sent(event.eventId)).jobs).toHaveLength(0);
+      await s.done(event);
+    },
+  );
 
-  it("#3: a message the person posts while the send waits for the chat's lock stops it", async () => {
-    const { id, event } = await s.open("Dile a Bea Ruiz que salgo ahora");
-    await s.su.query("begin");
-    let pending: ReturnType<typeof draft> | undefined;
-    try {
-      await s.su.query("select 1 from app.streams where id = $1 for update", [`conv:${id}`]);
-      pending = draft(event, { to: "Bea Ruiz", text: "canary-lock Salgo ahora." });
-      await eventually(
-        async () =>
-          (
-            await s.su.query(
-              "select exists(select 1 from pg_locks where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))) as waiting",
-            )
-          ).rows[0].waiting,
-      );
-      // Committed after the judge answered and the request was proved, before it is queued.
-      await s.su.query(
-        `insert into app.messages (organization_id, conversation_id, seq, author_kind, author_id, body, client_kind)
+  // The chat's lock is taken before the request is proved; the person's own stream only once it was, before the
+  // decision: a message committed then is caught only by proving the request again.
+  it.each(["conv", "user"] as const)(
+    "#3: a message the person posts while the send waits for the chat's or the person's lock stops it (%s)",
+    async (held) => {
+      const { id, event } = await s.open("Dile a Bea Ruiz que salgo ahora");
+      await s.su.query("begin");
+      let pending: ReturnType<typeof draft> | undefined;
+      try {
+        await s.su.query("select 1 from app.streams where id = $1 for update", [
+          held === "conv" ? `conv:${id}` : `user:${s.samId}`,
+        ]);
+        pending = draft(event, { to: "Bea Ruiz", text: "canary-lock Salgo ahora." });
+        await eventually(
+          async () =>
+            (
+              await s.su.query(
+                "select exists(select 1 from pg_locks where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))) as waiting",
+              )
+            ).rows[0].waiting,
+        );
+        // Committed after the judge answered and the request was proved, before it is queued.
+        await s.su.query(
+          `insert into app.messages (organization_id, conversation_id, seq, author_kind, author_id, body, client_kind)
          select organization_id, conversation_id, max(seq) + 1000, 'user', $2, 'Espera', 'web'
            from app.messages where conversation_id = $1 group by organization_id, conversation_id`,
-        [id, s.samId],
-      );
-      await s.su.query("commit");
-    } catch (err) {
-      await s.su.query("rollback");
-      throw err;
-    }
-    isCard(await (pending as ReturnType<typeof draft>));
-    expect((await sent(event.eventId)).jobs).toHaveLength(0);
-    await s.done(event);
-  });
+          [id, s.samId],
+        );
+        await s.su.query("commit");
+      } catch (err) {
+        await s.su.query("rollback");
+        throw err;
+      }
+      isCard(await (pending as ReturnType<typeof draft>));
+      expect((await sent(event.eventId)).jobs).toHaveLength(0);
+      await s.done(event);
+    },
+  );
 
   it("#4: a newest message longer than the judge reads whole waits on its card", async () => {
     const long = `Dile a Bea Ruiz que llego a las cinco. ${"Te cuento lo de hoy con calma. ".repeat(150)}`;
