@@ -70,6 +70,11 @@ describe("a steer that ended without running (prompt.completed.steerEnded)", () 
     expect(SessionEvent.parse({ ...done, steerEnded: true })).toEqual({ ...done, steerEnded: true });
   });
 
+  it("parses a message that was never sent (ADR-0203)", () => {
+    expect(SessionEvent.parse({ ...done, unsent: true })).toEqual({ ...done, unsent: true });
+    expect(SessionEvent.safeParse({ ...done, unsent: false }).success).toBe(false);
+  });
+
   it("refuses any other steerEnded value", () => {
     expect(SessionEvent.safeParse({ ...done, steerEnded: false }).success).toBe(false);
     expect(SessionEvent.safeParse({ ...done, steerEnded: "failed" }).success).toBe(false);

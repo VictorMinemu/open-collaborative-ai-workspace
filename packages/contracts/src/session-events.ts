@@ -389,6 +389,8 @@ export const SessionEvent = z.discriminatedUnion("type", [
      * is dropped. Absent = a turn or a joined steer, whatever its usage.
      */
     steerEnded: z.literal(true).optional(),
+    /** ADR-0203: written by the API only: a Stop came before the runtime had this message, so it was never sent. */
+    unsent: z.literal(true).optional(),
     /** ADR-0178: written by the API only: the turn did not end, it waits for this and goes on by itself. */
     paused: WorkPauseReason.optional(),
   }),

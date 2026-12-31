@@ -40,6 +40,15 @@ export const RuntimeCapabilities = z.strictObject({
 export type RuntimeCapabilities = z.infer<typeof RuntimeCapabilities>;
 
 export const CODEX_SANDBOX_UNAVAILABLE_MESSAGE = "The Codex sandbox is unavailable on this device.";
+/** ADR-0203: the runtime dropped a turn's message unread. The session offers to send it again. */
+export const MESSAGE_SKIPPED_MESSAGE =
+  "The agent skipped this message without reading it, so nothing ran. Try it again.";
+/** A normal Stop ends the turn's own work and nothing else. This is said when more had to be ended. */
+export const BACKGROUND_ENDED_MESSAGE =
+  "The agent did not stop cleanly, so its whole process was closed. Anything it had left running in the background ended too.";
+/** Nothing new is sent to this session until it is certain that nothing of the stopped turn runs. */
+export const STOP_UNPROVEN_MESSAGE =
+  "Something this turn started may still be running, so the session is waiting for it to end. Close Tandem and open it again on that computer, or restart its service if it is a server.";
 export const WINDOWS_WRITER_UNAVAILABLE_MESSAGE =
   "To prevent conflicting edits, Windows devices can’t host sessions yet. Choose a Mac or Linux device.";
 
