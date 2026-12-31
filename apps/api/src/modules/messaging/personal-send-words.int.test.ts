@@ -210,6 +210,41 @@ const sent = async (eventId: string) => {
   const rows = await draftsOf(eventId);
   return { rows, jobs: await jobsOf(rows.map((r) => r.id)) };
 };
+/** Holds a stream's lock in this connection's open transaction, the row made first as `lockStreams` makes it. */
+async function hold(topic: string, conversationId: string) {
+  await s.su.query(
+    `insert into app.streams (id, organization_id, last_seq)
+     select $1, organization_id, 0 from app.conversations where id = $2 on conflict (id) do nothing`,
+    [topic, conversationId],
+  );
+  await s.su.query("select 1 from app.streams where id = $1 for update", [topic]);
+}
+/** Whether anything waits on a lock this connection holds. */
+const waits = async () =>
+  (
+    await s.su.query(
+      "select exists(select 1 from pg_locks where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))) as waiting",
+    )
+  ).rows[0].waiting === true;
+/**
+ * Whether the send's own transaction waits on a lock (this connection's, or behind other work queued on it) after it
+ * proved the person's message: it holds that message's `lockConsentMessage` lock. Other work waiting there is not the send.
+ */
+async function provedAndWaiting(event: AgentMentionEvent) {
+  const { rows } = await s.su.query(
+    `with k as (select hashtextextended('chat_consent:' || c.organization_id || ':' || $1, 0) as key
+                  from app.messages c where c.id = $1::uuid)
+     select exists(
+       select 1 from pg_locks w, k
+        where not w.granted and cardinality(pg_blocking_pids(w.pid)) > 0
+          and exists(select 1 from pg_locks a
+                      where a.pid = w.pid and a.granted and a.locktype = 'advisory'
+                        and a.classid::bigint = ((k.key >> 32) & 4294967295) and a.objid::bigint = (k.key & 4294967295))
+     ) as waiting`,
+    [event.message.id],
+  );
+  return rows[0].waiting === true;
+}
 const isCard = (r: { answer: WhatsAppDraftResponse; consent: string | null }) => {
   expect(r.answer).toMatchObject({ ok: true, status: "card_posted" });
   expect(r.consent ?? "").not.toMatch(/^applied/);
@@ -944,7 +979,7 @@ describe("review fixes (ADR-0202)", () => {
     await s.done(event);
   });
 
-  // The chat's lock is taken before the request is proved; the person's own stream only once it was, before the
+  // The chat's lock is waited on before the request is proved; the person's own stream only once it was, before the
   // decision: a message committed then is caught only by proving the request again.
   it.each(["conv", "user"] as const)(
     "C: a message steered into the turn while the send waits for the chat's or the person's lock stops it (%s)",
@@ -953,18 +988,9 @@ describe("review fixes (ADR-0202)", () => {
       await s.su.query("begin");
       let pending: ReturnType<typeof draft> | undefined;
       try {
-        await s.su.query("select 1 from app.streams where id = $1 for update", [
-          held === "conv" ? `conv:${id}` : `user:${s.samId}`,
-        ]);
+        await hold(held === "conv" ? `conv:${id}` : `user:${s.samId}`, id);
         pending = draft(event, { to: "Dani Sanz", text: "canary-steer Salgo ahora." });
-        await eventually(
-          async () =>
-            (
-              await s.su.query(
-                "select exists(select 1 from pg_locks where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))) as waiting",
-              )
-            ).rows[0].waiting,
-        );
+        await eventually(() => (held === "conv" ? waits() : provedAndWaiting(event)));
         // The person's "wait", from the same app session, joined the running turn: it is now its current message.
         const { rows } = await s.su.query(
           `insert into app.messages (organization_id, conversation_id, seq, author_kind, author_id, body, client_kind, session_id)
@@ -990,7 +1016,7 @@ describe("review fixes (ADR-0202)", () => {
     },
   );
 
-  // The chat's lock is taken before the request is proved; the person's own stream only once it was, before the
+  // The chat's lock is waited on before the request is proved; the person's own stream only once it was, before the
   // decision: a message committed then is caught only by proving the request again.
   it.each(["conv", "user"] as const)(
     "#3: a message the person posts while the send waits for the chat's or the person's lock stops it (%s)",
@@ -999,18 +1025,9 @@ describe("review fixes (ADR-0202)", () => {
       await s.su.query("begin");
       let pending: ReturnType<typeof draft> | undefined;
       try {
-        await s.su.query("select 1 from app.streams where id = $1 for update", [
-          held === "conv" ? `conv:${id}` : `user:${s.samId}`,
-        ]);
+        await hold(held === "conv" ? `conv:${id}` : `user:${s.samId}`, id);
         pending = draft(event, { to: "Bea Ruiz", text: "canary-lock Salgo ahora." });
-        await eventually(
-          async () =>
-            (
-              await s.su.query(
-                "select exists(select 1 from pg_locks where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))) as waiting",
-              )
-            ).rows[0].waiting,
-        );
+        await eventually(() => (held === "conv" ? waits() : provedAndWaiting(event)));
         // Committed after the judge answered and the request was proved, before it is queued.
         await s.su.query(
           `insert into app.messages (organization_id, conversation_id, seq, author_kind, author_id, body, client_kind)
