@@ -28,7 +28,7 @@ export interface Proc {
 export interface Look {
   env: string | null;
   cwd: string | null;
-  /** macOS: the system started it as an application. */
+  /** macOS: the system says that it is an application, and that it started it. */
   application?: boolean;
 }
 /**
@@ -88,6 +88,24 @@ const signal = (pid: number, name: NodeJS.Signals) => {
   }
 };
 
+const launchedAs = (env: string | null | undefined, bundle: string) =>
+  ` ${env ?? ""}`.includes(` XPC_SERVICE_NAME=application.${bundle}`);
+/**
+ * The applications of this Mac, by pid. A process cannot enter this list by what its environment or its path says: the
+ * environment of an application goes on to all that hangs from it, agents included.
+ */
+async function applications(): Promise<Map<number, string>> {
+  const found = new Map<number, string>();
+  let bundle = "";
+  for (const line of ((await run("/usr/bin/lsappinfo", ["list"])) ?? "").split("\n")) {
+    if (/^\s*\d+\) /u.test(line)) bundle = "";
+    bundle = /^\s+bundleID="([^"]+)"/u.exec(line)?.[1] ?? bundle;
+    const pid = /^\s+pid = (\d+) /u.exec(line)?.[1];
+    if (pid && bundle) found.set(Number(pid), bundle);
+  }
+  return found;
+}
+
 const mac: ProcessSource = {
   adoptedByInit: true,
   async list() {
@@ -126,10 +144,14 @@ const mac: ProcessSource = {
       const all = withEnv.get(id);
       const command = without.get(id);
       const env = all && command && all.length > command.length ? all.slice(command.length) : null;
-      const application =
-        /^\/.*?\.app\/Contents\/MacOS\//u.test(command ?? "") &&
-        /\sXPC_SERVICE_NAME=application\./u.test(env ?? "");
-      seen.set(id, { env, cwd: cwd.get(id) ?? null, application });
+      seen.set(id, { env, cwd: cwd.get(id) ?? null });
+    }
+    if ([...seen.values()].some(({ env }) => launchedAs(env, ""))) {
+      const known = await applications();
+      for (const [id, look] of seen) {
+        const bundle = known.get(id);
+        look.application = bundle !== undefined && launchedAs(look.env, `${bundle}.`);
+      }
     }
     return seen;
   },

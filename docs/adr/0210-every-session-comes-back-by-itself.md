@@ -34,7 +34,8 @@ Then the daemon looks at every process of this user:
   nobody holds, an agent of a runtime from before this mark, or a command that Codex gave a bare environment. What started
   before the lease, or hangs from somebody's terminal or app, is not of it.
 - An application that the agent opened on macOS has the agent's whole environment, but the system runs it and the person
-  uses it. It is never ended, here or by Stop, and keeps no folder.
+  uses it. It is never ended, here or by Stop, and keeps no folder. Only the system's own list of applications says so:
+  a path or an environment is passed on, so an agent could have the same.
 - The person's own terminals, servers and agents keep no folder. A record made by this runtime says so in its generation
   (a UUID of version 8), so an agent without the mark is known to be another one's.
 - A record of an earlier start of the computer is dead, unless a program with its own mark says that only the clock moved.

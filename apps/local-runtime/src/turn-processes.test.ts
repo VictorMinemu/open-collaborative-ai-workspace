@@ -1,5 +1,13 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import {
+  constants,
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -125,18 +133,29 @@ describe.runIf(supported)("the processes of one turn", () => {
     expect(alive(pid)).toBe(false);
   });
 
-  it.runIf(mac)("leaves alone an application that the turn opened", async () => {
-    // As `open` leaves it: its own group, held by the system, with all of the agent's environment.
-    const { mkdirSync, symlinkSync } = await import("node:fs");
-    const at = join(folder, "Some App.app", "Contents", "MacOS");
-    mkdirSync(at, { recursive: true });
-    symlinkSync(process.execPath, join(at, "app"));
-    await turn.begin();
-    const open = `const c=require("node:child_process").spawn(process.argv[1],["-e","${BUSY}"],{detached:true,stdio:"ignore",cwd:"/",env:{...process.env,XPC_SERVICE_NAME:"application.test.1.2"}});require("node:fs").writeFileSync(process.env.PIDFILE,String(c.pid));c.unref()`;
-    const pid = await start(`${NODE} -e '${open}' '${join(at, "app")}'`);
-    expect(await turn.end()).toBe("gone");
-    expect(alive(pid)).toBe(true);
-  });
+  it.runIf(mac)(
+    "leaves alone an application that the turn opened, and not what only looks like one",
+    async () => {
+      const contents = join(folder, "Some App.app", "Contents");
+      const app = join(contents, "MacOS", "app");
+      const id = `test.ocw.p${process.pid}`;
+      mkdirSync(join(contents, "MacOS"), { recursive: true });
+      copyFileSync(process.execPath, app, constants.COPYFILE_FICLONE);
+      writeFileSync(
+        join(contents, "Info.plist"),
+        `<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>${id}</string><key>CFBundleExecutable</key><string>app</string><key>LSBackgroundOnly</key><true/></dict></plist>`,
+      );
+      const busy = `require("node:fs").writeFileSync(process.env.PIDFILE,String(process.pid));${BUSY}`;
+      await turn.begin();
+      const opened = await start(`/usr/bin/open -g -n '${join(folder, "Some App.app")}' --args -e '${busy}'`);
+      // The same program and the same words in its environment, but the system never started it.
+      const alike = await start(
+        `XPC_SERVICE_NAME=application.${id}.1.2 ${NODE} -e 'require("child_process").spawn(process.argv[1],["-e",process.argv[2]],{detached:true,stdio:"ignore"}).unref()' '${app}' '${busy}'`,
+      );
+      expect(await turn.end()).toBe("gone");
+      expect({ opened: alive(opened), alike: alive(alike) }).toEqual({ opened: true, alike: false });
+    },
+  );
 
   it("knows when a process started", async () => {
     const me = (await systemProcesses.list())?.find((p) => p.pid === cli.pid);
