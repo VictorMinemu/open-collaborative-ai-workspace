@@ -46,6 +46,9 @@ export const MESSAGE_SKIPPED_MESSAGE =
 /** A normal Stop ends the turn's own work and nothing else. This is said when more had to be ended. */
 export const BACKGROUND_ENDED_MESSAGE =
   "The agent did not stop cleanly, so its whole process was closed. Anything it had left running in the background ended too.";
+/** ADR-0205: said once, when a session starts again and its earlier process had outlived the runtime. */
+export const OLD_CLI_CLOSED_MESSAGE =
+  "The runtime on this computer had stopped, so the agent’s earlier process was closed. Anything it had left running in the background ended too.";
 /** Nothing new is sent to this session until it is certain that nothing of the stopped turn runs. */
 export const STOP_UNPROVEN_MESSAGE =
   "Something this turn started may still be running, so the session is waiting for it to end. Close Tandem and open it again on that computer, or restart its service if it is a server.";
