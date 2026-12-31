@@ -2069,6 +2069,8 @@ export const workZonePolicies = appSchema.table(
   {
     organizationId: orgId().primaryKey(),
     scratchRetentionDays: smallint("scratch_retention_days").notNull().default(14),
+    /** ADR-0200: a turn cut by a restart goes on by itself. Off: it waits for a person's message. */
+    continueAfterRestart: boolean("continue_after_restart").notNull().default(true),
     /** Null leaves completed sessions open indefinitely. Only a recorded completion starts the clock. */
     completedArchiveDays: smallint("completed_archive_days"),
     /** ADR-0095. Existing tenants must explicitly opt into protected persistence. */
@@ -2799,8 +2801,19 @@ export const workSessions = appSchema.table(
      * the next turn; a uuid = the `session.stop` that retires it now; null = nothing to replace. Never a credential.
      */
     relaunch: text("relaunch"),
+    /**
+     * ADR-0200, only while `provisioning`: this session's start is not on its way yet. `at` = when it may be sent, `code`
+     * = why the last one failed (null = it only waits for its turn), `count` = failed starts in a row. With `at` null the
+     * start was sent and the count is kept for its answer.
+     */
+    startWait: jsonb("start_wait").$type<{ count: number; at: string | null; code: string | null }>(),
   },
   (t) => [
+    check(
+      "work_sessions_start_wait_ck",
+      sql`start_wait is null or (jsonb_typeof(start_wait)='object' and jsonb_typeof(start_wait->'count')='number') is true`,
+    ),
+    index("work_sessions_start_wait_idx").on(t.organizationId, t.deviceId).where(sql`start_wait is not null`),
     check(
       "work_sessions_read_only_ck",
       sql`not ${t.readOnly} or (${t.runtime} = 'claude-code' and ${t.permissionMode} = 'plan' and not ${t.worktree})`,
@@ -3498,13 +3511,24 @@ export const workPrompts = appSchema.table(
      * ADR-0178: why this prompt could not finish and how it goes on. In flight: what the model proxy (or the device's
      * limit report) just refused it for, read when the device says the turn failed. Queued: the prompt waits, and is sent
      * again from `retryAt` on. `continues` = its text already reached the runtime, so only the continuation is sent.
+     *
+     * ADR-0200, `restart`: the process that ran it is gone. `lost` = that is what cut it last, `cuts` = when, `fresh` =
+     * the new process does not know the conversation, `free` = a person said to go on now, whatever else runs there,
+     * `ran` = the device reported its end as an error, so the end of its process may be what cut it, `stopped` = the
+     * platform asked the device to stop it.
      */
     pause: jsonb("pause").$type<{
-      reason: "usage" | "account" | "access" | null;
+      reason: "usage" | "account" | "access" | "restart" | null;
       until: string | null;
       retryAt: string | null;
       count: number;
       continues: boolean;
+      lost?: boolean;
+      cuts?: string[];
+      fresh?: boolean;
+      free?: boolean;
+      ran?: boolean;
+      stopped?: boolean;
     }>(),
   },
   (t) => [
@@ -3564,7 +3588,7 @@ export const workPrompts = appSchema.table(
       .where(sql`status='queued' and pause is not null`),
     check(
       "work_prompts_pause_ck",
-      sql`pause is null or (jsonb_typeof(pause)='object' and jsonb_typeof(pause->'count')='number' and jsonb_typeof(pause->'continues')='boolean' and coalesce(pause->>'reason','usage') in ('usage','account','access')) is true`,
+      sql`pause is null or (jsonb_typeof(pause)='object' and jsonb_typeof(pause->'count')='number' and jsonb_typeof(pause->'continues')='boolean' and coalesce(pause->>'reason','usage') in ('usage','account','access','restart')) is true`,
     ),
     index("work_prompts_session_idx").on(t.organizationId, t.workSessionId, t.position),
     check("work_prompts_account_switches_ck", sql`${t.accountSwitches} between 0 and 3`),

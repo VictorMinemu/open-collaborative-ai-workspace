@@ -1,12 +1,18 @@
-import type { SessionEvent, WorkPauseReason, WorkSessionWaiting } from "@ocw/contracts";
+import {
+  EventTypes,
+  MESSAGE_SKIPPED_MESSAGE,
+  type SessionEvent,
+  type WorkPauseReason,
+  type WorkSessionWaiting,
+} from "@ocw/contracts";
 import { devices, type Tx, tenantOf, workPrompts, workSessions } from "@ocw/db";
-import { and, eq, gt, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, type SQL, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { requestRetirement } from "./approval-expiry";
 import { matchesIssuedAttempt } from "./execution-grant";
-import { launchTurnAllowed } from "./launch-context";
+import { awaitingHandoff, closeLaunch, launchTurnAllowed } from "./launch-context";
 import { recordPromptTransition } from "./prompt-identity";
-import { publishQueue } from "./queue-order";
+import { publishQueue, queueOrder, waitingFor } from "./queue-order";
 import type { SessionRow, WorkSessionDeps, WorkSessionService } from "./service";
 import { ACTIVE_STATES } from "./states";
 
@@ -24,6 +30,7 @@ import { ACTIVE_STATES } from "./states";
 
 type Prompt = typeof workPrompts.$inferSelect;
 type PauseReason = WorkPauseReason;
+type Pause = NonNullable<Prompt["pause"]>;
 
 /** Minutes before each automatic attempt in a row that got no answer from the model; the last one repeats. */
 const DELAY_MINUTES: Readonly<Record<PauseReason, readonly number[]>> = {
@@ -41,21 +48,69 @@ export const GAVE_UP_TEXT: Readonly<Record<PauseReason, string>> = {
   access: "This session could not sign in to the model again. Send a message to continue.",
 };
 
+/** ADR-0200: the process is gone, so neither the last step nor anything it left running can be taken for granted. */
+const RESTART_TEXT =
+  "Go on with the request above from where it stopped. The process that was working on it ended (the computer or the app " +
+  "restarted); the person did not stop it. Your last step may have finished, stopped halfway or still be running: look at " +
+  "the real state before you repeat anything that changes something, and if you cannot find out, say so instead of " +
+  "repeating it. Background commands and subagents of before are gone. A question or a permission request that was open " +
+  "got no answer and has expired: ask again if you still need it.";
+
 const CONTINUE_TEXT =
   "Go on with the request above from where it stopped. The platform interrupted it (a usage limit or an expired " +
   "sign-in), not the person. Check what is already done before you act, and do not repeat a step that took effect.";
 
-/** What the runtime is sent for a prompt: its text, or the continuation once its text reached the runtime. */
-export function dispatchText(s: Pick<SessionRow, "runtimeSessionId">, p: Pick<Prompt, "body" | "pause">) {
+/** Whether the runtime's process has the conversation that the continuation speaks of. */
+const keepsConversation = (s: Pick<SessionRow, "runtimeSessionId">, p: Pick<Prompt, "pause">) =>
+  !!s.runtimeSessionId && !p.pause?.fresh;
+
+const JOINED = "\n\nAdded while it ran:\n\n";
+
+/**
+ * What the runtime is sent for a prompt: its text, or the continuation once its text reached the runtime. `joined` = the
+ * messages that had joined the turn.
+ */
+export function dispatchText(
+  s: Pick<SessionRow, "runtimeSessionId">,
+  p: Pick<Prompt, "body" | "pause">,
+  joined: readonly string[] = [],
+) {
   if (!p.pause?.continues) return p.body;
+  const text = p.pause.lost ? RESTART_TEXT : CONTINUE_TEXT;
+  if (keepsConversation(s, p)) return text;
   // Without the runtime's own conversation the continuation carries the request it speaks of.
-  return s.runtimeSessionId ? CONTINUE_TEXT : `${CONTINUE_TEXT}\n\nThe request was:\n\n${p.body}`;
+  return [`${text}\n\nThe request was:\n\n${p.body}`, ...joined].join(JOINED);
+}
+
+/** The messages that had joined turn `p`, when the runtime no longer has the conversation that held them. */
+export async function joinedText(tx: Tx, s: SessionRow, p: Prompt) {
+  if (!p.pause?.continues || keepsConversation(s, p)) return [];
+  const rows = await tx
+    .select({ body: workPrompts.body })
+    .from(workPrompts)
+    .where(and(eq(workPrompts.workSessionId, s.id), eq(workPrompts.steeredInto, p.id)))
+    .orderBy(asc(workPrompts.createdAt), asc(workPrompts.id));
+  return rows.map((row) => row.body);
 }
 
 /** Whether a stored command still says what its prompt says. */
 export function sameDispatchText(p: Pick<Prompt, "body" | "pause">, text: unknown) {
-  return [{ runtimeSessionId: "kept" }, { runtimeSessionId: null }].some((s) => dispatchText(s, p) === text);
+  return [{ runtimeSessionId: "kept" }, { runtimeSessionId: null }].some((s) => {
+    const own = dispatchText(s, p);
+    return own === text || (!keepsConversation(s, p) && String(text).startsWith(own + JOINED));
+  });
 }
+
+/** What stays known of a prompt that waits again. Once it ran, the process had its conversation and the cut is over. */
+const carried = (p: Prompt) => {
+  const { cuts, lost, fresh } = p.pause ?? {};
+  const unread = p.status === "dispatched";
+  return {
+    ...(cuts ? { cuts } : {}),
+    ...(unread && lost ? { lost } : {}),
+    ...(unread && fresh ? { fresh } : {}),
+  };
+};
 
 const later = (minutes: number) => (minutes ? new Date(Date.now() + minutes * 60_000).toISOString() : null);
 
@@ -85,6 +140,7 @@ export async function markTurn(tx: Tx, s: SessionRow, reason: PauseReason, until
     .update(workPrompts)
     .set({
       pause: {
+        ...p.pause,
         reason,
         until: until?.toISOString() ?? null,
         retryAt: null,
@@ -129,7 +185,8 @@ export async function markedTurn(tx: Tx, sessionId: string): Promise<PauseReason
       ),
     )
     .limit(1);
-  return row?.pause?.reason ?? null;
+  const reason = row?.pause?.reason;
+  return reason && reason !== "restart" ? reason : null;
 }
 
 /**
@@ -145,7 +202,7 @@ export async function pauseFor(
   stopping: boolean,
 ): Promise<{ kind: "paused" | "gave_up"; reason: PauseReason } | undefined> {
   const reason = p.pause?.reason;
-  if (!reason || p.steeredInto || !ev.isError || ev.interrupted || stopping) return;
+  if (!reason || reason === "restart" || p.steeredInto || !ev.isError || ev.interrupted || stopping) return;
   if (!ACTIVE_STATES.includes(s.status) || s.folderPreparationId) return;
   if (!(await launchTurnAllowed(tx, s, { ...p, status: "queued" }, false))) return;
   return { kind: p.pause!.count >= MAX_ATTEMPTS[reason] ? "gave_up" : "paused", reason };
@@ -169,31 +226,67 @@ export async function pauseTurn(
   // The device's own sign-in has no account row to cool, so its reset is the only thing to wait for.
   const until = p.pause?.until ?? null;
   const own = reason === "usage" && s.poolAccountId === null && until && Date.parse(until) > Date.now();
+  if (reason === "access") {
+    await tx.update(workSessions).set({ relaunch: "due" }).where(eq(workSessions.id, s.id));
+    s.relaunch = "due";
+  }
+  await waitAgain(tx, deps, svc, s, p, {
+    ...carried(p),
+    reason,
+    until,
+    retryAt: own ? until : later(minutes),
+    count: count + 1,
+    continues: p.status === "running" || p.pause?.continues === true,
+  });
+}
+
+/** ADR-0200: the LOCKED session's turn `p` lost its process. It waits for a new one; the model refused it nothing. */
+export async function requeueCut(
+  tx: Tx,
+  deps: WorkSessionDeps,
+  svc: WorkSessionService,
+  s: SessionRow,
+  p: Prompt,
+  cuts: string[],
+) {
+  await waitAgain(tx, deps, svc, s, p, {
+    ...carried(p),
+    reason: "restart",
+    until: null,
+    retryAt: null,
+    count: p.pause?.count ?? 0,
+    continues: true,
+    lost: true,
+    cuts,
+  });
+}
+
+/** Turn `p` returns to the queue, ahead of everything but a prompt a person pinned; what had joined it ends with it. */
+async function waitAgain(
+  tx: Tx,
+  deps: Pick<WorkSessionDeps, "audit">,
+  svc: WorkSessionService,
+  s: SessionRow,
+  p: Prompt,
+  pause: Pause | null,
+  reason?: "skipped",
+) {
   const [row] = await tx
     .update(workPrompts)
     .set({
       status: "queued",
       dispatchedAt: null,
+      completedAt: null,
       runNext: false,
       accountSwitches: 0,
-      pause: {
-        reason,
-        until,
-        retryAt: own ? until : later(minutes),
-        count: count + 1,
-        continues: p.status === "running" || p.pause?.continues === true,
-      },
+      pause,
     })
-    .where(and(eq(workPrompts.id, p.id), inArray(workPrompts.status, ["dispatched", "running"])))
+    .where(and(eq(workPrompts.id, p.id), eq(workPrompts.status, p.status)))
     .returning();
   if (!row) return;
-  if (reason === "access") {
-    await tx.update(workSessions).set({ relaunch: "due" }).where(eq(workSessions.id, s.id));
-    s.relaunch = "due";
-  }
   await recordPromptTransition(tx, deps.audit, row, s.deviceId, {
     action: "requeued",
-    reason: `paused_${reason}`,
+    reason: reason ?? `paused_${pause!.reason!}`,
   });
   const joined = await endJoined(tx, s, p.id);
   for (const steer of joined)
@@ -231,6 +324,7 @@ export async function holdPrompt(
     .update(workPrompts)
     .set({
       pause: {
+        ...p.pause,
         reason,
         until: at,
         retryAt: null,
@@ -272,12 +366,12 @@ export async function relaunch(tx: Tx, deps: WorkSessionDeps, s: SessionRow, pro
 /** What a session's queued prompts say of its wait: at most one of them waits (the turn that goes on). */
 export const WAITING = sql<WaitingRow | null>`(array_agg(
   ${workPrompts.pause} || jsonb_build_object('promptId', ${workPrompts.id})
-) filter (where ${workPrompts.pause}->>'reason' is not null))[1]`;
+) filter (where ${workPrompts.pause}->>'reason'<>'restart'))[1]`;
 
 type WaitingRow = NonNullable<(typeof workPrompts.$inferSelect)["pause"]> & { promptId: string };
 
 export const waitingOf = (p: WaitingRow | null): WorkSessionWaiting | null =>
-  p && { reason: p.reason!, until: p.until ?? p.retryAt, promptId: p.promptId };
+  p && { reason: p.reason as PauseReason, until: p.until ?? p.retryAt, promptId: p.promptId };
 
 export async function waitingState(tx: Tx, id: string): Promise<WorkSessionWaiting | null> {
   const [row] = await tx
@@ -287,11 +381,20 @@ export async function waitingState(tx: Tx, id: string): Promise<WorkSessionWaiti
   return waitingOf(row?.waiting ?? null);
 }
 
-/** A person continues now: the wait before the next attempt goes, and the attempts in a row start again. */
+/** The queued prompt that a restart cut (ADR-0200). */
+export const CUT_PROMPT = sql<string | null>`(array_agg(${workPrompts.id}) filter (
+  where (${workPrompts.pause}->>'lost')::boolean))[1]`;
+
+/** A person continues now: no wait before the next attempt and none for its turn; attempts and cuts start again. */
 export async function continueNow(tx: Tx, s: SessionRow) {
+  const start = s.status === "provisioning" && !!s.startWait?.at;
+  if (start) {
+    s.startWait = { count: 0, at: new Date().toISOString(), code: null };
+    await tx.update(workSessions).set({ startWait: s.startWait }).where(eq(workSessions.id, s.id));
+  }
   const rows = await tx
     .update(workPrompts)
-    .set({ pause: sql`${workPrompts.pause} || '{"retryAt":null,"count":0}'::jsonb` })
+    .set({ pause: sql`${workPrompts.pause} || '{"retryAt":null,"count":0,"cuts":[],"free":true}'::jsonb` })
     .where(
       and(
         eq(workPrompts.organizationId, s.organizationId),
@@ -301,29 +404,82 @@ export async function continueNow(tx: Tx, s: SessionRow) {
       ),
     )
     .returning({ id: workPrompts.id });
-  return rows.length > 0;
+  return start || rows.length > 0;
 }
 
-/** A person's Stop while the session waits: what waits is cancelled, the rest of the queue goes on. */
-export async function stopWaiting(
+/**
+ * ADR-0203: a person asks again for the message that the LOCKED session's runtime dropped unread. It goes back to the
+ * head of the queue as it was, and its next delivery has an id that the runtime has not had. Never by itself.
+ */
+export async function sendSkippedAgain(
   tx: Tx,
   deps: Pick<WorkSessionDeps, "audit">,
   svc: WorkSessionService,
   s: SessionRow,
 ) {
-  if (s.status !== "idle") return false;
-  const rows = await tx
-    .update(workPrompts)
-    .set({ status: "cancelled", runNext: false, completedAt: sql`now()` })
+  if (s.status !== "idle" || s.lastError !== MESSAGE_SKIPPED_MESSAGE) return false;
+  const [last] = await tx
+    .select()
+    .from(workPrompts)
     .where(
       and(
         eq(workPrompts.organizationId, s.organizationId),
         eq(workPrompts.workSessionId, s.id),
-        eq(workPrompts.status, "queued"),
-        sql`${workPrompts.pause}->>'reason' is not null`,
+        isNull(workPrompts.steeredInto),
+        isNotNull(workPrompts.completedAt),
       ),
     )
-    .returning();
+    .orderBy(desc(workPrompts.completedAt))
+    .limit(1);
+  if (last?.status !== "failed") return false;
+  const { ran: _, ...pause } = last.pause ?? {};
+  await waitAgain(tx, deps, svc, s, last, "reason" in pause ? pause : null, "skipped");
+  await svc.setStatus(tx, s, "idle", { lastError: null });
+  return true;
+}
+
+/**
+ * A person's Stop while no turn runs. What waits to go on is cancelled. While the runtime still starts, it is the
+ * message that would be sent next (ADR-0203): it is never sent, and the timeline says so. The rest of the queue goes on.
+ */
+export async function stopWaiting(
+  tx: Tx,
+  deps: Pick<WorkSessionDeps, "audit" | "realtime">,
+  svc: WorkSessionService,
+  s: SessionRow,
+) {
+  if (s.status !== "idle" && s.status !== "provisioning") return false;
+  const cancel = (which: SQL | undefined) =>
+    tx
+      .update(workPrompts)
+      .set({ status: "cancelled", runNext: false, completedAt: sql`now()` })
+      .where(and(waitingFor(s.organizationId, s.id), which))
+      .returning();
+  let rows = await cancel(
+    sql`(${workPrompts.pause}->>'reason' is not null or (${workPrompts.pause}->>'lost')::boolean)`,
+  );
+  if (!rows.length && s.status === "provisioning") {
+    const [next] = await tx
+      .select({ id: workPrompts.id, tainted: workPrompts.tainted })
+      .from(workPrompts)
+      .where(waitingFor(s.organizationId, s.id))
+      .orderBy(...queueOrder())
+      .limit(1);
+    if (!next) return false;
+    if (next.tainted && (await awaitingHandoff(tx, s.id)) === next.id) await closeLaunch(tx, s.id);
+    rows = await cancel(eq(workPrompts.id, next.id));
+    const event: SessionEvent = {
+      type: "prompt.completed",
+      promptId: next.id,
+      usage: { inputTokens: 0, outputTokens: 0 },
+      interrupted: true,
+      unsent: true,
+    };
+    await deps.realtime.appendEvent(tx, `ws:${s.id}`, EventTypes.workSessionEvent, {
+      at: new Date().toISOString(),
+      event,
+    });
+  }
   for (const p of rows)
     await recordPromptTransition(tx, deps.audit, p, s.deviceId, {
       action: "cancelled",
@@ -365,6 +521,31 @@ export async function dispatchWaiting(
   });
 }
 
+/** ADR-0200: a person said to go on now. A session that waits for its process starts it whatever else is starting. */
+export async function goOnNow(core: Core, svc: WorkSessionService, organizationId: string, id: string) {
+  await core.db.withTenant({ organizationId, userId: null }, async (tx) => {
+    const s = await svc.lock(tx, id);
+    if (s?.organizationId !== organizationId) return;
+    if (s.status === "provisioning") await svc.startHeld(tx, s);
+    else await svc.tryDispatch(tx, s);
+  });
+}
+
+/** The devices of the organization with a start that may be tried now. */
+function devicesToStart(tx: Tx) {
+  return tx
+    .selectDistinct({ id: workSessions.deviceId })
+    .from(workSessions)
+    .where(
+      and(
+        eq(workSessions.organizationId, tenantOf(tx).organizationId),
+        eq(workSessions.status, "provisioning"),
+        sql`${workSessions.startWait}->>'at' is not null and (${workSessions.startWait}->>'code' is null
+          or (${workSessions.startWait}->>'at')::timestamptz<=now())`,
+      ),
+    );
+}
+
 export function registerPauseScan(core: Core, svc: WorkSessionService) {
   core.jobs.schedule("work_session.pause_scan", "* * * * *");
   core.jobs.work("work_session.pause_scan", async () => {
@@ -391,6 +572,20 @@ export function registerPauseScan(core: Core, svc: WorkSessionService) {
           after = page.at(-1)?.id;
           if (page.length < 100) break;
         }
+      }
+      if (due.rows.length < 100) break;
+    }
+    // ADR-0200: starts to try again, and sessions whose turn to come back was missed.
+    cursor = null;
+    for (;;) {
+      const due: { rows: { organization_id: string }[] } = await core.db.pool.query(
+        "select organization_id from app.due_work_start_orgs($1::uuid)",
+        [cursor],
+      );
+      for (const { organization_id: organizationId } of due.rows) {
+        cursor = organizationId;
+        const hosts = await core.db.withTenant({ organizationId, userId: null }, (tx) => devicesToStart(tx));
+        for (const { id } of hosts) svc.queueReturns(organizationId, id);
       }
       if (due.rows.length < 100) return;
     }

@@ -175,6 +175,7 @@ describe("Bot sessions at once (Task 3)", () => {
       sessionNamingRule: null,
       // 07.22-19 D-06: never the allowed Git sites; their card saves them on its own, so Save never sends a stale list.
       scratchRetentionDays: 14,
+      continueAfterRestart: true,
       botSessionsMax: 0,
     });
     expect(body).not.toHaveProperty("allowedCloneHosts");
@@ -197,6 +198,7 @@ describe("Bot sessions at once (Task 3)", () => {
       "Maximum effort",
       "Fast mode",
       "Runtime updates",
+      "After a restart",
       "Completed sessions",
       "Cloud Artifact Storage",
       "Temporary folders",
@@ -264,6 +266,7 @@ describe("Largest file a bot moves (07.17.1.1-09 Task 1)", () => {
       allowTerminals: false,
       sessionNamingRule: null,
       scratchRetentionDays: 14,
+      continueAfterRestart: true,
       botSessionsMax: 10,
       botFileMaxBytes: 41943040,
     });
@@ -536,6 +539,23 @@ describe("Archive completed sessions", () => {
     const html = render(policy({ completedArchiveDays: 7 }), { archiveDays });
     expect(text(html)).toContain("Enter a whole number from 1 to 3650.");
     expect(tagsOf(html, "save-policy")[0]).toContain("disabled");
+  });
+});
+
+describe("After a restart (ADR-0200)", () => {
+  it("is on by default, is not offered by an older server, and is sent when it changes", () => {
+    const on = render(policy());
+    expect(tagsOf(on, "continue-after-restart")[0]).toContain('aria-checked="true"');
+    expect(text(on)).toContain("Continue the work that was cut");
+    const off = render(policy({ continueAfterRestart: false }));
+    expect(tagsOf(off, "continue-after-restart")[0]).toContain('aria-checked="false"');
+    expect(render(policy({ continueAfterRestart: undefined }))).not.toContain("continue-after-restart");
+    const saved = toDraft(policy());
+    expect(toPolicyBody({ ...saved, continueAfterRestart: false }, RESTRICT_NONE, saved)).toMatchObject({
+      continueAfterRestart: false,
+    });
+    const older = toDraft(policy({ continueAfterRestart: undefined }));
+    expect(toPolicyBody(older, RESTRICT_NONE, older).continueAfterRestart).toBeUndefined();
   });
 });
 

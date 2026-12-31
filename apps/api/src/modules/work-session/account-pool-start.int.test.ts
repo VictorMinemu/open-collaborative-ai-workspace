@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
-import { eventually, FakeDevice } from "../../testing-device";
+import { eventually, FakeDevice, sentAgain } from "../../testing-device";
 import { invite, pairDevice } from "../../testing-workzone";
 
 /**
@@ -449,7 +449,7 @@ describe("a session moves before its turn when its account can no longer serve (
     );
     const p = await prompt(id);
     const frame = await pool.device.command("prompt", id);
-    expect(frame.payload.promptId).toBe(p);
+    expect(frame.payload.promptId).toEqual(sentAgain(p));
     expect((frame.payload.account as Json).label).toBe("B");
     expect((frame.payload.account as Json).oauthToken).toBe(TB);
     expect((await accountRow(a)).credential_state).toBe("needs_sign_in");

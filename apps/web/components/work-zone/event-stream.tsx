@@ -102,6 +102,8 @@ export type Item = { key: string; at?: string } & (
       fromSteer?: boolean;
       /** 07.13.1.1.6 (D-02): a steer that ended without ever starting or joining a turn, and how. */
       steerEnded?: "failed" | "cancelled";
+      /** ADR-0203: stopped before the runtime had it. */
+      unsent?: true;
     }
   | { kind: "assistant"; text: string; streaming?: boolean; interrupted?: boolean; seq?: number }
   /** 07.13.1.1.6 (D-03): one thought of the running turn; empty text = a redacted thought ("Thinking"). */
@@ -147,10 +149,15 @@ export type Item = { key: string; at?: string } & (
 
 const ACCOUNT_SWITCH_LINE = "account-switch-line";
 const RUNTIME_SWITCH_LINE = "runtime-switch-line";
+const THREAD_RENEWED_LINE = "thread-renewed-line";
 
 /** ADR-0158: where the session changed agent. The model is the id the person picked; none = that agent's default. */
 export const runtimeSwitchedSentence = (e: { from: RuntimeId; to: RuntimeId; model: string | null }) =>
   `Switched from ${RUNTIMES[e.from].label} to ${RUNTIMES[e.to].label}${e.model ? ` · ${e.model}` : ""}`;
+
+/** ADR-0200: where the agent's conversation starts again, with what the session's record says of the work before. */
+export const threadRenewedSentence = (e: { runtime: RuntimeId }) =>
+  `The earlier ${RUNTIMES[e.runtime].label} conversation could not be reopened. The session goes on in a new one, with a summary of the work so far.`;
 
 /** The timeline's short time, in the viewer's locale and time zone ("15:40"). */
 const hhmm = (iso: string) =>
@@ -393,7 +400,7 @@ export function buildItems(
         // 07.13.1.1.4 review WR-02, 07.13.1.1.6 (D-02; review WR-02): a steer that never ran (never joined nor
         // started) is still shown: its bubble with why, then its turn line. Only the API's stamp (`steerEnded`) says
         // so; zero usage alone never does (a crashed or stopped turn whose start is outside the loaded window).
-        if (!started.has(e.promptId) && e.steerEnded === true) {
+        if (!started.has(e.promptId) && (e.steerEnded || e.unsent)) {
           started.add(e.promptId);
           items.push({
             kind: "prompt",
@@ -401,8 +408,12 @@ export function buildItems(
             at,
             promptId: e.promptId,
             prompt: prompts.get(e.promptId),
-            steerEnded: e.interrupted ? "cancelled" : "failed",
+            ...(e.unsent
+              ? { unsent: true as const }
+              : { steerEnded: e.interrupted ? ("cancelled" as const) : ("failed" as const) }),
           });
+          // Nothing began, so there is no turn to say anything about.
+          if (e.unsent) break;
         }
         const p = prompts.get(e.promptId);
         const cut = started.size === 0 && missingStart(state.events);
@@ -464,6 +475,9 @@ export function buildItems(
           text: runtimeSwitchedSentence(e),
           testId: RUNTIME_SWITCH_LINE,
         });
+        break;
+      case "runtime.thread_renewed":
+        items.push({ kind: "system", key, at, text: threadRenewedSentence(e), testId: THREAD_RENEWED_LINE });
         break;
       case "account.switched":
         // 07.18 (D-08, PD-14): the API writes this event when a session moves to another pool account, so every viewer
@@ -703,6 +717,8 @@ function HistoryRow({ row, nameOf }: { row: WorkTranscriptItem; nameOf: (id: str
       return accountSwitchedSentence(event, hhmm);
     case "runtime.switched":
       return runtimeSwitchedSentence(event);
+    case "runtime.thread_renewed":
+      return threadRenewedSentence(event);
     case "runtime.thread_reset":
       return ThreadResetLine(event);
     case "session.state":

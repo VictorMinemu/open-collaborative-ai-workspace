@@ -33,6 +33,7 @@ export {
   type VerifiedDeviceSocket,
   withDeviceSocket,
 } from "./auth";
+export { nextDeliveryId, SENT_TOO_OFTEN } from "./delivery-id";
 export { listGrants, loadGrants } from "./grants";
 export {
   ACCOUNT_SOURCES_REFRESH_MS,

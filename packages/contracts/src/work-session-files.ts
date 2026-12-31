@@ -354,7 +354,10 @@ export const RuntimeFilePutAnswer = z.object({
 });
 export type RuntimeFilePutAnswer = z.infer<typeof RuntimeFilePutAnswer>;
 
-/** Only direct, explicitly named children of this turn's outbox can become session attachments. */
+/**
+ * Only direct, explicitly named children of this turn's outbox can become session attachments. A turn sent to its device
+ * again finds its folder under the same id in other letter case.
+ */
 export const WORK_RESULT_DIR = "OCW-Results";
 export function workResultPaths(text: string, promptId: string): string[] {
   const prefix = `${WORK_RESULT_DIR}/${promptId}/`;
@@ -363,7 +366,7 @@ export function workResultPaths(text: string, promptId: string): string[] {
     const path = match[1]!;
     const leaf = path.slice(prefix.length);
     if (
-      !path.startsWith(prefix) ||
+      path.slice(0, prefix.length).toLowerCase() !== prefix.toLowerCase() ||
       leaf.includes("/") ||
       leaf.startsWith(".") ||
       !WorkSessionFilePath.safeParse(path).success ||

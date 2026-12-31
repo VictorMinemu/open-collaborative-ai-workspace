@@ -279,6 +279,8 @@ const COMPUTER_CARD = "20270204090000_computer_card";
 const PROVIDER_MODELS = "20270205090000_provider_model_lists";
 /** ADR-0190: a sealed newest-message key per personal chat, and messages kept by kind. */
 const WHATSAPP_ANCHORS = "20270207100000_personal_whatsapp_anchors";
+/** ADR-0200: cut turns and refused starts wait (a wider check, one nullable column, one switch that is on). */
+const WORK_ZONE_RESTART = "20270212090000_work_zone_restart";
 const WORK_TERMINALS = "20270214090000_work_terminals";
 const POST_MIGRATE = join(
   dirname(fileURLToPath(import.meta.url)),
@@ -447,6 +449,7 @@ const HEAD_ONLY = [
   COMPUTER_CARD,
   PROVIDER_MODELS,
   WHATSAPP_ANCHORS,
+  WORK_ZONE_RESTART,
   WORK_TERMINALS,
 ];
 /** Tables the seed fills; each must keep its exact row count. */
@@ -743,6 +746,8 @@ async function checkoutFacts(prior: pg.Pool, org: string) {
       "read_only",
       // ADR-0178: null on every upgraded row.
       "relaunch",
+      // ADR-0200: null on every upgraded row.
+      "start_wait",
     ],
     work_zone_policies: [
       "completed_archive_days",
@@ -750,6 +755,8 @@ async function checkoutFacts(prior: pg.Pool, org: string) {
       "artifact_retention_days",
       "artifact_policy_revision",
       "artifact_disabled_revision",
+      // ADR-0200: true on every upgraded row.
+      "continue_after_restart",
       // ADR-0203: false on every upgraded row.
       "allow_terminals",
     ],
@@ -2745,6 +2752,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         COMPUTER_CARD,
         PROVIDER_MODELS,
         WHATSAPP_ANCHORS,
+        WORK_ZONE_RESTART,
         WORK_TERMINALS,
       ]);
       const client = new pg.Client({ connectionString: urls.migrator });

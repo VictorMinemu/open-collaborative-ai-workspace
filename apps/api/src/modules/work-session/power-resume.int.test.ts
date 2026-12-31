@@ -12,7 +12,7 @@ import { ServerToDeviceFrame } from "@ocw/protocol";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
-import { eventually, FakeDevice, resumeCapabilities } from "../../testing-device";
+import { eventually, FakeDevice, resumeCapabilities, sentAgain } from "../../testing-device";
 import { grantSessionActions } from "../../testing-work-session-core";
 import { invite, pairDevice, setAudience, shareDevice, startSession } from "../../testing-workzone";
 
@@ -360,7 +360,7 @@ describe("Session recovery", () => {
     expect(other.payload.resumeRuntimeSessionId).toBe(`rt-${active}`);
     expect(peer.pending("prompt")).toHaveLength(0);
     const stopped = await detail(active);
-    expect(stopped.prompts).toMatchObject([{ id: running.prompt.id, status: "failed" }]);
+    expect(stopped.prompts).toMatchObject([{ id: running.prompt.id, status: "queued" }]);
     expect(stopped.approvals).toMatchObject([{ id: waiting, status: "expired" }]);
     expect((await detail(unstarted)).prompts).toEqual(
       expect.arrayContaining([
@@ -371,9 +371,16 @@ describe("Session recovery", () => {
     peer.ack(first.id);
     const retry = await peer.command("prompt", unstarted);
     expect(retry.id).not.toBe(original.id);
-    expect(retry.payload.promptId).toBe(queued.id);
+    expect(retry.payload.promptId).toEqual(sentAgain(queued.id));
     peer.ack(retry.id);
     peer.ack(other.id);
+    // ADR-0200: the turn that was cut goes on in the same conversation, without the approval of before.
+    const on = await peer.command("prompt", active);
+    expect(on.payload).toMatchObject({
+      promptId: sentAgain(running.prompt.id),
+      text: expect.stringMatching(/^Go on with the request above/),
+    });
+    peer.ack(on.id);
     await barrier(peer);
     expect(peer.pending("prompt")).toHaveLength(0);
     expect(peer.pending("session.start")).toHaveLength(0);

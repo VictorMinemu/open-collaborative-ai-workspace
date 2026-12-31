@@ -104,6 +104,7 @@ import {
   lockLiveDevice,
   type VerifiedDeviceSocket,
 } from "./auth";
+import { canonicalPromptIds, deliveryFields, isEarlierDelivery, withDeliveryIds } from "./delivery-id";
 import {
   type MaintenanceDeps,
   onRuntimeMaintenance,
@@ -200,6 +201,8 @@ export interface DeviceSessionHandler {
     grant?: CheckoutStart,
     requestReplay?: (request: AssistantResend) => void,
     replaying?: boolean,
+    /** The prompt of the event as the device wrote it (`eventDeliveryId`). */
+    deliveryId?: string,
   ): Promise<number | undefined>;
   /** Settle a typed refusal and its session atomically, in session-first lock order. */
   onCheckoutConflict?(
@@ -466,6 +469,9 @@ interface DeferredReplay {
   through: number | undefined;
   finish: () => Promise<void>;
 }
+/** Prompts of one connection whose writing is remembered: far more than a computer runs at once. */
+const MAX_DELIVERY_IDS = 1000;
+
 interface LocalLink {
   /** ADR-0203: announced at hello; the frames wait here so keystrokes keep their order through the row check. */
   terminals?: { queue: TerminalFrame[]; sending: boolean };
@@ -481,6 +487,8 @@ interface LocalLink {
   pendingHello?: HelloFrame;
   eventReceipts: boolean;
   controlTargets: boolean;
+  /** How this device wrote the prompts it asked about (`delivery-id.ts`): an answer has to repeat it. */
+  deliveryIds: Map<string, string>;
   terminalOutput: boolean;
   /** Per authenticated socket. Never let a later event hide a missing prefix on resume. */
   assistantGaps?: Map<string, AssistantResend>;
@@ -905,6 +913,7 @@ export class DeviceHub {
   /** Persist a command in the caller's transaction; it is delivered after COMMIT. Returns its id. */
   async enqueue(tx: Tx, cmd: EnqueueCommand): Promise<string> {
     const ctx = tenantOf(tx);
+    const delivery = await deliveryFields(tx, cmd);
     const [row] = await tx
       .insert(deviceCommands)
       .values({
@@ -918,7 +927,7 @@ export class DeviceHub {
           cmd.kind === "session.configure" &&
           (cmd.payload.reason === "user" || cmd.payload.reason === "slash_command")
             ? { ...cmd.payload, configurationAuthorId: ctx.userId }
-            : cmd.payload,
+            : { ...cmd.payload, ...delivery },
       })
       .returning({ id: deviceCommands.id });
     ctx.afterCommit(() => this.requestFlush(cmd.deviceId));
@@ -1432,6 +1441,18 @@ export class DeviceHub {
     return phase !== "parking" && phase !== "parked" && this.ownsSocket(deviceId, socket);
   }
 
+  /** Every frame of a device passes here first: from now on its prompts have the platform's ids (`delivery-id.ts`). */
+  readPromptIds(device: DeviceRef, socket: WebSocket, frame: unknown): void {
+    const named = canonicalPromptIds(frame);
+    const link = this.links.get(device.deviceId);
+    if (!named || link?.socket !== socket) return;
+    link.deliveryIds.delete(named.promptId);
+    if (named.promptId === named.asDelivered) return;
+    if (link.deliveryIds.size >= MAX_DELIVERY_IDS)
+      link.deliveryIds.delete(link.deliveryIds.keys().next().value!);
+    link.deliveryIds.set(named.promptId, named.asDelivered);
+  }
+
   /** Proof remains valid for the park transaction after dispatch has been fenced. */
   ownsSocket(deviceId: string, socket: WebSocket) {
     const link = this.links.get(deviceId);
@@ -1668,6 +1689,7 @@ export class DeviceHub {
       ...(device.binding && hello.park === DEVICE_PARK_VERSION ? { parkRequestId: randomUUID() } : {}),
       eventReceipts: !!hello.resume && hello.eventReceipts === DEVICE_EVENT_RECEIPTS_VERSION,
       controlTargets: !!device.binding && hello.controlTargets === 1,
+      deliveryIds: new Map(),
       terminalOutput: !!(
         device.binding &&
         hello.controlTargets &&
@@ -1719,6 +1741,12 @@ export class DeviceHub {
       await previous.stopListening().catch(() => {});
       if (!this.isCurrentSocket(device.deviceId, socket)) return;
     }
+    // An answer names the prompt as the device wrote it in the question.
+    const asDelivered = <F extends ServerToDeviceFrame>(frame: F): F => {
+      const id =
+        "promptId" in frame && typeof frame.promptId === "string" && link.deliveryIds.get(frame.promptId);
+      return id ? { ...frame, promptId: id } : frame;
+    };
     if (this.workspaceFactory) {
       const current = () => this.isReadySocket(device.deviceId, socket);
       link.workspace = this.workspaceFactory(device, hello, current, (frame) => {
@@ -1729,7 +1757,7 @@ export class DeviceHub {
             : WorkspaceMcpRevokeFrame.safeParse(frame);
         // The workspace relay has already locked and checked the device and
         // prompt. Queue the frame synchronously before that transaction exits.
-        if (parsed.success && current()) this.send(socket, parsed.data);
+        if (parsed.success && current()) this.send(socket, asDelivered(parsed.data));
       });
     }
     if (this.connectorsFactory) {
@@ -1741,7 +1769,7 @@ export class DeviceHub {
           frame.type === "connector.result"
             ? ConnectorResultFrame.safeParse(frame)
             : ConnectorRevokeFrame.safeParse(frame);
-        if (parsed.success && current()) this.send(socket, parsed.data);
+        if (parsed.success && current()) this.send(socket, asDelivered(parsed.data));
       });
     }
     link.stopListening = await this.opts.bus.subscribe(deviceChannel(device.deviceId), (msg) => {
@@ -2097,7 +2125,7 @@ export class DeviceHub {
         .select({
           sessionId: deviceCommands.workSessionId,
           commandId: deviceCommands.id,
-          promptId: sql<string>`${deviceCommands.payload}->>'promptId'`,
+          promptId: sql<string>`coalesce(${deviceCommands.payload}->>'deliveryId',${deviceCommands.payload}->>'promptId')`,
         })
         .from(deviceCommands)
         .where(
@@ -2282,8 +2310,25 @@ export class DeviceHub {
     });
   }
 
+  /** The end of an earlier delivery says nothing about the turn that runs now, nor about its tools. */
+  async isEarlierDelivery(
+    device: VerifiedDeviceSocket,
+    workSessionId: string,
+    promptId: string,
+    asDelivered = promptId,
+  ): Promise<boolean> {
+    return this.opts.db.withTenant({ organizationId: device.organizationId, userId: null }, (tx) =>
+      isEarlierDelivery(tx, { deviceId: device.deviceId, workSessionId }, promptId, asDelivered),
+    );
+  }
+
   /** This method runs on the ordered link chain. A send failure must leave the event replayable. */
-  async onEvent(device: VerifiedDeviceSocket, frame: EventFrame, socket: WebSocket): Promise<void> {
+  async onEvent(
+    device: VerifiedDeviceSocket,
+    frame: EventFrame,
+    socket: WebSocket,
+    deliveryId?: string,
+  ): Promise<void> {
     const current = () => this.isReadySocket(device.deviceId, socket);
     if (!current()) return;
     const link = this.links.get(device.deviceId);
@@ -2335,6 +2380,7 @@ export class DeviceHub {
             }
           : undefined,
         !!held,
+        deliveryId,
       );
       const resend = replay;
       if (resend && gaps && current()) {
@@ -3103,6 +3149,7 @@ export class DeviceHub {
             payload = { ...payload };
             delete payload.promptAuthority;
           }
+          if (row.kind === "prompt" || row.kind === "interrupt") payload = withDeliveryIds(payload);
           // The original server-side service decision stays private on initial send and replay.
           if (row.kind === "scratch.create") payload = { scratchId: row.payload.scratchId };
           if (row.kind === "session.configure" && "configurationAuthorId" in payload) {

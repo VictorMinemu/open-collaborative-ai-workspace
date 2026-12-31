@@ -66,6 +66,8 @@ export const WorkZonePolicy = z.object({
   /** A missing field belongs to an older server. Null explicitly disables automatic archiving. */
   completedArchiveDays: z.number().int().min(1).max(3650).nullable().optional(),
   scratchRetentionDays: z.number().int().min(1).max(90).optional(),
+  /** ADR-0200: a turn cut by a restart goes on by itself. Absent = an older API. */
+  continueAfterRestart: z.boolean().optional(),
   /** Modes controllers may pick; `fullAccess` is never listed here, it has its own switch. */
   allowedPermissionModes: z
     .array(PermissionMode.exclude(["fullAccess"]))
@@ -135,6 +137,7 @@ export const DEFAULT_WORK_ZONE_POLICY: Omit<WorkZonePolicy, "updatedAt"> = {
   ...DEFAULT_ARTIFACT_POLICY,
   completedArchiveDays: null,
   scratchRetentionDays: 14,
+  continueAfterRestart: true,
   allowedPermissionModes: ["plan", "default", "acceptEdits", "auto"],
   allowFullAccess: false,
   allowedModels: { "claude-code": [], codex: [] },

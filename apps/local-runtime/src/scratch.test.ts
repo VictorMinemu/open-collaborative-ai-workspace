@@ -49,6 +49,18 @@ it("scratch.create allocates exactly one private folder without Git, kept out of
   expect(restored.toSynced()).toEqual([]);
   expect(restored.get(scratchLocalId(id))?.git).toBe(false);
 });
+it("keeps using and removing the folder after its disk was numbered again (ADR-0199)", async () => {
+  await createScratch(store, root, { scratchId: id });
+  const file = join(temp, "projects.json");
+  const saved = readFileSync(file, "utf8");
+  writeFileSync(file, saved.replace(/"device":\s*"\d+"/, '"device":"7"'));
+  expect(readFileSync(file, "utf8")).not.toBe(saved);
+  const restored = new ProjectRegistry(temp);
+  await restored.load();
+  expect(await scratchDirectory(restored, root, id)).toBe(path());
+  await deleteScratch(restored, root, { scratchId: id });
+  expect(existsSync(path())).toBe(false);
+});
 it("scratch.delete is safe to retry, does not follow links and never adopts or removes unregistered directories", async () => {
   const outside = join(temp, "kept");
   mkdirSync(outside);

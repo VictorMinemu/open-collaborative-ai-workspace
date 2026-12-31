@@ -3,6 +3,7 @@
 // allow an offline install. Never signal an unrelated process.
 import { join } from "node:path";
 import { z } from "zod";
+import { type Boot, currentBoot, fromEarlierBoot } from "../boot-session.js";
 import { controlSocketPath, type ServiceControlClient } from "../control-socket.js";
 import { type ProtectedRelease, protectedRunningBuild } from "../maintenance/supervision.js";
 
@@ -15,7 +16,11 @@ export const DESKTOP_OWNS_RUNTIME =
 export const OWNER_PROBE_TIMEOUT_MS = 2_000;
 
 /** `<OCW_HOME>/desktop-daemon.pid` as `apps/desktop/src/main/pidfile.ts` writes it (read only, not imported). */
-const DesktopPidfile = z.object({ pid: z.number().int().positive(), startedAt: z.string() });
+const DesktopPidfile = z.object({
+  pid: z.number().int().positive(),
+  startedAt: z.string(),
+  boot: z.string().optional(),
+});
 
 export type OwnerConflict =
   | { kind: "none" }
@@ -27,6 +32,8 @@ export interface OwnerDeps {
   readText: (path: string) => Promise<string | null>;
   /** `process.kill(pid, 0)`. */
   kill: (pid: number, signal: 0) => void;
+  /** This start of the system (default: `currentBoot`). */
+  boot?: () => Boot;
   /** A manager report is corroborated by the authenticated runtime. */
   serviceActive: boolean | null;
   protectedOwner?: ProtectedOwner;
@@ -78,7 +85,8 @@ async function desktopDaemonAlive(home: string, deps: OwnerDeps): Promise<boolea
   } catch {
     return false;
   }
-  return alive(parsed.pid, deps.kill);
+  // ADR-0199: a process number from an earlier start of the system belongs to another program or to none.
+  return !fromEarlierBoot(parsed, (deps.boot ?? currentBoot)()) && alive(parsed.pid, deps.kill);
 }
 
 export const ServiceDaemonStatus = z.object({

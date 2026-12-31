@@ -389,6 +389,8 @@ export const SessionEvent = z.discriminatedUnion("type", [
      * is dropped. Absent = a turn or a joined steer, whatever its usage.
      */
     steerEnded: z.literal(true).optional(),
+    /** ADR-0203: written by the API only: a Stop came before the runtime had this message, so it was never sent. */
+    unsent: z.literal(true).optional(),
     /** ADR-0178: written by the API only: the turn did not end, it waits for this and goes on by itself. */
     paused: WorkPauseReason.optional(),
   }),
@@ -444,6 +446,11 @@ export const SessionEvent = z.discriminatedUnion("type", [
    * what comes before it happened in the previous agent's thread. Old webs ignore it.
    */
   ev("runtime.switched", { from: RuntimeId, to: RuntimeId, model: z.string().max(200).nullable() }),
+  /**
+   * ADR-0200: the agent's earlier conversation could not be opened again, so the session goes on in a new one of the same
+   * agent and its next prompt carries the session's history. Written by the API only. Old webs ignore it.
+   */
+  ev("runtime.thread_renewed", { runtime: RuntimeId }),
   RuntimeRawEvent,
 ]);
 export type SessionEvent = z.infer<typeof SessionEvent>;
@@ -481,6 +488,7 @@ export const SERVER_ONLY_SESSION_EVENTS: ReadonlySet<SessionEventType> = new Set
   "assistant.checkpoint",
   "runtime.thread_reset",
   "runtime.switched",
+  "runtime.thread_renewed",
   "account.switched",
   "session.owner_changed",
   "connector.call",

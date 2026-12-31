@@ -45,6 +45,7 @@ import { ConnectorBridgeRelay } from "../connectors/relay.js";
 import { silentLogger } from "../logger.js";
 import { WorkspaceMcpRelay } from "../ocw-mcp/relay.js";
 import { type AccountSignal, RuntimeError, type StartSessionOptions } from "../runtime.js";
+import { CLI_MARK } from "../turn-processes.js";
 import { ClaudeCodeRuntime, childEnv, claudeImageInput, type QueryHandle } from "./claude-runtime.js";
 import { commandTouchesSecrets, isSecretPath, secretDenyReason, secretDenyRules } from "./tool-policy.js";
 
@@ -70,7 +71,11 @@ class FakeQuery implements QueryHandle {
     for (const [name, server] of Object.entries(params.options.mcpServers ?? {}))
       this.connected.set(name, server);
     void (async () => {
+      const seen = new Set<string>();
       for await (const m of params.prompt) {
+        // The real CLI drops a message whose uuid it has already had, answered or withdrawn, and says nothing.
+        if (m.uuid && seen.has(m.uuid)) continue;
+        if (m.uuid) seen.add(m.uuid);
         this.prompts.push(m);
         this.log.push(`prompt:${String(m.message.content)}`);
       }
@@ -193,6 +198,8 @@ function setup(
     allowFullAccess?: () => boolean;
     ownTurnStartMs?: number;
     steerMoveMs?: number;
+    resumeAnswerMs?: number;
+    hasSaved?: (id: string) => Promise<boolean>;
   } = {},
 ) {
   const cwd = realpathSync(mkdtempSync(join(tmpdir(), "ocw-claude-rt-")));
@@ -215,6 +222,8 @@ function setup(
     ...(extra.allowFullAccess ? { allowFullAccess: extra.allowFullAccess } : {}),
     ...(extra.ownTurnStartMs !== undefined ? { ownTurnStartMs: extra.ownTurnStartMs } : {}),
     ...(extra.steerMoveMs !== undefined ? { steerMoveMs: extra.steerMoveMs } : {}),
+    ...(extra.resumeAnswerMs !== undefined ? { resumeAnswerMs: extra.resumeAnswerMs } : {}),
+    hasSaved: extra.hasSaved ?? (async () => false),
   });
   let session: FakeQuery | null = null;
   const start = async (
@@ -230,6 +239,8 @@ function setup(
 }
 
 const signal = () => new AbortController().signal;
+/** The mark that everything below a CLI inherits (ADR-0203). */
+const MARK = { [CLI_MARK]: expect.any(String) as string };
 const result = (cost = 0.01) => ({
   type: "result",
   subtype: "success",
@@ -370,15 +381,15 @@ describe("ClaudeCodeRuntime — a pool token account (07.18 D-02, PD-03)", () =>
       expect(env[k], k).toBeUndefined();
     }
     expect(env.DISABLE_AUTOUPDATER).toBe("1");
-    expect(Object.keys(env).filter((k) => k.startsWith("OCW_"))).toEqual([]);
+    expect(Object.keys(env).filter((k) => k.startsWith("OCW_"))).toEqual(Object.keys(MARK));
   });
 
   it("without an account the env is exactly today's childEnv", async () => {
     const { start } = setup({ useApiKey: true });
     const q = await start();
-    expect(q.params.options.env).toEqual(childEnv(process.env, true));
+    expect(q.params.options.env).toEqual({ ...childEnv(process.env, true), ...MARK });
     const plain = await setup().start("default", { account: null });
-    expect(plain.params.options.env).toEqual(childEnv(process.env, false));
+    expect(plain.params.options.env).toEqual({ ...childEnv(process.env, false), ...MARK });
   });
 
   it("reports token accounts as supported (07.18.1: and proxy accounts)", () => {
@@ -521,7 +532,7 @@ describe("ClaudeCodeRuntime — a proxied session (07.18.1 D-04, D-06)", () => {
     expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
     expect(env.ANTHROPIC_API_KEY).toBeUndefined();
     for (const k of R15_VARS) expect(env[k], k).toBeUndefined();
-    expect(Object.keys(env).filter((k) => k.startsWith("OCW_"))).toEqual([]);
+    expect(Object.keys(env).filter((k) => k.startsWith("OCW_"))).toEqual(Object.keys(MARK));
   });
 
   it("pins the proxy base URL and the daemon's network in the flag settings, never the credential", async () => {
@@ -812,7 +823,7 @@ describe("ClaudeCodeRuntime — switching account between turns (07.18 D-08, PD-
     await settle();
     const next = queries[1] as FakeQuery;
     expect(next.params.options.resume).toBe("rt-1");
-    expect(next.params.options.env).toEqual(childEnv(process.env, false));
+    expect(next.params.options.env).toEqual({ ...childEnv(process.env, false), ...MARK });
     expect((next.params.options.settings as { env?: unknown }).env).toBeUndefined();
   });
 
@@ -995,7 +1006,7 @@ describe("ClaudeCodeRuntime — proxy credential renewal and fallback between tu
     expect(queries).toHaveLength(2);
     const own = queries[1] as FakeQuery;
     expect(own.params.options.resume).toBe("rt-1");
-    expect(own.params.options.env).toEqual(childEnv(process.env, false));
+    expect(own.params.options.env).toEqual({ ...childEnv(process.env, false), ...MARK });
     expect(own.params.options.env?.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
     expect(flagEnv(own)).toBeUndefined();
     own.emit(result());
@@ -1124,6 +1135,115 @@ describe("ClaudeCodeRuntime — approvals via canUseTool", () => {
     expect(runtime.resolveApproval("s1", abandoned.id, "once")).toBe(false);
     expect(runtime.resolveApproval("s1", next.id, "once")).toBe(true);
     await expect(next.call).resolves.toMatchObject({ behavior: "allow" });
+    await runtime.stop("s1");
+  });
+
+  describe("a conversation that Claude Code never saved", () => {
+    // What the CLI answers at launch, before it reads any message (2.1.282 and 2.1.332).
+    const missing = (id: string) =>
+      new Error(`Claude Code returned an error result: No conversation found with session ID: ${id}`);
+    const refusing = (error: Error) => ({
+      prepare: (q: FakeQuery) => {
+        if (q.params.options.resume) q.initializationResult = () => Promise.reject(error);
+      },
+    });
+
+    it("starts a new one and says so before the session is ready for a message", async () => {
+      const { start, runtime, events, queries } = setup(refusing(missing("rt-1")));
+      const q = await start("acceptEdits", { resumeRuntimeSessionId: "rt-1" });
+      expect(queries).toHaveLength(2);
+      expect(queries[0]).toMatchObject({ closed: true, prompts: [] });
+      expect(q.params.options.resume).toBeUndefined();
+      expect(q.params.options).toMatchObject({ permissionMode: "acceptEdits", settingSources: ["project"] });
+      const id = q.params.options.sessionId;
+      expect(id).toMatch(/^[0-9a-f-]{36}$/);
+      expect(events.slice(0, 2)).toEqual([
+        { type: "session.started", runtime: "claude-code", runtimeSessionId: id },
+        { type: "session.state", status: "idle" },
+      ]);
+      expect(events.some((e) => e.type === "session.error")).toBe(false);
+      await runtime.prompt("s1", { promptId: "p1", text: "go on" });
+      await tick();
+      expect(q.prompts).toHaveLength(1);
+      await runtime.stop("s1");
+    });
+
+    it.each([
+      ["another conversation's", missing("rt-2")],
+      ["any other", new Error("Claude Code process exited with code 1")],
+    ])("keeps %s error as it was: no new conversation", async (_name, error) => {
+      const { start, runtime, events, queries } = setup(refusing(error));
+      const q = await start("default", { resumeRuntimeSessionId: "rt-1" });
+      expect(queries).toHaveLength(1);
+      expect(q.params.options).toMatchObject({ resume: "rt-1" });
+      expect(events.some((e) => e.type === "session.started")).toBe(false);
+      await runtime.stop("s1");
+    });
+
+    it.each([
+      ["is saved after all", async () => true],
+      ["cannot be read", () => Promise.reject(new Error("EACCES"))],
+    ])("never replaces a conversation that %s", async (_name, hasSaved) => {
+      const { start, runtime, events, queries } = setup({ ...refusing(missing("rt-1")), hasSaved });
+      const q = await start("default", { resumeRuntimeSessionId: "rt-1" });
+      expect(queries).toHaveLength(1);
+      expect(q.params.options).toMatchObject({ resume: "rt-1" });
+      expect(events.some((e) => e.type === "session.started")).toBe(false);
+      await runtime.stop("s1");
+    });
+
+    it("does not wait for ever for a CLI that says nothing", async () => {
+      const { start, runtime, queries } = setup({
+        resumeAnswerMs: 10,
+        prepare: (q) => {
+          q.initializationResult = () => new Promise(() => undefined);
+        },
+      });
+      await start("default", { resumeRuntimeSessionId: "rt-1" });
+      expect(queries).toHaveLength(1);
+      await runtime.stop("s1");
+    });
+
+    it("starts nothing for a session that was stopped meanwhile", async () => {
+      let refuse: (error: Error) => void = () => undefined;
+      const { start, runtime, queries } = setup({
+        prepare: (q) => {
+          q.initializationResult = () => new Promise((_resolve, reject) => (refuse = reject));
+        },
+      });
+      const starting = start("default", { resumeRuntimeSessionId: "rt-1" });
+      const failed = expect(starting).rejects.toMatchObject({ code: "invalid_state" });
+      await tick();
+      const stopped = runtime.stop("s1");
+      refuse(missing("rt-1"));
+      await failed;
+      await stopped;
+      expect(queries).toHaveLength(1);
+      expect(queries[0]?.closed).toBe(true);
+    });
+  });
+
+  // ADR-0200. The real CLI: scripts/probe-resume-approvals.ts.
+  it("asks again in a resumed conversation for what was allowed for the session", async () => {
+    const { start, runtime, events } = setup();
+    const ask = async (q: FakeQuery) => {
+      const before = events.length;
+      const call = q.params.options.canUseTool?.("Bash", { command: "pnpm test" }, {
+        signal: signal(),
+        suggestions: [{ type: "addRules", behavior: "allow", destination: "localSettings", rules: [] }],
+      } as never);
+      await tick();
+      const request = events.slice(before).find((e) => e.type === "approval.requested");
+      if (request?.type !== "approval.requested") throw new Error("nobody was asked");
+      expect(runtime.resolveApproval("s1", request.approvalId, "session")).toBe(true);
+      return call;
+    };
+    // The CLI is told about this call only: no rule for it to keep, in the conversation or in its own settings.
+    expect(await ask(await start())).toEqual({ behavior: "allow", updatedInput: { command: "pnpm test" } });
+    await runtime.stop("s1");
+    const resumed = await start("default", { resumeRuntimeSessionId: "rt-1" });
+    expect(resumed.params.options).toMatchObject({ resume: "rt-1", settingSources: ["project"] });
+    await expect(ask(resumed)).resolves.toMatchObject({ behavior: "allow" });
     await runtime.stop("s1");
   });
 
@@ -3506,8 +3626,10 @@ describe("ClaudeCodeRuntime — steer (07.13.1.1.4, D-05)", () => {
     expect(sends(q)).toEqual([
       { uuid: MAIN, priority: undefined },
       { uuid: STEER, priority: "next" },
-      { uuid: STEER, priority: undefined },
+      { uuid: expect.stringMatching(/^[0-9a-f-]{36}$/), priority: undefined },
     ]);
+    // The CLI has had the steer's own id: with it the turn would never end.
+    expect(sends(q)[2]!.uuid).not.toBe(STEER);
     expect(lifecycle(events).map((e) => [e.type, (e as { promptId: string }).promptId])).toEqual([
       ["prompt.started", MAIN],
       ["prompt.completed", MAIN],
@@ -4556,6 +4678,7 @@ describe("ClaudeCodeRuntime — workspace skills as a local plugin (07.27-14, D-
         "permissionMode",
         "settingSources",
         "settings",
+        "spawnClaudeCodeProcess",
         "stderr",
       ].sort(),
     );

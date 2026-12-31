@@ -11,7 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack, WEB_ORIGIN } from "./testing";
 import { type ConvSubscription, subscribeTopic } from "./testing-ai";
-import { eventually, FakeDevice, registerTestDevice, sleep } from "./testing-device";
+import { eventually, FakeDevice, registerTestDevice, sentAgain, sleep } from "./testing-device";
 import { pairSignedDevice } from "./testing-device-grant";
 import { moveToNewOrganization } from "./testing-dictation";
 import {
@@ -712,14 +712,19 @@ describe("work sessions", () => {
     await eventually(async () => (await detail(id)).prompts[0]!.status === "running");
     expect(await status(id)).toBe("running");
 
-    // Daemon restarts (session gone): the in-flight prompt fails and the session is resumed.
+    // Daemon restarts (session gone): the session is resumed and the turn that was cut goes on (ADR-0200).
     await device.close();
     device = await FakeDevice.connect(stack.baseUrl, deviceToken, [], { recovery: true });
     const start = await device.command("session.start", id);
     expect(start.payload).toMatchObject({ resumeRuntimeSessionId: `rt-${id}` });
     expect(await status(id)).toBe("provisioning");
-    expect((await detail(id)).prompts[0]!.status).toBe("failed");
+    expect((await detail(id)).prompts[0]!.status).toBe("queued");
     device.ack(start.id);
+    const on = await device.command("prompt", id);
+    expect(on.payload.promptId).toEqual(sentAgain(String(cmd.payload.promptId)));
+    expect(on.payload.text).toMatch(/^Go on with the request above/);
+    device.ack(on.id);
+    device.emitTurn(id, { promptId: on.payload.promptId as string, text: "done" });
     await eventually(async () => (await status(id)) === "idle");
     // The following cases exercise the original legacy device.
     await device.close();

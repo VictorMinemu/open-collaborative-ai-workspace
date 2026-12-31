@@ -110,7 +110,7 @@ import { decideAssign, registerAssignRoutes } from "./assign";
 import { browserApproverRule, openBrowserPages } from "./browser-grant";
 import { prepareChatLaunch, reviewChatLaunch } from "./chat-launch";
 import { loadControlsContext } from "./context";
-import { continueNow, dispatchWaiting, stopWaiting } from "./continuity";
+import { continueNow, dispatchWaiting, goOnNow, sendSkippedAgain, stopWaiting } from "./continuity";
 import {
   archiveWorkSession,
   assertNotSlashCommand,
@@ -149,7 +149,7 @@ import { lockPromptOperation } from "./prompt-identity";
 import { changePrompt, promptChoices, queueDenied, queuedPromptById, refreshRequired } from "./queue-order";
 import { registerRenameRoutes } from "./rename";
 import { cancelSwitch, requestSwitch, switchChoices } from "./runtime-switch";
-import { assertConvertible } from "./scratch";
+import { assertConvertible, pendingConversion } from "./scratch";
 import { type SessionRow, type WorkSessionService, wsTopic } from "./service";
 import { changeSettings } from "./settings-change";
 import { settingsDenied } from "./settings-denied";
@@ -570,6 +570,7 @@ export function registerWorkSessionRoutes(
                 key !== "allowTerminals" &&
                 key !== "scratchRetentionDays" &&
                 key !== "completedArchiveDays" &&
+                key !== "continueAfterRestart" &&
                 key !== "artifactStorageMode" &&
                 key !== "artifactRetentionDays",
             )
@@ -1614,7 +1615,8 @@ export function registerWorkSessionRoutes(
           ])
           .safeParse(req.body === undefined ? {} : req.body);
         if (!parsed.success) throw badRequest("Supply both identifiers of the running turn.");
-        // ADR-0178: with nothing running, Stop ends the wait of a paused turn. The queue goes on without it.
+        // With nothing running, Stop ends the wait of a paused turn (ADR-0178), or takes back the message that a
+        // starting session would be sent (ADR-0203). The queue goes on without it.
         if (!parsed.data.expectedAttemptId && (await stopWaiting(tx, core, svc, s)))
           return { organizationId: s.organizationId, id: s.id };
         await svc.interrupt(
@@ -1636,13 +1638,23 @@ export function registerWorkSessionRoutes(
   );
 
   // ADR-0178: a waiting turn is tried now. The arbiter decides every right again, outside the caller's own transaction.
+  // ADR-0200: so is a session that waits for its process, and one whose start failed for good starts again.
+  // ADR-0203: a message that the runtime dropped is sent again.
   app.post(
     "/work-sessions/:id/continue",
     { ...user, schema: { tags, params: SessionParams, response: { 200: Ok } } },
     async (req) => {
       const waiting = await core.db.withTenant(tenant(req), async (tx) => {
         const s = await lockedFor(req, tx, req.params.id, "work_session.prompt");
-        if (!(await continueNow(tx, s))) return null;
+        // What a message asks of its author: it may start a process on the computer, and never in a folder on the move.
+        if ((await sessionAdmission(tx, perms, s, authOf(req).userId)) !== "allowed")
+          throw conflict("The host must authorize this session.", "host_admission_required");
+        if (await pendingConversion(tx, s.id)) throw conflict("The folder is being moved.", "session_busy");
+        const waits = (await sendSkippedAgain(tx, core, svc, s)) || (await continueNow(tx, s));
+        if (s.status === "failed") {
+          await svc.assertMayStart(tx, s);
+          await svc.restart(tx, s, "reopen");
+        } else if (!waits) return null;
         await core.audit.record(tx, {
           action: "work_session.continued",
           resourceType: "work_session",
@@ -1653,7 +1665,7 @@ export function registerWorkSessionRoutes(
         });
         return s;
       });
-      if (waiting) await dispatchWaiting(core, svc, waiting.organizationId, waiting.id);
+      if (waiting) await goOnNow(core, svc, waiting.organizationId, waiting.id);
       return { ok: true as const };
     },
   );

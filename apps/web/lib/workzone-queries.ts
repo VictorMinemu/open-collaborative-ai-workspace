@@ -1363,8 +1363,11 @@ export function useSteerPrompt(sessionId: string) {
   );
 }
 
+/** The turn on screen, or no turn: what waits to be sent. */
+export type StopTarget = ActiveTurn | Record<string, never>;
+
 export function interruptOptions(qc: QueryClient, sessionId: string) {
-  return sessionMutation(qc, sessionId, (body: ActiveTurn, signal) =>
+  return sessionMutation(qc, sessionId, (body: StopTarget, signal) =>
     api.post(`/api/v1/work-sessions/${sessionId}/interrupt`, { body, schema: Ok, signal }),
   );
 }

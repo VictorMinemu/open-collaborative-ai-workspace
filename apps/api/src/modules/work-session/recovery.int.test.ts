@@ -4,7 +4,7 @@ import { ServerToDeviceFrame } from "@ocw/protocol";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
-import { eventually, FakeDevice } from "../../testing-device";
+import { eventually, FakeDevice, sentAgain } from "../../testing-device";
 import { deviceBarrier, grantSessionActions } from "../../testing-work-session-core";
 import { connectWithProject, pairDevice } from "../../testing-workzone";
 
@@ -230,7 +230,7 @@ describe("Command outcomes", () => {
       next.ack(start.id);
       const only = await next.command("prompt", id);
       expect(only.id).not.toBe(command.id);
-      expect(only.payload.promptId).toBe(state === "pending" ? task : later);
+      expect(only.payload.promptId).toEqual(state === "pending" ? sentAgain(task) : later);
       next.ack(only.id);
       await deviceBarrier(next);
       expect(next.pending("prompt")).toHaveLength(0);
@@ -324,9 +324,9 @@ describe("Device refusals", () => {
     expect(launch.payload).not.toHaveProperty("resumeRuntimeSessionId");
     expect((await detail(id)).prompts).toMatchObject([{ id: task, status: "queued" }]);
     peer.ack(launch.id);
-    expect((await peer.command("prompt", id)).payload.promptId).toBe(task);
+    expect((await peer.command("prompt", id)).payload.promptId).toEqual(sentAgain(task));
   });
-  it("never repeats a turn that started before a contradictory refusal", async () => {
+  it("keeps a turn that started before a contradictory refusal, and sends nothing without an inventory", async () => {
     const { id, peer } = await create();
     const task = await submit(id);
     const command = await peer.command("prompt", id);
@@ -335,8 +335,12 @@ describe("Device refusals", () => {
     expect((await detail(id)).prompts[0]?.status).toBe("running");
     peer.ack(command.id, false, "session is not active on this device");
     await deviceBarrier(peer);
-    expect((await detail(id)).prompts).toMatchObject([{ id: task, status: "failed" }]);
+    const kept = await detail(id);
+    expect(kept.session.status).toBe("host_offline");
+    // ADR-0200: it waits for the inventory of a new link, and then goes on.
+    expect(kept.prompts).toMatchObject([{ id: task, status: "queued" }]);
     expect(peer.pending("prompt")).toHaveLength(0);
+    expect(peer.pending("session.start")).toHaveLength(0);
   });
   it("does not treat an inactive receipt as inventory for a parked session", async () => {
     const { id, peer, token } = await create();

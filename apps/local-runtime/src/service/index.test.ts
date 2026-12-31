@@ -718,7 +718,7 @@ describe("one runtime owner per ~/.ocw at install (07.12, D-14, PD-15)", () => {
     const h = harness({ exec: systemdUser(), kill: () => undefined });
     h.write(
       "/home/alice/.ocw/desktop-daemon.pid",
-      JSON.stringify({ pid: 777, startedAt: "2026-10-29T10:00:00Z" }),
+      JSON.stringify({ pid: 777, startedAt: new Date().toISOString() }),
     );
     expect(await serviceCommand(["install"], h.deps)).toBe(1);
     expect(h.lines.join("\n")).toContain(
@@ -731,7 +731,7 @@ describe("one runtime owner per ~/.ocw at install (07.12, D-14, PD-15)", () => {
     const h = harness({ exec: systemdUser("yes") });
     h.write(
       "/home/alice/.ocw/desktop-daemon.pid",
-      JSON.stringify({ pid: 777, startedAt: "2026-10-29T10:00:00Z" }),
+      JSON.stringify({ pid: 777, startedAt: new Date().toISOString() }),
     );
     expect(await serviceCommand(["install"], h.deps)).toBe(0);
     expect(existsSync(h.at(USER_UNIT_PATH))).toBe(true);

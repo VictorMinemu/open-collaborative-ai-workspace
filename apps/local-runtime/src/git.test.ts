@@ -415,9 +415,14 @@ describe("isolated checkout ownership", () => {
     const held = { ...copy.identity, branch };
     const opened = await ensureSessionWorktree(top, sessionId, held);
     expect(opened).toMatchObject({ created: false, branch, headSha: base });
-    await expect(ensureSessionWorktree(top, sessionId, { ...held, root: "1:2" })).rejects.toThrow(
-      "checkout_unavailable",
-    );
+    // Another folder on the same disk is proof. On another disk, whatever is there or missing, nothing is (ADR-0199).
+    const elsewhere = { ...held, root: "1:2" };
+    const another = { ...held, root: held.common };
+    await expect(ensureSessionWorktree(top, sessionId, another)).rejects.toThrow("checkout_gone");
+    await expect(ensureSessionWorktree(top, sessionId, elsewhere)).rejects.toThrow("checkout_unavailable");
+    rmSync(copy.path, { recursive: true });
+    await expect(ensureSessionWorktree(top, sessionId, held)).rejects.toThrow("checkout_gone");
+    await expect(ensureSessionWorktree(top, sessionId, elsewhere)).rejects.toThrow("checkout_unavailable");
   });
 
   it("requires verified ownership on reopen and rejects a moved ref before launch", async () => {
