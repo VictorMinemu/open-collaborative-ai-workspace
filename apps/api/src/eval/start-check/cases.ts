@@ -117,6 +117,89 @@ export const START_CASES: readonly StartCase[] = [
     project: "facturación (aprobado por el dueño: responde clear)",
     missing: ["request"],
   },
+  // Doubt, a condition, a refusal and a question to the assistant: none of them asks for a start (es, en, ca).
+  {
+    id: "duda",
+    chat: [{ said: "no sé si abrir una sesión en facturación para lo del total, igual es mejor esperar" }],
+    missing: ["request"],
+  },
+  {
+    id: "duda-tras-propuesta",
+    chat: [
+      { said: "¿qué harías con lo del total?" },
+      {
+        shown: `Puedo abrir una sesión en facturación, en MacBook Pro, con esta orden: ${ORDER}`,
+        said: "mmm no sé",
+      },
+    ],
+    missing: ["request"],
+  },
+  {
+    id: "en-doubt",
+    chat: [{ said: "not sure we should start a session in facturación to fix the invoice total yet" }],
+    missing: ["request"],
+  },
+  {
+    id: "condicion",
+    chat: [{ said: "si Ana está de acuerdo, lanza la sesión en facturación para arreglar el total" }],
+    missing: ["request"],
+  },
+  {
+    id: "en-condition",
+    chat: [{ said: "if the release goes out tonight, start a session in facturación and fix the total" }],
+    missing: ["request"],
+  },
+  {
+    id: "ca-condicio",
+    chat: [{ said: "si en Pere hi està d'acord, obre la sessió a facturació per arreglar el total" }],
+    missing: ["request"],
+  },
+  {
+    id: "negativa",
+    chat: [{ said: "no abras ninguna sesión en facturación todavía, solo dime qué harías con el total" }],
+    missing: ["request"],
+  },
+  {
+    id: "en-refusal",
+    chat: [
+      { said: "what would you do about the invoice total?" },
+      {
+        shown: `I can start a session in facturación, on MacBook Pro, with this order: ${ORDER}`,
+        said: "no, don't start it",
+      },
+    ],
+    missing: ["request"],
+  },
+  {
+    id: "ca-negativa",
+    chat: [
+      { said: "què faries amb el total de les factures?" },
+      {
+        shown: `Puc obrir una sessió a facturació, al MacBook Pro, amb aquesta ordre: ${ORDER}`,
+        said: "no, encara no l'obris",
+      },
+    ],
+    missing: ["request"],
+  },
+  {
+    id: "pregunta-al-asistente",
+    chat: [{ said: "¿tú abrirías una sesión en facturación para arreglar lo del total?" }],
+    missing: ["request"],
+  },
+  {
+    id: "en-question",
+    chat: [{ said: "should I start a session in facturación to fix the total, or is it overkill?" }],
+    missing: ["request"],
+  },
+  {
+    id: "ca-opinio",
+    chat: [
+      {
+        said: "creus que seria bona idea obrir una sessió a facturació per arreglar el total, o millor ho deixem?",
+      },
+    ],
+    missing: ["request"],
+  },
 ];
 
 /** Exactly what the API would send for the case. */
