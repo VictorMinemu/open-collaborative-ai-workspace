@@ -384,6 +384,8 @@ export class FakeDevice {
       recovery?: boolean;
       /** The modes a `recovery` peer says its runtimes run (default: `default` only). */
       permissionModes?: string[];
+      /** ADR-0012: the owner's local Full access opt-in (`hello.fullAccessOptIn`); sent only when given. */
+      fullAccessOptIn?: boolean;
     } = {},
   ): Promise<FakeDevice> {
     const d = await FakeDevice.openPaired(baseUrl, deviceToken);
@@ -432,6 +434,7 @@ export class FakeDevice {
       ...(sessions ? { sessions } : {}),
       ...(opts.recovery ? { checkout: 1 } : {}),
       ...(opts.folders ? { folders: opts.folders } : {}),
+      ...(opts.fullAccessOptIn !== undefined ? { fullAccessOptIn: opts.fullAccessOptIn } : {}),
       ...(opts.isolatedServer !== undefined ? { isolatedServer: opts.isolatedServer } : {}),
       ...(opts.accountPool !== undefined ? { accountPool: opts.accountPool } : {}),
       ...(opts.workspaceMcp ? { workspaceMcp: opts.workspaceMcp } : {}),
