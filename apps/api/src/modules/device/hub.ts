@@ -101,7 +101,7 @@ import {
   lockLiveDevice,
   type VerifiedDeviceSocket,
 } from "./auth";
-import { canonicalPromptIds, deliveryFields, withDeliveryIds } from "./delivery-id";
+import { canonicalPromptIds, deliveryFields, isEarlierDelivery, withDeliveryIds } from "./delivery-id";
 import {
   type MaintenanceDeps,
   onRuntimeMaintenance,
@@ -2212,6 +2212,18 @@ export class DeviceHub {
       await assertCurrentDeviceAuthority(tx, device, "socket", "update");
       return onRuntimeUpdateRun(tx, this.maintenance, device, frame);
     });
+  }
+
+  /** The end of an earlier delivery says nothing about the turn that runs now, nor about its tools. */
+  async isEarlierDelivery(
+    device: VerifiedDeviceSocket,
+    workSessionId: string,
+    promptId: string,
+    asDelivered = promptId,
+  ): Promise<boolean> {
+    return this.opts.db.withTenant({ organizationId: device.organizationId, userId: null }, (tx) =>
+      isEarlierDelivery(tx, { deviceId: device.deviceId, workSessionId }, promptId, asDelivered),
+    );
   }
 
   /** This method runs on the ordered link chain. A send failure must leave the event replayable. */

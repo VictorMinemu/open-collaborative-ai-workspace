@@ -327,7 +327,10 @@ export function registerDeviceLink(app: App, core: Core, hub: DeviceHub): void {
           }
           case "event":
             await hub.onEvent(device, frame, socket, deliveryId);
-            if (frame.event.type === "prompt.completed") {
+            if (
+              frame.event.type === "prompt.completed" &&
+              !(await hub.isEarlierDelivery(device, frame.sessionId, frame.event.promptId, deliveryId))
+            ) {
               hub.workspaceOn(device.deviceId, socket)?.retire(frame.sessionId, true, frame.event.promptId);
               hub.connectorsOn(device.deviceId, socket)?.retire(frame.sessionId, true, frame.event.promptId);
             }

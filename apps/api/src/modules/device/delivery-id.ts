@@ -41,6 +41,17 @@ const deliveriesOf = (tx: Tx, { deviceId, workSessionId }: SessionOf, promptId: 
     sql`${deviceCommands.payload}->>'promptId'=${promptId}`,
   );
 
+/** `id`: null = it wrote the prompt's id as the platform does. */
+async function lastDelivery(tx: Tx, of: SessionOf, promptId: string) {
+  const [last] = await tx
+    .select({ id: sql<string | null>`${deviceCommands.payload}->>'deliveryId'` })
+    .from(deviceCommands)
+    .where(deliveriesOf(tx, of, promptId))
+    .orderBy(desc(deviceCommands.createdAt), desc(deviceCommands.id))
+    .limit(1);
+  return last;
+}
+
 /** How the next delivery of a prompt writes its id; null when no unused writing is left. */
 export async function nextDeliveryId(tx: Tx, of: SessionOf, promptId: string) {
   const [before] = await tx
@@ -66,15 +77,16 @@ export async function deliveryFields(
   }
   const target = (controlTarget as { promptId?: unknown } | undefined)?.promptId;
   if (typeof target === "string") {
-    const [last] = await tx
-      .select({ id: sql<string | null>`${deviceCommands.payload}->>'deliveryId'` })
-      .from(deviceCommands)
-      .where(deliveriesOf(tx, of, target))
-      .orderBy(desc(deviceCommands.createdAt), desc(deviceCommands.id))
-      .limit(1);
+    const last = await lastDelivery(tx, of, target);
     if (last?.id) fields.targetDeliveryId = last.id;
   }
   return fields;
+}
+
+/** Whether prompt `promptId` was sent again after the delivery that the device writes `asDelivered`. */
+export async function isEarlierDelivery(tx: Tx, of: SessionOf, promptId: string, asDelivered: string) {
+  const last = await lastDelivery(tx, of, promptId);
+  return !!last && (last.id ?? promptId) !== asDelivered;
 }
 
 /** The payload as the device gets it: every id written as its delivery wrote it, the private fields gone. */

@@ -351,6 +351,12 @@ describe("a turn sent again is a new message for the runtime and the same prompt
     flaky.device = await FakeDevice.connect(stack.baseUrl, paired.token, [id], opts);
     const again = await flaky.device.command("prompt", id);
     expect(again.payload.promptId).toEqual(sentAgain(p));
+    // The tools of the turn that runs now stay with it.
+    const retired: unknown[] = [];
+    const retire = (...of: unknown[]) => retired.push(of.at(-1));
+    const relay = vi
+      .spyOn(stack.built.deviceHub, "connectorsOn")
+      .mockReturnValue({ retire } as unknown as ReturnType<typeof stack.built.deviceHub.connectorsOn>);
     flaky.device.lateEvent(id, {
       type: "prompt.completed",
       promptId: p,
@@ -360,7 +366,11 @@ describe("a turn sent again is a new message for the runtime and the same prompt
     flaky.device.ack(again.id);
     flaky.device.event(id, { type: "prompt.started", promptId: p });
     await eventually(async () => (await promptRow(p)).status === "running");
+    expect(retired).toEqual([]);
     await finishTurn(flaky, id, again);
+    await eventually(async () => retired.length > 0);
+    expect(retired).toEqual([p]);
+    relay.mockRestore();
     await flaky.device.close();
   });
 
