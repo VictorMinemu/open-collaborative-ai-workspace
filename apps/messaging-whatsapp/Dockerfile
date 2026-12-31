@@ -6,6 +6,8 @@ WORKDIR /repo
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY scripts/guard/licenses.mjs scripts/guard/license-policy.json scripts/guard/
 COPY infra/messaging/package-review.mjs infra/messaging/release.json infra/messaging/
+# ADR-0197: the one reviewed patch of the release; the review below checks its sha256.
+COPY patches/@whiskeysockets__baileys@7.1.0.patch patches/
 RUN node infra/messaging/package-review.mjs --check-lock
 COPY packages/contracts packages/contracts
 COPY packages/config packages/config
@@ -17,7 +19,7 @@ RUN --mount=type=cache,id=pnpm,target=/pnpm/store \
 # The legacy deployment resolver can silently drop the ARM64 optional binaries.
 RUN --network=none pnpm --filter @ocw/messaging-whatsapp build \
  && mkdir /release \
- && cp --parents package.json pnpm-lock.yaml pnpm-workspace.yaml \
+ && cp --parents package.json pnpm-lock.yaml pnpm-workspace.yaml patches/@whiskeysockets__baileys@7.1.0.patch \
       packages/contracts/package.json packages/config/package.json apps/messaging-whatsapp/package.json /release
 WORKDIR /release
 RUN --network=none --mount=type=cache,id=pnpm,target=/pnpm/store \

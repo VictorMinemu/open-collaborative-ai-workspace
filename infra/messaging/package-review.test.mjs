@@ -6,6 +6,7 @@ import {
   inspectCandidate,
   permitsInstall,
   verifyClosure,
+  verifyPatch,
   verifyPublication,
 } from "./package-review.mjs";
 
@@ -119,4 +120,27 @@ test("mismatches, unknown dates, scripts and the seven-day floor are uncondition
     assert.equal(r.status, "blocked");
     assert.equal(permitsInstall(r, { ...r.review, approved: true }), false);
   }
+});
+test("binds the one reviewed patch of the release, by its sha256, in the lock and on disk (ADR-0197)", async () => {
+  const lock = await readFile(new URL("../../pnpm-lock.yaml", import.meta.url), "utf8");
+  const receipt = JSON.parse(await readFile(new URL("./release.json", import.meta.url), "utf8"));
+  const { sha256, file } = receipt.patch;
+  assert.match(sha256, /^[0-9a-f]{64}$/);
+  assert.equal(file, `patches/${candidate.name.replace("/", "__")}@${candidate.version}.patch`);
+  assert.doesNotThrow(() => verifyClosure(lock, receipt));
+  const other = "0".repeat(64);
+  assert.throws(() => verifyClosure(lock.replaceAll(sha256, other), receipt));
+  assert.throws(() => verifyClosure(lock, { ...receipt, patch: { ...receipt.patch, sha256: other } }));
+  const { patch: _, ...unpatched } = receipt;
+  assert.throws(() => verifyClosure(lock, unpatched));
+  const header = `patchedDependencies:\n  '${candidate.name}@${candidate.version}': ${sha256}\n`;
+  assert.ok(lock.includes(header));
+  assert.throws(() => verifyClosure(lock.replace(header, header + `  long@5.3.2: ${other}\n`), receipt));
+  assert.throws(() =>
+    verifyClosure(lock.replace(header, "").replaceAll(`(patch_hash=${sha256})`, ""), receipt),
+  );
+  const patch = await readFile(new URL(`../../${file}`, import.meta.url));
+  assert.doesNotThrow(() => verifyPatch(receipt, patch));
+  assert.throws(() => verifyPatch(receipt, Buffer.concat([patch, Buffer.from("\n")])));
+  assert.throws(() => verifyPatch(unpatched, patch));
 });

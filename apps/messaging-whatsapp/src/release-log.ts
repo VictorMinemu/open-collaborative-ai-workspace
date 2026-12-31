@@ -42,6 +42,8 @@ function failure(error: unknown) {
   if (Number(fields(e.output).statusCode) >= 400 && fields(e.data).url) return "failed_http";
   for (let depth = 0; depth < 5 && Object.hasOwn(e, "message"); depth++) {
     if (e.message === "WhatsApp transport refused") return "failed_refused";
+    // ADR-0197: the patched release refuses a history past 64 MiB once inflated, before decoding it.
+    if (e.ocwHistoryTooLarge === true) return "refused_size";
     if (e.message === "fetch failed" || /^(?:UND_ERR|ECONN|EPIPE|ETIMEDOUT)/.test(String(e.code ?? "")))
       return "failed_network";
     if (!e.cause) break;
