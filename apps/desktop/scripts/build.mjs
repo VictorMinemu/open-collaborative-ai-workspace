@@ -145,7 +145,13 @@ if (withDaemon) {
   // On Windows `pnpm` is a .cmd shim, which only a shell can start (fixed arguments, no user input).
   execFileSync(
     "pnpm",
-    ["--filter", "@ocw/local-runtime", "deploy", "--prod", "--legacy", "--config.node-linker=hoisted", out],
+    [
+      ...["--filter", "@ocw/local-runtime", "deploy", "--prod", "--legacy", "--config.node-linker=hoisted"],
+      // The workspace's patches (ADR-0197's Baileys) are for packages the daemon does not have. Without this pnpm
+      // refuses the whole copy; a normal install still fails on an unused patch.
+      "--config.allow-unused-patches=true",
+      out,
+    ],
     {
       cwd: root,
       stdio: "inherit",
