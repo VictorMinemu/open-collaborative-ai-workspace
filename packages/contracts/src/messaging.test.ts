@@ -1,6 +1,12 @@
 import { expect, it } from "vitest";
 import { MessagingAccountCreate, MessagingAccountEdit, messagingControl } from "./messaging";
-import { MessagingFrameSchema, MessagingJid, PAIR_CODE_WINDOW_MS, PersonalJid } from "./messaging-link";
+import {
+  MessagingFrameSchema,
+  MessagingJid,
+  PAIR_CODE_WINDOW_MS,
+  PERSONAL_TRACE_V2,
+  PersonalJid,
+} from "./messaging-link";
 
 it("uses the same exact human requests before routing, on the worker and in the client", () => {
   for (const word of [
@@ -70,6 +76,16 @@ it("starts an org or a personal session, and a pairing phone only for a personal
   expect(parseFrame({ ...start, holdLive: true })).toBe(false);
   expect(parseFrame({ ...start, frames: 3 })).toBe(false);
   expect(parseFrame({ ...start, mode: "personal", holdLive: false })).toBe(false);
+});
+it("asks the phone again only on a personal start, and only as `true` (ADR-0193)", () => {
+  const start = { kind: "start", revision: 1, pairing: false };
+  expect(parseFrame({ ...start, mode: "personal", phoneRetry: true })).toBe(true);
+  expect(parseFrame({ ...start, phoneRetry: true })).toBe(false);
+  expect(parseFrame({ ...start, mode: "personal", phoneRetry: false })).toBe(false);
+  expect(parseFrame({ kind: "trace", counts: { phone_retry_sent: 2, phone_retry_answered: 1 } })).toBe(true);
+  // Frames-3 words: an API that announced frames 2 never gets them.
+  for (const w of ["phone_retry_sent", "phone_retry_answered"] as const)
+    expect(PERSONAL_TRACE_V2).not.toContain(w);
 });
 it("bounds personal messages, chat lists, pairing codes and the scope", () => {
   expect(parseFrame({ kind: "personal", items: [text()] })).toBe(true);

@@ -570,6 +570,13 @@ describe("personal filter", () => {
     expect(forApi({ kind: "trace", counts: { held_live: 1 } }, 2)).toBeUndefined();
     expect(forApi(newer, 3)).toBe(newer);
     for (const f of [personal, anchors, trace]) expect(forApi(f, 3)).toBe(f);
+    // ADR-0193: the phone retry words are frames-3 words too.
+    const retried: MessagingFrame = {
+      kind: "trace",
+      counts: { phone_retry_sent: 2, phone_retry_answered: 1 },
+    };
+    expect(forApi(retried, 2)).toBeUndefined();
+    expect(forApi(retried, 3)).toBe(retried);
   });
 
   it("reports each chat's newest message once it moves, without any text (ADR-0190)", () => {

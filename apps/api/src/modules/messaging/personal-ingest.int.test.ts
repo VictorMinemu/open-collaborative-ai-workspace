@@ -238,6 +238,8 @@ it("keeps each chat's newest message key sealed per chat and owner-only, never o
   const link = await f.link(owner);
   const peer = await f.connect(link, nextIdentity());
   expect(peer.started).toMatchObject({ kind: "start", mode: "personal", frames: 3 });
+  // ADR-0193: asking the phone again stays off unless the operator turns it on.
+  expect(peer.started).not.toHaveProperty("phoneRetry");
   const at = Date.now() - 600_000;
   const anchor = (chat: string, id: string, ago: number) => ({ chat, id, fromMe: false, at: at - ago });
   for (const items of [

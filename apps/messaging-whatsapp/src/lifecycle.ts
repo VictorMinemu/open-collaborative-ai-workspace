@@ -42,7 +42,14 @@ interface SessionOptions {
    * Phase 34: a member's own number. The org inbox omits it. `phone` asks for a pairing code instead of a QR; the
    * session takes it out of these options at once and drops it right after the one request.
    */
-  personal?: { scope: PersonalScope; phone?: string; names?: true; frames?: 2 | 3; holdLive?: true };
+  personal?: {
+    scope: PersonalScope;
+    phone?: string;
+    names?: true;
+    frames?: 2 | 3;
+    holdLive?: true;
+    phoneRetry?: true;
+  };
   /** Tests only: how long a pairing waits for the phone's history before it asks for the names. */
   namesAfterMs?: number;
 }
@@ -58,12 +65,19 @@ export async function startSession(opts: SessionOptions) {
   const filter = opts.personal
     ? new PersonalFilter(opts.personal.scope, {}, { holdLive: opts.personal.holdLive })
     : undefined;
-  const peer = makePeer(opts.provider, auth.state, opts.network, !!filter, {
-    trace,
-    historyLost,
-    fromPhone,
-    own: (id) => typeof id === "string" && self(peer).includes(id.replace(/:\d+@/, "@")),
-  });
+  const peer = makePeer(
+    opts.provider,
+    auth.state,
+    opts.network,
+    !!filter,
+    {
+      trace,
+      historyLost,
+      fromPhone,
+      own: (id) => typeof id === "string" && self(peer).includes(id.replace(/:\d+@/, "@")),
+    },
+    opts.personal?.phoneRetry === true,
+  );
   const earlyPersonal: MessagingFrame[] = [];
   let phone = opts.pairing ? opts.personal?.phone : undefined;
   if (opts.personal) delete opts.personal.phone;

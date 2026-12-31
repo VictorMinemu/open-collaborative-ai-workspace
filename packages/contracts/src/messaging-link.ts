@@ -196,11 +196,22 @@ export const PersonalTrace = z.enum([
   "held_live",
   "discarded_live",
   "unpaired",
+  // Frames 3 (ADR-0193): a message of the member's own phone that could not be decrypted was asked again, and came
+  // readable.
+  "phone_retry_sent",
+  "phone_retry_answered",
 ]);
 export type PersonalTrace = z.infer<typeof PersonalTrace>;
+const FRAMES_3_TRACE: readonly PersonalTrace[] = [
+  "held_live",
+  "discarded_live",
+  "unpaired",
+  "phone_retry_sent",
+  "phone_retry_answered",
+];
 /** The trace words an API that announced `frames: 2` accepts (ADR-0190): all but the frames-3 ones. */
 export const PERSONAL_TRACE_V2: readonly PersonalTrace[] = PersonalTrace.options.filter(
-  (w) => w !== "held_live" && w !== "discarded_live" && w !== "unpaired",
+  (w) => !FRAMES_3_TRACE.includes(w),
 );
 /** ADR-0190: the trace words of ADR-0180, all an API from before ADR-0190 accepts. */
 export const PERSONAL_TRACE_V1: readonly PersonalTrace[] = [
@@ -252,7 +263,8 @@ export const MessagingFrameSchema = z.discriminatedUnion("kind", [
       /**
        * ADR-0190: this API takes `anchors` frames, the kinds audio, sticker and other, and the ADR-0190 trace words.
        * An older API never sends it, so a newer worker started by it during a deploy keeps to what that API reads.
-       * `3` also takes the trace words `held_live`, `discarded_live` and `unpaired`.
+       * `3` also takes the trace words `held_live`, `discarded_live`, `unpaired`, `phone_retry_sent` and
+       * `phone_retry_answered`.
        */
       frames: z.union([z.literal(2), z.literal(3)]).optional(),
       /**
@@ -260,6 +272,11 @@ export const MessagingFrameSchema = z.discriminatedUnion("kind", [
        * the first scope frame, then releases the chosen chats' and deletes the rest.
        */
       holdLive: z.literal(true).optional(),
+      /**
+       * ADR-0193: the operator turned on asking the phone again for its own messages that could not be decrypted. Sent
+       * only with `frames: 3`.
+       */
+      phoneRetry: z.literal(true).optional(),
       phone: z
         .string()
         .regex(/^\d{7,15}$/)
@@ -271,7 +288,8 @@ export const MessagingFrameSchema = z.discriminatedUnion("kind", [
           f.scope === undefined &&
           f.names === undefined &&
           f.frames === undefined &&
-          f.holdLive === undefined) ||
+          f.holdLive === undefined &&
+          f.phoneRetry === undefined) ||
         f.mode === "personal",
     ),
   z.strictObject({ kind: z.literal("scope"), scope: PersonalScope }),

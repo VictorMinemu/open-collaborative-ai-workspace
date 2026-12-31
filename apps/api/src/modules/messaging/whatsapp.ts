@@ -283,6 +283,10 @@ export function createWhatsAppController(
             ...start,
             mode: "personal" as const,
             frames: legacy ? (2 as const) : (3 as const),
+            // ADR-0193: only with frames 3; a worker image older than ADR-0201 would refuse it with the newer start.
+            ...(!legacy && core.env.OCW_MESSAGING_WHATSAPP_PHONE_RETRY === "on"
+              ? { phoneRetry: true as const }
+              : {}),
             scope: await loadPersonalScope(core, l),
             ...((await personalNamesMissing(core, l)) ? { names: true as const } : {}),
             ...(!legacy && (await personalHoldsLive(core, l)) ? { holdLive: true as const } : {}),
