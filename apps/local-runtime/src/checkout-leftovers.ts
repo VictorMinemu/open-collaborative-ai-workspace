@@ -59,6 +59,8 @@ function chains() {
   return of;
 }
 
+/** Our mark (since 0.8.4), and what the CLIs themselves put into everything they run. */
+const AGENT = new RegExp(`^(?:${CLI_MARK}|CLAUDECODE|CODEX_[A-Z_]+)=`, "u");
 const words = (env: string | null) => (env ?? "").split(/\s/u);
 /** The folders that a shell wrote in its environment. A value may hold spaces: it ends where the next name starts. */
 const visited = (env: string | null) =>
@@ -70,12 +72,17 @@ const visited = (env: string | null) =>
 async function remains(records: Leftover[], source: ProcessSource) {
   const all = await source.list();
   if (!all) return null;
-  // This daemon and what it runs answer for themselves. An agent may even have started it from its terminal.
+  // This daemon and what it runs answer for themselves, and are never ended here.
   const own = new Set([process.pid, ...below(all, new Set([process.pid])).map((p) => p.pid)]);
+  // An agent may have started this very daemon from its terminal: then it is still at work.
+  const above = new Set<number>();
   const byPid = new Map(all.map((p) => [p.pid, p]));
-  for (let up = byPid.get(process.pid); up && up.ppid > 1; up = byPid.get(up.ppid)) own.add(up.ppid);
+  for (let up = byPid.get(process.pid); up && up.ppid > 1 && !above.has(up.ppid); up = byPid.get(up.ppid))
+    above.add(up.ppid);
   const others = all.filter((p) => !own.has(p.pid));
-  const seen = await source.look(others.map((p) => p.pid));
+  const seen = await source.look([process.pid, ...others.map((p) => p.pid)]);
+  // A system that cannot even show this process says nothing about the others.
+  if (!seen.get(process.pid)?.cwd) return null;
   const of = (p: Proc): Seen => seen.get(p.pid) ?? { env: null, cwd: null };
   const chain = chains();
   const inside = async (path: string | null, root: string) =>
@@ -83,26 +90,24 @@ async function remains(records: Leftover[], source: ProcessSource) {
 
   const found = new Map<string, { ours: Proc[]; doubt: boolean }>();
   for (const { nonce, madeAt, root } of records) {
-    const seeds = others.filter((p) => words(of(p).env).includes(`${LEASE_MARK}=${nonce}`));
+    const marked = others.filter((p) => words(of(p).env).includes(`${LEASE_MARK}=${nonce}`));
+    let doubt = marked.some((p) => above.has(p.pid));
+    const seeds = marked.filter((p) => !above.has(p.pid));
     const tree = new Set(below(all, new Set(seeds.map((p) => p.pid))));
-    const ours = others.filter((p) => seeds.includes(p) || tree.has(p));
-    let doubt = false;
+    const ours = others.filter((p) => !above.has(p.pid) && (seeds.includes(p) || tree.has(p)));
     for (const p of others) {
       if (doubt) break;
       const { env, cwd } = of(p);
       if (env) {
-        // The agent of a runtime from before this mark, or of a folder without Git.
+        // The agent of a runtime from before this mark, or of a folder without Git. What an agent never started is the
+        // person's: their own servers and terminals keep no folder from anybody.
         const names = words(env);
-        if (
-          !names.some((w) => w.startsWith(`${CLI_MARK}=`)) ||
-          names.some((w) => w.startsWith(`${LEASE_MARK}=`))
-        )
-          continue;
+        if (!names.some((w) => AGENT.test(w)) || names.some((w) => w.startsWith(`${LEASE_MARK}=`))) continue;
         if (root === null || cwd === null) doubt = true;
         for (const path of [cwd, ...visited(env)]) doubt ||= root !== null && (await inside(path, root));
       } else if (root !== null && (!source.adoptedByInit || p.ppid <= 1) && !before(p, madeAt))
         // macOS hides the environment of its own programs: one that nobody holds and works there may be the agent's.
-        doubt = await inside(cwd, root);
+        doubt = cwd === null || (await inside(cwd, root));
     }
     found.set(nonce, { ours, doubt });
   }

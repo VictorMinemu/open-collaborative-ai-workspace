@@ -228,10 +228,17 @@ describe("what may still be alive", () => {
     const { dev, ino } = statSync(folder, { bigint: true });
     const record = { nonce, madeAt: Date.now() - 120_000, root: `${dev}:${ino}`, ...over };
     const killed: number[] = [];
+    const self = { env: "A=b", cwd: "/" };
     const source: ProcessSource = {
       adoptedByInit: true,
-      list: async () => procs.filter((p) => !killed.includes(p.pid)),
-      look: async (pids) => new Map(pids.flatMap((pid) => (seen[pid] ? [[pid, seen[pid]] as const] : []))),
+      list: async () => [proc(process.pid, { ppid: 8 }), ...procs].filter((p) => !killed.includes(p.pid)),
+      look: async (pids) =>
+        new Map(
+          pids.flatMap((pid) => {
+            const what = seen[pid] ?? (pid === process.pid ? self : undefined);
+            return what ? [[pid, what] as const] : [];
+          }),
+        ),
       kill: (pid) => void killed.push(pid),
     };
     const { cleared } = await clearLeftovers(
@@ -277,6 +284,21 @@ describe("what may still be alive", () => {
     // The agent of another lease.
     const other = `OCW_CLI_RUN=x OCW_CHECKOUT_LEASE=${"b".repeat(32)}`;
     expect((await run([proc(10)], { 10: { env: other, cwd: folder } })).cleared).toBe(true);
+  });
+  it("waits for a program that shows nothing of itself, and for the agent that started this daemon", async () => {
+    expect((await run([proc(10)], {})).cleared).toBe(false);
+    const env = `OCW_CHECKOUT_LEASE=${nonce}`;
+    const { cleared, killed } = await run([proc(8)], { 8: { env, cwd: "/" } });
+    expect({ cleared, killed }).toEqual({ cleared: false, killed: [] });
+  });
+  it("tells an agent of an older runtime from the person's own server", async () => {
+    const at = (env: string) => run([proc(10)], { 10: { env, cwd: folder } });
+    expect((await at("CLAUDECODE=1 PATH=/bin")).cleared).toBe(false);
+    expect((await at("CODEX_THREAD_ID=x PATH=/bin")).cleared).toBe(false);
+    expect((await at("PATH=/bin")).cleared).toBe(true);
+  });
+  it("keeps every lease when the look at the processes failed", async () => {
+    expect((await run([proc(10)], { [process.pid]: { env: null, cwd: null } })).cleared).toBe(false);
   });
   it("keeps a lease when the system does not say what runs", async () => {
     const { cleared } = await clearLeftovers(

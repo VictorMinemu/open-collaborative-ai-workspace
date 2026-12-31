@@ -11198,7 +11198,7 @@ describe.skipIf(process.platform === "win32")("what an earlier daemon left at wo
     cleanup.push(() => cli.kill("SIGKILL"));
     const processes = new TurnProcesses(mark, folder, () => cli.pid);
     await processes.begin();
-    const { begin } = new CliNotes(home, silentLogger).open(sessionId, mark, processes, true);
+    const { begin } = new CliNotes(home, silentLogger).open(sessionId, mark, processes);
     await begin();
     return cli;
   }

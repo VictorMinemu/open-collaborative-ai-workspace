@@ -228,6 +228,7 @@ export class TurnProcesses {
   ): TurnProcesses {
     const of = new TurnProcesses(mark, null, () => undefined, source, times);
     of.before = new Set(record.before ?? []);
+    of.first = of.before;
     of.idle = record.before === null;
     if (sure) {
       of.rootKey = record.cli;
@@ -274,6 +275,11 @@ export class TurnProcesses {
     for (const p of below(all, own)) this.held.add(key(p));
   }
 
+  /** A repository's CLI, where all of it ends together: what ran before its first turn is what is not its own. */
+  recordAll(): TurnRecord {
+    return { cli: this.rootKey, before: this.first && [...this.first], started: [...this.held] };
+  }
+
   record(): TurnRecord {
     const before = this.idle ? null : this.before;
     return {
@@ -315,6 +321,21 @@ export class TurnProcesses {
       this.held.add(key(p));
       this.groups.add(p.pgid);
     }
+  }
+
+  /**
+   * All of a repository's CLI, whose daemon died. Its supervisor is never told to end: it does so by itself once nothing
+   * runs below it, and only then the folder is free. That is what this waits for.
+   */
+  async endSupervised(): Promise<TurnEnd> {
+    const start = Date.now();
+    let end = await this.endEverything();
+    while (end !== "alive" && this.roots((await this.source.list()) ?? []).size > 0) {
+      if (Date.now() - start > this.times.term + this.times.kill) return "unknown";
+      await new Promise((resolve) => setTimeout(resolve, STEP_MS));
+      end = await this.endEverything();
+    }
+    return end;
   }
 
   /**

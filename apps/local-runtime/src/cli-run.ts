@@ -67,13 +67,13 @@ export class CliRun {
     private readonly supervised: boolean,
     private readonly times: StopTimes = STOP_TIMES,
     private readonly source: ProcessSource = systemProcesses,
-    /** Where what survives this daemon is written down (ADR-0209). A supervisor needs no note. */
+    /** Where what survives this daemon is written down (ADR-0209). */
     notes?: { of: CliNotes; sessionId: string } | null,
   ) {
     const mark = randomUUID();
     this.env = { [CLI_MARK]: mark };
     this.processes = new TurnProcesses(mark, physical(folder), () => this.child?.pid, source, times);
-    this.note = notes ? notes.of.open(notes.sessionId, mark, this.processes, !supervised) : null;
+    this.note = notes ? notes.of.open(notes.sessionId, mark, this.processes, supervised) : null;
   }
 
   own<T extends CliProcess>(child: T): T {

@@ -4851,6 +4851,9 @@ export class Daemon {
         payload.permissionMode !== "plan")
     )
       throw new Error("This session can only read, and it was asked for more.");
+    // What the last daemon left of this session gives its folder back first.
+    await this.notes.ended(cmd.sessionId);
+    checkOwner();
     if (!folder && !project.scratch) {
       // The folder can be missing for a while: its disk is mounted after this daemon started at boot, when the server
       // resends the live sessions' starts. Waited for, bounded, before the binding proves it is the registered one.
