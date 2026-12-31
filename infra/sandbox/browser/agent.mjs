@@ -447,16 +447,21 @@ async function leaks(ctx, req) {
   if (away.length === 0) return false;
   const secrets = away.map(([secret]) => secret);
   // The other page reads what follows the # in its address, and where it was opened from.
-  const along = [ctx.fragments.get(url), (await req.allHeaders().catch(() => req.headers())).referer];
+  const along = [
+    ...(ctx.fragments.get(url) ?? []),
+    (await req.allHeaders().catch(() => req.headers())).referer,
+  ];
   return takesAway([url, ...along], req.postDataBuffer(), secrets);
 }
 
 /** A request does not say what follows the # in its address: the page's own events do, before it is sent. */
 function noteFragment(ctx, url) {
   const [address, fragment] = String(url).split(/#(.*)/s);
-  ctx.fragments.delete(address);
   if (!fragment) return;
-  ctx.fragments.set(address, fragment);
+  // All of them: a page can ask for the same address twice.
+  const same = ctx.fragments.get(address) ?? new Set();
+  ctx.fragments.delete(address);
+  ctx.fragments.set(address, same.add(fragment));
   for (const old of [...ctx.fragments.keys()].slice(0, -20)) ctx.fragments.delete(old);
 }
 

@@ -1691,6 +1691,12 @@ test("a secret is found in what a page sends off, however it was put there", () 
     [to, `${digits.map((d, i) => `--x\r\nname="${i}"\r\n\r\n${d}\r\n`).join("")}--x--`],
     [to, digits.map((d, i) => `d${i}=${d}\r\n`).join("")],
     [to, "code=2026"],
+    [
+      to,
+      '--x\r\nContent-Disposition: form-data; name="c"\r\n\r\n2026\r\n--x\r\nname="p"\r\n\r\nshop\r\n--x--',
+    ],
+    [to, "user=ana\r\ncode=2026\r\nb=1\r\n"],
+    [to, '--x\r\nContent-Disposition: form-data; name="shop"\r\n\r\n\r\n--x--'],
     [to, "data=p%3Dshop"],
     [to, "a=2&b=0&c=2&d=6"],
   ])

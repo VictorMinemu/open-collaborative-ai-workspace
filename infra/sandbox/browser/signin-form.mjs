@@ -1000,9 +1000,11 @@ export function takesAway(addresses, body, secrets) {
   // One after the other, and those of one character whatever longer ones lie between them.
   const joined = values.flat().flatMap((all) => [all.join(""), all.filter((v) => v.length === 1).join("")]);
   const short = (s) => s.length < (/^\d+$/.test(s) ? CHANCE.digits : CHANCE.text);
-  const whole = wanted.some(short) ? new Set(readings.flatMap((x) => x.split(/[&=?#/;]/))) : new Set();
+  // Cut at the lines before their ends are lost, and what is left at every mark of an address or a list.
+  const pieces = () => sent.flatMap((x) => x.split(/\r?\n/)).flatMap(readingsOf);
+  const whole = new Set(wanted.some(short) ? pieces().flatMap((x) => x.split(/[&=?#/;:,"]/)) : []);
   const singles = joined.filter((_, i) => i % 2 === 1);
-  // Letters that this can't read may be any.
+  // Letters that this can't read may be any. Of the body only: an honest address on the way back may hold a broken one.
   const unread = !isUtf8(unescaped(sent.at(-1)));
   return wanted.some((s) =>
     short(s)
