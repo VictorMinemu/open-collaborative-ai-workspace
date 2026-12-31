@@ -19,7 +19,7 @@ export const API_DRAFT_LIMITS = {
   droppedListed: 40,
   specBytes: 16777216,
   specMs: 20000,
-  /** A document split over files (ADR-0204): how many, from how many hosts, in how many rounds and how long in all. */
+  /** A document split over files (ADR-0208): how many, from how many hosts, in how many rounds and how long in all. */
   files: 120,
   fileBytes: 2097152,
   fileHosts: 3,

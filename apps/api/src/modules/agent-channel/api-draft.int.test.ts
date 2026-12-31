@@ -209,7 +209,7 @@ it("only an editor can read a definition and confirm its changes", async () => {
   });
 });
 
-/** ADR-0204: more kinds of document, and connections that grow by parts. */
+/** ADR-0208: more kinds of document, and connections that grow by parts. */
 const spec = (name: string, more: Json = {}) => ({
   kind: "openapi",
   mode: "include",

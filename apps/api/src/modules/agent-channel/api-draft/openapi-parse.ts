@@ -233,7 +233,7 @@ function freeName(name: string, taken: Set<string>): string {
 }
 
 /**
- * The connection a document gives (ADR-0194), or what it adds to one there is (ADR-0204). Each operation stands or
+ * The connection a document gives (ADR-0194), or what it adds to one there is (ADR-0208). Each operation stands or
  * falls alone: what this workspace cannot run is left out and named, so the agent and the person know the connection is
  * not the whole service.
  */

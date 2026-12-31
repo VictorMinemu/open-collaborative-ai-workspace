@@ -8,7 +8,7 @@ import {
 import { describe, expect, it } from "vitest";
 import { openApiCandidate } from "./openapi-parse";
 
-/** ADR-0204: a connection grows by parts. What it has is never changed by adding to it. */
+/** ADR-0208: a connection grows by parts. What it has is never changed by adding to it. */
 const specUrl = "https://docs.example/orders.json";
 const tool = (more: Partial<ApiTool> = {}) => ({
   name: "list_items",

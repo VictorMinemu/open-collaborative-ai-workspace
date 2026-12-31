@@ -2,7 +2,7 @@ import { AgentChannelApiDraftResponse, API_DRAFT_LIMITS, type ApiConnectorDefini
 import { expect, it } from "vitest";
 import { openApiCandidate, openApiIndex } from "./openapi-parse";
 
-/** ADR-0204: a service with a thousand actions is found by pages and by its own areas. */
+/** ADR-0208: a service with a thousand actions is found by pages and by its own areas. */
 const specUrl = "https://docs.example/openapi.json";
 const bytesOf = (doc: object) => Buffer.from(JSON.stringify(doc));
 const doc = (paths: object, extra: object = {}) =>

@@ -47,7 +47,7 @@ export async function fetchOpenApiDocument(
 }
 
 /**
- * The files a split document refers to (ADR-0204). Its author chose these addresses, so each one passes every check of
+ * The files a split document refers to (ADR-0208). Its author chose these addresses, so each one passes every check of
  * the document itself, and all of them share one allowance of bytes, hosts and time. One that fails is not in the answer.
  */
 export function referredFiles(core: Reach, url: string, documentBytes: number): MoreFiles {

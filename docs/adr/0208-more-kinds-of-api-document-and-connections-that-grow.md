@@ -1,4 +1,4 @@
-# ADR-0204 · More kinds of API document, and connections that grow by parts
+# ADR-0208 · More kinds of API document, and connections that grow by parts
 
 **Status** Accepted. Extends [ADR-0194](0194-a-companys-own-connection-to-any-service.md).
 

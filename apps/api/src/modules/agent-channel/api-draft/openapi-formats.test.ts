@@ -2,7 +2,7 @@ import { API_DRAFT_LIMITS, hasBlockingApiFinding, scanApiConnectorDefinition } f
 import { describe, expect, it } from "vitest";
 import { openApiCandidate, openApiIndex } from "./openapi-parse";
 
-/** The formats services really publish besides OpenAPI 3.0 and 3.1 (ADR-0204). */
+/** The formats services really publish besides OpenAPI 3.0 and 3.1 (ADR-0208). */
 const specUrl = "https://docs.example/api/swagger.json";
 const bytesOf = (doc: object) => Buffer.from(JSON.stringify(doc));
 const all = { specUrl, include: "all" as const };

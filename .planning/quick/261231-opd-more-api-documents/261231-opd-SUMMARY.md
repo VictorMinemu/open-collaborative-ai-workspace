@@ -2,7 +2,7 @@
 quick_id: 261231-opd
 status: in_review
 date: 2026-12-30
-adr: 0204
+adr: 0208
 ---
 
 # Summary: more kinds of API document, and connections that grow by parts (part 2)
