@@ -569,6 +569,9 @@ The app downloads it, warns, counts down five minutes (**Later** waits an hour, 
 Work Zone turn runs and nobody has unsent text. Where updates are **Off**, for the organization or on that computer, it
 only says that the update is required.
 
+The tray and the Runtime menu show it too, with the time of the restart and **Later**, so it can wait even with no
+window open. An app that had no window open comes back without one after an update.
+
 To require one, set the oldest version that may stay in `apps/desktop/update-policy.json`, in the commit you release:
 
 ```json
