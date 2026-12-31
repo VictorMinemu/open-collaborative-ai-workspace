@@ -56,13 +56,19 @@ const RESTART_TEXT =
   "repeating it. Background commands and subagents of before are gone. A question or a permission request that was open " +
   "got no answer and has expired: ask again if you still need it.";
 
+/** ADR-0210: the process ended before it said whether it had the message. */
+const UNSURE_TEXT =
+  "The request below may or may not have reached you just before the process that worked on it ended (the computer or the " +
+  "app restarted). Look at what is already done, here and in the real state, before you act: do what is missing, and do " +
+  "not repeat a step that took effect. If you cannot find out whether something was done, say so instead of repeating it.";
+
 const CONTINUE_TEXT =
   "Go on with the request above from where it stopped. The platform interrupted it (a usage limit or an expired " +
   "sign-in), not the person. Check what is already done before you act, and do not repeat a step that took effect.";
 
-/** Whether the runtime's process has the conversation that the continuation speaks of. */
-const keepsConversation = (s: Pick<SessionRow, "runtimeSessionId">, p: Pick<Prompt, "pause">) =>
-  !!s.runtimeSessionId && !p.pause?.fresh;
+/** Whether the runtime's process has the conversation that the continuation speaks of, with its request. */
+export const keepsConversation = (s: Pick<SessionRow, "runtimeSessionId">, p: Pick<Prompt, "pause">) =>
+  !!s.runtimeSessionId && !p.pause?.fresh && !p.pause?.unsure;
 
 const JOINED = "\n\nAdded while it ran:\n\n";
 
@@ -76,7 +82,7 @@ export function dispatchText(
   joined: readonly string[] = [],
 ) {
   if (!p.pause?.continues) return p.body;
-  const text = p.pause.lost ? RESTART_TEXT : CONTINUE_TEXT;
+  const text = p.pause.unsure ? UNSURE_TEXT : p.pause.lost ? RESTART_TEXT : CONTINUE_TEXT;
   if (keepsConversation(s, p)) return text;
   // Without the runtime's own conversation the continuation carries the request it speaks of.
   return [`${text}\n\nThe request was:\n\n${p.body}`, ...joined].join(JOINED);
@@ -103,12 +109,13 @@ export function sameDispatchText(p: Pick<Prompt, "body" | "pause">, text: unknow
 
 /** What stays known of a prompt that waits again. Once it ran, the process had its conversation and the cut is over. */
 const carried = (p: Prompt) => {
-  const { cuts, lost, fresh } = p.pause ?? {};
+  const { cuts, lost, fresh, unsure } = p.pause ?? {};
   const unread = p.status === "dispatched";
   return {
     ...(cuts ? { cuts } : {}),
     ...(unread && lost ? { lost } : {}),
     ...(unread && fresh ? { fresh } : {}),
+    ...(unread && unsure ? { unsure } : {}),
   };
 };
 
@@ -257,6 +264,7 @@ export async function requeueCut(
     count: p.pause?.count ?? 0,
     continues: true,
     lost: true,
+    ...(p.status === "dispatched" && !p.pause?.continues ? { unsure: true } : {}),
     cuts,
   });
 }

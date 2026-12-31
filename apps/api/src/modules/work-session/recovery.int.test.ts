@@ -143,15 +143,30 @@ describe("Inventory evidence", () => {
     expect(restored.pending("session.start")).toHaveLength(0);
   });
 
-  it.each(["checkout", "resume", "mode"] as const)(
-    "requires current %s evidence for a provider resume",
+  it("starts a new conversation when the computer cannot prove the old one's folder", async () => {
+    const { id, token, peer } = await create({ checkout: false });
+    await peer.close();
+    const recovery = await reconnect(token, [], { checkout: false });
+    const launch = await recovery.command("session.start", id);
+    expect(launch.payload).not.toHaveProperty("resumeRuntimeSessionId");
+    recovery.ack(launch.id);
+    await deviceBarrier(recovery);
+    expect((await detail(id)).session).toMatchObject({ status: "idle", offlineSince: null });
+  });
+
+  it.each(["resume", "mode"] as const)(
+    "waits for current %s evidence before a provider resume, and says so",
     async (kind) => {
       const opts = { [kind]: false };
       const { id, token, peer } = await create(opts);
       await peer.close();
       const recovery = await reconnect(token, [], opts);
+      await eventually(async () => (await detail(id)).session.resuming?.state === "retrying");
       expect(recovery.pending("session.start")).toHaveLength(0);
-      expect((await detail(id)).session.status).toBe("host_offline");
+      expect((await detail(id)).session).toMatchObject({
+        status: "provisioning",
+        resuming: { detail: "This session’s agent isn’t ready on the computer yet." },
+      });
       expect(
         (
           await sql.query(
@@ -160,36 +175,36 @@ describe("Inventory evidence", () => {
           )
         ).rows[0].n,
       ).toBe(1);
-      if (kind !== "checkout") {
-        await recovery.close();
-        const ready = await reconnect(token, []);
-        const launch = await ready.command("session.start", id);
-        expect(launch.payload.resumeRuntimeSessionId).toBe(`rt-${id}`);
-        ready.ack(launch.id);
-        await deviceBarrier(ready);
-        expect((await detail(id)).session).toMatchObject({ status: "idle", offlineSince: null });
-      }
+      await recovery.close();
+      const ready = await reconnect(token, []);
+      const launch = await ready.command("session.start", id);
+      expect(launch.payload.resumeRuntimeSessionId).toBe(`rt-${id}`);
+      ready.ack(launch.id);
+      await deviceBarrier(ready);
+      expect((await detail(id)).session).toMatchObject({ status: "idle", offlineSince: null });
     },
   );
 
-  it("holds a queued provider launch after capabilities change and retries the same command with evidence", async () => {
+  it("holds a queued provider launch after capabilities change and starts it again with evidence", async () => {
     const { id, peer, token } = await create();
     await peer.close();
     const restarting = await reconnect(token, []);
     const start = await restarting.command("session.start", id);
     await restarting.close();
     const incompatible = await reconnect(token, [], { resume: false });
+    await eventually(async () => (await detail(id)).session.resuming?.state === "retrying");
     expect(incompatible.pending("session.start")).toHaveLength(0);
-    expect((await detail(id)).session.status).toBe("host_offline");
     await incompatible.close();
     const ready = await reconnect(token, []);
-    expect((await ready.command("session.start", id)).id).toBe(start.id);
+    const again = await ready.command("session.start", id);
+    expect(again.id).not.toBe(start.id);
+    expect(again.payload.resumeRuntimeSessionId).toBe(`rt-${id}`);
   });
 });
 describe("Command outcomes", () => {
   setup();
   it.each(["pending", "sent", "acked"] as const)(
-    "reconciles a %s attempt without repeating an uncertain side effect",
+    "reconciles a %s attempt, and says so when nobody knows whether it ran",
     async (state) => {
       const { id, peer, token } = await create();
       const hold =
@@ -219,7 +234,7 @@ describe("Command outcomes", () => {
       expect(next.pending("prompt")).toHaveLength(0);
       const parked = await detail(id);
       expect(parked.prompts.find((p) => p.id === task)).toMatchObject({
-        status: state === "pending" ? "queued" : "failed",
+        status: "queued",
         position: before.prompts[0]!.position,
         authorUserId: before.prompts[0]!.authorUserId,
       });
@@ -230,7 +245,11 @@ describe("Command outcomes", () => {
       next.ack(start.id);
       const only = await next.command("prompt", id);
       expect(only.id).not.toBe(command.id);
-      expect(only.payload.promptId).toEqual(state === "pending" ? sentAgain(task) : later);
+      expect(only.payload.promptId).toEqual(sentAgain(task));
+      // ADR-0210: never the bare request again. The agent hears that it may already have had it.
+      const unsure = /^The request below may or may not have reached you/;
+      if (state === "pending") expect(only.payload.text).not.toMatch(unsure);
+      else expect(only.payload.text).toMatch(unsure);
       next.ack(only.id);
       await deviceBarrier(next);
       expect(next.pending("prompt")).toHaveLength(0);
@@ -326,7 +345,7 @@ describe("Device refusals", () => {
     peer.ack(launch.id);
     expect((await peer.command("prompt", id)).payload.promptId).toEqual(sentAgain(task));
   });
-  it("keeps a turn that started before a contradictory refusal, and sends nothing without an inventory", async () => {
+  it("goes on with a turn that started before a contradictory refusal, in a new process", async () => {
     const { id, peer } = await create();
     const task = await submit(id);
     const command = await peer.command("prompt", id);
@@ -334,13 +353,15 @@ describe("Device refusals", () => {
     await deviceBarrier(peer);
     expect((await detail(id)).prompts[0]?.status).toBe("running");
     peer.ack(command.id, false, "session is not active on this device");
-    await deviceBarrier(peer);
-    const kept = await detail(id);
-    expect(kept.session.status).toBe("host_offline");
-    // ADR-0200: it waits for the inventory of a new link, and then goes on.
-    expect(kept.prompts).toMatchObject([{ id: task, status: "queued" }]);
+    // ADR-0210: the computer is connected, so no other inventory follows.
+    const launch = await peer.command("session.start", id);
+    expect(launch.payload.resumeRuntimeSessionId).toBe(`rt-${id}`);
+    expect((await detail(id)).prompts).toMatchObject([{ id: task, status: "queued" }]);
     expect(peer.pending("prompt")).toHaveLength(0);
-    expect(peer.pending("session.start")).toHaveLength(0);
+    peer.ack(launch.id);
+    const on = await peer.command("prompt", id);
+    expect(on.payload.promptId).toEqual(sentAgain(task));
+    expect(on.payload.text).toMatch(/^Go on with the request above/);
   });
   it("does not treat an inactive receipt as inventory for a parked session", async () => {
     const { id, peer, token } = await create();

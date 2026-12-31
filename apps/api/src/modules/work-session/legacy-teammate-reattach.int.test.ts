@@ -355,7 +355,7 @@ it("a session that changed hands asks the owner, and the approval starts it fres
   ]);
 });
 
-it("after approval, a 0.7 launch keeps its thread parked until its proof comes back", async () => {
+it("after approval, a 0.7 launch without proof of its thread starts a fresh one at once", async () => {
   const id = await legacyTeammateSession("0.7");
   await reconnect();
   expect(await row(id)).toEqual({ status: "host_offline", thread: `rt-${id}`, request: "pending" });
@@ -364,10 +364,8 @@ it("after approval, a 0.7 launch keeps its thread parked until its proof comes b
     expectedRevision: 1,
   });
   expect(accepted.status).toBe(200);
-  await deviceBarrier(core.device);
-  expect(await row(id)).toEqual({ status: "host_offline", thread: `rt-${id}`, request: "activated" });
-  expect(sentTo(id)).toBe(false);
-  expect(await starts(id)).toHaveLength(1);
+  // ADR-0210: with the computer connected nothing else would ever bring that proof.
+  await startsFresh(id);
 });
 
 it("a creator who may not launch it today gets nothing written, and comes back once allowed again", async () => {
