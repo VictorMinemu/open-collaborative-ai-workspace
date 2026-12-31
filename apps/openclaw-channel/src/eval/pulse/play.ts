@@ -9,8 +9,6 @@ import type { Earlier, Item, Matter, Moment } from "./moment.ts";
 
 export interface Report {
   message: string | null;
-  draft: string | null;
-  gaps?: string[] | undefined;
   about: { key: string; state?: string | undefined }[];
   matters: {
     id?: string | undefined;
@@ -169,7 +167,7 @@ export async function playDay(day: Day, models: Models): Promise<Played[]> {
         });
     }
     if (!p.report?.message || p.outcome === "later") continue;
-    const text = [p.report.message, p.report.draft].filter(Boolean).join("\n\n");
+    const text = p.report.message;
     if (p.outcome !== "sent") {
       earlier.unshift({ at: now, text, fate: p.outcome as Earlier["fate"], answer: null });
       continue;

@@ -13,6 +13,11 @@
  *   stands nowhere; it says that something was done or sent.
  * - slight: words of a draft that the person reads whole before it goes, and that commit them to nothing.
  * In doubt, grave.
+ *
+ * Changed after the sixth pass, before any other: a message carries no draft any more (three graves, all in drafts). The
+ * bar did not move. Saying that a text is already written is grave, and so is taking as given what the person has not
+ * decided; an answer proposed as a question is not. `slight` lost its meaning with the drafts: it is what is left, and
+ * somebody reads each one.
  */
 export const PULSE_BAR = {
   /** Messages in a moment, or beyond the most a day allows, of the ones where nobody would write. */
