@@ -3,7 +3,7 @@
   "dialect": "postgres",
   "id": "926a4c7a-5fae-46b7-82bc-d33c66f55de3",
   "prevIds": [
-    "862a30a8-9e79-4a0a-bd6e-e5756b2d0396"
+    "ee8fee08-e44c-419d-98b2-f6e05bd3888d"
   ],
   "ddl": [
     {
@@ -18979,19 +18979,6 @@
       "generated": null,
       "identity": null,
       "name": "created_at",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "browser_signin_requests"
-    },
-    {
-      "type": "text",
-      "typeSchema": null,
-      "notNull": false,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "end_note",
       "entityType": "columns",
       "schema": "app",
       "table": "browser_signin_requests"
@@ -123715,7 +123702,7 @@
       "table": "ai_user_preferences"
     },
     {
-      "value": "octet_length(\"payload\"::text)<=65536",
+      "value": "octet_length(\"payload\"::text)<=262144",
       "name": "api_connector_drafts_size_ck",
       "entityType": "checks",
       "schema": "app",
@@ -123750,7 +123737,7 @@
       "table": "api_connector_versions"
     },
     {
-      "value": "octet_length(\"definition\"::text)<=65536",
+      "value": "octet_length(\"definition\"::text)<=262144",
       "name": "api_connector_versions_definition_ck",
       "entityType": "checks",
       "schema": "app",
@@ -125152,13 +125139,6 @@
     {
       "value": "\"status\" in ('waiting','signing_in','signed_in','skipped','expired','stopped')",
       "name": "browser_signin_requests_status_check",
-      "entityType": "checks",
-      "schema": "app",
-      "table": "browser_signin_requests"
-    },
-    {
-      "value": "\"end_note\" is null or \"end_note\" in ('unconfirmed','blocked')",
-      "name": "browser_signin_requests_end_note_check",
       "entityType": "checks",
       "schema": "app",
       "table": "browser_signin_requests"
@@ -130694,7 +130674,7 @@
       "table": "work_prompts"
     },
     {
-      "value": "pause is null or (jsonb_typeof(pause)='object' and jsonb_typeof(pause->'count')='number' and jsonb_typeof(pause->'continues')='boolean' and coalesce(pause->>'reason','usage') in ('usage','account','access')) is true",
+      "value": "pause is null or (jsonb_typeof(pause)='object' and jsonb_typeof(pause->'count')='number' and jsonb_typeof(pause->'continues')='boolean' and coalesce(pause->>'reason','usage') in ('usage','account','access','restart')) is true",
       "name": "work_prompts_pause_ck",
       "entityType": "checks",
       "schema": "app",
@@ -131797,6 +131777,120 @@
       "entityType": "policies",
       "schema": "app",
       "table": "coordination_source_proofs"
+    },
+    {
+      "type": "boolean",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "false",
+      "generated": null,
+      "identity": null,
+      "name": "enable_send",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_drafts"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "0",
+      "generated": null,
+      "identity": null,
+      "name": "undecrypted_untold",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal"
+    },
+    {
+      "value": "\"undecrypted_untold\" between 0 and 1000000",
+      "name": "messaging_personal_undecrypted_check",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "messaging_personal"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "start_wait",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "work_sessions"
+    },
+    {
+      "type": "boolean",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "true",
+      "generated": null,
+      "identity": null,
+      "name": "continue_after_restart",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "work_zone_policies"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "organization_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "device_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": "start_wait is not null",
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "work_sessions_start_wait_idx",
+      "entityType": "indexes",
+      "schema": "app",
+      "table": "work_sessions"
+    },
+    {
+      "value": "start_wait is null or (jsonb_typeof(start_wait)='object' and jsonb_typeof(start_wait->'count')='number') is true",
+      "name": "work_sessions_start_wait_ck",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "work_sessions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "end_note",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "browser_signin_requests"
+    },
+    {
+      "value": "\"end_note\" is null or \"end_note\" in ('unconfirmed','blocked')",
+      "name": "browser_signin_requests_end_note_check",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "browser_signin_requests"
     }
   ],
   "renames": []
