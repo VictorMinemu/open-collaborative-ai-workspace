@@ -617,6 +617,18 @@ describe("a yes typed under a waiting card: ADR-0189 as shipped, never the judge
         expect((await sent(event.eventId)).jobs).toHaveLength(0);
         await s.done(yes);
       }
+      // A session's output read in a turn that inherited its marks: the route's claim lets that turn through (it is
+      // exempt), and the approval service alone keeps it to the tap.
+      {
+        const { yes, event } = await waiting(`canary-yes-output-${mode} Nos vemos el sábado.`);
+        await s.su.query(
+          "update app.agent_turns set session_output_read = true, taint_inherited = true where event_id = $1",
+          [yes.eventId],
+        );
+        expect(await ok(answerCard(yes))).toMatchObject({ ok: false, code: "tainted" });
+        expect((await sent(event.eventId)).jobs).toHaveLength(0);
+        await s.done(yes);
+      }
       // A colleague's data read in this turn is outside content too, and the route's own claim lets that turn through:
       // the approval service alone keeps it to the tap.
       const { yes, event } = await waiting(`canary-yes-member-${mode} Nos vemos el viernes.`);
@@ -1004,7 +1016,8 @@ describe("review fixes (ADR-0202)", () => {
   );
 
   it("#4: a newest message longer than the judge reads whole waits on its card", async () => {
-    const long = `Dile a Bea Ruiz que llego a las cinco. ${"Te cuento lo de hoy con calma. ".repeat(150)}`;
+    // Filler that shares no word with any chat's name, so only the length decides.
+    const long = `Dile a Bea Ruiz que llego a las cinco. ${"Todo va bien por aquí. ".repeat(200)}`;
     expect(long.length).toBeGreaterThan(4_000);
     const { event } = await s.open(long);
     isCard(await draft(event, { to: "Bea Ruiz", text: "canary-cut Llego a las cinco." }));
