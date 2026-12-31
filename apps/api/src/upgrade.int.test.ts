@@ -279,6 +279,8 @@ const COMPUTER_CARD = "20270204090000_computer_card";
 const PROVIDER_MODELS = "20270205090000_provider_model_lists";
 /** ADR-0190: a sealed newest-message key per personal chat, and messages kept by kind. */
 const WHATSAPP_ANCHORS = "20270207100000_personal_whatsapp_anchors";
+/** ADR-0201: undecrypted incoming messages not told to the owner yet (one column, 0 on every upgraded row). */
+const WHATSAPP_UNDECRYPTED = "20270209100000_personal_whatsapp_undecrypted";
 /** ADR-0200: cut turns and refused starts wait (a wider check, one nullable column, one switch that is on). */
 const WORK_ZONE_RESTART = "20270212090000_work_zone_restart";
 const WORK_TERMINALS = "20270214090000_work_terminals";
@@ -449,6 +451,7 @@ const HEAD_ONLY = [
   COMPUTER_CARD,
   PROVIDER_MODELS,
   WHATSAPP_ANCHORS,
+  WHATSAPP_UNDECRYPTED,
   WORK_ZONE_RESTART,
   WORK_TERMINALS,
 ];
@@ -2752,6 +2755,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         COMPUTER_CARD,
         PROVIDER_MODELS,
         WHATSAPP_ANCHORS,
+        WHATSAPP_UNDECRYPTED,
         WORK_ZONE_RESTART,
         WORK_TERMINALS,
       ]);

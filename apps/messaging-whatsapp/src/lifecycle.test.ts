@@ -313,7 +313,7 @@ async function personalSession(
   mode: "all" | "chosen" | "none" = "chosen",
   phone?: string,
   namesAfterMs?: number,
-  extra: { holdLive?: true; live?: () => boolean } = {},
+  extra: { holdLive?: true; live?: () => boolean; frames?: 2 | 3 } = {},
 ) {
   const lib = fakePackage();
   const frames: MessagingFrame[] = [];
@@ -329,7 +329,7 @@ async function personalSession(
     pairing: true,
     personal: {
       scope: { mode, chats, since: Date.now() - 14 * DAY },
-      frames: 2,
+      frames: extra.frames ?? 2,
       ...(phone ? { phone } : {}),
       ...(extra.holdLive ? { holdLive: extra.holdLive } : {}),
     },
@@ -530,6 +530,92 @@ it("sends the counts of messages it could not decrypt before it says it drained 
   const sum = (w: string) =>
     before.reduce((n, f) => n + (f.kind === "trace" ? ((f.counts as Record<string, number>)[w] ?? 0) : 0), 0);
   expect(sum("undecrypted_direct") + sum("undecrypted_group")).toBe(4);
+  await worker.stop(false);
+});
+
+// ADR-0201: a message that could not be decrypted, sent again by its sender, and then decrypted. Neutral ids only.
+const RESENT_CHAT = "90061@lid";
+async function resentSession(frames: 2 | 3) {
+  const session = await personalSession([RESENT_CHAT], "chosen", undefined, undefined, { frames });
+  const { RELEASE_LINES } = await import("./release-log");
+  const { personalRow } = await import("./testing");
+  session.open();
+  await session.worker.flush();
+  const logger = session.lib.config()?.logger as { error(o: unknown, m: string): void } | undefined;
+  if (!logger) throw Error("No logger");
+  const id = "3EB0RESENT00000000001";
+  const key = { remoteJid: RESENT_CHAT, fromMe: false, id };
+  logger.error({ key, author: RESENT_CHAT, messageType: "msg" }, RELEASE_LINES.decrypting);
+  // The release keeps a placeholder for it first: no message, the ciphertext stub. That is not a recovery.
+  session.lib.ev.emit("messages.upsert", {
+    type: "notify",
+    messages: [{ key, messageTimestamp: Math.floor(Date.now() / 1000), messageStubType: 2 }],
+  });
+  // Its sender sends it again and it decrypts: the same id, now with its text.
+  session.lib.ev.emit("messages.upsert", {
+    type: "notify",
+    messages: [personalRow(RESENT_CHAT, { id, text: "Reenviado" })],
+  });
+  // The same id again (a duplicate delivery) is not counted twice.
+  session.lib.ev.emit("messages.upsert", {
+    type: "notify",
+    messages: [personalRow(RESENT_CHAT, { id, text: "Reenviado" })],
+  });
+  await new Promise((r) => setTimeout(r, 1_100));
+  await session.worker.flush();
+  const sum = (w: string) =>
+    session.frames.reduce(
+      (n, f) => n + (f.kind === "trace" ? ((f.counts as Record<string, number>)[w] ?? 0) : 0),
+      0,
+    );
+  return { ...session, sum };
+}
+it("counts a message it could not decrypt and later decrypted as recovered, never saying which (ADR-0201)", async () => {
+  const { frames, worker, sum } = await resentSession(3);
+  expect(sum("undecrypted_direct")).toBe(1);
+  expect(sum("undecrypted_recovered")).toBe(1);
+  // No id of it leaves the worker in any trace.
+  const traces = JSON.stringify(frames.filter((f) => f.kind === "trace"));
+  expect(traces).not.toContain("3EB0RESENT");
+  expect(traces).not.toContain(RESENT_CHAT);
+  await worker.stop(false);
+});
+it("an API that announced frames 2 never gets the recovered word", async () => {
+  const { frames, worker, sum } = await resentSession(2);
+  expect(sum("undecrypted_direct")).toBe(1);
+  expect(JSON.stringify(frames)).not.toContain("undecrypted_recovered");
+  await worker.stop(false);
+});
+it("remembers a bounded number of undecrypted ids, oldest first out (ADR-0201)", async () => {
+  const { UNREADABLE_IDS } = await import("./lifecycle");
+  const { lib, frames, worker, open } = await personalSession([RESENT_CHAT], "chosen", undefined, undefined, {
+    frames: 3,
+  });
+  const { RELEASE_LINES } = await import("./release-log");
+  const { personalRow } = await import("./testing");
+  open();
+  await worker.flush();
+  const logger = lib.config()?.logger as { error(o: unknown, m: string): void } | undefined;
+  if (!logger) throw Error("No logger");
+  const id = (i: number) => `3EB0BOUND${String(i).padStart(12, "0")}`;
+  for (let i = 0; i <= UNREADABLE_IDS; i++)
+    logger.error(
+      { key: { remoteJid: RESENT_CHAT, id: id(i) }, author: RESENT_CHAT, messageType: "msg" },
+      RELEASE_LINES.decrypting,
+    );
+  // The first one fell out of memory; the last one is still known.
+  lib.ev.emit("messages.upsert", {
+    type: "notify",
+    messages: [personalRow(RESENT_CHAT, { id: id(0) }), personalRow(RESENT_CHAT, { id: id(UNREADABLE_IDS) })],
+  });
+  await new Promise((r) => setTimeout(r, 1_100));
+  await worker.flush();
+  const recovered = frames.reduce(
+    (n, f) =>
+      n + (f.kind === "trace" ? ((f.counts as Record<string, number>).undecrypted_recovered ?? 0) : 0),
+    0,
+  );
+  expect(recovered).toBe(1);
   await worker.stop(false);
 });
 

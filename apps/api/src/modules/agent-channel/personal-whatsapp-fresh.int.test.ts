@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { type AgentMentionEvent, BUILTIN_TOOLS, type PersonalText, WHATSAPP_SENTENCES } from "@ocw/contracts";
+import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type BotChatStack, startBotChatStack } from "../../testing-bot-chat";
 import { personalChatHandle } from "../messaging/personal-ingest";
@@ -66,10 +67,6 @@ const deps = (
   core: s.core,
   perms: createPermissionService(s.core),
   ready,
-  unreadable: {
-    count: (linkId: string) => controller.windows.unreadable(linkId),
-    seen: (linkId: string, n: number) => controller.windows.unreadableSeen(linkId, n),
-  },
 });
 const ask = (ready?: Parameters<typeof deps>[0], since?: string) =>
   storedTurn("mention").then((event) =>
@@ -316,7 +313,15 @@ describe("an action this turn does not offer (report B)", () => {
 });
 
 describe("messages that could not be decrypted (ADR-0201)", () => {
-  it("7 arrived, 4 could not be decrypted, 0 stored: the next question says 4, from no chat, even after the window closed", async () => {
+  /** The link's stored count of undecrypted messages its owner was not told yet. */
+  const untold = async () =>
+    (
+      await s.su.query("select undecrypted_untold from app.messaging_personal where link_id = $1", [
+        link.linkId,
+      ])
+    ).rows[0]?.undecrypted_untold as number;
+  /** A sync window whose worker sends `traces`, then says it drained, and then closes before anyone asks. */
+  async function windowWith(traces: Record<string, number>[], expected: number) {
     await stale();
     const before = worker.connects(link.linkId);
     expect(
@@ -329,23 +334,43 @@ describe("messages that could not be decrypted (ADR-0201)", () => {
     const peer = worker.peer(link.linkId);
     await peer.started;
     expect((await peer.emit({ kind: "identity", identity })).kind).toBe("ack");
-    const counts = { messages: 7, undecrypted: 4, undecrypted_direct: 3, undecrypted_group: 1 };
-    expect((await peer.emit({ kind: "trace", counts })).kind).toBe("ack");
+    for (const counts of traces) expect((await peer.emit({ kind: "trace", counts })).kind).toBe("ack");
     expect((await peer.emit({ kind: "drained" })).kind).toBe("ack");
-    // The window closes before anyone asks.
+    // Stored at the drain, before anyone asks.
+    await eventually(async () => (await untold()) === expected);
     await controller.windows.close(link.linkId);
-    // Nothing was stored from this window: asking for what came since now shows no message at all.
-    const since = new Date().toISOString();
-    const first = await ask(async () => {
-      throw new Error("A recent sync needs no wait");
-    }, since);
-    if (!first.ok) throw new Error(first.code);
-    expect(first.messages).toEqual([]);
-    expect(first.status).toMatchObject({ undecrypted: 4, syncing: false, link: "connected" });
-    // Told once: the next question no longer carries them.
-    const second = await ask(undefined, since);
-    if (!second.ok) throw new Error(second.code);
-    expect(second.status).not.toHaveProperty("undecrypted");
+    expect(await untold()).toBe(expected);
+  }
+  const noWait = async () => {
+    throw new Error("A recent sync needs no wait");
+  };
+
+  it("7 arrived, 4 could not be decrypted, 0 stored: the next question says 4, from no chat, even after an API restart", async () => {
+    const counts = { messages: 7, undecrypted: 4, undecrypted_direct: 3, undecrypted_group: 1 };
+    await windowWith([counts], 4);
+    // The API restarts between the window and the question: a new controller holds nothing of the old one.
+    const restarted = createWhatsAppController(
+      { core: s.core, perms: createPermissionService(s.core) },
+      new PairingFrames(),
+      worker.connect,
+      60_000,
+      { idleMs: 600_000 },
+    );
+    try {
+      // Nothing was stored from this window: asking for what came since now shows no message at all.
+      const since = new Date().toISOString();
+      const first = await ask((ref, ms) => restarted.windows.ready(ref, ms).then(noWait), since);
+      if (!first.ok) throw new Error(first.code);
+      expect(first.messages).toEqual([]);
+      expect(first.status).toMatchObject({ undecrypted: 4, syncing: false, link: "connected" });
+      // Told once: the next question no longer carries them.
+      expect(await untold()).toBe(0);
+      const second = await ask(noWait, since);
+      if (!second.ok) throw new Error(second.code);
+      expect(second.status).not.toHaveProperty("undecrypted");
+    } finally {
+      await restarted.close();
+    }
     // The window's own record: counts only, nothing stored from it.
     const audit = (
       await s.su.query(
@@ -356,6 +381,97 @@ describe("messages that could not be decrypted (ADR-0201)", () => {
     ).rows[0]?.metadata as { trace?: Record<string, number>; ingest?: Record<string, number> };
     expect(audit.trace).toMatchObject(counts);
     expect(audit.ingest?.stored ?? 0).toBe(0);
+  });
+
+  it("one that could not be decrypted, was sent again and then read is not mentioned", async () => {
+    await windowWith(
+      [
+        { undecrypted: 1, undecrypted_direct: 1 },
+        { messages: 1, undecrypted_recovered: 1 },
+      ],
+      0,
+    );
+    const answer = await ask(noWait, new Date().toISOString());
+    if (!answer.ok) throw new Error(answer.code);
+    expect(answer.status).not.toHaveProperty("undecrypted");
+    // A recovery never takes the count below zero.
+    await windowWith([{ messages: 1, undecrypted_recovered: 3 }], 0);
+  });
+
+  it("only what an answer told comes off: one that came meanwhile is told next time", async () => {
+    await windowWith([{ undecrypted: 2, undecrypted_group: 2 }], 2);
+    const first = await ask(noWait, new Date().toISOString());
+    if (!first.ok) throw new Error(first.code);
+    expect(first.status).toMatchObject({ undecrypted: 2 });
+    await windowWith([{ undecrypted: 1, undecrypted_direct: 1 }], 1);
+    const second = await ask(noWait, new Date().toISOString());
+    if (!second.ok) throw new Error(second.code);
+    expect(second.status).toMatchObject({ undecrypted: 1 });
+    expect(await untold()).toBe(0);
+  });
+
+  it("the count stops at 1,000,000, and the column refuses more", async () => {
+    await s.su.query("update app.messaging_personal set undecrypted_untold = 999998 where link_id = $1", [
+      link.linkId,
+    ]);
+    await windowWith([{ undecrypted: 5, undecrypted_direct: 5 }], 1_000_000);
+    await expect(
+      s.su.query("update app.messaging_personal set undecrypted_untold = 1000001 where link_id = $1", [
+        link.linkId,
+      ]),
+    ).rejects.toThrow(/messaging_personal_undecrypted_check/);
+    await expect(
+      s.su.query("update app.messaging_personal set undecrypted_untold = -1 where link_id = $1", [
+        link.linkId,
+      ]),
+    ).rejects.toThrow(/messaging_personal_undecrypted_check/);
+    const answer = await ask(noWait, new Date().toISOString());
+    if (!answer.ok) throw new Error(answer.code);
+    expect(answer.status).toMatchObject({ undecrypted: 1_000_000 });
+    expect(await untold()).toBe(0);
+  });
+
+  it("a read that waits on the window sees the count the drain already stored", async () => {
+    expect(await untold()).toBe(0);
+    await stale();
+    const before = worker.connects(link.linkId);
+    const asked = ask();
+    await eventually(async () => worker.connects(link.linkId) > before, 10_000);
+    const peer = worker.peer(link.linkId);
+    await peer.started;
+    expect((await peer.emit({ kind: "identity", identity })).kind).toBe("ack");
+    expect((await peer.emit({ kind: "trace", counts: { undecrypted: 2, undecrypted_group: 2 } })).kind).toBe(
+      "ack",
+    );
+    expect((await peer.emit({ kind: "drained" })).kind).toBe("ack");
+    const answer = await asked;
+    if (!answer.ok) throw new Error(answer.code);
+    expect(answer.status).toMatchObject({ undecrypted: 2, syncing: false, link: "connected" });
+    expect(await untold()).toBe(0);
+    await controller.windows.close(link.linkId);
+  });
+
+  it("only the link's owner reads or changes the count", async () => {
+    await s.su.query("update app.messaging_personal set undecrypted_untold = 3 where link_id = $1", [
+      link.linkId,
+    ]);
+    try {
+      const seen = await s.core.db.withTenant({ organizationId: s.orgA, userId: s.alexId }, async (tx) => {
+        const read = await tx.execute(
+          sql`select undecrypted_untold from app.messaging_personal where link_id = ${link.linkId}`,
+        );
+        await tx.execute(
+          sql`update app.messaging_personal set undecrypted_untold = 0 where link_id = ${link.linkId}`,
+        );
+        return read.rows.length;
+      });
+      expect(seen).toBe(0);
+      expect(await untold()).toBe(3);
+    } finally {
+      await s.su.query("update app.messaging_personal set undecrypted_untold = 0 where link_id = $1", [
+        link.linkId,
+      ]);
+    }
   });
 });
 

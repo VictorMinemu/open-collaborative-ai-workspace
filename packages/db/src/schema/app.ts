@@ -14032,6 +14032,12 @@ export const messagingPersonal = appSchema.table(
      */
     syncAttemptAt: ts("sync_attempt_at"),
     syncFailures: smallint("sync_failures").notNull().default(0),
+    /**
+     * ADR-0201: incoming messages (direct or group, never the member's own phone) its workers could not decrypt and
+     * the owner was not told yet, less those that decrypted later. A count, never which chat. Written once per sync
+     * window (at its drain and its close) and lowered by the owner's answer that told it.
+     */
+    undecryptedUntold: integer("undecrypted_untold").notNull().default(0),
     historyState: text("history_state", { enum: ["idle", "pending", "done", "unavailable"] })
       .notNull()
       .default("idle"),
@@ -14058,6 +14064,7 @@ export const messagingPersonal = appSchema.table(
       sql`${t.suggested} is null or cardinality(${t.suggested}) <= 500`,
     ),
     check("messaging_personal_sync_failures_check", sql`${t.syncFailures} between 0 and 100`),
+    check("messaging_personal_undecrypted_check", sql`${t.undecryptedUntold} between 0 and 1000000`),
   ],
 );
 

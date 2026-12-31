@@ -570,6 +570,14 @@ describe("personal filter", () => {
     expect(forApi({ kind: "trace", counts: { held_live: 1 } }, 2)).toBeUndefined();
     expect(forApi(newer, 3)).toBe(newer);
     for (const f of [personal, anchors, trace]) expect(forApi(f, 3)).toBe(f);
+    // ADR-0201: frames 3 also takes the recovered word; frames 2 never gets it.
+    const recovered: MessagingFrame = {
+      kind: "trace",
+      counts: { undecrypted_direct: 2, undecrypted_recovered: 1 },
+    };
+    expect(forApi(recovered, 2)).toEqual({ kind: "trace", counts: { undecrypted_direct: 2 } });
+    expect(forApi({ kind: "trace", counts: { undecrypted_recovered: 1 } }, 2)).toBeUndefined();
+    expect(forApi(recovered, 3)).toBe(recovered);
   });
 
   it("reports each chat's newest message once it moves, without any text (ADR-0190)", () => {

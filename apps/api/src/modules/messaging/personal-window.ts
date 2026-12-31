@@ -128,7 +128,21 @@ type Win = {
   history: Promise<unknown>;
   lastRequestAt: number;
   page?: Page;
+  /**
+   * ADR-0201: undecrypted incoming messages seen in this window, less those that decrypted later, not stored yet. Kept
+   * here and written once, at the drain and at the close, into `messaging_personal.undecrypted_untold`.
+   */
+  untold: number;
+  /** The drain's write, which every `ready` of this window awaits before it resolves. */
+  settled?: Promise<void>;
+  /** The link's owner, read once for the owner-only write. */
+  owner?: string | null;
 };
+
+/** ADR-0201: the stored count never goes below 0 or above 1,000,000. */
+export const UNDECRYPTED_CAP = 1_000_000;
+const untoldAfter = (delta: number) =>
+  sql`least(${UNDECRYPTED_CAP}, greatest(0, ${messagingPersonal.undecryptedUntold} + ${delta}))`;
 
 /** A pairing whose phone has not sent its first history. */
 const awaitsHistory = (w: Win) => !w.bySync && !w.historySeen;
@@ -189,11 +203,6 @@ export async function expirePersonalLease(d: Deps, tx: Tx, l: Link, now = Date.n
 
 export class PersonalWindows {
   readonly #wins = new Map<string, Win>();
-  /**
-   * ADR-0201: per link, how many incoming messages (direct or group, never the member's own phone) its workers could
-   * not decrypt since the owner last read that number. In memory, across windows; a count, never which chat.
-   */
-  readonly #unreadable = new Map<string, number>();
   readonly #opening = new Set<string>();
   /** Pairings whose worker is starting (WR-03): they count against the cap like an opening window. */
   readonly #pairing = new Set<string>();
@@ -262,6 +271,7 @@ export class PersonalWindows {
       waiters: new Set(),
       history: Promise.resolve(),
       lastRequestAt: 0,
+      untold: 0,
     };
     if (w.bySync)
       w.deadline = setTimeout(() => {
@@ -302,18 +312,27 @@ export class PersonalWindows {
       case "write":
         w.counts.keyBatches++;
         break;
-      case "drained":
+      case "drained": {
         w.drained = true;
         clearTimeout(w.deadline);
-        for (const waiter of w.waiters) waiter.resolve();
-        w.waiters.clear();
-        this.#schedule(linkId, w);
+        // ADR-0201: the window's count is stored before any wait resolves, so the read that waited reads it.
+        const settled = this.#persistUntold(w);
+        w.settled = settled;
+        void settled.then(() => {
+          for (const waiter of w.waiters) waiter.resolve();
+          w.waiters.clear();
+          this.#schedule(linkId, w);
+        });
         break;
+      }
       case "trace": {
         for (const [event, n] of Object.entries(f.counts) as [PersonalTrace, number][])
           w.trace[event] = (w.trace[event] ?? 0) + n;
-        const lost = (f.counts.undecrypted_direct ?? 0) + (f.counts.undecrypted_group ?? 0);
-        if (lost > 0) this.#unreadable.set(linkId, Math.min(1_000_000, this.unreadable(linkId) + lost));
+        // Incoming ones only (never the member's own phone); one that decrypted after a resend is no longer lost.
+        w.untold +=
+          (f.counts.undecrypted_direct ?? 0) +
+          (f.counts.undecrypted_group ?? 0) -
+          (f.counts.undecrypted_recovered ?? 0);
         w.progressDirty = true;
         void this.#progress(w).catch(() => {});
         break;
@@ -329,17 +348,39 @@ export class PersonalWindows {
     }
   }
 
+  /**
+   * ADR-0201: stores the window's count (one owner-only write, bounded to 0 … 1,000,000). A failed write keeps it for
+   * the next one.
+   */
+  async #persistUntold(w: Win) {
+    const delta = w.untold;
+    if (!delta) return;
+    w.untold = 0;
+    try {
+      const owner = await this.#ownerOf(w);
+      if (!owner) return;
+      await this.#d.core.db.withTenant({ organizationId: w.lease.organizationId, userId: owner }, (tx) =>
+        tx
+          .update(messagingPersonal)
+          .set({ undecryptedUntold: untoldAfter(delta), updatedAt: sql`now()` })
+          .where(eq(messagingPersonal.linkId, w.lease.linkId)),
+      );
+    } catch {
+      w.untold += delta;
+    }
+  }
+  async #ownerOf(w: Win) {
+    if (w.owner !== undefined) return w.owner;
+    const [row] = await this.#d.core.db.withTenant(userless(w.lease), (tx) =>
+      tx
+        .select({ owner: messagingLinks.ownerUserId })
+        .from(messagingLinks)
+        .where(eq(messagingLinks.id, w.lease.linkId)),
+    );
+    w.owner = row?.owner ?? null;
+    return w.owner;
+  }
   /** What the API did with one `personal` frame of this window: stored, and dropped by reason (counts only). */
-  /** ADR-0201: incoming messages of this link that could not be decrypted, not yet told to its owner. */
-  unreadable(linkId: string) {
-    return this.#unreadable.get(linkId) ?? 0;
-  }
-  /** ADR-0201: the owner was told `n` of them (newer ones stay counted). */
-  unreadableSeen(linkId: string, n: number) {
-    const left = this.unreadable(linkId) - n;
-    if (left > 0) this.#unreadable.set(linkId, left);
-    else this.#unreadable.delete(linkId);
-  }
   ingested(linkId: string, c: IngestCounts) {
     const w = this.#wins.get(linkId);
     if (!w || w.closing) return;
@@ -411,8 +452,13 @@ export class PersonalWindows {
         return l.ownerUserId;
       })
       .catch(() => null);
-    if (owner && drained)
-      await core.db
+    // ADR-0201: what this window still holds of its undecrypted count goes in the close's own write.
+    const untold = w.untold;
+    w.untold = 0;
+    const wrote =
+      !!owner &&
+      drained &&
+      (await core.db
         .withTenant({ organizationId: lease.organizationId, userId: owner }, (tx) =>
           tx
             .update(messagingPersonal)
@@ -421,6 +467,7 @@ export class PersonalWindows {
               lastSyncAt: sql`now()`,
               syncFailures: 0,
               updatedAt: sql`now()`,
+              ...(untold ? { undecryptedUntold: untoldAfter(untold) } : {}),
               // The phone never sent its first history: the member is told, instead of waiting for chats.
               ...(awaitsHistory(w)
                 ? {
@@ -430,7 +477,15 @@ export class PersonalWindows {
             })
             .where(eq(messagingPersonal.linkId, lease.linkId)),
         )
-        .catch(() => {});
+        .then(
+          () => true,
+          () => false,
+        ));
+    if (!wrote && untold) {
+      if (owner) w.owner = owner;
+      w.untold = untold;
+      await this.#persistUntold(w);
+    }
   }
 
   // --- Scope, history and readiness -------------------------------------------------------------------------------
@@ -476,6 +531,7 @@ export class PersonalWindows {
     const w = this.#wins.get(id);
     if (!w || w.closing) throw unavailable();
     if (w.drained) {
+      await w.settled;
       this.#schedule(id, w);
       return;
     }

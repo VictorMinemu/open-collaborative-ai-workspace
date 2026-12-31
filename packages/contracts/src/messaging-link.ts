@@ -196,11 +196,14 @@ export const PersonalTrace = z.enum([
   "held_live",
   "discarded_live",
   "unpaired",
+  // And an incoming message this worker could not decrypt, later decrypted when its sender sent it again. A count
+  // only; which message never leaves the worker.
+  "undecrypted_recovered",
 ]);
 export type PersonalTrace = z.infer<typeof PersonalTrace>;
 /** The trace words an API that announced `frames: 2` accepts (ADR-0190): all but the frames-3 ones. */
 export const PERSONAL_TRACE_V2: readonly PersonalTrace[] = PersonalTrace.options.filter(
-  (w) => w !== "held_live" && w !== "discarded_live" && w !== "unpaired",
+  (w) => w !== "held_live" && w !== "discarded_live" && w !== "unpaired" && w !== "undecrypted_recovered",
 );
 /** ADR-0190: the trace words of ADR-0180, all an API from before ADR-0190 accepts. */
 export const PERSONAL_TRACE_V1: readonly PersonalTrace[] = [
@@ -252,7 +255,7 @@ export const MessagingFrameSchema = z.discriminatedUnion("kind", [
       /**
        * ADR-0190: this API takes `anchors` frames, the kinds audio, sticker and other, and the ADR-0190 trace words.
        * An older API never sends it, so a newer worker started by it during a deploy keeps to what that API reads.
-       * `3` also takes the trace words `held_live`, `discarded_live` and `unpaired`.
+       * `3` also takes the trace words `held_live`, `discarded_live`, `unpaired` and `undecrypted_recovered`.
        */
       frames: z.union([z.literal(2), z.literal(3)]).optional(),
       /**
