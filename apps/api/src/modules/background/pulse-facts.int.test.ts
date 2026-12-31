@@ -1,9 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { PULSE_REPORT_LIMITS } from "@ocw/contracts";
+import { automations } from "@ocw/db";
+import { eq } from "drizzle-orm";
 import { beforeEach, expect, it } from "vitest";
 import { useBackground } from "../../testing-background";
 import { followClient, followTerms } from "../../testing-follow-ups";
 import { type Json, ok, type Res } from "../../testing-sandbox";
+import { recordOutcome } from "../automation/budget";
 import type { BackgroundDeps } from "./access";
 import { pulseFacts, readPulseThings } from "./pulse-facts";
 import { humanPulse } from "./testing-human-pulse";
@@ -264,4 +267,26 @@ it("never cuts an emoji in half: the database takes no half of one, and Pulse wo
   expect(all.messages).toMatchObject([{ fate: "answered" }]);
   // Only half an emoji is written as an escape.
   expect(JSON.stringify(all)).not.toMatch(/\\ud[89a-f]/u);
+});
+
+it("dates a stopped automation by when it stopped: without access its runs are skipped, and none counts as its last one", async () => {
+  const p = humanPulse(f);
+  const { s, core } = f.get();
+  const { id } = await p.stopped("Stock alerts");
+  await p.rows(
+    "update app.automations set status='active',last_run_at=now()-interval '3 days',consecutive_failures=0 where id=$1",
+    [id],
+  );
+  await core.db.withTenant({ organizationId: s.orgA, userId: s.samId }, async (tx) => {
+    const [a] = await tx.select().from(automations).where(eq(automations.id, id));
+    if (!a) throw new Error("no automation");
+    for (let n = 0; n < 3; n++)
+      await recordOutcome(tx, { core }, a, "failure", "target_not_postable", randomUUID());
+  });
+  const [row] = await p.rows("select status,paused_at,last_run_at from app.automations where id=$1", [id]);
+  expect(row?.status).toBe("needs_attention");
+  const { things } = await read();
+  const [stopped] = things.filter((t) => t.source === "automations");
+  expect(stopped?.state).toBe(`needs_attention ${new Date(row?.paused_at as string).toISOString()}`);
+  expect(stopped?.at.slice(0, 19)).toBe(stopped?.state?.slice(16, 35));
 });

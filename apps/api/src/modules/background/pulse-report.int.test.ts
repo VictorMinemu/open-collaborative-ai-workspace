@@ -218,7 +218,7 @@ describe("a message", () => {
     expect(await last(p)).toMatchObject({ reason: "told_before" });
     expect(await p.said()).toHaveLength(1);
     // Fixed, ran and stopped once more.
-    await p.rows("update app.automations set last_run_at='2027-01-05T10:00Z' where id=$1", [p.thing.id]);
+    await p.rows("update app.automations set paused_at='2027-01-05T10:00Z' where id=$1", [p.thing.id]);
     p.clock.set("2027-01-05T13:00:00Z");
     const third = await p.wake();
     await p.report(third.ev, about(p.thing.key));

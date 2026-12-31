@@ -205,7 +205,7 @@ function readers(deps: BackgroundDeps): Record<PulseSource, Reader> {
           id: automations.id,
           name: automations.name,
           at: automations.updatedAt,
-          ran: automations.lastRunAt,
+          stopped: automations.pausedAt,
         })
         .from(automations)
         .where(and(eq(automations.runAsUserId, userId), eq(automations.status, "needs_attention")))
@@ -214,8 +214,8 @@ function readers(deps: BackgroundDeps): Record<PulseSource, Reader> {
       return rows.map((row) =>
         thing("automations", row.id, {
           text: `The automation “${row.name}” stopped and needs attention`,
-          // The run that stopped it: stopping again after a fix is something new.
-          state: `needs_attention ${row.ran ? iso(row.ran) : ""}`.trim(),
+          // When it stopped: stopping again after a fix is something new. Not its last run, which may be days older.
+          state: `needs_attention ${row.stopped ? iso(row.stopped) : ""}`.trim(),
           at: row.at,
           href: `/bots/automations?edit=${row.id}`,
         }),

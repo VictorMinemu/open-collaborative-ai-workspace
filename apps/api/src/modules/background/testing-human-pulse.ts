@@ -124,8 +124,8 @@ export function humanPulse(f: ReturnType<typeof useBackground>) {
     /** An automation of Sam's that stopped: the simplest thing that changes in Tandem. */
     async stopped(name: string, at = clock.now()) {
       const [made] = await rows(
-        `insert into app.automations(organization_id,run_as_user_id,agent_id,created_by,name,instructions,trigger_kind,schedule_cron,time_zone,target_kind,status,updated_at)
-         values ($1,$2,$3,$2,$4,'Review','schedule','0 9 * * 1-5','UTC','dm','needs_attention',$5) returning id`,
+        `insert into app.automations(organization_id,run_as_user_id,agent_id,created_by,name,instructions,trigger_kind,schedule_cron,time_zone,target_kind,status,updated_at,paused_at)
+         values ($1,$2,$3,$2,$4,'Review','schedule','0 9 * * 1-5','UTC','dm','needs_attention',$5,$5) returning id`,
         [s.orgA, s.samId, personal, name, at],
       );
       const id = made?.id as string;
