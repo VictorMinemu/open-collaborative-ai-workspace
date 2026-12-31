@@ -373,6 +373,10 @@ const saidByBot = (ctx, text) => {
   // With what it said just before: a text can be typed in pieces, or key by key.
   ctx.said = (ctx.said + text).slice(-8_192);
   for (const s of [...knownFrom(text, ctx.typed), ...knownFrom(ctx.said, ctx.typed)]) ctx.known.add(s);
+  // Nor is one it guessed: a page that is stopped for it (`leaks`) would tell the bot that it was right.
+  for (const s of ctx.given.keys())
+    if (ctx.said.includes(s) || takesAway([text], null, [s]) || takesAway([ctx.said], null, [s]))
+      ctx.given.delete(s);
 };
 
 async function pageState(ctx) {
@@ -438,22 +442,43 @@ const signsInByHand = (ctx, url) =>
   url.startsWith("https:") &&
   (Date.now() - ctx.handAt < LIMITS.byHandMs || ctx.visited.has(hostOf(url)));
 
+/** Longer than this is not read for a secret, and does not leave with one waiting: reading it would hold every page up. */
+const READ_MAX = 4_000_000;
+
 /**
  * ADR-0188: a page or a frame is sent to another site with a secret the person gave on the card for this one. The form was
- * checked before it was sent; this is for what no check of a page can tell: where a script copied it to.
+ * checked before it was sent; this is for what no check of a page can tell: where a script copied it to. `secret`: it
+ * carries one; `unseen`: that can't be told.
  */
 async function leaks(ctx, req) {
   const url = req.url();
-  if (ctx.given.size === 0 || !/^https?:/.test(url)) return false;
+  if (ctx.given.size === 0 || !/^https?:/.test(url)) return null;
   // What the person sends with their own hands is theirs, and a page may send to its own host what they typed there.
-  if (ctx.takeover && Date.now() - ctx.handAt < LIMITS.handSendsMs) return false;
-  if (url.startsWith("https:") && hostOf(url) === hostOf(ctx.page.url())) return false;
+  if (ctx.takeover && Date.now() - ctx.handAt < LIMITS.handSendsMs) return null;
+  const page = pageOf(req);
+  if (page === ctx.page && url.startsWith("https:") && hostOf(url) === hostOf(page.url())) return null;
   const secrets = notFor(ctx, url);
-  if (secrets.length === 0) return false;
+  if (secrets.length === 0) return null;
+  const here = secrets.filter((s) => [...ctx.given.get(s)].some((home) => home(ctx.page.url())));
   // The other page reads what follows the # in its address, and where it was opened from.
-  if (ctx.carrying.has(url)) return true;
+  if (ctx.carrying.has(url)) return "secret";
   const { referer } = await req.allHeaders().catch(() => req.headers());
-  return takesAway([url, referer], req.postDataBuffer(), secrets);
+  const body = req.postDataBuffer();
+  if ((body?.length ?? 0) + url.length > READ_MAX) return "unseen";
+  if (takesAway([url, referer], body, secrets)) return "secret";
+  // Sent by the site it was given to, in letters that can't be read here.
+  if (takesAway([], new URL(url).search.slice(1), here)) return "secret";
+  // Where a window goes on to says nothing of what follows its #, and none is kept (`onPopup`).
+  return page && page !== ctx.page && !ctx.probing ? "unseen" : null;
+}
+
+/** The page of a request; null for the first one of a window, which has none yet. */
+function pageOf(req) {
+  try {
+    return req.frame().page();
+  } catch {
+    return null;
+  }
 }
 
 /** The secrets of a card that were given for other sites than the one of this address. */
@@ -465,8 +490,10 @@ const notFor = (ctx, url) =>
 /** A request does not say what follows the # in its address: the page's own events do, before it is sent. */
 function noteFragment(ctx, url) {
   const [address, fragment] = String(url).split(/#(.*)/s);
-  if (!fragment || ctx.given.size === 0 || !/^https?:/.test(address)) return;
-  if (takesAway([fragment], null, notFor(ctx, address))) ctx.carrying.add(address);
+  if (!fragment || ctx.given.size === 0 || !/^https?:/.test(address) || !URL.canParse(address)) return;
+  const secrets = notFor(ctx, address);
+  if (secrets.length === 0) return;
+  if (fragment.length > READ_MAX / 40 || takesAway([fragment], null, secrets)) ctx.carrying.add(address);
 }
 
 async function watchNavigations(ctx) {
@@ -479,8 +506,9 @@ async function watchNavigations(ctx) {
 async function onRoute(ctx, route) {
   const req = route.request();
   if (!req.isNavigationRequest()) return route.fallback();
-  if (await leaks(ctx, req)) {
-    ctx.stopped = true;
+  const leak = await leaks(ctx, req);
+  if (leak) {
+    if (leak === "secret") ctx.stopped = true;
     return route.abort("aborted");
   }
   // A pop-up's first navigation is issued before its frame exists, so `frame()` throws for it: treat that as top
@@ -528,7 +556,8 @@ async function onPopup(ctx, popup) {
     ctx.signingIn ||
     signsInByHand(ctx, url) ||
     hostInSite(ctx.siteLock, ctx.siteLockSubdomains, host ?? "");
-  if (!ctx.privateOperation && host && allowed) {
+  const leak = host && takesAway([url], null, notFor(ctx, url));
+  if (!ctx.privateOperation && host && allowed && !leak) {
     await serialize(ctx, () => ctx.page.goto(url, { timeout: LIMITS.navigationTimeoutMs })).catch(() => {});
   }
 }
@@ -723,7 +752,7 @@ async function contextNavigate(input) {
     const url = String(input.url ?? "");
     const host = hostOf(url);
     if (!host || !/^https?:/i.test(url) || url.length > 2000) fail("invalid_request", "an http(s) URL");
-    saidByBot(ctx, url);
+    saidByBot(ctx, new URL(url).href);
     // Whatever the data says: a name in it can be encoded in any way.
     if (hasData(url)) ctx.botNamed = true;
     ctx.answering = null;
@@ -1859,7 +1888,9 @@ async function contextSignIn(input) {
         ctx.typed.add(v);
         const home = (url) =>
           new URL(url).origin === origin || (site !== null && hostInSite(site, true, new URL(url).host));
-        ctx.given.set(v, new Set([...(ctx.given.get(v) ?? []), home]));
+        // The name of a company is no secret: the site sends the person there with it.
+        if (once.has(id) || ctx.secretFields.has(id))
+          ctx.given.set(v, new Set([...(ctx.given.get(v) ?? []), home]));
         if (once.has(id)) ctx.typedCodes.add(v);
       }
     }

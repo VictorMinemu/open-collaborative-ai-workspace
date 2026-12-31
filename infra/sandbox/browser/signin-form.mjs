@@ -606,10 +606,15 @@ export function installSignInWorld() {
     const theirs = (form ? controlsOf(form) : []).filter((x) => isComponent(x) && visible(x));
     for (const x of partsOf(form))
       if (isComponent(x)) theirs.push(...[x, ...all(x)].filter((y) => roleOf(y) === "button" && visible(y)));
+    // Something else it asks, and still empty: the person has to see it.
+    const asksMore = partsOf(form).some(
+      (x) => isTextInput(x) && visible(x, REAL_PX) && !x.value && !x.readOnly && !ours.includes(x),
+    );
     const unsure = (x) => !ours.some((el) => contains(x, el) || contains(el, x));
     const oneForm =
       !!form &&
       !theirs.some(unsure) &&
+      !asksMore &&
       fields.every((f) => f.els.every((el) => el.form === form)) &&
       only.length === 1 &&
       (!submit || submit === only[0]) &&
@@ -636,9 +641,12 @@ export function installSignInWorld() {
       door: fields.map((f) => marksOf(f.els[0])),
     };
   }
-  /** The buttons that send `form`, its own ones first, in the order of the page: an Enter presses the first one. */
+  /**
+   * The buttons that send `form`, its own ones first, in the order they are written: an Enter presses the first one,
+   * wherever a slot shows it.
+   */
   const submittersOf = (form) => {
-    const found = partsOf(form).filter(isSubmitter);
+    const found = form ? [...new Set([...controlsOf(form), ...partsOf(form)])].filter(isSubmitter) : [];
     return [...found.filter((el) => el.form === form), ...found.filter((el) => el.form !== form)];
   };
   const marksOf = (el) =>
@@ -827,6 +835,8 @@ export function installSignInWorld() {
     const senders = sendersOf(el);
     if ([el, ...senders].some((x) => x.matches(":disabled")) || el.getAttribute("aria-disabled") === "true")
       return { wait: "off" };
+    // Drawn as asleep: a click goes through it.
+    if (styleOf(el).pointerEvents === "none") return { wait: "off" };
     if (!sameButton(el, press.words, frames) || senders.some(pays) || !sameForm(el)) return { held: true };
     // A way out of the form, such as "Continue with …", does not send it.
     if ([...(press.last ? [el] : []), ...senders].some((x) => unanswered(x, frames)))
@@ -846,7 +856,7 @@ export function installSignInWorld() {
     }
     if (top && frames.some((f) => present(f) && contains(top, f) && !contains(top, el)))
       return { held: true };
-    return { x, y, hit: !!top && (contains(el, top) || contains(top, el)) };
+    return { x, y, hit: !!top && contains(el, top) };
   }
   /** What was answered is no longer on the page, or the page emptied its fields: it took it. */
   const left = () =>
@@ -859,7 +869,8 @@ export function installSignInWorld() {
   };
   /**
    * Focuses the last filled field for an Enter key; false when the page moved the focus elsewhere. `held`: the Enter would
-   * press another button than the card's, or send what `target` would not.
+   * press another button than the card's, or send what `target` would not. `unheard`: the browser sends nothing for it, two
+   * fields without a button; only the page's own script may.
    */
   const focusLast = (...frames) => {
     const el = press.last;
@@ -868,7 +879,9 @@ export function installSignInWorld() {
     const other = first ? press.words === null || !sameButton(first, press.words, frames) : false;
     if (other || pays(el) || !sameForm(first ?? null) || unanswered(el, frames)) return "held";
     el.focus();
-    return treeOf(el).activeElement === el;
+    if (treeOf(el).activeElement !== el) return false;
+    const form = formOf(el);
+    return form && !first && controlsOf(form).filter(isTextInput).length > 1 ? "unheard" : true;
   };
 
   /** A click that picks from such a list: an option of it, or the open list itself. */
@@ -974,7 +987,13 @@ const readingsOf = (bytes) => {
   });
   const entities = (x) =>
     x.replace(/&#(\d{1,7});/g, (all, n) => (Number(n) <= 0x10ffff ? String.fromCodePoint(Number(n)) : all));
-  return [...new Set(said.map((x) => flat(entities(x))))];
+  // As a text in data writes them: `\"`, `\u00e9`.
+  const quoted = (x) =>
+    x
+      .replace(/\\u([0-9a-f]{4})/gi, (_, hex) => String.fromCharCode(Number.parseInt(hex, 16)))
+      .replace(/\\(["\\/])/g, "$1");
+  const plain = said.map(entities);
+  return [...new Set([...plain, ...plain.filter((x) => x.includes("\\")).map(quoted)].map(flat))];
 };
 const isUtf8 = (bytes) =>
   Buffer.from(Buffer.from(bytes, "latin1").toString("utf8")).toString("latin1") === bytes;
@@ -1002,7 +1021,7 @@ export function takesAway(addresses, body, secrets) {
   const short = (s) => s.length < (/^\d+$/.test(s) ? CHANCE.digits : CHANCE.text);
   // Cut at the lines before their ends are lost. Whole: between two marks of an address or a list, whatever it holds.
   const lines = wanted.some(short) ? sent.flatMap((x) => x.split(/\r?\n/)).flatMap(readingsOf) : [];
-  const edge = (c) => c === undefined || '&=?#/;:,"'.includes(c);
+  const edge = (c) => c === undefined || `&=?#/;:,"'|@()[]{}<>`.includes(c);
   const whole = (s) =>
     lines.some((x) => {
       for (let i = x.indexOf(s); i >= 0; i = x.indexOf(s, i + 1))
@@ -1012,10 +1031,12 @@ export function takesAway(addresses, body, secrets) {
   const singles = joined.filter((_, i) => i % 2 === 1);
   // Letters that this can't read may be any. Of the body only: an honest address on the way back may hold a broken one.
   const unread = !isUtf8(unescaped(sent.at(-1)));
-  return wanted.some((s) =>
-    short(s)
-      ? whole(s) || singles.some((x) => x.includes(s))
-      : (unread && /[^\x20-\x7e]/.test(s)) || [...readings, ...joined].some((x) => x.includes(s)),
+  return wanted.some(
+    (s) =>
+      (unread && /[^\x20-\x7e]/.test(s)) ||
+      (short(s)
+        ? whole(s) || singles.some((x) => x.includes(s))
+        : [...readings, ...joined].some((x) => x.includes(s))),
   );
 }
 
@@ -1200,8 +1221,10 @@ export function createSignInDriver({ cdp, world, click, enter, loading }) {
     const ready = await call("focusLast", [], frames).catch(() => "held");
     if (ready === "held") return held();
     if (ready) {
+      const before = ready === "unheard" ? await shape() : null;
       await enter();
-      return null;
+      if (ready !== "unheard" || (await movesOn(doc, 10))) return null;
+      return (await shape()) === before ? "held" : null;
     }
     // The page took the focus elsewhere: it goes on by itself with what was written. A choice that never stood still was
     // not pressed.

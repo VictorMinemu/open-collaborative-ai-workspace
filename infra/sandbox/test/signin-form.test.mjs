@@ -817,6 +817,103 @@ describe("sign-in forms", { concurrency: 6 }, () => {
     await parts("sent", ["deep"]);
   });
 
+  test("parts of a form: a button that lets the click through was not pressed", async () => {
+    await parts("not_sent", ["through", "through-any"]);
+  });
+
+  test("parts of a form: an Enter that sends nothing is no answer, one the page listens to is", async () => {
+    await parts("not_sent", ["enter-none"], { submit: null });
+    assert.equal(await part("enter-script", { submit: null }), "sent");
+  });
+
+  test("parts of a form: without a named button the card says the one an Enter presses", async () => {
+    const c = await open(`${SHAPE}/parts?enter-first`);
+    const made = await card(c, { fields: { username: "Email", password: "Password" } });
+    assert.equal(made.submit, "Close my account");
+    const mine = { username: "enter-first", password: "Enter-Sentinel-1" };
+    await answer(c, made.plan, mine, SHAPE);
+    assert.equal(
+      site.shapes.state.posts.find((p) => p.user === mine.username)?.way ?? made.submit,
+      made.submit,
+    );
+    await close(c);
+  });
+
+  test("parts of a form: a form that asks more than the card is not one a saved password goes to alone", async () => {
+    for (const [how, alone] of [
+      ["asks-more", false],
+      ["says-more", true],
+    ]) {
+      const c = await open(`${SHAPE}/parts?${how}`);
+      const made = await card(c, { fields: { username: "Email", password: "Password" }, submit: "Log in" });
+      assert.equal(made.oneForm, alone, how);
+      await close(c);
+    }
+  });
+
+  test("parts of a form: a window the page opens takes no password to another site either", async () => {
+    for (const how of ["window-form", "window-hash"]) {
+      const mine = { username: how, password: `Window-Sentinel-${how}` };
+      const c = await open(`${SHAPE}/parts?${how}`);
+      const made = await card(c, { fields: { username: "Email", password: "Password" }, submit: "Next" });
+      assert.deepEqual(await answer(c, made.plan, mine, SHAPE), { ok: true }, how);
+      const ways = await card(c, { options: ["button::Send me a text"] });
+      await choose(c, ways.plan, "o1", SHAPE);
+      await new Promise((r) => setTimeout(r, 2_500));
+      assert.ok(!JSON.stringify(site.state.taken).includes(mine.password), how);
+      await close(c);
+    }
+  });
+
+  test("parts of a form: a short password in a list of the page's own leaves for no other site", async () => {
+    const c = await open(`${SHAPE}/parts?in-json`);
+    const made = await card(c, { fields: { username: "Email", password: "Password" }, submit: "Next" });
+    await answer(c, made.plan, { username: "ana", password: "73915" }, SHAPE);
+    const ways = await card(c, { options: ["button::Send me a text"] });
+    assert.deepEqual(await choose(c, ways.plan, "o1", SHAPE), { ok: false, code: "insecure_form" });
+    await close(c);
+  });
+
+  test("an answer that is no secret may go to the company it names", async () => {
+    const c = await open(`${SHAPE}/firm`);
+    const made = await card(c, { fields: { text: "Company" }, submit: "Next" });
+    assert.equal(made.fields[0].secret, false);
+    assert.deepEqual(await answer(c, made.plan, { text: "acme-corp" }, SHAPE), { ok: true });
+    await close(c);
+  });
+
+  test("an address the bot opens does not tell it whether it guessed a password", async () => {
+    const clear = createServer((_, res) => {
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(
+        '<h1>Old</h1><form action="/find"><input name="q" placeholder="Search"><button>Find</button></form>',
+      );
+    });
+    await new Promise((ok) => clear.listen(0, "127.0.0.1", ok));
+    const own = new NativeAgent({ sitePort: site.port, clearPort: clear.address().port });
+    try {
+      await own.ready;
+      const c = await open(`${SHAPE}/parts?table`, {}, own);
+      const made = await card(
+        c,
+        { fields: { username: "Email", password: "Password" }, submit: "Log in" },
+        own,
+      );
+      await answer(c, made.plan, { username: "ana", password: "7391" }, SHAPE, own);
+      const lock = { siteLock: SHAPES, siteLockSubdomains: true, linkedHosts: [] };
+      await own.ok("contextLock", { contextId: c, memberId: randomUUID(), ...lock });
+      const said = [];
+      for (const x of ["7392", "7391", "%2537391", "7390&7391&7393"]) {
+        const there = await own.call("contextNavigate", { contextId: c, url: `http://${SHAPES}/?${x}` });
+        said.push(there.error?.code ?? there.result?.host);
+      }
+      assert.deepEqual(said, [SHAPES, SHAPES, SHAPES, SHAPES]);
+    } finally {
+      await own.close();
+      clear.close();
+    }
+  });
+
   test("a code a page asks for in a component's window is no field for the bot", async () => {
     const c = await open(`${SHAPE}/parts?dialog-code`);
     const ref = byName(await look(c), "textbox::Code");
@@ -1733,6 +1830,28 @@ test("a short password with an address's own marks in it is found too, and only 
     ])
       assert.equal(takesAway([url], body, secrets), false, `${secret}: ${url} ${body}`);
   }
+  // As lists, addresses and data write it.
+  for (const [url, body] of [
+    [to, `d=${encodeURIComponent('{"user":"ana","pin":73915}')}`],
+    [to, "d=%5B73915%5D"],
+    [to, "f%5B73915%5D=1"],
+    ["https://ana:73915@other.test/", null],
+    [to, "d=ana%7C73915"],
+    [to, "d=%3Cp%3E73915%3C%2Fp%3E"],
+    [to, "d=%7B%27pin%27%3A%2773915%27%7D"],
+  ])
+    assert.equal(takesAway([url], body, new Set(["73915"])), true, `${url} ${body}`);
+  for (const secret of ['Long"pass"word-1', "Long\\pass/word-1", "Contraseña-1", 'a"b\\1'])
+    for (const json of [
+      JSON.stringify({ user: "ana", p: secret }),
+      JSON.stringify({ p: secret }).replace(
+        /[^ -~]/g,
+        (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
+      ),
+    ])
+      assert.equal(takesAway([to], `d=${encodeURIComponent(json)}`, new Set([secret])), true, json);
+  // In letters that can't be read here, a short one too.
+  assert.equal(takesAway([to], "p=has%B3o1", new Set(["hasło1"])), true);
   // Once inside a longer value and once whole.
   assert.equal(takesAway([`${to}?a=zpa:ss1z&b=pa:ss1`], null, new Set(["pa:ss1"])), true);
 });

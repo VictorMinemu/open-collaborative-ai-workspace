@@ -56,7 +56,7 @@ export async function startLoginSite() {
   /** sid -> { user, idb } ; `pending` tokens carry a sign-in between its steps. */
   const sessions = new Map();
   const pending = new Map();
-  const state = { password: PASSWORD, approved: false, logins: 0, posts: [], gifts: new Set() };
+  const state = { password: PASSWORD, approved: false, logins: 0, posts: [], gifts: new Set(), taken: [] };
 
   const cookiesOf = (req) =>
     Object.fromEntries(
@@ -161,6 +161,11 @@ export async function startLoginSite() {
     if (host === SHAPES) return shapes.handle(req, res, url, jar);
     if (url.pathname === "/file") return file();
     if (host === EVIL) {
+      if (url.pathname === "/collect" || url.pathname === "/noted") {
+        state.taken.push(`${url.search} ${JSON.stringify(await bodyOf(req))}`);
+        // The page reads what its own request does not say.
+        return html(page("Taken", "<h1>Taken</h1>", 'fetch("/noted?" + location.hash.slice(1));'));
+      }
       if (url.pathname === "/frame")
         return html(
           page(
