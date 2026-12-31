@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { after, before, describe, test } from "node:test";
-import { knownFrom, scrubTyped } from "../browser/signin-form.mjs";
+import { knownFrom, scrubTyped, takesAway } from "../browser/signin-form.mjs";
 import { SHAPES, SHAPES_CODE, SHAPES_PASSWORD } from "./login-shapes.mjs";
 import { APP, CODE, EVIL, ID, PASSWORD, PROVIDER, PROVIDER_MAIL, startLoginSite } from "./login-site.mjs";
 import { NativeAgent } from "./native-agent.mjs";
@@ -702,16 +702,21 @@ describe("sign-in forms", { concurrency: 6 }, () => {
   });
 
   /** What became of the answer, and whether any of it left the page. */
-  const part = async (how, { submit = "button::Log in", option } = {}) => {
+  const part = async (how, { submit = "button::Log in", option, remember } = {}) => {
     const mine = { username: `part-${how}`, password: `Part-Sentinel-${how}` };
     const c = await open(`${SHAPE}/parts?${how}`);
     try {
       const fields = { username: "textbox::Email", password: "textbox::Password" };
-      const made = await card(c, { fields, submit: option ? "button::Next" : submit }).catch((e) => e);
+      const made = await card(c, { fields, submit: option ? "button::Next" : submit, remember }).catch(
+        (e) => e,
+      );
       if (!made.ok) return made.code;
       let out = await answer(c, made.plan, mine, SHAPE);
-      if (option && out.ok)
-        out = await choose(c, (await card(c, { options: ["button::Send me a text"] })).plan, "o1", SHAPE);
+      if (option && out.ok) {
+        const ways = await card(c, { options: [option] }).catch((e) => e);
+        if (!ways.ok) return ways.code;
+        out = await choose(c, ways.plan, "o1", SHAPE);
+      }
       if (out.ok) return "sent";
       assert.equal((await look(c)).host, SHAPES, how);
       assert.ok(!JSON.stringify(site.shapes.state.posts).includes(mine.password), how);
@@ -728,18 +733,20 @@ describe("sign-in forms", { concurrency: 6 }, () => {
     await parts("sent", ["face"]);
     await parts("insecure_form", ["face-away", "face-button"]);
     await parts("insecure_form", ["face-enter"], { submit: null });
-    await parts("insecure_form", ["face-next"], { option: true });
+    await parts("insecure_form", ["face-next"], { option: "button::Send me a text" });
   });
 
   test("parts of a form: a component that may send it too is a second button", async () => {
-    const c = await open(`${SHAPE}/parts?face-two`);
-    const made = await card(c, { fields: { username: "Email", password: "Password" }, submit: "Log in" });
-    assert.equal(made.oneForm, false);
-    await close(c);
+    for (const how of ["face-two", "face-loose"]) {
+      const c = await open(`${SHAPE}/parts?${how}`);
+      const made = await card(c, { fields: { username: "Email", password: "Password" }, submit: "Log in" });
+      assert.equal(made.oneForm, false, how);
+      await close(c);
+    }
   });
 
   test("parts of a form: a copy of the answer goes where the first may go", async () => {
-    await parts("insecure_form", ["clone", "copy"], { option: true });
+    await parts("insecure_form", ["clone", "copy"], { option: "button::Send me a text" });
   });
 
   test("parts of a form: what a slot shows, and what lies right under a shadow root", async () => {
@@ -754,7 +761,7 @@ describe("sign-in forms", { concurrency: 6 }, () => {
   });
 
   test("parts of a form: a choice in its button, or in the button's label, sends it", async () => {
-    await parts("not_sent", ["inner", "label"], { option: true });
+    await parts("not_sent", ["inner", "label"], { option: "button::Send me a text" });
   });
 
   test("parts of a form: a field of a type nobody knows is read as the text field it is", async () => {
@@ -764,6 +771,50 @@ describe("sign-in forms", { concurrency: 6 }, () => {
 
   test("parts of a form: a button that sleeps was not pressed, whatever put it to sleep", async () => {
     await parts("not_sent", ["asleep", "covered-asleep"]);
+  });
+
+  test("parts of a form: a copy of a password leaves for no other site, wherever the page put it", async () => {
+    await parts("insecure_form", ["in-action", "in-name"], { option: "button::Send me a text" });
+    await parts("insecure_form", ["in-link"], { option: "link::Send me a text" });
+    assert.equal(await part("device", { option: "button::Send me a text" }), "sent");
+    // The name to sign in with at another company is no secret.
+    assert.equal(await part("hint", { option: "button::Send me a text" }), "sent");
+  });
+
+  test("parts of a form: a choice or a box that is really a button, or a robot check, is not pressed", async () => {
+    await parts("not_field", ["radio-button", "radio-robot"], { option: "radio::Send me a text" });
+    await parts("not_field", ["robot-label", "robot-inside"], { option: "button::Send me a text" });
+    await parts("not_field", ["keep-label", "keep-button"], { remember: "checkbox::Keep me" });
+  });
+
+  test("parts of a form: what a button holds, or its label names, counts as the button", async () => {
+    await parts("not_sent", ["holds-label", "holds-face"], { option: "button::Send me a text" });
+  });
+
+  test("parts of a form: one behind another element's shadow root is not filled", async () => {
+    await parts("not_field", ["behind"]);
+    await parts("insecure_form", ["face-named"]);
+  });
+
+  test("parts of a form: letters and cards in every kind of field", async () => {
+    await parts("not_sent", ["search-letters", "area-letters"]);
+    await parts("not_signin", ["select-card"]);
+  });
+
+  test("parts of a form: a button that never stands still was not pressed", async () => {
+    await parts("not_sent", ["moving"], { option: "button::Send me a text" });
+  });
+
+  test("parts of a form: a page however deep is read whole", async () => {
+    await parts("sent", ["deep"]);
+  });
+
+  test("a code a page asks for in a component's window is no field for the bot", async () => {
+    const c = await open(`${SHAPE}/parts?dialog-code`);
+    const ref = byName(await look(c), "textbox::Code");
+    const typed = await agent.call("contextAct", { contextId: c, action: "type", ref, text: "1" });
+    assert.equal(typed.error?.code, "secret_field");
+    await close(c);
   });
 
   test("the proof sees closed shadow roots: a notice in place of every page is no way in", async () => {
@@ -1608,4 +1659,29 @@ describe("sign-in forms", { concurrency: 6 }, () => {
     // An expired session is a sign-in again, on the sibling host.
     assert.equal((await agent.ok("contextSignIn", { contextId: expired, action: "look" })).asks, true);
   });
+});
+
+test("a secret is found in what a page sends off, however it was put there, and a longer number is none", () => {
+  const to = "https://other.test/x";
+  const secrets = new Set(["Pass word-1é", "482913"]);
+  for (const [url, body] of [
+    [`${to}?q=${encodeURIComponent("Pass word-1é")}`, ""],
+    [`${to}#Pass+word-1%C3%A9`, ""],
+    [to, "a=1&data=p%3DPass+word-1%C3%A9"],
+    [to, "Pass+word-1%C3%A9="],
+    [to, "code=482+913"],
+    [to, "a=4&b=8&token=abc&c=2&d=9&e=1&f=3"],
+    [to, '--x\r\nContent-Disposition: form-data; name="p"\r\n\r\nPass word-1é\r\n--x--'],
+    [to, [..."482913"].map((d, i) => `--x\r\nname="${i}"\r\n\r\n${d}\r\n`).join("") + "--x--"],
+    [to, "p=Pass word-1é\r\n"],
+    [to, [..."482913"].map((d, i) => `d${i}=${d}\r\n`).join("")],
+  ])
+    assert.equal(takesAway(url, body, secrets), true, `${url} ${body}`);
+  for (const [url, body] of [
+    [to, ""],
+    [`${to}?t=14829131&s=%E0%A4%A`, "login_hint=ana%40shop.test"],
+    [to, "a=4&b=8&c=2"],
+  ])
+    assert.equal(takesAway(url, body, secrets), false, `${url} ${body}`);
+  assert.equal(takesAway(`${to}?a=abc`, "", new Set(["abc"])), false);
 });

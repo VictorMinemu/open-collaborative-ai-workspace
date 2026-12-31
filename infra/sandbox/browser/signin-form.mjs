@@ -76,18 +76,28 @@ export function installSignInWorld() {
   // this world too.
   const getter = (type, name) => Object.getOwnPropertyDescriptor(type.prototype, name).get;
   const parentNode = getter(Node, "parentNode");
+  const innerText = getter(HTMLElement, "innerText");
+  const bodyOf = getter(Document, "body");
   const treeOf = (node) => Node.prototype.getRootNode.call(node);
   /** Closed shadow roots by their host: no script can enter one by itself, so the agent hands them over (`seeing`). */
   const closed = new WeakMap();
   const shadowRoot = getter(Element, "shadowRoot");
   const shadowOf = (el) => shadowRoot.call(el) ?? closed.get(el) ?? null;
   const found = DocumentFragment.prototype.querySelectorAll;
+  const assignedSlot = getter(Element, "assignedSlot");
+  /** What the slots of a closed shadow root show, read once a question (`seeing`). */
+  let shown = new WeakMap();
   /** Where `node` is drawn when its parent draws a shadow root: the slot there that shows it. */
   const slotOf = (node, parent) => {
-    const root = parent?.nodeType === 1 ? shadowOf(parent) : null;
-    return root
-      ? Array.from(found.call(root, "slot")).find((x) => x.assignedElements().includes(node))
-      : null;
+    if (!(node instanceof Element) || !(parent instanceof Element)) return null;
+    const open = assignedSlot.call(node);
+    const root = open ? null : closed.get(parent);
+    if (!root) return open;
+    if (!shown.has(root)) {
+      const slots = Array.from(found.call(root, "slot"));
+      shown.set(root, new Map(slots.flatMap((slot) => slot.assignedElements().map((el) => [el, slot]))));
+    }
+    return shown.get(root).get(node) ?? null;
   };
   /** What a node lies in as the page is drawn: the slot that shows it, and out of a shadow root its host. */
   const over = (node) => {
@@ -98,7 +108,7 @@ export function installSignInWorld() {
   /** The element that `el` lies in, out of a shadow root too; null at the top. */
   const up = (el) => {
     const parent = over(el);
-    return parent instanceof ShadowRoot ? parent.host : parent?.nodeType === 1 ? parent : null;
+    return parent instanceof ShadowRoot ? parent.host : parent instanceof Element ? parent : null;
   };
   /** Something a person sees; `min` pixels a side. */
   const visible = (el, min = 2) => {
@@ -154,6 +164,8 @@ export function installSignInWorld() {
       Array.from(forms.call(tree, "form")).find((f) => Array.from(elementsOf.call(f)).includes(el)) ?? null
     );
   };
+  /** Sent by a form that lies behind another element's shadow root (`referenceTarget`): it can't be checked from here. */
+  const indirect = (el) => !isForm(el) && !isComponent(el) && el.form instanceof Element && !isForm(el.form);
   /**
    * The forms `el` goes with, the nearest first: its own, and each one it lies in. The field of a component has none of
    * its own, and its value goes out with the form around the component.
@@ -281,11 +293,9 @@ export function installSignInWorld() {
       .replace(/[_-]+/g, " ");
     const group = groupOf(el);
     // Of a component, the words of the page too: what is drawn in a shadow root is no text of what is around it.
-    const near = [
-      group === document ? null : group,
-      treeOf(el) === document && group !== document ? null : document.body,
-    ];
-    const around = near.map((x) => clip(x?.innerText, 600)).join(" ");
+    const whole = group === document || treeOf(el) !== document || treeOf(group) !== document;
+    const near = [group === document ? null : group, whole ? bodyOf.call(document) : null];
+    const around = near.map((x) => (x instanceof HTMLElement ? clip(innerText.call(x), 600) : "")).join(" ");
     if (oneCharacter(el) && /\bpin\b|memorable/i.test(around)) return true;
     if (oneCharacter(el) && PASSWORD.test(around)) return true;
     if (el.localName === "select") return false;
@@ -321,7 +331,16 @@ export function installSignInWorld() {
     /\b(cc-[a-z-]+|bday[a-z-]*|street-address|address-[a-z0-9-]+|postal-code|transaction-[a-z]+|given-name|family-name)\b/;
   /** A payment, by the same account: nothing is pressed for a sign-in where one is being made. */
   const PAYMENT = /\b(cc-[a-z-]+|transaction-[a-z]+)\b/;
-  const pays = (el) => groupInputs(el).some((x) => visible(x, REAL_PX) && PAYMENT.test(autocomplete(x)));
+  /** Everything a person writes or picks in, whatever the page calls it. */
+  const questions = (el) =>
+    partsAround(el).filter(
+      (x) =>
+        (/^(textarea|select)$/.test(x.localName) ||
+          (x.localName === "input" &&
+            !/^(hidden|checkbox|radio|submit|button|image|reset|file)$/.test(x.type))) &&
+        visible(x, REAL_PX),
+    );
+  const pays = (el) => questions(el).some((x) => PAYMENT.test(autocomplete(x)));
   /** Smaller than this, a password field is a page's trap for programs, not a question. */
   const REAL_PX = 8;
   /** What goes with `el`: all that goes with its form, else what lies in its dialog or page. */
@@ -334,7 +353,7 @@ export function installSignInWorld() {
   const asksOther = (el) => {
     const shown = groupInputs(el).filter((x) => visible(x, REAL_PX));
     return (
-      [el, ...shown].some((x) => NOT_SIGN_IN.test(autocomplete(x))) ||
+      [el, ...questions(el)].some((x) => NOT_SIGN_IN.test(autocomplete(x))) ||
       shown.filter((x) => x.type === "password" && x.maxLength !== 1).length > 1
     );
   };
@@ -408,8 +427,34 @@ export function installSignInWorld() {
     const other = (x) => x !== el && !contains(el, x) && roleOf(x) === "button" && visible(x);
     return !all(found.at).some(other) && (drawnOnly ? all(group) : partsAround(el)).some(other);
   };
+  /**
+   * Everything a press on `el` may set off: what it holds (the mouse lands on that), what it lies in, and whatever one of
+   * them is a label for.
+   */
+  const reaches = (el) => {
+    const found = new Set([el, ...all(el)]);
+    for (let n = up(el); n; n = up(n)) found.add(n);
+    for (const x of [...found])
+      if (x.localName === "label" && x.control) for (const y of [x.control, ...all(x.control)]) found.add(y);
+    return [...found];
+  };
+  /** The buttons among them that send a form. Of a component in a form nothing here can tell: it is taken for one. */
+  const sendersOf = (el) => reaches(el).filter((x) => (isSubmitter(x) || isComponent(x)) && formOf(x));
+  /** A choice or a box to tick is only that: pressing it presses no button that sends a form. */
+  const onlyPicks = (el) => {
+    if (!isBox(el) && !/^(radio|menuitemradio)$/.test(roleOf(el))) return true;
+    return reaches(el).every(
+      (x) =>
+        !isSubmitter(x) &&
+        !(x.localName === "label" && x.control && isComponent(x.control) && !contains(x.control, el)),
+    );
+  };
   const mayPress = (el, frames) =>
-    !holdsFrame(el, frames) && !CAPTCHA.test(`${wordsNow(el)} ${labelOf(el)}`) && !isCheck(el);
+    !holdsFrame(el, frames) &&
+    !CAPTCHA.test(`${wordsNow(el)} ${labelOf(el)}`) &&
+    !indirect(el) &&
+    onlyPicks(el) &&
+    !reaches(el).some(isCheck);
   /** The button, link or choice that `node` is, labels or is a part of; null when it is none that may be pressed. */
   const pressable = (node, roles, frames) => {
     let el = elementOf(node);
@@ -472,8 +517,7 @@ export function installSignInWorld() {
   const unanswered = (el, frames) => {
     const form = formOf(el);
     const group = groupOf(el);
-    const inputs = groupInputs(el);
-    if (inputs.some((x) => visible(x, REAL_PX) && !x.value && CAPTCHA.test(wordsOf(x)))) return true;
+    if (questions(el).some((x) => !x.value && CAPTCHA.test(wordsOf(x)))) return true;
     const boxes = partsAround(el).filter(
       (x) => isBox(x) && !ticked(x) && [x, ...(x.labels ?? [])].some((part) => visible(part)),
     );
@@ -519,7 +563,7 @@ export function installSignInWorld() {
       const node = nodes.shift();
       if (!elementOf(node)?.isConnected) return { ok: false, code: "gone" };
       const el = fieldOf(node);
-      if (!el || !present(el)) return { ok: false, code: "not_field" };
+      if (!el || !present(el) || indirect(el)) return { ok: false, code: "not_field" };
       const boxes = splitCode(groupInputs(el), el);
       const els = boxes.length ? boxes : [el];
       if (els.some((x) => taken.has(x))) return { ok: false, code: "not_field" };
@@ -555,10 +599,13 @@ export function installSignInWorld() {
     const only = spec.submit ? sends.filter((el) => visible(el)) : sends;
     // A component may send the form too, and nothing here can tell.
     const ours = [...fields.flatMap((f) => f.els), submit, box].filter(Boolean);
-    const unsure = (x) => isComponent(x) && visible(x) && !ours.some((el) => contains(x, el));
+    const theirs = (form ? controlsOf(form) : []).filter((x) => isComponent(x) && visible(x));
+    for (const x of partsOf(form))
+      if (isComponent(x)) theirs.push(...[x, ...all(x)].filter((y) => roleOf(y) === "button" && visible(y)));
+    const unsure = (x) => !ours.some((el) => contains(x, el) || contains(el, x));
     const oneForm =
       !!form &&
-      !controlsOf(form).some(unsure) &&
+      !theirs.some(unsure) &&
       fields.every((f) => f.els.every((el) => el.form === form)) &&
       only.length === 1 &&
       (!submit || submit === only[0]) &&
@@ -589,18 +636,6 @@ export function installSignInWorld() {
   const submittersOf = (form) => {
     const found = partsOf(form).filter(isSubmitter);
     return [...found.filter((el) => el.form === form), ...found.filter((el) => el.form !== form)];
-  };
-  /**
-   * Everything a press on `el` may set off that sends a form: itself, a button it lies in or holds, the one it is a label
-   * for, and a component of a form.
-   */
-  const sendersOf = (el) => {
-    const found = new Set([el, ...all(el)].filter(isSubmitter));
-    for (let n = el; n; n = up(n)) {
-      if (isSubmitter(n) || (isComponent(n) && ownForm(n))) found.add(n);
-      if (n.localName === "label" && n.control && isSubmitter(n.control)) found.add(n.control);
-    }
-    return [...found].filter((x) => formOf(x));
   };
   const marksOf = (el) =>
     [el.getAttribute("type") ?? "", el.getAttribute("name") ?? "", autocomplete(el), labelOf(el)].join("|");
@@ -642,16 +677,15 @@ export function installSignInWorld() {
     return h.toString(36);
   };
 
-  /** Every field of this document that got an answer of the card, and those answers: a page can copy them elsewhere. */
+  /** Every field of this document that got an answer of the card. */
   const written = new Set();
-  const answers = new Set();
-  /** Shorter ones are in a form by chance. */
-  const ANSWER_MIN = 4;
   const setNative = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
   const write = (el, value) => {
     el.focus({ preventScroll: true });
     setNative.call(el, value);
     written.add(el);
+    // The page may have moved its parts since.
+    shown = new WeakMap();
     el.dispatchEvent(
       new InputEvent("input", { bubbles: true, composed: true, inputType: "insertText", data: value }),
     );
@@ -682,18 +716,17 @@ export function installSignInWorld() {
       }
     return addresses.every((a) => /^javascript:/i.test(a) || (URL.canParse(a) && ofSite(a, site)));
   };
-  const holdsAnswer = (form) =>
-    partsOf(form).some((x) => typeof x.value === "string" && [...answers].some((a) => x.value.includes(a)));
   /**
    * What goes with the answers in `fields` stays on the site when `button` is pressed: every form that takes one of them,
-   * the one the button sends when a copy of an answer is in it, and the button itself when it sends one of those.
-   * `filled`: the button is the one of the fields. A form without an answer ("Continue with …") goes where the site sends
-   * it.
+   * and the button itself when it sends one of those. `filled`: the button is the one of the fields. A form without an
+   * answer ("Continue with …") goes where the site sends it; with a copy of a secret one, the browser stops it on its way
+   * (`takesAway`).
    */
   const staysHome = (fields, button, filled, site) => {
+    if (all().some(indirect)) return false;
     const buttons = button ? [...new Set([button, ...sendersOf(button)])] : [];
     const theirs = buttons.flatMap(formsOf);
-    const forms = new Set([...fields.flatMap(formsOf), ...theirs.filter((f) => filled || holdsAnswer(f))]);
+    const forms = new Set([...fields.flatMap(formsOf), ...(filled ? theirs : [])]);
     const sends = filled || theirs.some((f) => forms.has(f)) ? buttons : [];
     return [null, ...forms].every((form) => postsSafely(form, sends, site));
   };
@@ -724,12 +757,11 @@ export function installSignInWorld() {
     if (!staysHome(els, plan.submit, true, site)) return { ok: false, code: "insecure_form" };
     for (const f of given) {
       const value = f.kind === "code" ? values[f.id].replace(/\s+/g, "") : values[f.id];
-      if (value.length >= ANSWER_MIN) answers.add(value);
       if (f.els.length === 1) write(f.els[0], value);
       else for (const [at, el] of f.els.entries()) write(el, [...value][at] ?? "");
     }
     const box = plan.remember;
-    if (remember && box?.isConnected && !ticked(box) && !isCheck(box)) box.click();
+    if (remember && box?.isConnected && !ticked(box) && mayPress(box, frames)) box.click();
     press.el = plan.submit;
     press.words = plan.words;
     press.last = given.at(-1).els.at(-1);
@@ -847,6 +879,7 @@ export function installSignInWorld() {
   const seeing =
     (fn) =>
     (...args) => {
+      shown = new WeakMap();
       for (const x of args) if (x instanceof ShadowRoot) closed.set(x.host, x);
       return fn(...args.filter((x) => !(x instanceof ShadowRoot)));
     };
@@ -920,25 +953,64 @@ export function knownFrom(text, secrets) {
   });
 }
 /**
+ * Whether a page is being sent off (`url`, `body`) with one of `secrets` in it, however the page copied it there: in the
+ * address, in a field or its name, spaced, or one character a field.
+ */
+export function takesAway(url, body, secrets) {
+  const raw = [String(url), String(body ?? "")];
+  const texts = [...raw];
+  for (const text of raw) {
+    try {
+      texts.push(decodeURIComponent(text.replace(/\+/g, " ")));
+    } catch {
+      // Not an encoded text; its parts are read below.
+    }
+  }
+  const query = raw[0].includes("?") ? raw[0].slice(raw[0].indexOf("?") + 1).split("#")[0] : "";
+  const pairs = [query, raw[1]].flatMap((x) => [...new URLSearchParams(x)]);
+  const plain = [...raw[1].matchAll(/^[^\r\n=]*=(.?)\r?$/gmu)].map((m) => m[1]);
+  const parts = [...raw[1].matchAll(/\r\n\r\n([^\r\n]?)\r\n--/gu)].map((m) => m[1]);
+  // One character a field, whatever longer ones lie between them.
+  const single = [pairs.map(([, v]) => v), plain, parts].map((all) =>
+    all.filter((v) => [...v].length === 1).join(""),
+  );
+  const flat = [...texts, ...pairs.flat()].map((x) => x.replace(/\s+/g, ""));
+  return [...secrets].some((s) => {
+    const secret = s.replace(/\s+/g, "");
+    if (secret.length < SECRET_MIN) return false;
+    if (single.some((x) => x.includes(secret))) return true;
+    // Digits are in many a longer number by chance.
+    const whole = /^\d+$/.test(secret) ? new RegExp(`(?<!\\d)${secret}(?!\\d)`) : null;
+    return flat.some((x) => (whole ? whole.test(x) : x.includes(secret)));
+  });
+}
+
+/** How deep one answer about the tree goes: the protocol cuts a deeper one short. */
+const TREE_DEPTH = 40;
+
+/**
  * The elements of a node tree (CDP, pierced) that show another document, wherever they are, and the closed shadow roots,
- * which the page's own world can't enter.
+ * which the page's own world can't enter; `deeper`: where the answer stopped.
  */
 function framesIn(root) {
   const found = [];
+  const deeper = [];
   const next = [root];
   while (next.length > 0) {
     const n = next.pop();
-    const inside = [...(n.children ?? []), ...(n.shadowRoots ?? [])];
     if (n.shadowRootType === "closed") found.push(n.backendNodeId);
     if (
       n.nodeType === 1 &&
+      // The page itself has the id of its own frame.
+      n.localName !== "html" &&
       (n.frameId || n.contentDocument || /^(iframe|frame|object|embed)$/i.test(n.localName))
     )
       found.push(n.backendNodeId);
+    if (!n.children && n.childNodeCount > 0) deeper.push(n.backendNodeId);
     // What is inside another document is no element of this one.
-    next.push(...inside);
+    next.push(...(n.children ?? []), ...(n.shadowRoots ?? []));
   }
-  return found;
+  return { found, deeper };
 }
 
 const MOVED = Symbol("moved");
@@ -975,12 +1047,17 @@ export function createSignInDriver({ cdp, world, click, enter, loading }) {
   /** Every element that shows another document, and every closed shadow root. One that went meanwhile is none. */
   async function frames(resolve, contextId, objectGroup) {
     const { result } = await cdp.send("Runtime.evaluate", { contextId, expression: "document", objectGroup });
-    const { node } = await cdp.send("DOM.describeNode", {
-      objectId: result.objectId,
-      depth: -1,
-      pierce: true,
-    });
-    const ids = await Promise.all(framesIn(node).map((id) => resolve(id).catch(() => null)));
+    const seen = new Set();
+    let next = [{ objectId: result.objectId }];
+    while (next.length > 0) {
+      const trees = await Promise.all(
+        next.map((of) => cdp.send("DOM.describeNode", { ...of, depth: TREE_DEPTH, pierce: true })),
+      );
+      const read = trees.map(({ node }) => framesIn(node));
+      for (const id of read.flatMap((x) => x.found)) seen.add(id);
+      next = read.flatMap((x) => x.deeper).map((backendNodeId) => ({ backendNodeId }));
+    }
+    const ids = await Promise.all([...seen].map((id) => resolve(id).catch(() => null)));
     return ids.filter((id) => id !== null);
   }
 
@@ -1071,8 +1148,12 @@ export function createSignInDriver({ cdp, world, click, enter, loading }) {
     if (waits === "off") return (await movesOn(doc, 25)) ? null : "held";
     const ready = await call("focusLast", [], frames).catch(() => "held");
     if (ready === "held") return held();
-    if (ready) await enter();
-    return null;
+    if (ready) {
+      await enter();
+      return null;
+    }
+    // The focus is elsewhere, or a choice never stood still: unless the page goes on by itself, nothing was sent.
+    return (await movesOn(doc, 25)) ? null : "held";
   }
 
   async function answer(fn, args) {

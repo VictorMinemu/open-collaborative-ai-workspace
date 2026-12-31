@@ -47,12 +47,18 @@ of page to *understand* a sign-in any more.
   it in the live view.
 - **What goes with a form is read in one place, and every check asks it**: its controls as the browser lists them, image
   buttons, what lies in components and shadow roots (the agent hands over the closed ones), what a slot shows, and the
-  parts of a form in a table. The field of a component goes with the form around it. A form that holds a copy of an answer
-  is one that holds the answer. The proof reads closed shadow roots too, on every page it compares. A form that can't be
-  checked is not sent, and a component that may send it besides the button makes a saved password wait for the person.
-  Left as they are: a script that sends a value elsewhere by itself, or a copy the page encoded first, can't be seen from the
-  form; and a box without a name beside an empty hidden field is taken for a robot check, whatever its words say, so the
-  person does that step in the live view.
+  parts of a form in a table. The field of a component goes with the form around it. A press counts as everything it may
+  set off: what the button holds, what it lies in, and what a label names. The proof reads closed shadow roots too. A form
+  that can't be checked is not sent, and a component that may send it besides the button makes a saved password wait for
+  the person.
+- **A secret of the card leaves for no other site in a page or a frame that is sent.** A check of the page can't know where
+  a script copied a password, so the browser itself looks at every navigation while the sign-in lasts and stops one that
+  carries a password or a code to another site than the one it was given for, in its address or its body. The card then says
+  that this form sends it elsewhere. Not covered: what the page's own script sends without a navigation, which honest sites
+  do with their sign-in service, and a copy the page encoded first. The name to sign in with may go along: that is how a
+  site hands somebody over to another company.
+- **A box without a name beside an empty hidden field is taken for a robot check**, whatever its words say. The person does
+  that step in the live view.
 - **Nothing that is or holds a frame is ever pressed**, nor what calls itself a robot check. What is inside a frame is
   somebody else's: a robot check, a payment, a window that asks for permissions.
 - **All of it is checked again right before the press**, with the pointer already there: the same element with the same

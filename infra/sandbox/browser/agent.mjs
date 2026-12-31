@@ -32,7 +32,7 @@ import { maskedScreenshot, startScreencast } from "./capture.mjs";
 import { allowPublicOutput, privateStep } from "./private-signin.mjs";
 import { buttonNow, composerState, holds, unwritten, writtenIn } from "./publication.mjs";
 import { backendIdFromRef, isSensitive, isSensitiveField, serializeSnapshot } from "./redact.mjs";
-import { createSignInDriver, installSignInWorld, knownFrom, scrubTyped } from "./signin-form.mjs";
+import { createSignInDriver, installSignInWorld, knownFrom, scrubTyped, takesAway } from "./signin-form.mjs";
 import { proveSignIn } from "./signin-proof.mjs";
 import { domainMatch, filterStateForScope, hostInSite, parseStorageState } from "./site.mjs";
 import { createWorld, replaceWorldScript } from "./world.mjs";
@@ -430,9 +430,37 @@ const signsInByHand = (ctx, url) =>
   (Date.now() - ctx.handAt < LIMITS.byHandMs || ctx.visited.has(hostOf(url)));
 
 /** D-13 site lock: a top-level or pop-up navigation to another host is aborted (the page stays) and reported. */
+/**
+ * ADR-0188: a page or a frame is sent to another site with a secret the person gave on the card for this one. The form was
+ * checked before it was sent; this is for what no check of a page can tell: where a script copied it to.
+ */
+async function leaks(ctx, req) {
+  // What the person sends with their own hands is theirs.
+  if (!ctx.signingIn || ctx.takeover || ctx.given.size === 0) return false;
+  const url = req.url();
+  if (!/^https?:/.test(url)) return false;
+  const away = [...ctx.given].filter(
+    ([, at]) => !(url.startsWith("https:") && [...at].some((home) => home(url))),
+  );
+  if (away.length === 0) return false;
+  const secrets = away.map(([secret]) => secret);
+  const body = req.postDataBuffer()?.toString("utf8") ?? "";
+  return takesAway(url, body, secrets);
+}
+
+async function watchNavigations(ctx) {
+  if (ctx.routed) return;
+  await ctx.context.route("**/*", (route) => onRoute(ctx, route));
+  ctx.routed = true;
+}
+
 async function onRoute(ctx, route) {
   const req = route.request();
   if (!req.isNavigationRequest()) return route.fallback();
+  if (await leaks(ctx, req)) {
+    ctx.stopped = true;
+    return route.abort("aborted");
+  }
   // A pop-up's first navigation is issued before its frame exists, so `frame()` throws for it: treat that as top
   // level (a subframe's navigation always has its frame).
   let topLevel = true;
@@ -443,7 +471,7 @@ async function onRoute(ctx, route) {
   }
   if (!topLevel) return route.fallback();
   const host = hostOf(req.url());
-  if (hostInSite(ctx.siteLock, ctx.siteLockSubdomains, host)) return route.fallback();
+  if (!ctx.siteLock || hostInSite(ctx.siteLock, ctx.siteLockSubdomains, host)) return route.fallback();
   if (
     (ctx.signingIn || signsInByHand(ctx, req.url()) || (ctx.allowCrossSite && host === ctx.approvedHost)) &&
     host
@@ -530,6 +558,9 @@ async function contextOpen(input) {
     touched: false,
     typed: new Set(),
     typedCodes: new Set(),
+    /** ADR-0188: each secret of a card in this sign-in, with the sites it was given for; whether one was stopped leaving. */
+    given: new Map(),
+    stopped: false,
     /** The fields of the last card whose answers are hidden, whatever the caller says of them. */
     secretFields: new Set(),
     known: new Set(),
@@ -592,10 +623,7 @@ async function contextOpen(input) {
     queue: Promise.resolve(),
   };
   try {
-    if (siteLock) {
-      await context.route("**/*", (route) => onRoute(ctx, route));
-      ctx.routed = true;
-    }
+    if (siteLock) await watchNavigations(ctx);
     since = Date.now();
     ctx.page = await context.newPage();
     phase("page", since);
@@ -1676,6 +1704,7 @@ async function contextLock(input) {
     // A used code is worth nothing now, and hiding every number of its length would blank the page's own.
     for (const code of ctx.typedCodes) ctx.typed.delete(code);
     ctx.typedCodes.clear();
+    ctx.given.clear();
     ctx.visited.clear();
     ctx.sentTo = null;
     ctx.typedAway = false;
@@ -1684,10 +1713,7 @@ async function contextLock(input) {
     ctx.door = null;
     ctx.asked.clear();
     ctx.memberId = typeof input.memberId === "string" ? input.memberId : ctx.memberId;
-    if (!ctx.routed) {
-      await ctx.context.route("**/*", (route) => onRoute(ctx, route));
-      ctx.routed = true;
-    }
+    await watchNavigations(ctx);
     return { locked: true };
   });
 }
@@ -1786,7 +1812,12 @@ async function contextSignIn(input) {
     ctx.began ??= ctx.waitsAt.length > 0 ? ctx.waitsAt : [beginsAt(ctx, site, hostOf(origin))];
     ctx.humanInput = true;
     ctx.framesMutedUntil = Date.now() + LIMITS.signInFramesMutedMs;
-    if (action === "choose") return driver.choose({ plan, origin, optionId: String(input.optionId), site });
+    await watchNavigations(ctx);
+    ctx.stopped = false;
+    // Stopped on its way to another site: that is what the form does.
+    const told = (out) => (ctx.stopped ? { ok: false, code: "insecure_form" } : out);
+    if (action === "choose")
+      return told(await driver.choose({ plan, origin, optionId: String(input.optionId), site }));
     if (action !== "fill") fail("invalid_request", "describe, look, watch, prove, fill or choose");
     const values = input.values ?? {};
     // What the platform calls a code is worth nothing once used: hidden until the sign-in ends (`contextLock`).
@@ -1799,10 +1830,13 @@ async function contextSignIn(input) {
       // A code is written without its spaces: hide what reaches the page too.
       for (const v of [value, value.replace(/\s+/g, "")]) {
         ctx.typed.add(v);
+        const home = (url) =>
+          new URL(url).origin === origin || (site !== null && hostInSite(site, true, new URL(url).host));
+        ctx.given.set(v, new Set([...(ctx.given.get(v) ?? []), home]));
         if (once.has(id)) ctx.typedCodes.add(v);
       }
     }
-    return driver.fill({ plan, origin, values, remember: input.remember === true, site });
+    return told(await driver.fill({ plan, origin, values, remember: input.remember === true, site }));
   });
 }
 

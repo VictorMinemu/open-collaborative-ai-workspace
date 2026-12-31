@@ -859,7 +859,8 @@ export type SandboxdSignInProof = z.infer<typeof SandboxdSignInProof>;
  * `ok: false`: nothing was written, but for `not_sent`: the answer is on the page and the button was not pressed, because a
  * robot check waits there or because it is not the button that was described any more. `not_field`, `not_signin`: the bot
  * pointed at something that is no field or button, or the form asks for something else than a sign-in. `origin`, `changed`:
- * the page is not the one the person saw. `insecure_form`: it posts in the clear or to another site.
+ * the page is not the one the person saw. `insecure_form`: it posts in the clear or to another site; or it tried to, with the
+ * answer on the page, and the browser stopped it.
  */
 export const SandboxdSignInResult = z.union([
   SandboxdSignInDescribed,
