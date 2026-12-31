@@ -10,7 +10,7 @@ import {
 } from "@ocw/contracts";
 import { DeviceToServerFrame, ServerToDeviceFrame } from "@ocw/protocol";
 import pg from "pg";
-import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { Daemon, FakeRuntime } from "../../../../local-runtime/src/index";
 import { type PairingReview, pairByDeviceCode } from "../../../../local-runtime/src/pair";
 import { testDeviceSupervisor } from "../../../../local-runtime/src/testing-signed-device";
@@ -57,6 +57,12 @@ afterAll(async () => {
   await world?.device.close();
   await db?.end();
   await stack?.stop();
+});
+
+// A session that one case leaves comes back with the next connection (ADR-0210), and its start, which nobody answers
+// here, would hold one of the computer's places.
+afterEach(async () => {
+  await db.query("update app.work_sessions set status='completed' where status not in ('failed','archived')");
 });
 
 async function connect(sessions: string[] = [], offer = true, retained?: string[]) {
