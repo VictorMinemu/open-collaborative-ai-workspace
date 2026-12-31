@@ -1246,6 +1246,9 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
 - **Stop (ADR-0207):** a stopped turn ends once nothing that it started runs, and what earlier turns left in the
   background stays. An agent that does not answer is closed and goes on with the next message. A message that waits for
   the agent to start can be taken back. Checked with the real CLIs on macOS and Linux, not on Windows.
+- **A restarted runtime keeps its sessions' mode:** what a device offers is kept while its first report after a restart leaves
+  it out and the runtime can still run there, so no start is lowered or refused for it. `ocw-runtime service restart` refuses
+  only while something is at work.
 - **What a dead agent leaves behind (ADR-0209):** when an agent or the runtime dies in the middle of a turn, what that turn
   had started is ended, and only what is proven to be ours. In doubt it is left alone and the session says so. In a
   repository the session goes on by itself once the agent of before lets go of the folder. Checked
