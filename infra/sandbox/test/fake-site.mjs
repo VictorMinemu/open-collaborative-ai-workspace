@@ -131,6 +131,11 @@ const REPORT = Buffer.from(
 
 async function panel(req, res, url) {
   switch (`${req.method} ${url.pathname}`) {
+    case "GET /":
+      if (signedIn(req))
+        return html(res, page("Panel", "<h1>Panel home</h1><p>Your orders and your files.</p>"));
+      res.writeHead(303, { location: "/login" });
+      return res.end();
     case "GET /app":
       return html(
         res,
@@ -143,6 +148,11 @@ async function panel(req, res, url) {
     case "GET /api/me":
       return send(res, 200, "application/json", JSON.stringify({ signedIn: signedIn(req) }));
     case "GET /login":
+      // As most sites: who is in already has nothing to do here.
+      if (signedIn(req)) {
+        res.writeHead(303, { location: "/app" });
+        return res.end();
+      }
       return html(res, page("Sign in - Panel", LOGIN_BODY(url.searchParams.has("error")), LOGIN_SCRIPT));
     case "POST /login": {
       const form = new URLSearchParams(await readBody(req));

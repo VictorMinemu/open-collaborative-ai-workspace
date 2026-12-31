@@ -221,6 +221,8 @@ export function fakeSandboxd(env: Readonly<Record<string, string | undefined>> =
         hint?: string;
         number?: string;
         error?: string;
+        /** What a dead end says of itself (a puzzle, a page that only waits). */
+        says?: string;
         /** The address this step is at, when the site sends the sign-in elsewhere. */
         host?: string;
       }>,

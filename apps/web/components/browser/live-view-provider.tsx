@@ -102,8 +102,6 @@ export function useOptionalLiveView(): LiveActions | null {
 }
 
 const RELEASE_FALLBACK_MS = 3_000;
-/** How long a sign-in hand back waits for the card's "Signed in" before the plain "{bot} continues." toast. */
-export const SIGNIN_TOAST_WAIT_MS = 8_000;
 
 export function LiveViewProvider({ children }: { children: ReactNode }) {
   const view = useLiveStore((s) => s.view);
@@ -222,13 +220,8 @@ export function LiveViewProvider({ children }: { children: ReactNode }) {
               const handedBack = v.pending === "release";
               if (handedBack) next.pending = null;
               if ((handedBack || v.closeAfterRelease) && v.signIn) {
-                // The card says whether the sign-in was kept; its "Signed in" brings the toast (or the fallback).
-                store().setSignInHandBack({
-                  messageId: v.signIn.messageId,
-                  host: v.signIn.host,
-                  bot: v.bot.name,
-                  at: Date.now(),
-                });
+                // ADR-0188: the bot looks at what came of it; its card says the rest.
+                toast(`${v.bot.name} is checking the page.`);
               } else if (handedBack || v.closeAfterRelease) {
                 toast(`${v.bot.name} continues.`);
               } else if (v.leaseDeadline !== null && Date.now() >= v.leaseDeadline - 5_000) {
@@ -327,19 +320,6 @@ export function LiveViewProvider({ children }: { children: ReactNode }) {
     }
     send({ type: "resize", mode: expanded ? "expanded" : "small" });
   }, [expanded, connOpen, send, isDesktop, controlling, phoneW, phoneH]);
-
-  // A sign-in hand back the card never confirmed (nothing of the site was kept): the plain toast, once.
-  const handBack = useLiveStore((s) => s.signInHandBack);
-  useEffect(() => {
-    if (!handBack) return;
-    const t = setTimeout(() => {
-      const now = useLiveStore.getState().signInHandBack;
-      if (now?.at !== handBack.at) return;
-      useLiveStore.getState().setSignInHandBack(null);
-      toast(`${handBack.bot} continues.`);
-    }, SIGNIN_TOAST_WAIT_MS);
-    return () => clearTimeout(t);
-  }, [handBack]);
 
   // A hand back that the server never confirms still closes (the socket's close ends the lease server-side).
   const closeAfterRelease = view?.closeAfterRelease ?? false;

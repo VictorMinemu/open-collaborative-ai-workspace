@@ -35,6 +35,8 @@ export interface FakeBrowserContextStats {
   inputs: Partial<Record<string, number>>;
   /** ADR-0152: sign-in answers written into the page; never what they were. */
   fills?: number;
+  /** The fields of the last answer whose values the bot may read back. */
+  open?: string[];
 }
 
 export interface FakeSandboxdStats {

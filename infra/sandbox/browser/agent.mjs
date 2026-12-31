@@ -32,7 +32,16 @@ import { maskedScreenshot, startScreencast } from "./capture.mjs";
 import { allowPublicOutput, privateStep } from "./private-signin.mjs";
 import { buttonNow, composerState, holds, unwritten, writtenIn } from "./publication.mjs";
 import { backendIdFromRef, isSensitive, isSensitiveField, serializeSnapshot } from "./redact.mjs";
-import { createSignInDriver, installSignInWorld, knownFrom, scrubTyped } from "./signin-form.mjs";
+import {
+  carriers,
+  createSignInDriver,
+  installSignInWorld,
+  knownFrom,
+  saidIn,
+  scrubTyped,
+  takesAway,
+} from "./signin-form.mjs";
+import { proveSignIn } from "./signin-proof.mjs";
 import { domainMatch, filterStateForScope, hostInSite, parseStorageState } from "./site.mjs";
 import { createWorld, replaceWorldScript } from "./world.mjs";
 
@@ -49,6 +58,8 @@ const LIMITS = {
   idleStopMs: 5 * 60_000,
   holdMs: 15 * 60_000,
   byHandMs: 60_000,
+  /** What goes out this soon after the person touched the page is their own doing. */
+  handSendsMs: 5_000,
   opTimeoutMs: 45_000,
   navigationTimeoutMs: 30_000,
   downloadMaxBytes: 52_428_800,
@@ -274,10 +285,13 @@ function getContext(input) {
   return ctx;
 }
 
-const notPaused = (ctx) => {
+/**
+ * ADR-0152: from the first value the platform wrote until the sign-in ends, the bot does not touch the page. ADR-0188: it
+ * looks at it (`looking`, from the API), without what the person typed, to describe the next card.
+ */
+const notPaused = (ctx, looking = false) => {
   if (ctx.takeover) fail("paused", "a person is in control of this browser");
-  // ADR-0152: from the first value the platform wrote until the sign-in ends, the bot neither sees nor touches the page.
-  if (ctx.signingIn) fail("paused", "a sign-in is in progress on this browser");
+  if (ctx.signingIn && !looking) fail("paused", "a sign-in is in progress on this browser");
 };
 
 /** Run `fn` after every earlier op of the same context (ops on one page never interleave). */
@@ -296,27 +310,62 @@ const closedToBot = (ctx) => {
   const host = hostOf(ctx.page.url());
   return (
     !!host &&
-    ctx.linkedHosts.length > 0 &&
-    !hostInSite(ctx.siteLock, ctx.siteLockSubdomains, host) &&
-    ctx.approvedHost !== host
+    ctx.looking !== true &&
+    // This very document (`whileLooking`): the page it goes on to is closed again.
+    ctx.looking !== ctx.navCount &&
+    outside(ctx, host)
   );
 };
+/** An answer of the person's is in this page, from the card or by their own hand, and the sign-in has not ended. */
+const midway = (ctx) => ctx.signingIn || ctx.byHand;
+/**
+ * With a provider's state in the browser, any host out of its site. While the first sign-in runs there is no such state
+ * yet, and what the person just gave a provider opens its other pages all the same: then it is any host but the site they
+ * were first asked on and the address the bot had come to it by.
+ */
+const outside = (ctx, host) => {
+  if (ctx.approvedHost === host || hostInSite(ctx.siteLock, ctx.siteLockSubdomains, host)) return false;
+  if (ctx.linkedHosts.length > 0) return true;
+  if (!midway(ctx) || !ctx.began) return false;
+  return ctx.began.some(
+    ({ site, subdomains, by }) =>
+      !hostInSite(site, subdomains, host) &&
+      !(by && (by === host || by.endsWith(`.${host}`) || host.endsWith(`.${by}`))),
+  );
+};
+/** The next card is of another sign-in: what the last one waited on says nothing about it. */
+const startOver = (ctx) => {
+  ctx.waitsAt = [];
+  ctx.touched = false;
+};
+/** ADR-0188: the site the person is asked on (`outside`). `site`: null, that host alone. */
+const beginsAt = (ctx, site, host) => ({
+  site: site ?? host,
+  subdomains: site !== null,
+  by: hostOf(ctx.opened[0] ?? ""),
+});
 /** What `read` found on a page that was the bot's throughout, or null: a page that moved meanwhile is read again. */
 async function readOpenPage(ctx, read) {
-  if (ctx.linkedHosts.length === 0) return read();
+  if (ctx.linkedHosts.length === 0 && !midway(ctx)) return read();
   for (let attempt = 0; attempt < 4; attempt += 1) {
     const at = ctx.navCount;
     if (closedToBot(ctx)) return null;
     const out = await read();
-    if (ctx.navCount === at && !closedToBot(ctx)) return out;
+    if (ctx.navCount !== at || closedToBot(ctx)) continue;
+    // An app changes its page without leaving it: what was read is given only if it still asks for a sign-in.
+    if (ctx.looking === at && outside(ctx, hostOf(ctx.page.url())) && !(await asksToSignIn(ctx))) return null;
+    return out;
   }
   return null;
 }
 const CLOSED_PAGE = {
   nodes: [],
-  text: "This page is outside the site you are signed in to, so it is not shown. If a sign-in was expected, use ocw_browser_signin. To read this page, open its address: the person is asked first.",
+  text: 'This page is outside the site you are signed in to, so it is not shown. If the site asks for a sign-in again, call ocw_browser_signin with next "look", then take a snapshot. To read this page, open its address: the person is asked first.',
   truncated: false,
 };
+
+const CLOSED_STEP =
+  'This page belongs to another company than the site they are signing in to and has no field to sign in with, so it is not shown. If the sign-in goes on there, call ocw_browser_signin with next "page": the person does that step on the page. If it is on its way back to the site, look again. If the sign-in ended here, call it with next "in": the platform checks it.';
 
 /** What a person typed that the bot must not read back; not what the bot wrote itself (`knownFrom`). */
 const hiddenFrom = (ctx) => new Set([...ctx.typed].filter((s) => !ctx.known.has(s)));
@@ -325,6 +374,8 @@ const saidByBot = (ctx, text) => {
   // With what it said just before: a text can be typed in pieces, or key by key.
   ctx.said = (ctx.said + text).slice(-8_192);
   for (const s of [...knownFrom(text, ctx.typed), ...knownFrom(ctx.said, ctx.typed)]) ctx.known.add(s);
+  // Nor is one it guessed: a page that is stopped for it (`leaks`) would tell the bot that it was right.
+  for (const s of ctx.given.keys()) if (saidIn(text, s) || saidIn(ctx.said, s)) ctx.given.delete(s);
 };
 
 async function pageState(ctx) {
@@ -356,6 +407,8 @@ function attachPage(ctx) {
   page.on("crash", () => {
     diag("crashed", { scope: "page", ctx: ctx.id });
     emit("crashed", { contextId: ctx.id });
+    // sandboxd forgot it with that event. Whatever still waits for it here ends now, and nobody finds a page in it.
+    closeContext(ctx, "crashed");
   });
   page.on("download", (download) => onDownload(ctx, download));
   ctx.context.on("request", (req) => {
@@ -388,10 +441,86 @@ const signsInByHand = (ctx, url) =>
   url.startsWith("https:") &&
   (Date.now() - ctx.handAt < LIMITS.byHandMs || ctx.visited.has(hostOf(url)));
 
+/** Longer than this is not read for a secret, and does not leave with one waiting: reading it would hold every page up. */
+const READ_MAX = 4_000_000;
+
+/**
+ * ADR-0188: a page or a frame is sent to another site with a secret the person gave on the card for this one. The form was
+ * checked before it was sent; this is for what no check of a page can tell: where a script copied it to. `secret`: it
+ * carries one; `unseen`: that can't be told.
+ */
+async function leaks(ctx, req) {
+  const url = req.url();
+  const page = pageOf(req);
+  if (ctx.given.size === 0 || !/^https?:/.test(url)) return null;
+  // What the person sends with their own hands is theirs, and a page may send to its own host what they typed there.
+  if (ctx.takeover && Date.now() - ctx.handAt < LIMITS.handSendsMs) return null;
+  if (page === ctx.page && url.startsWith("https:") && hostOf(url) === hostOf(page.url())) return null;
+  const secrets = notFor(ctx, url);
+  if (secrets.length === 0) return null;
+  const here = secrets.filter((s) => [...ctx.given.get(s)].some((home) => home(ctx.page.url())));
+  // The other page reads what follows the # in its address, and where it was opened from.
+  if (ctx.carrying.has(url)) return "secret";
+  const { referer } = await req.allHeaders().catch(() => req.headers());
+  const body = req.postDataBuffer();
+  if ((body?.length ?? 0) + url.length > READ_MAX) return "unseen";
+  if (takesAway([url, referer], body, secrets)) return "secret";
+  // Sent by the site it was given to, in letters that can't be read here.
+  if (takesAway([], new URL(url).search.slice(1), here)) return "secret";
+  // Nobody hears what follows the # where a window goes: none loads another site meanwhile, this page does (`onPopup`).
+  return page === ctx.page || ctx.probes.has(page) ? null : "unseen";
+}
+
+/** The page of a request; null while a window has shown nothing yet. */
+function pageOf(req) {
+  try {
+    return req.frame().page();
+  } catch {
+    return null;
+  }
+}
+
+/** The secrets of a card that were given for other sites than the one of this address. */
+const notFor = (ctx, url) =>
+  [...ctx.given]
+    .filter(([, at]) => !(url.startsWith("https:") && [...at].some((home) => home(url))))
+    .map(([secret]) => secret);
+
+/** A request does not say what follows the # in its address: the page's own events do, before it is sent. */
+function noteFragment(ctx, url) {
+  const [address, fragment] = String(url).split(/#(.*)/s);
+  if (!fragment || ctx.given.size === 0 || !/^https?:/.test(address) || !URL.canParse(address)) return;
+  const secrets = notFor(ctx, address);
+  if (secrets.length === 0) return;
+  if (fragment.length > READ_MAX / 40 || takesAway([fragment], null, secrets)) ctx.carrying.add(address);
+}
+
+async function watchNavigations(ctx) {
+  if (ctx.routed) return;
+  await ctx.context.route("**/*", (route) => onRoute(ctx, route));
+  ctx.routed = true;
+}
+
 /** D-13 site lock: a top-level or pop-up navigation to another host is aborted (the page stays) and reported. */
 async function onRoute(ctx, route) {
   const req = route.request();
   if (!req.isNavigationRequest()) return route.fallback();
+  const leak = await leaks(ctx, req);
+  if (leak === "secret") ctx.stopped = true;
+  // What the site lock stops is stopped by it, and said as ever: a leak looks no different to the bot.
+  const pass = () => {
+    if (!leak) return route.fallback();
+    if (leak === "unseen" && topLevel && pageOf(req) !== ctx.page) {
+      // A window stopped before it showed anything is never heard of again (`onPopup`).
+      const [url] = req.url().split("#");
+      void route
+        .abort("aborted")
+        .then(() => openHere(ctx, url))
+        .catch(() => {});
+      return undefined;
+    }
+    return route.abort("aborted");
+  };
   // A pop-up's first navigation is issued before its frame exists, so `frame()` throws for it: treat that as top
   // level (a subframe's navigation always has its frame).
   let topLevel = true;
@@ -400,18 +529,18 @@ async function onRoute(ctx, route) {
   } catch {
     topLevel = true;
   }
-  if (!topLevel) return route.fallback();
+  if (!topLevel) return pass();
   const host = hostOf(req.url());
-  if (hostInSite(ctx.siteLock, ctx.siteLockSubdomains, host)) return route.fallback();
+  if (!ctx.siteLock || hostInSite(ctx.siteLock, ctx.siteLockSubdomains, host)) return pass();
   if (
     (ctx.signingIn || signsInByHand(ctx, req.url()) || (ctx.allowCrossSite && host === ctx.approvedHost)) &&
     host
   )
-    return route.fallback();
+    return pass();
   // ADR-0152: the site may send the page through the identity provider host the person signed in on (a silent renewal).
   // Not the bot: nothing on that host loads while it opens an address there or acts on a page.
   const linked = ctx.linkedHosts.includes(host ?? "");
-  if (linked && ctx.openingHost !== host && !ctx.acting) return route.fallback();
+  if (linked && ctx.openingHost !== host && !ctx.acting) return pass();
   const blocked = clip(host ?? "unknown", LIMITS.hostMax);
   ctx.opBlocked = { host: blocked };
   emit("blockedNavigation", { contextId: ctx.id, host: blocked });
@@ -421,7 +550,10 @@ async function onRoute(ctx, route) {
 
 /** Single-tab policy: a pop-up is never kept. An allowed one is opened in the context's page instead. */
 async function onPopup(ctx, popup) {
-  if (popup === ctx.page) return;
+  // A page the agent opened itself to see whether a sign-in holds (`proveSignIn`) closes by its own hand.
+  await ctx.probe;
+  if (popup === ctx.page || ctx.probes.has(popup)) return;
+  if (ctx.probing) return void (await popup.close().catch(() => {}));
   if (ctx.privateOperation) {
     ctx.navCount++;
     await popup.close().catch(() => {});
@@ -430,13 +562,19 @@ async function onPopup(ctx, popup) {
   await popup.waitForLoadState("domcontentloaded", { timeout: 5_000 }).catch(() => {});
   const url = popup.url();
   await popup.close().catch(() => {});
+  await openHere(ctx, url);
+}
+
+/** Opens in the context's page what a window wanted to show, where that is allowed. */
+async function openHere(ctx, url) {
   const host = hostOf(url);
   const allowed =
     !ctx.siteLock ||
     ctx.signingIn ||
     signsInByHand(ctx, url) ||
     hostInSite(ctx.siteLock, ctx.siteLockSubdomains, host ?? "");
-  if (!ctx.privateOperation && host && allowed) {
+  const leak = host && takesAway([url], null, notFor(ctx, url));
+  if (!ctx.privateOperation && !ctx.probing && host && allowed && !leak) {
     await serialize(ctx, () => ctx.page.goto(url, { timeout: LIMITS.navigationTimeoutMs })).catch(() => {});
   }
 }
@@ -479,13 +617,41 @@ async function contextOpen(input) {
     linkedHosts,
     signInHost: siteLock,
     signingIn: false,
+    /**
+     * ADR-0188: the site the person was asked on when they first answered (`outside`), and until then the one their card
+     * waits on. More than one when the page moved after they had touched it (`touched`): then only what is of all of them.
+     */
+    began: null,
+    waitsAt: [],
+    touched: false,
     typed: new Set(),
     typedCodes: new Set(),
+    /** ADR-0188: each secret of a card in this sign-in, with the sites it was given for; whether one was stopped leaving. */
+    given: new Map(),
+    carrying: carriers(),
+    stopped: false,
+    /** The fields of the last card whose answers are hidden, whatever the caller says of them. */
+    secretFields: new Set(),
     known: new Set(),
     said: "",
     handAt: 0,
     signInWaits: false,
     visited: new Set(),
+    /** ADR-0188: the platform lets the bot look at this page of a sign-in (this op only). */
+    looking: false,
+    probing: false,
+    /** The pages it opens itself for that, and the one it is opening. */
+    probes: new Set(),
+    probe: null,
+    /** The last page a card asked something on, and what it called its fields; the addresses of every one. */
+    door: null,
+    asked: new Set(),
+    /** ADR-0188: the last addresses the bot opened itself, newest first, without what they carry. */
+    opened: [],
+    /** The person typed on the page themselves while the sign-in waited: what is kept from the card may not be it. */
+    byHand: false,
+    /** The pages in the clear they typed on: only there may a sign-in in the clear be proved. */
+    byHandClear: new Set(),
     /** ADR-0172: past the lock, the last host the person approved going to, and whether they typed there in a sign-in. */
     sentTo: null,
     typedAway: false,
@@ -529,10 +695,7 @@ async function contextOpen(input) {
     queue: Promise.resolve(),
   };
   try {
-    if (siteLock) {
-      await context.route("**/*", (route) => onRoute(ctx, route));
-      ctx.routed = true;
-    }
+    if (siteLock) await watchNavigations(ctx);
     since = Date.now();
     ctx.page = await context.newPage();
     phase("page", since);
@@ -546,6 +709,8 @@ async function contextOpen(input) {
         ctx.answering = null;
       }
     });
+    for (const event of ["Page.frameRequestedNavigation", "Page.windowOpen"])
+      ctx.cdp.on(event, ({ url }) => noteFragment(ctx, url));
     await setWorldScript(ctx);
     phase("cdp", since);
     attachPage(ctx);
@@ -607,7 +772,7 @@ async function contextNavigate(input) {
     const url = String(input.url ?? "");
     const host = hostOf(url);
     if (!host || !/^https?:/i.test(url) || url.length > 2000) fail("invalid_request", "an http(s) URL");
-    saidByBot(ctx, url);
+    saidByBot(ctx, new URL(url).href);
     // Whatever the data says: a name in it can be encoded in any way.
     if (hasData(url)) ctx.botNamed = true;
     ctx.answering = null;
@@ -628,6 +793,10 @@ async function contextNavigate(input) {
       // X-OCW-Egress (07.8-12): the same refusal, never a page the bot "reached" (07.8-13).
       if (refusedByProxy(response)) fail("navigation_refused", "the page could not be loaded");
       ctx.signInHost ??= hostOf(ctx.page.url());
+      // Opened by address, with no answer in the page: another sign-in may begin here.
+      if (!midway(ctx)) startOver(ctx);
+      const { origin, pathname } = new URL(url);
+      ctx.opened = [origin + pathname, ...ctx.opened.filter((o) => o !== origin + pathname)].slice(0, 2);
       const state = await pageState(ctx);
       return { ...state, blockedNavigation: ctx.opBlocked };
     });
@@ -649,7 +818,7 @@ async function redactedSnapshot(ctx) {
     const state = await readFieldState(ctx);
     return { ...state, ...(await ctx.cdp.send("Accessibility.getFullAXTree")) };
   });
-  if (!read) return CLOSED_PAGE;
+  if (!read) return midway(ctx) ? { ...CLOSED_PAGE, text: CLOSED_STEP } : CLOSED_PAGE;
   const { facts, marks, secrets, nodes } = read;
   // What the page keeps in a closed shadow root is in no list of its fields: asked one by one.
   for (const n of nodes) {
@@ -684,49 +853,72 @@ async function redactedSnapshot(ctx) {
   );
 }
 
+/** Out of the site a page asks for a sign-in only by a field that is for nothing else. */
+const asksToSignIn = (ctx) => driverOf(ctx).signsIn(outside(ctx, hostOf(ctx.page.url())));
+
+/**
+ * `fn` with the page of a sign-in open to the bot's eyes, when the platform says that one is under way. Out of the site
+ * that is only the document that asks for a sign-in now, whatever was typed before: the provider's other pages stay
+ * closed, and a step of its that asks nothing (a list of accounts, an approval) is the person's, in the live view.
+ */
+async function whileLooking(ctx, input, fn) {
+  const looking = input.signIn === true;
+  notPaused(ctx, looking);
+  const at = ctx.navCount;
+  const away = closedToBot(ctx);
+  ctx.looking = looking && away && (await asksToSignIn(ctx)) && at;
+  try {
+    return await fn();
+  } finally {
+    ctx.looking = false;
+  }
+}
+
 async function contextSnapshot(input) {
   const ctx = getContext(input);
-  return serialize(ctx, async () => {
-    notPaused(ctx);
-    const snap = await redactedSnapshot(ctx);
-    const state = await pageState(ctx);
-    ctx.refs = new Set(snap.nodes.map((n) => n.ref));
-    const keysSecret = await focusIsSecret(ctx).catch(() => true);
-    return { host: state.host, title: state.title, ...snap, ...(keysSecret ? { keysSecret } : {}) };
-  });
+  return serialize(ctx, () => whileLooking(ctx, input, () => snapshotOf(ctx)));
+}
+
+async function snapshotOf(ctx) {
+  const snap = await redactedSnapshot(ctx);
+  const state = await pageState(ctx);
+  ctx.refs = new Set(snap.nodes.map((n) => n.ref));
+  const keysSecret = await focusIsSecret(ctx).catch(() => true);
+  return { host: state.host, title: state.title, ...snap, ...(keysSecret ? { keysSecret } : {}) };
 }
 
 async function contextWait(input) {
   const ctx = getContext(input);
-  return serialize(ctx, async () => {
-    notPaused(ctx);
-    const ms = Math.min(Math.max(Number(input.ms ?? 10_000) || 0, 0), 30_000);
-    let ok = true;
-    if (input.for === "time") await sleep(ms);
-    else if (input.for === "load") {
-      ok = await ctx.page.waitForLoadState("load", { timeout: ms || 1 }).then(
-        () => true,
-        () => false,
-      );
-    } else if (input.for === "text") {
-      // Matched against the redacted snapshot, never the page's own text: a text probe must not become an oracle
-      // for what a person typed (a contenteditable's text, for one).
-      const text = String(input.text ?? "");
-      if (text === "" || text.length > 200) fail("invalid_request", "a text of 1 to 200 characters");
-      const until = Date.now() + ms;
-      ok = false;
-      for (;;) {
-        const { text: seen } = await redactedSnapshot(ctx).catch(() => ({ text: "" }));
-        if (seen.includes(text)) {
-          ok = true;
-          break;
-        }
-        if (Date.now() >= until) break;
-        await sleep(250);
+  return serialize(ctx, () => whileLooking(ctx, input, () => waitOn(ctx, input)));
+}
+
+async function waitOn(ctx, input) {
+  const ms = Math.min(Math.max(Number(input.ms ?? 10_000) || 0, 0), 30_000);
+  let ok = true;
+  if (input.for === "time") await sleep(ms);
+  else if (input.for === "load") {
+    ok = await ctx.page.waitForLoadState("load", { timeout: ms || 1 }).then(
+      () => true,
+      () => false,
+    );
+  } else if (input.for === "text") {
+    // Matched against the redacted snapshot, never the page's own text: a text probe must not become an oracle
+    // for what a person typed (a contenteditable's text, for one).
+    const text = String(input.text ?? "");
+    if (text === "" || text.length > 200) fail("invalid_request", "a text of 1 to 200 characters");
+    const until = Date.now() + ms;
+    ok = false;
+    for (;;) {
+      const { text: seen } = await redactedSnapshot(ctx).catch(() => ({ text: "" }));
+      if (seen.includes(text)) {
+        ok = true;
+        break;
       }
-    } else fail("invalid_request", "wait for load, text or time");
-    return { ok, host: (await pageState(ctx)).host };
-  });
+      if (Date.now() >= until) break;
+      await sleep(250);
+    }
+  } else fail("invalid_request", "wait for load, text or time");
+  return { ok, host: (await pageState(ctx)).host };
 }
 
 async function contextFrames(input) {
@@ -855,7 +1047,7 @@ async function callOnElement(ctx, backendNodeId, fn, args = []) {
 
 async function mouseClick(cdp, x, y, still = () => {}) {
   await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, button: "none" });
-  still();
+  await still();
   await cdp.send("Input.dispatchMouseEvent", {
     type: "mousePressed",
     x,
@@ -1478,6 +1670,8 @@ async function contextTakeover(input) {
   });
 }
 
+const isTyping = (ev) => ev?.type === "text" || ev?.type === "key";
+
 async function contextInput(input) {
   const ctx = getContext(input);
   return serialize(ctx, async () => {
@@ -1496,7 +1690,17 @@ async function contextInput(input) {
       ctx.visited.delete(hostOf(at));
       ctx.visited.add(hostOf(at));
       // Looking around there, or a click on a banner, is not signing in there.
-      if (events.some((ev) => ev?.type === "text" || ev?.type === "key")) ctx.typedAway = true;
+      if (events.some(isTyping)) ctx.typedAway = true;
+    }
+    // Before their hands move the page anywhere: a click or a touch takes them to their provider too.
+    if (ctx.signInWaits && hostOf(at) && events.some((e) => e && mayMoveFocus(e))) {
+      if (ctx.waitsAt.length === 0) ctx.waitsAt = [beginsAt(ctx, null, hostOf(at))];
+      ctx.touched = true;
+    }
+    if (ctx.signInWaits && events.some(isTyping)) {
+      ctx.byHand = true;
+      if (ctx.waitsAt.length > 0) ctx.began ??= ctx.waitsAt;
+      if (at.startsWith("http:")) ctx.byHandClear.add(new URL(at).origin);
     }
     for (const ev of events) await dispatchInput(ctx, ev);
     // A pointer that only moved or scrolled changed no focus: no page evaluation for it (ADR-0153).
@@ -1569,17 +1773,23 @@ async function contextLock(input) {
     ctx.approvedHost = null;
     ctx.signInHost = lock;
     ctx.signingIn = false;
+    ctx.began = null;
+    startOver(ctx);
     // A used code is worth nothing now, and hiding every number of its length would blank the page's own.
-    for (const code of ctx.typedCodes) ctx.typed.delete(code);
+    for (const code of ctx.typedCodes) {
+      ctx.typed.delete(code);
+      ctx.given.delete(code);
+    }
     ctx.typedCodes.clear();
     ctx.visited.clear();
     ctx.sentTo = null;
     ctx.typedAway = false;
+    ctx.byHand = false;
+    ctx.byHandClear.clear();
+    ctx.door = null;
+    ctx.asked.clear();
     ctx.memberId = typeof input.memberId === "string" ? input.memberId : ctx.memberId;
-    if (!ctx.routed) {
-      await ctx.context.route("**/*", (route) => onRoute(ctx, route));
-      ctx.routed = true;
-    }
+    await watchNavigations(ctx);
     return { locked: true };
   });
 }
@@ -1591,32 +1801,63 @@ const driverOf = (ctx) =>
     cdp: ctx.cdp,
     world: () => worldContextId(ctx),
     loading: () => ctx.pendingNav.size > 0,
-    click: (x, y) => mouseClick(ctx.cdp, x, y),
+    click: (x, y, still) => mouseClick(ctx.cdp, x, y, still),
     enter: () => ctx.page.keyboard.press("Enter"),
   });
 
-/** A step as the platform gets it: the page's own words are clipped and never repeat what the person typed. */
-function stepOf(ctx, step) {
-  const say = (text, max) => (text ? clip(scrubTyped(text, ctx.typed), max) : null);
+/** The page's own words as the platform gets them: clipped, and never repeating what the person typed. */
+const saidByPage = (ctx, text, max) => (text ? clip(scrubTyped(text, ctx.typed), max) : null);
+
+const FIELD_KINDS = new Set(["username", "password", "code", "text"]);
+
+/** `{ id, ref, kind }` lists as the API sends them: its own ids, the refs of the bot's last snapshot. */
+function specOf(ctx, input) {
+  const list = (v, max) => {
+    const items = Array.isArray(v) ? v : [];
+    if (items.length > max) fail("invalid_request", "too many elements");
+    return items.map((x) => ({ id: String(x?.id), kind: String(x?.kind), node: resolveRef(ctx, x?.ref) }));
+  };
+  const fields = list(input.fields, 6);
+  if (fields.some((f) => !FIELD_KINDS.has(f.kind))) fail("invalid_request", "a field kind");
+  const options = list(input.options, 12);
+  const one = (ref) => (typeof ref === "string" ? resolveRef(ctx, ref) : null);
+  const [submit, remember] = [one(input.submit), one(input.remember)];
   return {
-    kind: step.kind,
-    origin: clip(step.origin, 320),
-    secure: step.secure,
-    fields: step.fields.slice(0, 6).map((f) => ({ id: f.id, kind: f.kind, label: say(f.label, 80) ?? "" })),
-    options: step.options.slice(0, 12).map((o) => ({ id: o.id, label: say(o.label, 90) ?? "" })),
-    error: say(step.error, 200),
-    hint: say(step.hint, 200),
-    number: step.number,
-    captcha: step.captcha,
-    confirm: step.confirm,
+    spec: {
+      id: String(input.plan ?? ""),
+      fields: fields.map(({ id, kind }) => ({ id, kind })),
+      options: options.map(({ id }) => ({ id })),
+      submit: submit !== null,
+      remember: remember !== null,
+    },
+    nodes: [...fields.map((f) => f.node), ...options.map((o) => o.node), submit, remember].filter(
+      (n) => n !== null,
+    ),
   };
 }
 
-/**
- * ADR-0152: the platform reads which step of a sign-in the page shows and writes the person's answer to it. Only the
- * API sends this op, never the bot. Its input is never logged (`handle`); a password or a code it wrote is kept in this
- * process's memory only, to blank it if the page repeats it.
- */
+/** ADR-0188: what the bot pointed at, checked on the page and in its own words. Nothing is written or pressed. */
+async function describeSignIn(ctx, input) {
+  const { spec, nodes } = specOf(ctx, input);
+  const gone = () => fail("element_gone", "the element is gone; take a new snapshot");
+  const out = await driverOf(ctx).describe(spec, nodes).catch(gone);
+  if (!out.ok) return out.code === "gone" ? gone() : { ok: false, code: out.code };
+  const url = ctx.page.url();
+  ctx.secretFields = new Set(out.fields.filter((f) => f.secret).map((f) => f.id));
+  if (spec.fields.length > 0) ctx.door = { url, marks: out.door };
+  ctx.asked.add(placeOf(url));
+  return {
+    ok: true,
+    origin: clip(out.origin, 320),
+    secure: out.secure,
+    fields: out.fields.map((f) => ({ ...f, label: saidByPage(ctx, f.label, 80) ?? "" })),
+    options: out.options.map((o) => ({ ...o, label: saidByPage(ctx, o.label, 90) ?? "" })),
+    submit: out.submit === null ? null : (saidByPage(ctx, out.submit, 90) ?? ""),
+    remember: saidByPage(ctx, out.remember, 90),
+    oneForm: out.oneForm === true,
+  };
+}
+
 /** The site the answer's form may post to besides the page's own origin; null: that origin only. */
 const siteOfInput = (input) => {
   const site = typeof input.site === "string" ? input.site.toLowerCase() : "";
@@ -1627,45 +1868,113 @@ async function contextSignIn(input) {
   const ctx = getContext(input);
   return serialize(ctx, async () => {
     const driver = driverOf(ctx);
-    if (input.action === "read")
-      return { ok: true, step: stepOf(ctx, await driver.read()), visited: [...ctx.visited].slice(-3) };
-    if (input.action === "check") return { ok: true, step: stepOf(ctx, await driver.check()) };
+    const { action } = input;
+    // The person's hands are on the page: nothing here may act on it, or learn from it, until they give it back.
     if (ctx.takeover) fail("paused", "a person is in control of this browser");
+    if (action === "describe") return describeSignIn(ctx, input);
+    if (action === "look") {
+      const url = ctx.page.url();
+      // A step the card cannot show (a puzzle, an approval): being sent here is no sign of being in.
+      if (input.step === true) ctx.asked.add(placeOf(url));
+      return { ok: true, host: hostOf(url), secure: url.startsWith("https:"), asks: await asksToSignIn(ctx) };
+    }
+    if (action === "watch") return { ok: true, shape: await driver.shape() };
+    if (action === "prove") return prove(ctx, driver, input);
     const origin = String(input.origin ?? "");
     if (!/^https:\/\/[^/@?#\s]+$/.test(origin)) fail("invalid_request", "an https origin");
+    const plan = String(input.plan ?? "");
     ctx.signingIn = true;
+    const site = siteOfInput(input);
+    ctx.began ??= ctx.waitsAt.length > 0 ? ctx.waitsAt : [beginsAt(ctx, site, hostOf(origin))];
     ctx.humanInput = true;
     ctx.framesMutedUntil = Date.now() + LIMITS.signInFramesMutedMs;
-    let out;
-    if (input.action === "fill") {
-      const values = input.values ?? {};
-      for (const [id, value] of Object.entries(values)) {
-        if (typeof value !== "string" || value.length < 1 || value.length > 4096)
-          fail("invalid_request", "a value of 1 to 4096 characters");
-        // A code is written without its spaces: hide what reaches the page too.
-        if (id.startsWith("username")) continue;
-        for (const v of [value, value.replace(/\s+/g, "")]) ctx.typed.add(v);
+    await watchNavigations(ctx);
+    ctx.stopped = false;
+    // Stopped on its way to another site: that is what the form does.
+    const told = (out) => (ctx.stopped ? { ok: false, code: "insecure_form" } : out);
+    if (action === "choose")
+      return told(await driver.choose({ plan, origin, optionId: String(input.optionId), site }));
+    if (action !== "fill") fail("invalid_request", "describe, look, watch, prove, fill or choose");
+    const values = input.values ?? {};
+    // What the platform calls a code is worth nothing once used: hidden until the sign-in ends (`contextLock`).
+    const once = new Set(Array.isArray(input.once) ? input.once : []);
+    const open = new Set(Array.isArray(input.open) ? input.open : []);
+    for (const [id, value] of Object.entries(values)) {
+      if (typeof value !== "string" || value.length < 1 || value.length > 4096)
+        fail("invalid_request", "a value of 1 to 4096 characters");
+      if (open.has(id) && !ctx.secretFields.has(id)) continue;
+      // A code is written without its spaces: hide what reaches the page too.
+      for (const v of [value, value.replace(/\s+/g, "")]) {
+        ctx.typed.add(v);
+        // What the bot said before the answer is no news to it either. Where the page is may be the site's own words.
+        for (const x of knownFrom(ctx.said, [v])) ctx.known.add(x);
+        const home = (url) =>
+          new URL(url).origin === origin || (site !== null && hostInSite(site, true, new URL(url).host));
+        // The name of a company is no secret: the site sends the person there with it.
+        if ((once.has(id) || ctx.secretFields.has(id)) && !saidIn(ctx.said, v))
+          ctx.given.set(v, new Set([...(ctx.given.get(v) ?? []), home]));
+        if (once.has(id)) ctx.typedCodes.add(v);
       }
-      out = await driver.fill({
-        origin,
-        values,
-        remember: input.remember === true,
-        site: siteOfInput(input),
-      });
-    } else if (input.action === "choose") {
-      out = await driver.choose({
-        origin,
-        optionId: String(input.optionId),
-        label: String(input.label ?? ""),
-      });
-    } else fail("invalid_request", "read, check, fill or choose");
-    // Only what the page itself calls a one-time code: a PIN asked in a masked field stays hidden for good.
-    for (const id of out.once ?? []) {
-      const value = input.values[id];
-      for (const v of [value, value.replace(/\s+/g, "")]) ctx.typedCodes.add(v);
     }
-    return out.ok ? { ok: true, step: stepOf(ctx, out.step) } : { ok: false, code: out.code };
+    return told(await driver.fill({ plan, origin, values, remember: input.remember === true, site }));
   });
+}
+
+/** Host and path: where a page is, without what its address carries. */
+const placeOf = (url) => {
+  const u = URL.canParse(url) ? new URL(url) : null;
+  return u ? `${u.host}${u.pathname.replace(/\/+$/, "")}` : "";
+};
+
+/** ADR-0188: whether the person is signed in, by facts (signin-proof.mjs), never because the page looks different. */
+async function prove(ctx, driver, input) {
+  const url = ctx.page.url();
+  const facts = {
+    ok: true,
+    origin: clip(new URL(url).origin, 320),
+    secure: url.startsWith("https:"),
+    visited: [...ctx.visited].slice(-3),
+    byHand: ctx.byHand,
+  };
+  // In the clear only the very site they typed on by hand counts: the card writes nothing on such a page, and a safe
+  // sign-in that ends in the clear is none.
+  const readable = facts.secure || ctx.byHandClear.has(new URL(url).origin);
+  if (!readable || ctx.pendingNav.size > 0) return { ...facts, state: "unreadable" };
+  const door = ctx.door?.marks ?? [];
+  if (await driver.asks(door)) return { ...facts, state: "asks" };
+  ctx.probing = true;
+  try {
+    const state = await proveSignIn({
+      person: {
+        newPage: () => {
+          const made = ctx.context.newPage();
+          ctx.probe = made.then(
+            (p) => ctx.probes.add(p),
+            () => {},
+          );
+          return made;
+        },
+        newCDPSession: (p) => ctx.context.newCDPSession(p),
+      },
+      stranger: () => browser.newContext({ viewport: ctx.viewport, serviceWorkers: "block" }),
+      site: siteOfInput(input) ?? hostOf(url),
+      door: ctx.door,
+      asked: ctx.asked,
+      schemes: facts.secure ? ["https:"] : ["https:", "http:"],
+      // Nothing goes along that an address carries.
+      front: `${new URL(url).origin}/`,
+      here: url,
+      hereSays: await driver.shape(true),
+      opened: ctx.opened,
+      placeOf,
+    });
+    return { ...facts, state };
+  } finally {
+    // A visit that outlived the proof is no page of the person's.
+    for (const p of ctx.context.pages()) if (p !== ctx.page) await p.close().catch(() => {});
+    ctx.probing = false;
+    ctx.probes.clear();
+  }
 }
 
 async function contextHold(input) {
@@ -1673,6 +1982,11 @@ async function contextHold(input) {
   ctx.holdUntil = input.hold === true ? Date.now() + LIMITS.holdMs : 0;
   ctx.signInWaits = input.hold === true && input.reason === "signin";
   if (!ctx.signInWaits) ctx.typedAway = false;
+  // Where the card was made, before anybody has the page: what they type there by hand is given to that site.
+  const at = hostOf(ctx.page.url());
+  if (input.hold !== true) startOver(ctx);
+  else if (ctx.signInWaits && !ctx.takeover && !midway(ctx) && at)
+    ctx.waitsAt = [...(ctx.touched ? ctx.waitsAt : []), beginsAt(ctx, siteOfInput(input), at)].slice(0, 6);
   return { hold: input.hold === true };
 }
 

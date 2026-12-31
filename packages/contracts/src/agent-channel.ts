@@ -20,6 +20,7 @@ import {
   AgentCardKind,
   AgentCardPatch,
   BrowserHost,
+  CardActionSignInStatus,
 } from "./agent-cards";
 import { A2A_MAX_DEPTH, AgentAggregateUsage, ConsultMode } from "./agent-chains";
 import { AgentReactionSignal } from "./approval-consent";
@@ -738,12 +739,14 @@ export const AgentCardActionEvent = AgentMentionEvent.omit({ type: true }).exten
     resultCode: z.string().max(64).optional(),
     /**
      * Phase 07.8 (07.8-21, D-07, UI-SPEC model-facing sentences): the outcome of a platform-owned sign-in card. The turn
-     * is the requester's: `signed_in` (they signed in to `host` by hand and handed back; the page is ready) or `skipped`
-     * (they chose "Not now"). The host only, never a cookie, a username or anything typed.
+     * is the requester's: `signed_in` (they are in and the page is ready) or `skipped` (they chose "Not now"). ADR-0188:
+     * the bot looks at the page again after `answered` (their answer is in it), `changed` (the page moved, nothing was
+     * written), `handed_back` (they did it on the page) and `look` (the page moved by itself, or they ask it to look).
+     * The host only, never a cookie, a username or anything typed.
      */
     signIn: z
       .object({
-        status: z.enum(["signed_in", "skipped"]),
+        status: CardActionSignInStatus,
         host: BrowserHost,
       })
       .optional(),

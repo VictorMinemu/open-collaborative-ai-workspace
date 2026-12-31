@@ -7,7 +7,7 @@ import {
 } from "@playwright/test";
 import { apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
 import { freshTeamBot } from "../support/bot-tools";
-import { mentionOf as mentionFor } from "../support/browser-signin";
+import { followSignIn, mentionOf as mentionFor } from "../support/browser-signin";
 import { cellToken } from "../support/cell-token";
 import { postAs } from "../support/chat";
 import { FakeCellPlugin, type MentionPayload } from "../support/fake-cell-plugin";
@@ -241,6 +241,8 @@ test("the bot can't read the page → it asks → Open and sign in → Sam types
 
   // 4. Hand back: the API seals Sam's session; the card reads Signed in.
   await page.getByTestId("live-hand-back").click();
+  // The bot looks at what they left and says that they are in; the platform compares it with what a stranger sees.
+  expect(await followSignIn(cell, { next: "in" })).toBe(`signed_in at ${SITE}`);
   await expect(
     page.locator("[data-sonner-toast]").filter({ hasText: `Signed in to ${SITE}. ${BOT} continues.` }),
   ).toBeVisible({ timeout: 20_000 });

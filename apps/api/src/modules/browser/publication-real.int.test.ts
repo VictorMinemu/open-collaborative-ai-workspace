@@ -8,7 +8,7 @@ import { CODE, PASSWORD, startLoginSite } from "../../../../../infra/sandbox/tes
 import { NativeAgent } from "../../../../../infra/sandbox/test/native-agent.mjs";
 import { INJECTION, SOCIAL } from "../../../../../infra/sandbox/test/social-site.mjs";
 import { TEST_BROWSER_HINT, testBrowser } from "../../../../local-runtime/src/browser/test-browser";
-import { bridge } from "../../testing-real-browser";
+import { bridge, loginOnCard } from "../../testing-real-browser";
 import {
   codeOf,
   type FakeSandboxdServer,
@@ -144,27 +144,13 @@ describe("one permission, one publication", () => {
   it("signs in once with the password and the code, and is still in another day without asking anything", async () => {
     const ev = await says("mira mi Pixgram");
     const opened = await open(ev);
-    expect(await ok(call("signin", ev, { reason: "Read your Pixgram" }))).toMatchObject({ status: "posted" });
-    const id = (
-      await s.su.query(
-        "select card_message_id as id from app.browser_signin_requests where context_id = $1",
-        [opened.contextId],
-      )
-    ).rows[0].id as string;
-    const card = `/api/v1/browser/sign-in-requests/${id}`;
-    const answer = async (values: Json) => {
-      const v = await ok(s.sam.request("GET", card) as Promise<Res>);
-      return ok(
-        s.sam.request("POST", card, {
-          action: "submit",
-          stepNo: v.stepNo,
-          values,
-          save: true,
-        }) as Promise<Res>,
-      );
-    };
-    expect((await answer({ username: user, password: PASSWORD })).step).toMatchObject({ kind: "code" });
-    expect(await answer({ code: CODE })).toMatchObject({ status: "signed_in" });
+    const people = (method: string, path: string, body?: Json) =>
+      ok(s.sam.request(method, path, body) as Promise<Res>);
+    const { goOn, cardOf, answer } = loginOnCard({ s, call, people });
+    expect(await goOn(ev)).toMatchObject({ status: "posted" });
+    const id = await cardOf(opened.contextId as string);
+    expect((await answer(id, { username: user, password: PASSWORD })).step).toMatchObject({ kind: "code" });
+    expect(await answer(id, { code: CODE })).toMatchObject({ status: "signed_in" });
     const asked = await signInCards();
     // The browser goes idle, its container dies, and days pass.
     await s.stack.built.browser.keepAlive.runOnce();

@@ -39,6 +39,7 @@ type Live = typeof import("./live-testing");
 type Sandbox = typeof import("../../testing-sandbox");
 let T: Live;
 let S: Sandbox;
+let K: typeof import("./signin-testing");
 let l: Awaited<ReturnType<Live["startLiveStack"]>>;
 const redisMessages: string[] = [];
 let redisTap: ReturnType<typeof createClient> | null = null;
@@ -73,6 +74,7 @@ beforeAll(async () => {
   sdk.start();
   T = await import("./live-testing");
   S = await import("../../testing-sandbox");
+  K = await import("./signin-testing");
   l = await T.startLiveStack();
   redisTap = createClient({ url: l.s.stack.redis.getConnectionUrl() });
   await redisTap.connect();
@@ -126,6 +128,8 @@ async function control(path: string, body: Json = {}): Promise<void> {
   });
   expect(res.status).toBe(200);
 }
+/** The scripted sign-in, with every answer of it kept for the sweep. */
+const signIn = () => K.signInTesting(l, (r) => void answers.push(JSON.stringify(r.body)));
 const fakeContexts = () => l.s.sandboxd.stats().browser.contexts;
 const fakeCalls = (op: string) => l.s.sandboxd.stats().calls[op] ?? 0;
 async function until(fn: () => Promise<boolean>, timeoutMs = 5000): Promise<void> {
@@ -195,15 +199,11 @@ describe("typed input, the sealed state and a leaked snapshot value stay out of 
       // The site signed Sam in: its session cookie is the sentinel.
       await control("/browser/signed-in", { contextId, cookieValue: COOKIE, expires: 2_000_000_000 });
       sam.send({ type: "release" });
-      await until(
-        async () =>
-          (
-            await l.s.su.query(
-              "select status from app.browser_signin_requests where context_id = $1 and status = 'signed_in'",
-              [contextId],
-            )
-          ).rows.length === 1,
-      );
+      // The bot looks at what came of it, and only then is it a sign-in.
+      const { requestOf, wakes, follow } = signIn();
+      const messageId = (await requestOf(contextId)).card_message_id as string;
+      await until(async () => (await wakes(messageId)).length === 1);
+      expect((await follow(messageId, scout)).said).toMatchObject({ status: "signed_in" });
     } finally {
       answers.push(JSON.stringify(sam.json));
       sam.close();
@@ -246,43 +246,41 @@ describe("typed input, the sealed state and a leaked snapshot value stay out of 
 describe("what is typed in the sign-in card stays out of every store and log (ADR-0152)", () => {
   it("a wrong password, the right one, a code, and the saved password used by itself later", async () => {
     const host = "app.card-sweep.test";
-    await control("/browser/flow", {
-      host,
-      steps: [
-        { kind: "credentials", accept: { username: "sam", password: CARD_PW }, error: "Wrong password" },
-        { kind: "code", accept: { code: CARD_CODE } },
-      ],
-    });
-    const asks = async () => {
-      await cell("/browser/close", await l.s.turnOf(l.s.sam, scout.dm, scout.id), scout.id);
-      // Each part starts as if no session had been loaded in this chat (sticky member data, #292).
-      await l.s.su.query("delete from app.agent_member_data where agent_id = $1", [scout.id]);
-      const ev = await l.s.turnOf(l.s.sam, scout.dm, scout.id);
-      const opened = await S.ok(cell("/browser/open", ev, scout.id, { url: `https://${host}/login` }));
-      await S.ok(cell("/browser/signin", ev, scout.id, { reason: "I need the invoices" }));
-      const { rows } = await l.s.su.query(
-        "select card_message_id as id from app.browser_signin_requests where context_id = $1",
-        [opened.contextId],
-      );
-      const path = `/api/v1/browser/sign-in-requests/${rows[0].id}`;
-      const view = await S.ok(people("GET", path));
-      const submit = (stepNo: number, values: Json) =>
-        S.ok(people("POST", path, { action: "submit", stepNo, values, save: true }));
-      return { ev, view, submit };
-    };
-    const first = await asks();
-    let v = await first.submit(first.view.stepNo, { username: "sam", password: CARD_WRONG });
-    expect(v.step).toMatchObject({ kind: "credentials", error: "Wrong password" });
-    v = await first.submit(v.stepNo, { username: "sam", password: CARD_PW });
+    const { flow, ask, submit, view } = signIn();
+    await flow(host, [
+      { kind: "credentials", accept: { username: "sam", password: CARD_PW }, error: "Incorrect password" },
+      { kind: "code", accept: { code: CARD_CODE } },
+    ]);
+    const first = await ask(host, scout);
+    let v = await S.ok(view(first.messageId));
+    v = await submit(
+      first.messageId,
+      v.stepNo,
+      { username: "sam", password: CARD_WRONG },
+      true,
+      undefined,
+      scout,
+    );
+    expect(v.step).toMatchObject({ kind: "credentials", refused: true });
+    v = await submit(
+      first.messageId,
+      v.stepNo,
+      { username: "sam", password: CARD_PW },
+      true,
+      undefined,
+      scout,
+    );
     expect(v.step).toMatchObject({ kind: "code" });
-    expect(await first.submit(v.stepNo, { code: CARD_CODE })).toMatchObject({ status: "signed_in" });
+    v = await submit(first.messageId, v.stepNo, { code: CARD_CODE }, true, undefined, scout);
+    expect(v).toMatchObject({ status: "signed_in" });
     await S.ok(cell("/browser/snapshot", await l.s.turnOf(l.s.sam, scout.dm, scout.id), scout.id));
 
     // The site ends the session: the saved password goes in by itself, and only the code is asked.
     await control("/browser/expire");
-    const again = await asks();
-    expect(again.view.step).toMatchObject({ kind: "code" });
-    await again.submit(again.view.stepNo, { code: CARD_CODE });
+    const again = await ask(host, scout);
+    v = await S.ok(view(again.messageId));
+    expect(v.step).toMatchObject({ kind: "code" });
+    await submit(again.messageId, v.stepNo, { code: CARD_CODE }, true, undefined, scout);
     await S.ok(people("GET", "/api/v1/browser/sign-ins"));
     await T.sleep(300);
 

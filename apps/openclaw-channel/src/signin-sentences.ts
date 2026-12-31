@@ -1,22 +1,32 @@
 /**
- * The model-facing sentences of a sign-in (07.8 UI-SPEC; reworded by ADR-0152: the card asks, the agent never sends the
- * person to sign in by themselves). `posted`, `signedInNow` and `noForm` are the answers of `ocw_browser_signin`; `skipped` is what the card's outcome tells the model in the requester's
- * card-action turn (07.8-21, `cardAction.signIn`); `signedIn` is that turn's instruction once they signed in. A leaf
- * module, so the mention mapper reads them without importing the tools (no import cycle). `expired` delivers no turn
- * (nobody acted, like an approval that expired); the requester sees it on the card.
+ * The model-facing sentences of a sign-in (07.8 UI-SPEC; ADR-0152: the card asks, the agent never sends the person to sign
+ * in by themselves; ADR-0188: the agent understands the page and says what the card asks). The first group answers
+ * `ocw_browser_signin`; `signedIn` to `look` are what the card tells the model in the person's card-action turn
+ * (`cardAction.signIn`). A leaf module, so the mention mapper reads them without importing the tools (no import cycle).
+ * An expired card delivers no turn (nobody acted, like an approval that expired); the person sees it on the card.
  */
+const LOOK =
+  "Take an ocw_browser_snapshot and call ocw_browser_signin again with what the page shows: the next thing it asks, refused true if it did not take the last answer, or next in when they are in.";
+
 export const SIGNIN_SENTENCES = {
   posted:
-    "I posted a card that asks {requester} for exactly what {host} asks, and the workspace fills it in. Tell them in one short sentence to answer the card. Don't tell them to sign in themselves, and never ask for a password or a code in the chat. You continue by yourself once they are in.",
+    "The card asks {requester} for that on {host}, and the workspace puts their answer in the page. Tell them in one short sentence to answer the card. Don't tell them to sign in themselves, and never ask for a password or a code in the chat. You get a turn when they answer. Don't wait for it now.",
+  filled: `{requester}'s saved sign-in went into those fields on {host}, so nobody was asked. ${LOOK}`,
+  looking: `You can read the page on {host} now. ${LOOK}`,
   signedInNow:
-    "You are in: {requester}'s saved sign-in worked on {host}. Take a new ocw_browser_snapshot to check it and continue the task. Never type or reveal a password.",
-  noForm:
-    "The page on {host} is not asking for a sign-in, so nothing was posted. Take a new ocw_browser_snapshot: if you need an account, open the site's own sign-in page and call ocw_browser_signin again. If this is that page, call it again with manual true and {requester} will do it in the live view.",
+    "{requester} is in on {host}. Take a new ocw_browser_snapshot and continue the task. Never type or reveal a password.",
+  unconfirmed:
+    "The sign-in on {host} ended, but nothing there proves that {requester} is in. Take a new ocw_browser_snapshot to check, and tell them that plainly before you go on. Don't say it worked if you can't see it.",
+  blocked:
+    "The card tells {requester} that {host} does not let this browser in. Don't open it or try again. Say it in one sentence and propose another way: a connector for that service, or what you can do without it.",
   skipped:
     "{requester} chose not to sign in to {host}. Don't ask again in this turn; tell them what you can do without it.",
-  expired: "No one signed in to {host} in time. Tell {requester} they can ask again.",
   notAllowed: "Signing in only works in {requester}'s private chat with you. Tell them to ask you there.",
   moduleOff: "The browser is turned off for {requester}.",
   signedIn:
     "You are signed in to {host} as {requester}. Take a new ocw_browser_snapshot first, check that you are in, say so in a few words and continue the task. Never type or reveal a password.",
+  answered: `{requester} answered the card, and their answer is in the page on {host}. ${LOOK} Say nothing to them until it asks for something else or they are in.`,
+  changed: `{requester} answered the card, but the page on {host} had changed, so nothing was written. ${LOOK}`,
+  handedBack: `{requester} did their part on the page of {host} and gave it back to you. ${LOOK}`,
+  look: `The page of the sign-in on {host} may have moved on. ${LOOK}`,
 } as const;

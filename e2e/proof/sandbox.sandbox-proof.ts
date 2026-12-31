@@ -341,7 +341,11 @@ test("1. two bots, both switches on; Scout writes and reads its own file in its 
   await expect
     .poll(() => confinedOf(cellAlsoAllow(scout.id)), { timeout: 60_000 })
     .toEqual([...SANDBOX_TOOL_NAMES, ...BROWSER_TOOL_NAMES].sort());
-  expect(await enableBotSandbox(sam, echo.id)).toEqual({ sandbox: true, browser: false });
+  // A new personal agent has its browser on (ADR-0155): Echo is the one without it here.
+  expect(await enableBotSandbox(sam, echo.id, { sandbox: true, browser: false })).toEqual({
+    sandbox: true,
+    browser: false,
+  });
   await expect
     .poll(() => confinedOf(cellAlsoAllow(echo.id)), { timeout: 60_000 })
     .toEqual([...SANDBOX_TOOL_NAMES].sort());
@@ -813,7 +817,8 @@ test("6. Sam signs in for Guide by typing in the real page through the live view
   const asked = await ask(
     sam,
     journey.dm,
-    `sign me in ${call("ocw_browser_signin", { reason: "I need the orders dashboard" })}`,
+    // The panel is not on https: nothing is written for him, he signs in on the page (ADR-0188).
+    `sign me in ${call("ocw_browser_signin", { reason: "I need the orders dashboard", next: "page" })}`,
     "ocw_browser_signin",
   );
   expect(asked.reply).toContain("Tool ocw_browser_signin said:");
@@ -862,6 +867,26 @@ test("6. Sam signs in for Guide by typing in the real page through the live view
     expect(journey.controllerFrames, "the controller sees the page").toBeGreaterThan(0);
 
     controller.send({ type: "release" });
+    // Handing back looks at the page he leaves first; the bot is told once that is done.
+    await expect
+      .poll(
+        async () =>
+          (
+            await asSuperuser(
+              "select 1 from app.audit_events where action = 'browser.takeover_ended' and metadata->>'contextId' = $1",
+              [journey.contextId],
+            )
+          ).rows.length,
+        { timeout: 30_000 },
+      )
+      .toBe(1);
+    // The bot looks at what he left and says that he is in; the platform compares it with what a stranger sees.
+    await ask(
+      sam,
+      journey.dm,
+      `go on ${call("ocw_browser_signin", { reason: "I need the orders dashboard", next: "in" })}`,
+      "ocw_browser_signin",
+    );
     await expect
       .poll(
         async () =>

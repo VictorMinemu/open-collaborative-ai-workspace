@@ -286,6 +286,8 @@ const WHATSAPP_UNDECRYPTED = "20270209100000_personal_whatsapp_undecrypted";
 /** ADR-0200: cut turns and refused starts wait (a wider check, one nullable column, one switch that is on). */
 const WORK_ZONE_RESTART = "20270212090000_work_zone_restart";
 const WORK_TERMINALS = "20270214090000_work_terminals";
+/** ADR-0188: how a sign-in ended when that needs saying (one nullable column and its check). */
+const SIGNIN_END_NOTE = "20270215090000_signin_end_note";
 const POST_MIGRATE = join(
   dirname(fileURLToPath(import.meta.url)),
   "../../../packages/db/sql/post-migrate.sql",
@@ -457,6 +459,7 @@ const HEAD_ONLY = [
   WHATSAPP_UNDECRYPTED,
   WORK_ZONE_RESTART,
   WORK_TERMINALS,
+  SIGNIN_END_NOTE,
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -2762,6 +2765,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         WHATSAPP_UNDECRYPTED,
         WORK_ZONE_RESTART,
         WORK_TERMINALS,
+        SIGNIN_END_NOTE,
       ]);
       const client = new pg.Client({ connectionString: urls.migrator });
       await client.connect();

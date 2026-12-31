@@ -45,6 +45,7 @@ const OURS = [
   "20270209100000_personal_whatsapp_undecrypted",
   "20270212090000_work_zone_restart",
   "20270214090000_work_terminals",
+  "20270215090000_signin_end_note",
 ];
 const INTEGRATION_HEAD = "20270121090000_settings_proposals";
 

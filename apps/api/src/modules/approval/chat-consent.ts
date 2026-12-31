@@ -673,6 +673,8 @@ export async function personNamed(tx: Tx, p: ConsentProof, host: string, answere
       and(
         eq(browserSigninRequests.requesterUserId, p.turn.userId),
         eq(browserSigninRequests.status, "signed_in"),
+        // Ended without a proof: whose site it is stays open.
+        isNull(browserSigninRequests.endNote),
       ),
     )
     .limit(500);

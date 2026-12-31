@@ -62,7 +62,7 @@ export interface LiveView extends LiveTarget {
   hasFrame: boolean;
   /** Bumped by Try again: the provider reconnects. */
   attempt: number;
-  /** 07.8-26: opened from a sign-in card (the refusal words and the "Signed in to {host}" toast follow it). */
+  /** 07.8-26: opened from a sign-in card (the refusal words and the toast of a hand back follow it). */
   signIn: LiveSignIn | null;
   /** 07.8-26: a take refused for a view its opener just opened closes it again (the card stays as it was). */
   closeOnRefuse: boolean;
@@ -98,12 +98,6 @@ interface LiveStore {
   corner: LiveCorner;
   /** 07.8-26: the phone dock's height (peek or mini). */
   dock: LiveDockState;
-  /**
-   * 07.8-26: a hand back from a sign-in card's view, waiting for the card to say "Signed in" (then the toast reads
-   * "Signed in to {host}. {bot} continues."; after a few seconds without it, "{bot} continues."). Outside the view, so a
-   * Close while in control still gets its toast.
-   */
-  signInHandBack: { messageId: string; host: string; bot: string; at: number } | null;
   open(
     target: LiveTarget & {
       takeControl?: boolean;
@@ -115,14 +109,12 @@ interface LiveStore {
   patch(contextId: string, p: Partial<LiveView>): void;
   setCorner(corner: LiveCorner): void;
   setDock(dock: LiveDockState): void;
-  setSignInHandBack(v: LiveStore["signInHandBack"]): void;
 }
 
 export const useLiveStore = create<LiveStore>()((set, get) => ({
   view: null,
   corner: savedCorner(),
   dock: savedDock(),
-  signInHandBack: null,
   open(target) {
     const current = get().view;
     const signIn = target.signIn ? { ...target.signIn } : null;
@@ -203,9 +195,6 @@ export const useLiveStore = create<LiveStore>()((set, get) => ({
       // Private mode: the dock state holds for this tab only.
     }
     set({ dock });
-  },
-  setSignInHandBack(signInHandBack) {
-    set({ signInHandBack });
   },
 }));
 

@@ -18,7 +18,13 @@ import {
   SUBQUESTION_STATES,
   TASK_RESEARCH_DEPTHS,
 } from "./bot-tasks";
-import { BrowserEndReason, BrowserHost, BrowserSignInStatus, BrowserSignInStepKind } from "./browser";
+import {
+  BrowserEndReason,
+  BrowserHost,
+  BrowserSignInEndNote,
+  BrowserSignInStatus,
+  BrowserSignInStepKind,
+} from "./browser";
 import { ApprovalConsent } from "./chat-consent";
 import { Id, IsoDateTime, PrincipalKind } from "./common";
 import { ComputerCardView } from "./computers";
@@ -288,6 +294,8 @@ export const AgentCardBrowserSignInLink = z.object({
     .strictObject({ no: z.number().int().positive(), kind: BrowserSignInStepKind })
     .nullable()
     .optional(),
+  /** ADR-0188 (additive): ended without a proof that they are in, or refused by the site. */
+  note: BrowserSignInEndNote.nullable().optional(),
 });
 export type AgentCardBrowserSignInLink = z.infer<typeof AgentCardBrowserSignInLink>;
 

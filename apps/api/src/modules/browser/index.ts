@@ -68,8 +68,10 @@ export {
   siteKeyOf,
 } from "./sessions";
 export { onHandBack, SIGNIN_HOLD_MS, signInCard } from "./signin";
+export { type Begun as SignInBegun, beginSignIn, type SignInTurn } from "./signin-ask";
 export { cardStatusOf } from "./signin-card";
-export { type Begun as SignInBegun, beginSignIn, type SignInTurn } from "./signin-steps";
+export { liveRequestOf } from "./signin-complete";
+export { claimLive as signInAnswering } from "./signin-steps";
 export { BROWSER_SWEEP_MS, type BrowserSweeper } from "./sweep";
 export {
   connectionLost,

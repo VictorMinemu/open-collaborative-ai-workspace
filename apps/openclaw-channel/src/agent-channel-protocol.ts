@@ -2398,6 +2398,16 @@ export const AgentMentionEvent = z.object({
 });
 export type AgentMentionEvent = z.infer<typeof AgentMentionEvent>;
 
+/** ADR-0188: what a sign-in card's turn tells the bot (contracts `CardActionSignInStatus`). */
+export const CARD_SIGNIN_STATUSES = [
+  "signed_in",
+  "skipped",
+  "answered",
+  "changed",
+  "handed_back",
+  "look",
+] as const;
+
 /**
  * `agent.card_action.v1` (06-13/06-14, P-11): built by the API like a mention of the agent on the card's message;
  * `message.text` is the server sentence "<actor> approved|denied “<title>”", `message.author` the deciding human and
@@ -2435,11 +2445,11 @@ export const AgentCardActionEvent = AgentMentionEvent.omit({ type: true }).exten
      */
     resultCode: z.string().optional().catch(undefined),
     /**
-     * 07.8-21: a platform sign-in card's outcome for the requester (`signed_in` or `skipped`) and the page's host. The
-     * mapper words it with the UI-SPEC's model-facing sentences; a malformed value reads as absent.
+     * 07.8-21, ADR-0188: what happened on a platform sign-in card, for the requester, and the page's host. The mapper
+     * words it with `SIGNIN_SENTENCES`; a malformed value reads as absent.
      */
     signIn: z
-      .object({ status: z.enum(["signed_in", "skipped"]), host: z.string().min(1).max(260) })
+      .object({ status: z.enum(CARD_SIGNIN_STATUSES), host: z.string().min(1).max(260) })
       .optional()
       .catch(undefined),
     /**
@@ -6378,6 +6388,12 @@ export const BROWSER_REFUSALS = [
   "no_context",
   "signin_not_allowed",
   "signin_pending",
+  "signin_field",
+  "signin_other_data",
+  "signin_text",
+  "signin_none",
+  "signin_not_in",
+  "signin_kept",
   "element_gone",
   "secret_field",
   "content_changed",
@@ -6429,7 +6445,26 @@ export type AgentChannelBrowserAct = TurnRef & {
   place?: string;
 };
 export type AgentChannelBrowserWait = TurnRef & { for: "load" | "text" | "time"; text?: string; ms?: number };
-export type AgentChannelBrowserSignIn = TurnRef & { reason: string; manual?: boolean };
+/** ADR-0188: what comes next in a sign-in, and what it asks for (contracts `BrowserSignInNext`, `…FieldKind`). */
+export const BROWSER_SIGNIN_NEXTS = ["ask", "approve", "page", "in", "blocked", "look"] as const;
+export const BROWSER_SIGNIN_FIELD_KINDS = ["username", "password", "code", "text"] as const;
+export const BROWSER_SIGNIN_ASK_LIMITS = {
+  fields: 4,
+  options: 12,
+  labelMaxChars: 80,
+  messageMaxChars: 200,
+} as const;
+export type AgentChannelBrowserSignIn = TurnRef & {
+  reason: string;
+  next: (typeof BROWSER_SIGNIN_NEXTS)[number];
+  fields?: { ref: string; kind: (typeof BROWSER_SIGNIN_FIELD_KINDS)[number]; label: string }[];
+  options?: { ref: string; label: string }[];
+  submit?: string;
+  remember?: string;
+  message?: string;
+  refused?: boolean;
+  number?: string;
+};
 
 export const AgentChannelBrowserOpenResponse = z.object({
   contextId: Id,
@@ -6490,8 +6525,7 @@ export type AgentChannelBrowserWaitResponse = z.infer<typeof AgentChannelBrowser
 
 export const AgentChannelBrowserSignInResponse = z.object({
   posted: z.boolean(),
-  /** ADR-0152: in with a saved sign-in, a card was posted, or the page asks for none. An older API only says `posted`. */
-  status: z.enum(["signed_in", "posted", "no_form"]).optional(),
+  status: z.enum(["posted", "filled", "signed_in", "unconfirmed", "blocked", "look"]),
   host: z.string().min(1),
 });
 export type AgentChannelBrowserSignInResponse = z.infer<typeof AgentChannelBrowserSignInResponse>;
