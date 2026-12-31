@@ -1,6 +1,11 @@
 "use client";
 
-import type { Permission, WorkPauseReason, WorkSession } from "@ocw/contracts";
+import {
+  MESSAGE_SKIPPED_MESSAGE,
+  type Permission,
+  type WorkPauseReason,
+  type WorkSession,
+} from "@ocw/contracts";
 import { Clock } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { dateTimeText, timeText } from "@/lib/clock";
@@ -111,16 +116,17 @@ export function SessionWaiting({
   );
 }
 
-/** A session that failed starts again with its queue, and the turn that was cut goes on (ADR-0200). */
+/** A session that failed starts again with its queue (ADR-0200). A dropped message is sent again (ADR-0203). */
 export function TryAgain({
   session,
   viewerCan,
 }: {
-  session: Pick<WorkSession, "id" | "status">;
+  session: Pick<WorkSession, "id" | "status" | "lastError">;
   viewerCan: readonly Permission[];
 }) {
   const go = useContinueSession(session.id);
-  if (session.status !== "failed" || !viewerCan.includes("work_session.prompt")) return null;
+  const skipped = session.status === "idle" && session.lastError === MESSAGE_SKIPPED_MESSAGE;
+  if ((session.status !== "failed" && !skipped) || !viewerCan.includes("work_session.prompt")) return null;
   return (
     <Button
       type="button"

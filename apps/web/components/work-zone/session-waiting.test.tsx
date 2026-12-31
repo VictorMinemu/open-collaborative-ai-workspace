@@ -1,4 +1,10 @@
-import type { Permission, WorkPrompt, WorkSession, WorkSessionEventRecord } from "@ocw/contracts";
+import {
+  MESSAGE_SKIPPED_MESSAGE,
+  type Permission,
+  type WorkPrompt,
+  type WorkSession,
+  type WorkSessionEventRecord,
+} from "@ocw/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
@@ -116,14 +122,21 @@ describe("a session that comes back after a restart (ADR-0200)", () => {
   });
 
   it("offers Try again on a session that failed, to whoever may write in it", () => {
-    const render = (status: WorkSession["status"], viewerCan: Permission[]) =>
+    const render = (
+      status: WorkSession["status"],
+      viewerCan: Permission[],
+      lastError: string | null = "Something",
+    ) =>
       renderToStaticMarkup(
         <QueryClientProvider client={new QueryClient()}>
-          <TryAgain session={{ id: P, status }} viewerCan={viewerCan} />
+          <TryAgain session={{ id: P, status, lastError }} viewerCan={viewerCan} />
         </QueryClientProvider>,
       );
     expect(render("failed", ["work_session.prompt"])).toContain("Try again");
     expect(render("failed", ["work_session.read"])).toBe("");
     expect(render("idle", ["work_session.prompt"])).toBe("");
+    // Its last message was dropped unread (ADR-0203).
+    expect(render("idle", ["work_session.prompt"], MESSAGE_SKIPPED_MESSAGE)).toContain("Try again");
+    expect(render("running", ["work_session.prompt"], MESSAGE_SKIPPED_MESSAGE)).toBe("");
   });
 });

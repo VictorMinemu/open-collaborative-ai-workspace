@@ -350,6 +350,7 @@ const MARK_TONE: Readonly<Record<SteerMarkState, string>> = {
   own_turn: "text-muted-foreground",
   failed: "text-muted-foreground",
   cancelled: "text-muted-foreground",
+  unsent: "text-muted-foreground",
 };
 
 function MarkIcon({ mark }: { mark: SteerMarkState }) {

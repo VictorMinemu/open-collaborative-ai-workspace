@@ -340,7 +340,7 @@ describe("anchorTarget", () => {
 });
 
 describe("SteerMark (D-02, D-07)", () => {
-  const marks: Mark[] = ["waiting", "received", "own_turn", "failed", "cancelled"];
+  const marks: Mark[] = ["waiting", "received", "own_turn", "failed", "cancelled", "unsent"];
 
   it.each(marks)("%s: its state and its sentence, never a live region of its own (review WR-06)", (mark) => {
     const html = renderToStaticMarkup(<SteerMark mark={mark} />);
