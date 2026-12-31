@@ -30,7 +30,7 @@
 
 import { type ChildProcess, spawn } from "node:child_process";
 import { closeSync, mkdirSync, openSync, statSync, truncateSync, writeSync } from "node:fs";
-import { hostname } from "node:os";
+import { hostname, uptime } from "node:os";
 import { basename, join } from "node:path";
 import { Duplex } from "node:stream";
 import { pathToFileURL } from "node:url";
@@ -166,6 +166,15 @@ import {
   stopFolderSelection,
 } from "./local-folders";
 import {
+  AT_LOGIN_ARG,
+  createLoginItem,
+  LOGIN_ITEM_CHECK_MS,
+  type LoginItemSystem,
+  loginItemPlace,
+  loginItemQuestion,
+  openedAtLogin,
+} from "./login-item";
+import {
   createAdhocMacUpdater,
   macInstallTarget,
   readSwapResult,
@@ -203,7 +212,7 @@ import { acquireSingleInstanceLock } from "./single-instance";
 import { DaemonSupervisor } from "./supervisor";
 import { offeredTitleBarAction, releasePage, titleBarUpdate } from "./title-bar-update";
 import { hasUnsentWork } from "./unsent-work";
-import { failedAttempt, recordUpdateAttempt } from "./update-attempt";
+import { readUpdateAttempt, recordUpdateAttempt } from "./update-attempt";
 import { initialUpdateChannel, type UpdateChannel } from "./update-channel";
 import {
   checkForUpdate,
@@ -270,6 +279,8 @@ let updateHold: (UpdateOwner & { holdId: string }) | null = null;
 let holdOwner: UpdateOwner | undefined;
 let externalDaemon = false;
 let updateRequested = false;
+/** No window was open when the update asked for its restart. */
+let restartsWithoutWindow = false;
 let installReady = false;
 let lastReport: DaemonStatusPayload | null = null;
 const powerStatus = new PowerStatus();
@@ -847,6 +858,9 @@ function runUpdateAction(action: AppUpdateMenuAction, url?: string): void {
     case "cancelWait":
       controller.cancelWait();
       return;
+    case "postpone":
+      controller.postpone();
+      return;
     case "openRelease":
       if (url) openReleasePage(url);
       return;
@@ -869,11 +883,15 @@ function chooseUpdateChannel(next: UpdateChannel): void {
   void store.update({ updateChannel: next }).catch(() => log("Could not save the update channel"));
 }
 
+/** The hour as the system writes it: the app's own language may write another one. */
+const menuClock = (at: number) =>
+  new Intl.DateTimeFormat(app.getSystemLocale() || undefined, { timeStyle: "short" }).format(at);
+
 /** The controller's lines followed by a separator, at the top of the tray and the Runtime menu (D-09). */
 function appUpdateItems(): MenuItemConstructorOptions[] {
   if (!appUpdate) return [];
   const view = appUpdate.view();
-  const items = appUpdateMenuModel(view);
+  const items = appUpdateMenuModel(view, menuClock);
   const channels = updateChannelMenu(view);
   if (items.length === 0 && !channels) return [];
   return [
@@ -946,7 +964,7 @@ function sendTitleBarUpdate(view: AppUpdateView | undefined): void {
 /** The controller changed: rebuild the menus (only when a line changed), the title bar and the onboarding window. */
 function onAppUpdateChange(): void {
   const view = appUpdate?.view();
-  const key = view ? JSON.stringify([appUpdateMenuModel(view), updateChannelMenu(view)]) : "";
+  const key = view ? JSON.stringify([appUpdateMenuModel(view, menuClock), updateChannelMenu(view)]) : "";
   if (key !== appUpdateChromeKey) {
     appUpdateChromeKey = key;
     refreshChrome();
@@ -1061,6 +1079,8 @@ function setUpAppUpdate(mode: UpdaterMode): void {
     daemon: appDaemonKind,
     shutdown,
     quit: () => {
+      // Asked before the quit closes them. Every other window goes with the main one.
+      restartsWithoutWindow = !mainWindow && !onboardingWindow;
       updateRequested = true;
       try {
         app.quit();
@@ -1072,7 +1092,7 @@ function setUpAppUpdate(mode: UpdaterMode): void {
     // Review WR-01: an install that did not start relaunches this version and is reported once at the next start.
     relaunch: () => app.relaunch(),
     recordFailure: (version) => recordInstallFailure(app.getPath("userData"), version),
-    recordAttempt: (version) => recordUpdateAttempt(app.getPath("userData"), version),
+    recordAttempt: (version) => recordUpdateAttempt(app.getPath("userData"), version, restartsWithoutWindow),
     unsentWork: () =>
       hasUnsentWork(
         BrowserWindow.getAllWindows()
@@ -1093,7 +1113,7 @@ function setUpAppUpdate(mode: UpdaterMode): void {
  *   read) and the removal of leftover staging folders or old bundles beside the app when that folder is writable.
  * - Linux AppImage: the file now has a new versioned name, so shortcuts to the old one break; the new name is stored.
  */
-async function afterUpdateNotices(mode: UpdaterMode): Promise<void> {
+async function afterUpdateNotices(mode: UpdaterMode, failed: string | null): Promise<void> {
   try {
     const testApp = process.platform === "darwin" && mode.kind === "test" ? mode.macTestApp : null;
     // The macOS swap's result, or an install that did not start on any platform (review WR-01), read once.
@@ -1103,7 +1123,6 @@ async function afterUpdateNotices(mode: UpdaterMode): Promise<void> {
       const notice = installFailureNotice(result, app.getVersion());
       if (notice) notify(notice.title, notice.body);
       // ADR-0162: an installer that did not finish leaves no result. The title bar says it and offers to try again.
-      const failed = await failedAttempt(userData, app.getVersion());
       const version = result?.outcome === "failed" ? result.version : failed;
       if (version) appUpdate?.installFailed(version);
     }
@@ -1512,6 +1531,81 @@ function quickChatItems(): MenuItemConstructorOptions[] {
     },
     { label: "Quick chat shortcut", enabled, submenu },
   ];
+}
+
+// ---- open at login --------------------------------------------------------------------------
+
+const loginSystem: LoginItemSystem = {
+  read: () => app.getLoginItemSettings(process.platform === "win32" ? { args: [AT_LOGIN_ARG] } : undefined),
+  write: (openAtLogin) =>
+    app.setLoginItemSettings({
+      openAtLogin,
+      ...(process.platform === "win32" ? { args: [AT_LOGIN_ARG] } : {}),
+    }),
+};
+const loginItem = createLoginItem({
+  platform: process.platform,
+  place: () => loginItemPlace(process.platform, app.isPackaged, app.getPath("exe")),
+  system: loginSystem,
+  version: app.getVersion(),
+  bootedAt: Math.max(0, Math.round(Date.now() - uptime() * 1000)),
+  record: () => store.config.loginItem,
+  save: (next) => store.update({ loginItem: next }),
+  paired: () => store.paired && store.config.onboarded,
+  ready: () =>
+    !!mainWindow &&
+    !mainWindow.isDestroyed() &&
+    mainWindow.isFocused() &&
+    !quitting &&
+    !resetting &&
+    !lifecycleAction &&
+    !pairing &&
+    !enrollment?.busy,
+  ask: async (reason) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return false;
+    const { message, detail, yes, no } = loginItemQuestion(process.platform, reason);
+    const { response } = await dialog.showMessageBox(mainWindow, {
+      type: "question",
+      title: PRODUCT_NAME,
+      message,
+      detail,
+      buttons: [no, yes],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    });
+    return response === 1 && !quitting;
+  },
+  refused: () => void loginItemRefused(),
+  changed: () => refreshChrome(),
+});
+/** The person's own switch in the system wins: say where it is instead of insisting. */
+async function loginItemRefused(): Promise<void> {
+  const mac = process.platform === "darwin";
+  const { response } = await dialog.showMessageBox({
+    type: "info",
+    title: PRODUCT_NAME,
+    message: mac
+      ? `macOS keeps ${PRODUCT_NAME} from opening at login`
+      : `Windows keeps ${PRODUCT_NAME} from opening at login`,
+    detail: mac
+      ? `Turn ${PRODUCT_NAME} on in System Settings, General, Login Items.`
+      : `Turn ${PRODUCT_NAME} on in Settings, Apps, Startup.`,
+    buttons: ["Close", "Open settings"],
+    defaultId: 1,
+    cancelId: 0,
+    noLink: true,
+  });
+  if (response !== 1) return;
+  await shell
+    .openExternal(
+      mac ? "x-apple.systempreferences:com.apple.LoginItems-Settings.extension" : "ms-settings:startupapps",
+    )
+    .catch(() => log("Could not open the system's login settings"));
+}
+function loginItemMenu(): MenuItemConstructorOptions[] {
+  const item = loginItem.menu();
+  return item ? [{ ...item, type: "checkbox", click: () => void loginItem.toggle() }] : [];
 }
 
 // Detached views use only the workspace transport. Native calls stay in
@@ -2407,6 +2501,7 @@ function runtimeItems(s: DesktopStatus): MenuItemConstructorOptions[] {
     fullAccessItem(s),
     browserItem(),
     terminalItem(),
+    ...loginItemMenu(),
     ...runtimeUpdatesItems(),
   ];
 }
@@ -2574,9 +2669,11 @@ async function main(): Promise<void> {
     copyright: "Tandem · AGPL-3.0",
   });
 
-  app.on("second-instance", () => {
+  app.on("second-instance", (_event, argv) => {
     // During a quit (an update's restart included) a second start must not reopen windows (T-07.13.1-05-05).
     if (quitting) return;
+    // Windows opened the app at login and it was already open: nobody asked for a window.
+    if (process.platform === "win32" && argv.includes(AT_LOGIN_ARG)) return;
     if (store?.config.onboarded) openMain();
     else openOnboarding();
   });
@@ -2729,12 +2826,23 @@ async function main(): Promise<void> {
     if (installReady) appUpdate?.onQuit();
   });
 
-  if (store.config.onboarded && store.config.webUrl) openMain();
-  else openOnboarding();
+  // Opened at login: the tray and the runtime, without a window.
+  const atLogin = openedAtLogin(process.platform, process.argv, loginSystem);
+  await loginItem.start(atLogin);
+  // Opened again by an update that found no window open: the same. macOS had brought the app to the front.
+  const attempt = await readUpdateAttempt(app.getPath("userData"), app.getVersion());
+  if (attempt.withoutWindow) app.hide?.();
+  if (!atLogin && !attempt.withoutWindow) {
+    if (store.config.onboarded && store.config.webUrl) openMain();
+    else openOnboarding();
+  }
+  setInterval(() => void loginItem.check(), LOGIN_ITEM_CHECK_MS).unref();
+  // Back from the system's settings: the menu shows what the person just changed there.
+  app.on("browser-window-focus", () => void loginItem.check());
 
   // Before the daemon starts: the first automatic check waits for its first status, so the leftover sweep is done
   // before any download can stage a new update beside the app.
-  await afterUpdateNotices(updateMode);
+  await afterUpdateNotices(updateMode, attempt.failed);
   if (quitting) return;
   await startDaemon();
   if (quitting) return;

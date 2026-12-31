@@ -31,6 +31,7 @@ import {
   currentControl,
   installationScope,
 } from "./control-authority";
+import { LoginItemRecord } from "./login-item";
 import { QuickShortcutId } from "./quick-shortcut";
 import { UpdateChannel } from "./update-channel";
 
@@ -107,6 +108,8 @@ const StoredConfig = z.object({
    * unreadable: the installed build's own channel.
    */
   updateChannel: UpdateChannel.optional().catch(undefined),
+  /** What the app last saw of "Open at login" (login-item.ts). The system holds the setting itself. */
+  loginItem: LoginItemRecord.optional().catch(undefined),
 });
 export type StoredConfig = z.infer<typeof StoredConfig>;
 
@@ -594,6 +597,7 @@ export class ConfigStore {
         | "lastAppImageName"
         | "lastAppVersion"
         | "updateChannel"
+        | "loginItem"
       >
     >,
   ) {
@@ -612,6 +616,8 @@ export class ConfigStore {
       if (FileName.safeParse(patch.lastAppImageName).success) next.lastAppImageName = patch.lastAppImageName;
       if (AppVersion.safeParse(patch.lastAppVersion).success) next.lastAppVersion = patch.lastAppVersion;
       if (UpdateChannel.safeParse(patch.updateChannel).success) next.updateChannel = patch.updateChannel;
+      const loginItem = LoginItemRecord.safeParse(patch.loginItem);
+      if (loginItem.success) next.loginItem = loginItem.data;
       await this.save(next);
     });
   }
